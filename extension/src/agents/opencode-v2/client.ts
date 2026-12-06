@@ -378,9 +378,7 @@ export class OpenCodeV2Adapter implements AgentClient {
 
   async listMessages(sessionId: string, opts?: { limit?: number; timeoutMs?: number }): Promise<UiMessage[]> {
     const res = await this.request<{ data: V2SessionMessage[] }>("GET", `/api/session/${encodeURIComponent(sessionId)}/message`, {
-      query: {
-        ...(opts?.limit !== undefined ? { limit: opts.limit, order: "desc" } : {}),
-      },
+      query: opts?.limit !== undefined ? { limit: opts.limit, order: "desc" } : { order: "asc", limit: 200 },
       timeoutMs: opts?.timeoutMs,
     });
     const items = opts?.limit !== undefined ? [...(res?.data ?? [])].reverse() : (res?.data ?? []);
@@ -633,12 +631,24 @@ export class OpenCodeV2Adapter implements AgentClient {
   async getVcsInfo(): Promise<{ branch?: string; status?: Data[] } | null> {
     try {
       const [vcs, status] = await Promise.all([
-        this.request<{ data?: { branch?: string }; branch?: string }>("GET", "/api/vcs", { includeLocation: true }),
+        this.request<{
+          data?: { branch?: string | { current?: string; default?: string } };
+          branch?: string | { current?: string; default?: string };
+        }>("GET", "/api/vcs", { includeLocation: true }),
         this.request<{ data?: Data[] }>("GET", "/api/vcs/status", { includeLocation: true }).catch(() => ({ data: [] })),
       ]);
-      const branch = vcs?.data?.branch ?? vcs?.branch;
-      if (!branch && !(status?.data?.length)) return null;
-      return { branch, status: status?.data ?? [] };
+      const rawBranch = vcs?.data?.branch ?? vcs?.branch;
+      const branch =
+        typeof rawBranch === "string"
+          ? rawBranch || undefined
+          : typeof rawBranch?.current === "string" && rawBranch.current
+            ? rawBranch.current
+            : typeof rawBranch?.default === "string" && rawBranch.default
+              ? rawBranch.default
+              : undefined;
+      const statusList = Array.isArray(status?.data) ? status.data : [];
+      if (!branch && !statusList.length) return null;
+      return { branch, status: statusList };
     } catch { return null; }
   }
   async getUsageLimits(): Promise<Data | null> {

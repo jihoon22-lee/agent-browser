@@ -333,5 +333,24 @@ describe("OpenCodeV2Adapter & normalization", () => {
     );
     expect(replayed).toEqual(["session.execution.started"]);
     expect(syncedSeq).toBe(6);
+
+    // Real v2.4.5 GET /api/vcs returns Vcs.Branch object `{ current?, default? }` (or `{}` in non-git dirs)
+    const nonGitClient = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/tmp/no-git", apiVersion: "v2" },
+      vi.fn(async (u: RequestInfo | URL) =>
+        String(u).includes("/api/vcs/status") ? jsonResponse({ data: [] }) : jsonResponse({ data: { branch: {} } }),
+      ),
+    );
+    expect(await nonGitClient.getVcsInfo()).toBeNull();
+
+    const gitClient = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/repo", apiVersion: "v2" },
+      vi.fn(async (u: RequestInfo | URL) =>
+        String(u).includes("/api/vcs/status")
+          ? jsonResponse({ data: [{ path: "a.ts", status: "modified" }] })
+          : jsonResponse({ data: { provider: "git", branch: { current: "feat/v2", default: "main" } } }),
+      ),
+    );
+    expect(await gitClient.getVcsInfo()).toEqual({ branch: "feat/v2", status: [{ path: "a.ts", status: "modified" }] });
   });
 });

@@ -316,7 +316,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (path === '/api/command') return send({ data: commands });
       if (path === '/api/skill') return send({ data: skills });
       if (path === '/api/mcp') return send({ data: [{ name: 'browser', status: { type: 'connected' } }] });
-      if (path === '/api/vcs') return send({ data: { branch: state.vcs.branch } });
+      if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
       if (path === '/api/experimental/artifacts') {
@@ -464,7 +464,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
 
       if (action === 'message' && req.method === 'GET') {
         const list = state.messages.get(id) || [];
-        const order = url.searchParams.get('order');
+        const order = url.searchParams.get('order') || 'desc';
         const limit = Number(url.searchParams.get('limit') || 0);
         let out = order === 'desc' ? [...list].reverse() : list;
         if (limit > 0) out = out.slice(0, limit);
