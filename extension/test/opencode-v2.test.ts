@@ -1,0 +1,271 @@
+import { describe, expect, it, vi } from "vitest";
+import { createAgentClient } from "../src/agents/factory";
+import { computeUsage } from "../src/agents/opencode-v1/usage";
+import { OpenCodeV2Adapter } from "../src/agents/opencode-v2/client";
+import { normalizeMessages, normalizeProviderCatalog, parsePartialToolInput } from "../src/agents/opencode-v2/normalize";
+import { initialWorkbench, workbenchReducer } from "../src/sidepanel/workbench-state";
+
+function jsonResponse(body: unknown, status = 200, contentType = "application/json"): Response {
+  return new Response(body === undefined ? "" : JSON.stringify(body), {
+    status,
+    headers: { "content-type": contentType },
+  });
+}
+
+function sseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+describe("OpenCodeV2Adapter & normalization", () => {
+  it("uses /api/* with location[directory], detects capabilities, and normalizes provider catalog", async () => {
+    const seen: Array<{ method: string; url: string; body?: any }> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      seen.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const parsed = new URL(url);
+      if (parsed.pathname === "/openapi.json") {
+        return jsonResponse({
+          paths: {
+            "/api/experimental/session/{sessionID}/log": {},
+            "/api/experimental/session/{sessionID}/instructions/entries/{key}": {},
+            "/api/experimental/job": {},
+            "/api/form": {},
+            "/api/session/{sessionID}/form/{formID}/reply": {},
+            "/api/session/{sessionID}/inbox": {},
+            "/api/permission/saved": {},
+            "/api/vcs": {},
+            "/api/vcs/status": {},
+          },
+        });
+      }
+      if (parsed.pathname === "/api/provider") {
+        return jsonResponse({ data: [{ id: "opencode", name: "OpenCode Zen", activation: "enabled", package: "@opencode/zen" }] });
+      }
+      if (parsed.pathname === "/api/model") {
+        return jsonResponse({
+          data: [
+            {
+              id: "opencode/big-pickle",
+              modelID: "big-pickle",
+              providerID: "opencode",
+              name: "Big Pickle",
+              capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+              variants: [{ id: "high" }],
+              time: { released: 1700000000000 },
+              cost: [],
+              status: "active",
+              enabled: true,
+              limit: { context: 128000, output: 8192 },
+            },
+            {
+              id: "opencode/old",
+              modelID: "old",
+              providerID: "opencode",
+              name: "Deprecated",
+              capabilities: { tools: false, input: ["text"], output: ["text"] },
+              variants: [],
+              time: { released: 1600000000000 },
+              cost: [],
+              status: "deprecated",
+              enabled: true,
+              limit: { context: 8000, output: 1000 },
+            },
+          ],
+        });
+      }
+      if (parsed.pathname === "/api/model/default") {
+        return jsonResponse({ data: { id: "opencode/big-pickle", modelID: "big-pickle", providerID: "opencode" } });
+      }
+      if (parsed.pathname === "/api/mcp") {
+        return jsonResponse({ data: [{ name: "browser", status: { status: "connected" } }] });
+      }
+      return jsonResponse({ data: [] });
+    });
+
+    const client = createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/work/dir", password: "pw", apiVersion: "v2" }, fetcher);
+    expect(client.apiVersion).toBe("v2");
+    const caps = await client.detectCapabilities();
+    expect(caps.durableLog).toBe(true);
+    expect(caps.instructions).toBe(true);
+    expect(caps.forms).toBe(true);
+    expect(caps.vcs).toBe(true);
+
+    const catalog = await client.getProviderCatalog();
+    expect(catalog.connected).toEqual(["opencode"]);
+    expect(Object.keys(catalog.all[0]!.models)).toEqual(["big-pickle"]);
+    expect(catalog.all[0]!.models["big-pickle"]!.capabilities.input.image).toBe(true);
+    expect(catalog.all[0]!.models["big-pickle"]!.capabilities.toolcall).toBe(true);
+    expect(catalog.all[0]!.models["big-pickle"]!.variants).toEqual({ high: {} });
+    expect(catalog.default).toEqual({ opencode: "big-pickle" });
+
+    const mcp = await client.getMcpStatus();
+    expect(mcp).toEqual({ browser: { status: "connected" } });
+    expect(seen.some(c => c.url.includes("location%5Bdirectory%5D=%2Fwork%2Fdir"))).toBe(true);
+  });
+
+  it("switches model/agent, injects keyed instructions, and falls back to synthetic when instructions endpoint is unavailable", async () => {
+    const calls: Array<{ method: string; path: string; body?: any }> = [];
+    let failInstructions = false;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = new URL(String(input));
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ method, path: parsed.pathname, body });
+      if (parsed.pathname.includes("/instructions/entries/") && failInstructions) {
+        return jsonResponse({ message: "Not found" }, 404);
+      }
+      return jsonResponse({ data: {} });
+    });
+
+    const client = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2", capabilities: { instructions: true } },
+      fetcher,
+    );
+    await client.sendPrompt("ses_1", {
+      messageID: "msg_1",
+      text: "hello",
+      model: { providerID: "opencode", modelID: "big-pickle", variant: "high" },
+      agent: "build",
+      instructions: [{ key: "agent-browser-request", value: "req=1" }],
+      files: [{ type: "file", mime: "image/png", filename: "shot.png", url: "data:image/png;base64,AA==" }],
+      delivery: "steer",
+      metadata: { source: "a2ui" },
+    });
+
+    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual([
+      "POST /api/session/ses_1/model",
+      "POST /api/session/ses_1/agent",
+      "PUT /api/experimental/session/ses_1/instructions/entries/agent-browser-request",
+      "POST /api/session/ses_1/prompt",
+    ]);
+    expect(calls[3]!.body).toMatchObject({
+      id: "msg_1",
+      text: "hello",
+      delivery: "steer",
+      metadata: { source: "a2ui" },
+      files: [{ uri: "data:image/png;base64,AA==", name: "shot.png", source: { type: "inline" } }],
+    });
+
+    // Second send with same model/agent skips redundant switch calls, and falls back to /synthetic when instructions fails.
+    calls.length = 0;
+    failInstructions = true;
+    await client.sendPrompt("ses_1", {
+      messageID: "msg_2",
+      text: "follow up",
+      model: { providerID: "opencode", modelID: "big-pickle", variant: "high" },
+      agent: "build",
+      instructions: [{ key: "agent-browser-a2ui", value: "a2ui guide" }],
+    });
+    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual([
+      "PUT /api/experimental/session/ses_1/instructions/entries/agent-browser-a2ui",
+      "POST /api/session/ses_1/synthetic",
+      "POST /api/session/ses_1/prompt",
+    ]);
+    expect(calls[1]!.body).toMatchObject({ text: "a2ui guide", description: "agent-browser-a2ui", resume: false });
+  });
+
+  it("normalizes v2 messages, partial tool input, usage/compaction, forms, and permissions", () => {
+    expect(parsePartialToolInput('{"url":"https://example.test/page","act')).toEqual({ url: "https://example.test/page" });
+
+    const messages = normalizeMessages("ses_1", [
+      { id: "msg_u1", type: "user", time: { created: 100 }, text: "search" },
+      {
+        id: "msg_a1",
+        type: "assistant",
+        time: { created: 110, firstToken: 150, completed: 300 },
+        agent: "build",
+        model: { providerID: "opencode", id: "big-pickle" },
+        tokens: { input: 100, output: 40, reasoning: 10, cache: { read: 20, write: 5 } },
+        cost: 0.002,
+        content: [
+          { type: "reasoning", text: "thinking...", time: { created: 110, completed: 140 } },
+          {
+            type: "tool",
+            id: "call_1",
+            name: "browser_tabs",
+            state: { status: "completed", input: { action: "attach" }, content: [{ type: "text", text: '{"ok":true,"tool":"browser_tabs","operationId":"op_1"}' }] },
+            time: { created: 150, ran: 155, completed: 210 },
+          },
+          { type: "text", text: "Done." },
+        ],
+      },
+      {
+        id: "msg_c1",
+        type: "compaction",
+        time: { created: 400, completed: 450 },
+        status: "completed",
+        reason: "manual",
+        text: "Summary",
+      },
+    ]);
+
+    expect(messages).toHaveLength(3);
+    expect(messages[1]!.info.parentID).toBe("msg_u1");
+    expect(messages[1]!.parts.map(p => p.type)).toEqual(["reasoning", "tool", "text"]);
+    expect(messages[1]!.parts[1]!.state.output).toContain("op_1");
+
+    const catalog = normalizeProviderCatalog([], [{
+      id: "opencode/big-pickle", modelID: "big-pickle", providerID: "opencode", name: "Big Pickle",
+      capabilities: { tools: true, input: ["text"], output: ["text"] }, variants: [], time: { released: 0 },
+      cost: [], status: "active", enabled: true, limit: { context: 100000, output: 4000 },
+    }]);
+    const usage = computeUsage(messages as any, catalog.all[0]!.models["big-pickle"], "ses_1");
+    expect(usage.session?.total).toBe(175);
+    expect(usage.compaction).toBe("completed");
+    expect(usage.context.tokens).toBeNull();
+  });
+
+  it("reduces full v2 SSE event stream including streaming tool inputs, progress, forms, permissions, and compaction", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn(async () => sseResponse([
+      ": heartbeat\n\n",
+      `data: ${JSON.stringify({ id: "e1", type: "server.connected", data: { stream: "s1" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e2", created: 1000, type: "session.execution.started", data: { sessionID: "ses_1" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e3", created: 1010, type: "session.step.started", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", agent: "build", model: { providerID: "opencode", id: "m1" }, started: 1010 } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e4", created: 1050, type: "session.step.first-token", data: { sessionID: "ses_1", assistantMessageID: "msg_a1" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e5", created: 1060, type: "session.tool.input.started", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", id: "t1", name: "browser_batch" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e6", created: 1070, type: "session.tool.input.delta", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", id: "t1", delta: '{"url":"https://a.test"}' } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e7", created: 1080, type: "session.tool.called", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", id: "t1", input: { url: "https://a.test" }, executed: true } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e8", created: 1090, type: "session.tool.progress", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", id: "t1", metadata: { step: 2, total: 5 } } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e9", created: 1120, type: "session.tool.success", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", id: "t1", content: [{ type: "text", text: "ok" }], executed: true } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e10", created: 1130, type: "session.text.delta", data: { sessionID: "ses_1", assistantMessageID: "msg_a1", ordinal: 0, delta: "결과입니다" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e11", created: 1140, type: "form.created", data: { form: { id: "frm_1", sessionID: "ses_1", title: "확인", fields: [{ key: "ok", type: "boolean" }] } } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e12", created: 1150, type: "permission.asked", data: { id: "per_1", sessionID: "ses_1", action: "bash", resources: ["ls"], save: ["bash:*"] } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e13", created: 1200, type: "session.execution.succeeded", data: { sessionID: "ses_1" } })}\n\n`,
+    ]));
+
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher, { retryDelayMs: 10 });
+    let state = initialWorkbench;
+    await client.events(
+      event => {
+        state = workbenchReducer(state, { type: "event", event });
+        if (event.type === "session.execution.succeeded") controller.abort();
+      },
+      () => {},
+      controller.signal,
+    );
+
+    expect(state.statuses.ses_1).toEqual({ type: "idle" });
+    const msg = state.messages.ses_1?.[0];
+    expect(msg?.info.time.firstToken).toBe(1050);
+    const tool = msg?.parts.find(p => p.type === "tool");
+    expect(tool?.state.status).toBe("completed");
+    expect(tool?.state.progress).toEqual({ step: 2, total: 5 });
+    expect(tool?.state.output).toBe("ok");
+    const text = msg?.parts.find(p => p.type === "text");
+    expect(text?.text).toBe("결과입니다");
+    expect(state.questions[0]).toMatchObject({ id: "frm_1", kind: "form", title: "확인" });
+    expect(state.permissions[0]).toMatchObject({ id: "per_1", permission: "bash", patterns: ["ls"], always: ["bash:*"] });
+
+    state = workbenchReducer(state, { type: "event", event: { type: "form.replied", properties: { id: "frm_1", sessionID: "ses_1" } } });
+    expect(state.questions).toEqual([]);
+  });
+});

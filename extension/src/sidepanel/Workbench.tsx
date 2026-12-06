@@ -225,12 +225,25 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   }, [mention, wb.runtime]);
   async function perform(action: () => Promise<void>) { const current = wb.captureScope(); wb.setError(""); try { await action(); } catch (error) { if (current()) wb.fail(error); } }
   const api = () => { if (!wb.client.current) throw new Error("먼저 실행 환경을 연결하세요."); return wb.client.current; };
-  const sessionPath = () => { if (!wb.sessionId) throw new Error("세션을 선택하거나 새로 만드세요."); return `/session/${encodeURIComponent(wb.sessionId)}`; };
-  async function createSession(carry?: { draft: string; attachments: Data[] }): Promise<Data | undefined> { const current = wb.captureScope(); const session = await api().post<Data>("/session", { ...(agent ? { agent } : {}), ...(model ? { model: { id: model.id, providerID: model.providerID, ...(variant ? { variant } : {}) } } : {}) }); if (!current()) return undefined; if (carry) { draftCache.current.set(JSON.stringify([wb.profileId, wb.directory, session.id]), carry); consumedDraft.current = draftKey; } await wb.refreshSessions(); if (!current()) return undefined; const selection = wb.selectSession(session), destination = wb.captureScope(); await selection; if (destination()) { setNotice(""); onViewChange("chat"); setDrawer(null); } return session; }
+  const requireSessionId = () => { if (!wb.sessionId) throw new Error("세션을 선택하거나 새로 만드세요."); return wb.sessionId; };
+  async function createSession(carry?: { draft: string; attachments: Data[] }): Promise<Data | undefined> {
+    const current = wb.captureScope();
+    const session = await api().createSession({
+      ...(agent ? { agent } : {}),
+      ...(model ? { model: { modelID: model.id, providerID: model.providerID, ...(variant ? { variant } : {}) } } : {}),
+    });
+    if (!current()) return undefined;
+    if (carry) { draftCache.current.set(JSON.stringify([wb.profileId, wb.directory, session.id]), carry); consumedDraft.current = draftKey; }
+    await wb.refreshSessions();
+    if (!current()) return undefined;
+    const selection = wb.selectSession(session), destination = wb.captureScope(); await selection;
+    if (destination()) { setNotice(""); onViewChange("chat"); setDrawer(null); }
+    return session;
+  }
   async function forkSession(messageID?: string, source = currentSession) {
     if (!source?.id) throw new Error("세션을 선택하거나 새로 만드세요.");
     const current = wb.captureScope(), original = messages.find(item => item.info.id === messageID);
-    const next = await api().post<Data>(`/session/${encodeURIComponent(source.id)}/fork`, messageID ? { messageID } : {});
+    const next = await api().forkSession(source.id, messageID);
     if (!current()) return; await wb.refreshSessions(); if (!current()) return;
     if (original?.info.role === "user") draftCache.current.set(JSON.stringify([wb.profileId, next.directory ?? wb.directory, next.id]), { draft: original.parts.filter(part => part.type === "text").map(part => part.text).join("\n"), attachments: original.parts.filter(part => part.type === "file" || part.type === "agent").map(part => part.type === "agent" ? { type: "agent", name: part.name } : { type: "file", mime: part.mime, filename: part.filename, url: part.url }) });
     const selection = wb.selectSession(next), destination = wb.captureScope(); await selection;
@@ -239,18 +252,18 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   async function renameSession(session: Data, title: string) {
     const current = api();
     wb.updateSession({ ...session, title });
-    try { await current.patch(`/session/${encodeURIComponent(session.id)}`, { title }); }
+    try { await current.renameSession(session.id, title); }
     catch (error) { if (current === wb.client.current) wb.updateSession(session); throw error; }
   }
   async function deleteSession(session: Data) {
     const current = wb.captureScope();
-    await api().delete(`/session/${encodeURIComponent(session.id)}`);
+    await api().deleteSession(session.id);
     if (!current()) return;
     // Remove only this row; reconnecting the runtime would blank and reload every list.
     wb.removeSession(session.id); await wb.refreshSessions();
   }
   async function exportSession(session: Data, format: "json" | "md") {
-    const list = session.id === wb.sessionId ? messages : await api().get<UiMessage[]>(`/session/${encodeURIComponent(session.id)}/message`);
+    const list = session.id === wb.sessionId ? messages : await api().listMessages(session.id);
     const name = session.title ?? "session";
     if (format === "json") download(`${name}.json`, JSON.stringify({ session, messages: list }, null, 2), "application/json");
     else download(`${name}.md`, list.map(message => `## ${message.info.role}\n\n${messageText(message)}`).join("\n\n"), "text/markdown");
@@ -263,8 +276,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     { label: "삭제", confirm: "이 세션과 대화 기록을 삭제할까요? 필요하면 먼저 내보내세요.", run: () => void perform(() => deleteSession(session)) },
   ];
   async function selectSession(session: Data) { const selection = wb.selectSession(session), current = wb.captureScope(); await selection; if (current()) { onViewChange("chat"); setDrawer(null); } }
-  async function selectParent() { if (!currentSession?.parentID) return; const current = wb.captureScope(), parent = wb.knownSessions[currentSession.parentID] ?? await api().get<Data>(`/session/${encodeURIComponent(currentSession.parentID)}`); if (current() && parent?.id) await selectSession(parent); }
-  async function compact() { const current = wb.captureScope(); if (!model) throw new Error("압축에 사용할 모델을 선택하세요."); await api().request("POST", sessionPath() + "/summarize", { body: { providerID: model.providerID, modelID: model.id, auto: false }, timeoutMs: 300000 }); if (current()) await wb.resync(); }
+  async function selectParent() { if (!currentSession?.parentID) return; const current = wb.captureScope(), parent = wb.knownSessions[currentSession.parentID] ?? await api().getSession(currentSession.parentID); if (current() && parent?.id) await selectSession(parent); }
+  async function compact() { const current = wb.captureScope(); if (!model) throw new Error("압축에 사용할 모델을 선택하세요."); await api().compactSession(requireSessionId(), { providerID: model.providerID, modelID: model.id }); if (current()) await wb.resync(); }
   async function send(overrideText?: string) {
     const isOverride = typeof overrideText === "string";
     const textToSend = isOverride ? overrideText : draft;
@@ -308,8 +321,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       if (running) throw new Error("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.");
       // Started before any wait: the automatic target is the tab in focus when the person pressed send.
       const targetPromise=resolveRequestTarget(target);targetPromise.catch(()=>{});
-      const selectedApi=api(),path=sessionPath(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
-      const scope={profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
+      const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
+      const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId};
       const command = isOverride ? null : /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(textToSend.trim());
       const prepare=async()=>{
         const target=await targetPromise;
@@ -321,29 +334,42 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         // Filtered here too: one runtime message must stay well under Chrome's message size limit.
         const uploadable=selectAttachments(filesToSend.filter(a=>a.type==='file'&&typeof a.url==='string'&&a.url.startsWith('data:')).map(a=>({name:a.filename,mime:a.mime,dataUrl:a.url})));
         const response=await chrome.runtime.sendMessage({kind:'request-prepare',lease:{...scope,messageId:messageID,requestId,vision:requestModelCapability(models,modelKey,command?wb.commands.find(item=>item.name===command[1]):undefined)},target,files:uploadable.accepted,skippedFiles:uploadable.skipped,
-          ...(operation&&wb.operationOwner(operation.id)===wb.sessionId?{previousOperationId:operation.id}:{})});
+          ...(operation&&wb.operationOwner(operation.id)===activeSessionId?{previousOperationId:operation.id}:{})});
         if(!response?.ok)throw Error(response?.error?.message??'요청의 작업 탭을 고정하지 못했습니다.');
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
         setRequestHeld(true);
         return response.result.system as string;
       };
+      const modelSel = { providerID: model.providerID, modelID: model.id, ...(variant ? { variant } : {}) };
       if (command) {
         if (command[1] === "compact") await compact();
         else {
           if (!wb.commands.some(item => item.name === command[1])) throw new Error("서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.");
           if (filesToSend.some(part => part.type !== "file")) throw new Error("사용자 커맨드에는 파일 첨부만 전달할 수 있습니다. 에이전트 참조는 일반 메시지로 보내세요.");
           const system=await prepare();
-          const context=await textFilePart('browser-request.txt',system);
           if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
           attempt.submitted=true;
-          await selectedApi.request("POST", path + "/command", { body: { messageID, command: command[1], arguments: command[2] ?? "", model: modelKey, ...(agent ? { agent } : {}), ...(variant ? { variant } : {}), parts: [...filesToSend,context] }, timeoutMs: 300000 });
+          await selectedApi.sendCommand(activeSessionId, { messageID, name: command[1]!, arguments: command[2] ?? "", model: modelSel, ...(agent ? { agent } : {}), files: filesToSend, system });
         }
       } else {
         const baseSystem=await prepare();
-        const system = a2uiEnabled ? `${baseSystem}\n\n${A2UI_SYSTEM_PROMPT}` : baseSystem;
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
         attempt.submitted=true;
-        await selectedApi.post(path + "/prompt_async", { messageID,system, model: { providerID: model.providerID, modelID: model.id }, ...(agent ? { agent } : {}), ...(variant ? { variant } : {}), parts: [...(textToSend.trim() ? [{ type: "text", text: textToSend }] : []), ...filesToSend] });
+        const fileParts = filesToSend.filter(part => part.type === "file");
+        const agentParts = filesToSend.filter(part => part.type === "agent");
+        const instructions = [
+          { key: "agent-browser-request", value: baseSystem },
+          ...(a2uiEnabled ? [{ key: "agent-browser-a2ui", value: A2UI_SYSTEM_PROMPT }] : []),
+        ];
+        await selectedApi.sendPrompt(activeSessionId, {
+          messageID,
+          text: textToSend,
+          files: fileParts,
+          agents: agentParts,
+          instructions,
+          model: modelSel,
+          ...(agent ? { agent } : {}),
+        });
       }
       if (canSubmit()) { wb.watchResponse(); if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) { setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {}); } setNotice(""); await wb.resync(); }
     } catch (error) {
@@ -392,7 +418,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   async function addRemoteFile(path: string) {
     const current = wb.captureScope();
     if (path.endsWith("/")) { setDraft(value => replaceMention(value, /\s/.test(path) ? `@"${path}` : `@${path}`)); composer.current?.focus(); return; }
-    const file = await api().get<Data>("/file/content", { path });
+    const file = await api().readFileContent(path);
     const part = file.encoding === "base64" ? { type: "file", mime: file.mimeType ?? "application/octet-stream", filename: path.split(/[\\/]/).at(-1), url: `data:${file.mimeType ?? "application/octet-stream"};base64,${file.content}` } : await textFilePart(path, file.content);
     if (!current()) return;
     setAttachments(previous => [...previous, part]); setDraft(value => replaceMention(value, "")); composer.current?.focus();
@@ -400,7 +426,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   async function openArtifact(part: Data) {
     const current = api(), active = wb.captureScope();
     const path = part.source?.path ?? decodeURIComponent(new URL(part.url).pathname).replace(/^\/([A-Za-z]:\/)/, "$1");
-    const file = await current.get<Data>("/file/content", { path });
+    const file = await current.readFileContent(path);
     if (current !== wb.client.current) return;
     const name = part.filename ?? path.split(/[\\/]/).at(-1) ?? "artifact";
     const preview = file.encoding === "base64" ? { type: "file", mime: file.mimeType ?? part.mime ?? "application/octet-stream", filename: name, url: `data:${file.mimeType ?? part.mime ?? "application/octet-stream"};base64,${file.content}` } : await textFilePart(name, file.content);
@@ -413,17 +439,20 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); const index = buttons.indexOf(document.activeElement as HTMLButtonElement), shift = event.key === "ArrowDown" ? 1 : -1; buttons[(index + shift + buttons.length) % buttons.length]?.focus(); }
   }
   async function replyQuestion(request: Data, answers?: string[][]) {
-    await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.get<Data[]>("/question"), () => current.post(`/question/${encodeURIComponent(request.id)}/${answers ? "reply" : "reject"}`, answers ? { answers } : undefined)); if (!active()) return; setNotice(done ? "질문 응답을 전달했습니다." : "이 질문은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
+    await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.listPendingQuestions(), () => current.replyQuestion(request, answers)); if (!active()) return; setNotice(done ? "질문 응답을 전달했습니다." : "이 질문은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
+  }
+  async function replyForm(request: Data, answer: Record<string, unknown> | null) {
+    await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.listPendingQuestions(), () => current.replyForm(request.sessionID, request.id, answer)); if (!active()) return; setNotice(done ? (answer ? "폼 응답을 전달했습니다." : "폼을 취소했습니다.") : "이 요청은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
   }
   async function replyPermission(request: Data, reply: "once" | "always" | "reject") {
-    await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.get<Data[]>("/permission"), () => current.post(`/permission/${encodeURIComponent(request.id)}/reply`, { reply })); if (!active()) return; setNotice(done ? "권한 응답을 전달했습니다." : "이 권한 요청은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
+    await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.listPendingPermissions(), () => current.replyPermission(request, reply)); if (!active()) return; setNotice(done ? "권한 응답을 전달했습니다." : "이 권한 요청은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
   }
   // Stable handlers let memoized message cards skip re-rendering while the user types or a reply streams.
   const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked" });
   messageHandlers.current = {
     fork: messageID => void perform(() => forkSession(messageID)),
     // MessageCard has already asked for confirmation inside the message.
-    revert: messageID => void perform(async () => { await api().post(sessionPath() + "/revert", { messageID }); await wb.resync(); }),
+    revert: messageID => void perform(async () => { await api().revertSession(requireSessionId(), messageID); await wb.resync(); }),
     open: part => void perform(() => openArtifact(part)),
     retry: text => { setDraft(text); composer.current?.focus(); },
     a2uiAction: action => {
@@ -600,7 +629,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {sessionError && <ErrorNotice message={sessionError} onDismiss={wb.clearSessionError} />}
       {stage === "runtime-failed" && turns.length > 0 && <div className="notice" role="status">OpenCode와 연결이 끊겼습니다. 대화 내용은 그대로 있습니다. <button onClick={retryRuntime}>다시 시도</button></div>}
       {heldOperation?.paused && <div className="notice" role="status">브라우저를 직접 조작하는 중입니다. 끝나면 [이어서 진행]을 누르세요. 에이전트는 기다립니다.</div>}
-      {currentSession?.revert && <div className="notice">이전 메시지로 되돌린 상태입니다. 새 메시지를 보내 이어갈 수 있습니다. <button onClick={() => void perform(async () => { await api().post(sessionPath() + "/unrevert"); await wb.resync(); })}>되돌리기 취소</button></div>}
+      {currentSession?.revert && <div className="notice">이전 메시지로 되돌린 상태입니다. 새 메시지를 보내 이어갈 수 있습니다. {wb.apiVersion === "v2" && <button className="primary" onClick={() => void perform(async () => { await api().commitRevert(requireSessionId()); await wb.resync(); })}>되돌리기 확정</button>}<button onClick={() => void perform(async () => { await api().unrevertSession(requireSessionId()); await wb.resync(); })}>되돌리기 취소</button></div>}
       {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
       <div className="viewport-wrap">
       <div className="message-viewport" ref={messageViewport} onScroll={event => { if (view !== "chat" || drawer !== null) return; const el = event.currentTarget; const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80; followMessages.current = atBottom; setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 120); }} aria-label="대화 메시지">
@@ -612,7 +641,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {!turns.length && !waiting && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
         {stage === "ready" && <><div className="example-prompts" aria-label="요청 예시">{EXAMPLES.map(text => <button key={text} type="button" onClick={() => { setDraft(text); composer.current?.focus(); }}>{text}</button>)}</div>{!wb.sessionId && <button className="primary" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 대화 시작</button>}</>}</div>}
-      {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} />)}
+      {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} onReplyForm={replyForm} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} />)}
       {artifact && <aside className="artifact-preview" aria-label="파일 결과"><div className="section-heading"><h3>{artifact.filename}</h3><button onClick={() => setArtifact(undefined)}>닫기</button></div>{artifact.text !== undefined && <pre>{artifact.text.slice(0, 20000)}</pre>}<a href={artifact.url} download={artifact.filename}>파일 내려받기</a>{artifact.text !== undefined && <CopyButton text={artifact.text} label="내용 복사" />}</aside>}
       </div>
       {showJumpToBottom && <button type="button" className="jump-to-bottom" onClick={() => { followMessages.current = true; setShowJumpToBottom(false); if (messageViewport.current) messageViewport.current.scrollTop = messageViewport.current.scrollHeight; }}>↓ 최신 메시지로</button>}
@@ -667,7 +696,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             // request may start as soon as that cancellation releases its lock.
             // Bridge/cleanup/discovery failures still get a direct API attempt.
             if(!(stopped?.ok===true&&stopped.result?.abortSent===true)){
-              try { await api().post(sessionPath()+'/abort'); }
+              try { await api().abortSession(requireSessionId()); }
               catch(error) { failures.push(error instanceof Error?error.message:String(error)); }
             }
             if(failures.length)throw Error(failures.join(' · '));
@@ -686,7 +715,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         const diffText = file.patch ?? (file.before !== undefined ? `--- 이전\n${file.before}\n+++ 이후\n${file.after ?? ""}` : JSON.stringify(file, null, 2));
         return <details key={index}><summary>{file.file ?? file.path ?? "변경 파일"} · +{file.additions ?? "?"} −{file.deletions ?? "?"}</summary><pre className="diff-view">{typeof diffText === "string" && (file.patch || file.before !== undefined) ? renderDiffLines(diffText) : diffText}</pre><button onClick={() => download("diff.json", JSON.stringify(file, null, 2), "application/json")}>변경 내보내기</button></details>;
       })}
-      <details><summary>셸 명령</summary><p>선택한 실행 환경의 작업 디렉터리에서 실행합니다. 대화형 터미널·외부 편집기는 기존 CLI를 사용하세요.</p><textarea aria-label="셸 명령" value={shell} onChange={event => setShell(event.target.value)} /><button disabled={!wb.sessionId || !agent || !shell.trim() || running} onClick={() => void perform(async () => { const current = wb.captureScope(); await api().request("POST", sessionPath() + "/shell", { body: { agent, command: shell, ...(model ? { model: { providerID: model.providerID, modelID: model.id } } : {}) }, timeoutMs: 300000 }); if (!current()) return; setShell(""); await wb.resync(); })}>셸 실행</button></details>
+      <details><summary>셸 명령</summary><p>선택한 실행 환경의 작업 디렉터리에서 실행합니다. 대화형 터미널·외부 편집기는 기존 CLI를 사용하세요.</p><textarea aria-label="셸 명령" value={shell} onChange={event => setShell(event.target.value)} /><button disabled={!wb.sessionId || (wb.apiVersion === "v1" && !agent) || !shell.trim() || running} onClick={() => void perform(async () => { const current = wb.captureScope(); await api().sendShell(requireSessionId(), { agent, command: shell, ...(model ? { model: { providerID: model.providerID, modelID: model.id } } : {}) }); if (!current()) return; setShell(""); await wb.resync(); })}>셸 실행</button></details>
     </details>;
   const paletteTerm = (["commands", "skills"].includes(palette) ? "" : palette).toLowerCase();
   const commandsPanel = <details className="workspace-section" open={paletteOpen} onToggle={event => setPaletteOpen(event.currentTarget.open)}><summary>커맨드·스킬·MCP</summary><input aria-label="커맨드·스킬 검색" placeholder="검색" value={palette === "commands" || palette === "skills" ? "" : palette} onChange={event => setPalette(event.target.value)} /><ul className="command-list">{wb.commands.filter(command => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(command => <li key={command.name}><button onClick={() => { setDraft(`/${command.name} `); setDrawer(null); composer.current?.focus(); }}>/{command.name}</button><span>{command.source === "mcp" ? "MCP 프롬프트" : command.source === "skill" ? "스킬" : "사용자 커맨드"}</span><p>{command.description}</p>{command.hints?.length > 0 && <small>인수: {command.hints.join(" · ")}</small>}</li>)}{wb.skills.filter(skill => !wb.commands.some(command => command.name === skill.name) && `${skill.name} ${skill.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(skill => <li key={skill.name}><button onClick={() => void perform(async () => { const current = wb.captureScope(); const part = await textFilePart(`${skill.name}-SKILL.md`, `스킬 위치: ${skill.location}\n\n${skill.content}`); if (!current()) return; setAttachments(previous => [...previous, part]); setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`); setDrawer(null); composer.current?.focus(); })}>{skill.name} 스킬 첨부</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. 그 외 스킬은 정의를 첨부해 기존 에이전트에게 사용을 요청합니다.</p><pre>{JSON.stringify(wb.mcp, null, 2)}</pre></details>;

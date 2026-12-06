@@ -103,6 +103,7 @@ it("keeps the code and retry class of a failed Bridge request", async () => {
 
 it("forget clears stale statuses, errors, questions and permissions for the deleted session", () => {
   let state: typeof initialWorkbench = {
+    ...initialWorkbench,
     messages: { s1: [{ info: { id: "m1" }, parts: [] }], s2: [] },
     statuses: { s1: { type: "busy" }, s2: { type: "idle" } },
     errors: { s1: "failed", s2: "ok" },
