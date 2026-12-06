@@ -2,25 +2,23 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.7.0 준비 — Phase 1–3 완료 (`feat/v2-core` [PR #58](https://github.com/jihoon22-lee/agent-browser/pull/58) 병합 완료, 2026-12-06)
+## v0.7.0 Windows preview — 게시 완료 (2026-12-06)
 
-- **Phase 1 (`feat/v2-core`, PR #58 병합):**
-  - PR #58 CI(Linux 13m6s·Windows 28m2s) 모두 통과 후 `main`에 병합 완료.
-  - OpenCode v2.4.5 실측 OpenAPI(`docs/reference/opencode-2.4.5-openapi.json`), 호환성 문서(`docs/opencode-v2-compatibility.md`), Bridge v1/v2 자동 감지·`mcp.servers.browser` 오버레이·`--server` attach, Installer(C#/PowerShell) v1/v2 분기, Extension `AgentClient` + `OpenCodeV1Adapter` + `OpenCodeV2Adapter` 반영.
-- **Phase 2 (`feat/v2-rich-ux`):**
-  - Durable Session Log(`/api/experimental/session/:id/log?after=seq&follow=true`) 무손실 재연결 및 2초 폴링 억제(미지원 시 `/api/event` + `resync` 폴백), `LiveActivityDock` v2 정밀 시각화(TTFT·`tool.input.delta` 인자 준비·`tool.progress` 진행 바·`compaction` 라이브·`[백그라운드로 보내기]`), 실행 중 `Steer`/`Queue` 인박스 UI, 백그라운드 `Job` 트레이, 3단계 `Revert` 스테이징 파일 미리보기 배너, 저장된 권한 규칙(`permission/saved`) 관리, Git 브랜치/변경 수 배지(`Vcs.Branch`), 워크스페이스 사용 한도(`usage/limits`) 게이지.
-  - 320px/440px × Latte/Mocha WCAG ≥4.5:1 대비 및 가로 오버플로우 0 검사 + 렌더링 PNG 육안 검증 완료(320px 컴포저 버튼 줄바꿈·`vcs-pill` 말줄임표·한국어 문구 폴리싱 반영).
-- **Phase 3 (`feat/v2-a2ui`, 버전 `0.7.0` 승격):**
-  - `Form` ↔ A2UI 통합 렌더러(`FormCard.tsx`: 6종 필드, `when` 조건부 표시 엔진, `external` HTTP(S) 보안 가드, 인라인 검증), A2UI 토글과 `instructions/entries/agent-browser-a2ui` 즉시 동기화, v2 네이티브 스킬 활성화(`POST /api/experimental/session/:id/skill`), v2 A2UI 버튼 회신 `metadata({ source: "a2ui" })` + 접이식 **A2UI 액션 칩** + 실행 중 `steer`, 선별 신규 커스텀 위젯 3종(`DiffPreview`, `ArtifactEmbed`, `StepList`, `SKILL.md` 문서화), `artifacts` 목록 연동.
-  - 실측 `opencode v2.4.5` 라이브 검증에서 발견한 두 가지 실환경 이슈(`GET /api/vcs`의 `Vcs.Branch` 객체 `{ current?, default? }` 파싱 및 `GET /api/session/:id/message` 기본 `desc` 정렬에 대한 `order=asc` 명시)를 즉시 수정하고 회귀 테스트 추가.
+[v0.7.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.7.0)(prerelease)를 **2026-12-06 06:50:01 UTC / 15:50:01 KST**에 게시했다. 주석 태그는 [PR #60](https://github.com/jihoon22-lee/agent-browser/pull/60)의 main 병합 커밋 **`306293cb78121f10cc0f5460b077bc0f0be81627`**를 가리킨다.
+
+- **배포 ZIP:** **4,346,389 bytes / 38 files**, SHA256 **`6d680eb9489c85fcaa03be6b924dac347ee32d4f119bba710c9dc4cc96bf6816`**. ZIP은 [배포 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/47617722617)의 Windows 작업이 만든 아티팩트다. PR #58 CI(Linux 13m6s·Windows 28m2s), PR #59 CI(Linux 12m49s·Windows 26m58s), PR #60 CI(Linux 11m57s·Windows 24m10s), main CI(Linux 12m9s·Windows 24m44s)가 모두 1차 실행에서 통과했다.
+- **포함 PR (OpenCode v2 전면 지원 Phase 1–3):**
+  - **Phase 1 (`feat/v2-core`, [PR #58](https://github.com/jihoon22-lee/agent-browser/pull/58), `16be486`):** OpenCode v2.4.5 실측 OpenAPI(`docs/reference/opencode-2.4.5-openapi.json`), 호환성 문서(`docs/opencode-v2-compatibility.md`), Bridge v1/v2 자동 감지·`mcp.servers.browser` 오버레이·`--server` attach, Installer(C#/PowerShell) v1/v2 분기, Extension `AgentClient` + `OpenCodeV1Adapter` + `OpenCodeV2Adapter`.
+  - **Phase 2 (`feat/v2-rich-ux`, [PR #59](https://github.com/jihoon22-lee/agent-browser/pull/59), `77cef73`):** Durable Session Log(`/api/experimental/session/:id/log?after=seq&follow=true`) 무손실 재연결 및 2초 폴링 억제(미지원 시 `/api/event` + `resync` 폴백), `LiveActivityDock` v2 정밀 시각화(TTFT·`tool.input.delta` 인자 준비·`tool.progress` 진행 바·`compaction` 라이브·`[백그라운드로 보내기]`), 실행 중 `Steer`/`Queue` 인박스 UI, 백그라운드 `Job` 트레이, 3단계 `Revert` 스테이징 파일 미리보기 배너, 저장된 권한 규칙(`permission/saved`) 관리, Git 브랜치/변경 수 배지(`Vcs.Branch`), 워크스페이스 사용 한도(`usage/limits`) 게이지, 320px/440px × Latte/Mocha WCAG ≥4.5:1 대비·오버플로우 검증 및 렌더링 PNG 육안 폴리싱, 실환경 v2.4.5 이슈(`Vcs.Branch` 객체 파싱 및 `GET /api/session/:id/message?order=asc`) 수정.
+  - **Phase 3 (`feat/v2-a2ui`, [PR #60](https://github.com/jihoon22-lee/agent-browser/pull/60), `306293c`):** `Form` ↔ A2UI 통합 렌더러(`FormCard.tsx`: 6종 필드, `when` 조건부 표시 엔진, `external` HTTP(S) 보안 가드, 인라인 검증), A2UI 토글과 `instructions/entries/agent-browser-a2ui` 즉시 동기화, v2 네이티브 스킬 활성화(`POST /api/experimental/session/:id/skill`), v2 A2UI 버튼 회신 `metadata({ source: "a2ui" })` + 접이식 **A2UI 액션 칩** + 실행 중 `steer`, 선별 신규 커스텀 위젯 3종(`DiffPreview`, `ArtifactEmbed`, `StepList`, `SKILL.md` 문서화), `artifacts` 목록 연동, `0.7.0` 버전 승격.
 - **실제 격리 WSL `opencode v2.4.5` + Zen 무료 모델 라이브 검증 (`opencode/big-pickle`, 2026-12-06):**
   - 격리 `XDG_*` + `OPENCODE_CONFIG_CONTENT`(`mcp.servers.browser` 연결 확인)로 실제 `opencode v2.4.5` + `browser-bridge 0.7.0` + Chrome Extension `0.7.0` 실행.
   - 로컬 `search.html` 탭을 실제 브라우저 MCP 도구(7회 호출)로 읽고 A2UI 대시보드 카드(`StatCard` 2개 + `KeyValue` + `Button`, Validation 폴백 0건) 생성 → 버튼 클릭 시 구조화 `metadata` 기반 `A2UI 액션 · run_search` 칩 표시 및 실행 중 `즉시/대기` 전환까지 PNG 스크린샷으로 육안 확인 완료.
 - **로컬 검증(Linux + 실제 Windows interop):**
   - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`(경고 0건), `cargo test --offline --locked --workspace -- --test-threads=4`(전체 통과), `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` + 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.0`).
   - 확장 Vitest(**79 파일 전체 통과**), 확장 Vite 빌드 + MV3 CSP(`eval`/`new Function` 0건), `node scripts/ci-checks.mjs`(31 tracked `.md`), `python3 tests/install/package_release_test.py`(4/4), `pnpm --filter agent-browser-e2e check`, Playwright `workbench.spec.ts` + `workbench-v2.spec.ts`(**29/29 통과**, V2-01~V2-08 포함), 격리 `opencode v2.4.5` 통합 테스트(`opencode-v2-api.mjs`, `opencode-v2-stream.mjs` 통과).
-  - PowerShell 5.1 `tests/install/jsonc.tests.ps1`(4개 그룹 통과) 및 C# `NativeCoreTests.exe` 통과.
-- **미검증(PR #2/#3 CI 및 `v0.7.0` 릴리스 대기):** 원격 Windows CI 전체 스위트(PR #2/#3 및 `main` CI), `v0.7.0` GitHub Release 게시 및 재다운로드 체크섬 검증.
+  - PowerShell 5.1 `tests/install/jsonc.tests.ps1`(4개 그룹 통과) 및 C# `NativeCoreTests.exe` 통과. 전체 Windows Chrome E2E·PowerShell 5.1 설치/업그레이드/롤백/제거·GUI 엔진 회귀 스위트는 PR CI 및 main CI Windows 잡에서 통과했다.
+- **게시본 검증 및 정리:** CI 아티팩트에서 `package-manifest.json`(37개 파일 SHA-256 일치, `Version: "0.7.0"`), `extension/manifest.json`(`0.7.0`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.0`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트 일치(`cmp`) 및 `sha256sum -c`를 확인했다. 병합된 브랜치(`feat/v2-core`, `feat/v2-rich-ux`, `feat/v2-a2ui`), 임시 스크래치 스크립트·스크린샷·Playwright 로컬 산출물·Windows 임시 검증 폴더를 모두 정리했다. 최종 파일은 `release/v0.7.0-main/`.
 
 ## v0.6.2 Windows preview — 게시 완료 (2026-11-27)
 
