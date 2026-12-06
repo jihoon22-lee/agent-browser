@@ -24,6 +24,15 @@ export function useWorkbench() {
   const [catalog, setCatalog] = useState<Data>({ all: [], connected: [], default: {} });
   const [agents, setAgents] = useState<Data[]>([]), [commands, setCommands] = useState<Data[]>([]), [skills, setSkills] = useState<Data[]>([]);
   const [todos, setTodos] = useState<Data[]>([]), [children, setChildren] = useState<Data[]>([]), [diff, setDiff] = useState<Data[]>([]), [mcp, setMcp] = useState<Data>({});
+  const [vcs, setVcs] = useState<{ branch?: string; status?: Data[] } | null>(null);
+  const [usageLimits, setUsageLimits] = useState<Data | null>(null);
+  const [savedPermissions, setSavedPermissions] = useState<Data[]>([]);
+  const [durableSynced, setDurableSynced] = useState(false);
+  const durableSyncedRef = useRef(false);
+  const lastSeqBySession = useRef(new Map<string, number>());
+  const seenEventIds = useRef(new Set<string>());
+  const capabilitiesRef = useRef<RuntimeCapabilities>({});
+  capabilitiesRef.current = capabilities;
   const [connected, setConnected] = useState(false), [loading, setLoading] = useState(false), [error, setErrorText] = useState(""), [errorCode, setErrorCode] = useState<string>();
   // The Bridge protocol code of the shown error, when it has one; error-text classifies by it.
   const shownError = useRef({ message: "", code: undefined as string | undefined });
@@ -227,6 +236,19 @@ export function useWorkbench() {
           void api.getDiff(id).then(value => {
             if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) setDiff(value);
           }).catch(value => { if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) fail(value); });
+          if (api.apiVersion === "v2") {
+            const caps = capabilitiesRef.current;
+            if (caps.inbox && api.listInbox) {
+              void api.listInbox(id).then(items => {
+                if (revision === epoch.current && id === selected.current) dispatch({ type: "inbox", sessionID: id, items });
+              }).catch(() => {});
+            }
+            if (caps.jobs && api.listJobs) {
+              void api.listJobs(id).then(jobs => {
+                if (revision === epoch.current && id === selected.current) dispatch({ type: "jobs", sessionID: id, jobs });
+              }).catch(() => {});
+            }
+          }
         }
         const messages = snapshot ?? await api.listMessages(id);
         if (revision !== epoch.current || id !== selected.current) return;
@@ -259,8 +281,9 @@ export function useWorkbench() {
     let active = true, timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       if (!active || revision !== epoch.current || id !== selected.current) return;
-      // Streaming already delivers this session's messages; poll only when the stream has gone quiet.
-      if (document.visibilityState !== "hidden" && Date.now() - (lastMessageEvent.current.get(id) ?? 0) > 1_500) await resync(false, true);
+      // Streaming already delivers this session's messages; poll only when the stream has gone quiet
+      // and the v2 durable session log is not actively synced.
+      if (!durableSyncedRef.current && document.visibilityState !== "hidden" && Date.now() - (lastMessageEvent.current.get(id) ?? 0) > 1_500) await resync(false, true);
       if (active && needsRefresh()) timer = setTimeout(() => void tick(), 2_000);
     };
     timer = setTimeout(() => void tick(), 2_000);
@@ -289,7 +312,8 @@ export function useWorkbench() {
     setLoading(true); setConnected(false); setError(""); setProfileId(id); currentProfile.current = id;
     sessionQuery.current = { search: "", limit: 50, cursor: null }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
-    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
+    lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
+    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
@@ -318,7 +342,18 @@ export function useWorkbench() {
       setApiVersion(api.apiVersion);
       setDirectory(actualDirectory);
       setRuntime({ profileId: id, state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
-      void api.detectCapabilities().then(caps => { if (revision === epoch.current) setCapabilities(caps); }).catch(() => {});
+      void api.detectCapabilities().then(caps => {
+        if (revision !== epoch.current) return;
+        setCapabilities(caps);
+        if (api.apiVersion === "v2") {
+          if (caps.vcs && api.getVcsInfo) void api.getVcsInfo().then(next => { if (revision === epoch.current) setVcs(next); }).catch(() => {});
+          if (caps.usageLimits && api.getUsageLimits) void api.getUsageLimits().then(next => { if (revision === epoch.current) setUsageLimits(next); }).catch(() => {});
+          if (caps.savedPermissions && api.listSavedPermissions) void api.listSavedPermissions().then(next => { if (revision === epoch.current) setSavedPermissions(next); }).catch(() => {});
+          const sid = selected.current;
+          if (sid && caps.inbox && api.listInbox) void api.listInbox(sid).then(items => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "inbox", sessionID: sid, items }); }).catch(() => {});
+          if (sid && caps.jobs && api.listJobs) void api.listJobs(sid).then(jobs => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "jobs", sessionID: sid, jobs }); }).catch(() => {});
+        }
+      }).catch(() => {});
       const controller = new AbortController(); stream.current = controller;
       const recover = (reason: unknown) => {
         if (revision !== epoch.current || controller.signal.aborted) return;
@@ -330,6 +365,15 @@ export function useWorkbench() {
       let syncedOnOnline = false;
       void api.events(event => {
         if (revision !== epoch.current) return;
+        if (event.id) {
+          if (seenEventIds.current.has(event.id)) return;
+          seenEventIds.current.add(event.id);
+          if (seenEventIds.current.size > 4096) seenEventIds.current.delete(seenEventIds.current.values().next().value!);
+        }
+        if (event.durable?.aggregateID && typeof event.durable.seq === "number") {
+          const prev = lastSeqBySession.current.get(event.durable.aggregateID) ?? 0;
+          if (event.durable.seq > prev) lastSeqBySession.current.set(event.durable.aggregateID, event.durable.seq);
+        }
         if (syncing.current) buffered.current.push(event);
         else if (DELTA_EVENT_TYPES.has(event.type)) queueDelta(event);
         else { flushDeltas(); dispatch({ type: "event", event }); }
@@ -391,6 +435,16 @@ export function useWorkbench() {
         if (event.type === "agent.updated") void api.getAgents().then(next => { if (revision === epoch.current) setAgents(next); }).catch(() => {});
         if (event.type === "command.updated") void api.getCommands().then(next => { if (revision === epoch.current) setCommands(next); }).catch(() => {});
         if (event.type === "skill.updated") void api.getSkills().then(next => { if (revision === epoch.current) setSkills(next); }).catch(() => {});
+        if (event.type === "vcs.branch.updated") {
+          setVcs(previous => ({ ...(previous ?? {}), branch: typeof properties.branch === "string" ? properties.branch : previous?.branch }));
+          if (api.getVcsInfo) void api.getVcsInfo().then(next => { if (revision === epoch.current) setVcs(next); }).catch(() => {});
+        }
+        if (event.type === "session.permissions" && api.listSavedPermissions && capabilitiesRef.current.savedPermissions) {
+          void api.listSavedPermissions().then(next => { if (revision === epoch.current) setSavedPermissions(next); }).catch(() => {});
+        }
+        if (event.type === "session.execution.succeeded" && api.getUsageLimits && capabilitiesRef.current.usageLimits) {
+          void api.getUsageLimits().then(next => { if (revision === epoch.current) setUsageLimits(next); }).catch(() => {});
+        }
       }, online => {
         if (revision !== epoch.current || controller.signal.aborted) return;
         setConnected(online); streamOnline.current = online;
@@ -469,6 +523,71 @@ export function useWorkbench() {
     const binding = bindings.current.get(operationId); if (!binding) return false;
     await binding.client.abortSession(binding.sessionID); return true;
   }, []);
+  // Subscribe to v2 durable session log for zero-loss reconnect replay when supported.
+  useEffect(() => {
+    const api = client.current;
+    const revision = epoch.current;
+    if (!api || api.apiVersion !== "v2" || !capabilities.durableLog || !api.followSessionLog || !connected || !sessionId) {
+      durableSyncedRef.current = false;
+      setDurableSynced(false);
+      return;
+    }
+    const controller = new AbortController();
+    const afterSeq = lastSeqBySession.current.get(sessionId) ?? 0;
+    durableSyncedRef.current = false;
+    setDurableSynced(false);
+    void api.followSessionLog(
+      sessionId,
+      afterSeq,
+      event => {
+        if (revision !== epoch.current || controller.signal.aborted) return;
+        if (event.durable?.aggregateID && typeof event.durable.seq === "number") {
+          const prev = lastSeqBySession.current.get(event.durable.aggregateID) ?? 0;
+          if (event.durable.seq > prev) lastSeqBySession.current.set(event.durable.aggregateID, event.durable.seq);
+        }
+        if (event.id) {
+          if (seenEventIds.current.has(event.id)) return;
+          seenEventIds.current.add(event.id);
+          if (seenEventIds.current.size > 4096) seenEventIds.current.delete(seenEventIds.current.values().next().value!);
+        }
+        if (syncing.current) buffered.current.push(event);
+        else if (DELTA_EVENT_TYPES.has(event.type)) queueDelta(event);
+        else { flushDeltas(); dispatch({ type: "event", event }); }
+      },
+      seq => {
+        if (revision !== epoch.current || controller.signal.aborted) return;
+        const prev = lastSeqBySession.current.get(sessionId) ?? 0;
+        if (seq > prev) lastSeqBySession.current.set(sessionId, seq);
+        durableSyncedRef.current = true;
+        setDurableSynced(true);
+      },
+      controller.signal,
+    ).catch(() => {
+      if (revision === epoch.current) {
+        durableSyncedRef.current = false;
+        setDurableSynced(false);
+      }
+    });
+    return () => {
+      controller.abort();
+      durableSyncedRef.current = false;
+      setDurableSynced(false);
+    };
+  }, [apiVersion, capabilities.durableLog, connected, sessionId, queueDelta, flushDeltas]);
+
+  const refreshSavedPermissions = useCallback(async () => {
+    const api = client.current, revision = epoch.current;
+    if (!api?.listSavedPermissions) return;
+    const next = await api.listSavedPermissions();
+    if (revision === epoch.current) setSavedPermissions(next);
+  }, []);
+  const refreshUsageLimits = useCallback(async () => {
+    const api = client.current, revision = epoch.current;
+    if (!api?.getUsageLimits) return;
+    const next = await api.getUsageLimits();
+    if (revision === epoch.current) setUsageLimits(next);
+  }, []);
+
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, durableSynced, refreshSavedPermissions, refreshUsageLimits, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }

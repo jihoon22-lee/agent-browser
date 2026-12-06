@@ -185,3 +185,133 @@ test("V2-04 reconnect restores missed v2 messages without leaking another sessio
   await expect(panel.getByText("v2 재연결 복원 메시지")).toBeVisible();
   await expect(panel.getByText("다른 v2 세션 비표시 값")).toHaveCount(0);
 });
+
+test("V2-05 live tool progress, mid-run Steer/Queue inbox, background job tray, and cancel", async () => {
+  const id = await createSession();
+  await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("장기 작업 시작 [HOLD_TOOL]");
+  await panel.getByRole("button", { name: "보내기", exact: true }).click();
+
+  // LiveActivityDock displays tool progress bar and background button while running.
+  const dock = panel.getByLabel("실시간 작업 상태");
+  await expect(dock).toContainText("45%");
+  await expect(dock).toContainText("배치 2/4 단계 실행 중");
+  await expect(dock.getByRole("button", { name: "백그라운드로 보내기" })).toBeVisible();
+
+  // Mid-run Steer/Queue delivery toggle is active; send a steer prompt.
+  const toggle = panel.getByRole("group", { name: "전송 방식" });
+  await expect(toggle).toBeVisible();
+  await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("중간 방향 수정 요청");
+  await panel.getByRole("button", { name: "즉시 반영", exact: true }).click();
+
+  const inboxTray = dock.getByLabel("대기 중인 지시");
+  await expect(inboxTray).toContainText("중간 방향 수정 요청");
+  await expect(inboxTray).toContainText("즉시 반영");
+
+  // Toggle delivery steer -> queue, then cancel the inbox item.
+  await inboxTray.getByRole("button", { name: "대기로", exact: true }).click();
+  await expect(inboxTray).toContainText("순서 대기");
+  await inboxTray.getByRole("button", { name: /대기 지시 취소/ }).click();
+  await expect(inboxTray).toHaveCount(0);
+
+  // Move running tool to background -> appears in Background Jobs tray, then cancel it.
+  await dock.getByRole("button", { name: "백그라운드로 보내기" }).click();
+  const jobsTray = dock.getByLabel("백그라운드 작업", { exact: true });
+  await expect(jobsTray).toContainText("백그라운드로 전환된 도구");
+  await jobsTray.getByRole("button", { name: /백그라운드 작업 취소/ }).click();
+  await expect(jobsTray).toHaveCount(0);
+  expect(api.state.requests.some((r) => r.path === `/api/session/${id}/background`)).toBe(true);
+});
+
+test("V2-06 VCS branch pill, saved permissions drawer, usage limits meters, and 3-stage revert preview", async () => {
+  const id = await createSession();
+  // Git VCS badge in workspace summary row + live branch update
+  await expect(panel.locator(".vcs-pill")).toContainText("feat/v2-preview · 1");
+  api.state.vcs.branch = "feat/v2-updated";
+  api.emit("vcs.branch.updated", { branch: "feat/v2-updated" });
+  await expect(panel.locator(".vcs-pill")).toContainText("feat/v2-updated");
+
+  // Tools drawer: usage limits meters + saved permissions delete
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await panel.getByText("사용량·컨텍스트", { exact: true }).click();
+  const limits = panel.getByLabel("워크스페이스 사용 한도");
+  await expect(limits).toContainText("35%");
+  await expect(limits).toContainText("$2.45");
+
+  await panel.getByText(/저장된 권한 규칙 \(1\)/).click();
+  await expect(panel.locator(".saved-permissions-list")).toContainText("browser_read");
+  await panel.getByRole("button", { name: /권한 규칙 삭제: browser_read/ }).click();
+  await expect(panel.getByText("항상 허용으로 저장된 권한 규칙이 없습니다.")).toBeVisible();
+  await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
+
+  // 3-stage revert preview banner shows staged files
+  await send("되돌리기 미리보기 메시지");
+  const userMessage = panel.locator("article.message.user").first();
+  await userMessage.hover();
+  await userMessage.getByRole("button", { name: "이전으로 되돌리기" }).click();
+  await panel.getByRole("button", { name: "되돌리기 확인", exact: true }).click();
+  const banner = panel.getByRole("region", { name: "되돌리기 미리보기" });
+  await expect(banner).toContainText("변경 파일 1개");
+  await expect(banner).toContainText("fixture-v2.txt");
+  await banner.getByRole("button", { name: "되돌리기 확정" }).click();
+  await expect(banner).toHaveCount(0);
+  expect(api.state.requests.some((r) => r.path === `/api/session/${id}/revert/commit`)).toBe(true);
+});
+
+async function renderedContrast() {
+  return panel.evaluate(() => {
+    const color = (value: string) => value.match(/[\d.]+/g)!.map(Number);
+    const luminance = (value: string) =>
+      color(value)
+        .slice(0, 3)
+        .map((channel) => {
+          const c = channel / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        })
+        .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i]!, 0);
+    const ratio = (a: string, b: string) => {
+      const x = luminance(a), y = luminance(b);
+      return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    };
+    const background = (element: Element): string => {
+      for (let el: Element | null = element; el; el = el.parentElement) {
+        const value = getComputedStyle(el).backgroundColor, channels = color(value);
+        if (channels.length < 4 || channels[3] === 1) return value;
+      }
+      return getComputedStyle(document.documentElement).getPropertyValue("--base");
+    };
+    const failures: string[] = [];
+    for (const element of document.querySelectorAll<HTMLElement>("p,small,h1,h2,h3,h4,button,label,a,summary,textarea,select,time,code,.status-pill,.vcs-pill,.inbox-badge,.job-kind,.limit-value")) {
+      if (!element.getClientRects().length || element.closest('[hidden],[aria-hidden="true"]') || element.matches(":disabled") || (!element.textContent?.trim() && !element.matches("textarea,select"))) continue;
+      const value = ratio(getComputedStyle(element).color, background(element));
+      if (value < 4.5) failures.push(`${element.tagName.toLowerCase()}.${element.className}(${element.textContent?.trim().slice(0, 20)}):${value.toFixed(2)}`);
+    }
+    const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    return { failures, overflow };
+  });
+}
+
+test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal overflow on rich v2 UI", async ({}, info) => {
+  const id = await createSession();
+  await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("레이아웃 점검 [HOLD_TOOL]");
+  await panel.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(panel.getByLabel("실시간 작업 상태")).toContainText("45%");
+  await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("큐에 추가될 지시");
+  await panel.getByRole("button", { name: "즉시 반영", exact: true }).click();
+  api.addJob(id, { title: "백그라운드 테스트", kind: "shell", status: "running" });
+  await expect(panel.getByLabel("백그라운드 작업", { exact: true })).toBeVisible();
+
+  for (const theme of ["latte", "mocha"] as const) {
+    await panel.getByRole("button", { name: "화면 테마 선택", exact: true }).click();
+    await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption(theme);
+    await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
+    for (const width of [440, 320]) {
+      await panel.setViewportSize({ width, height: 820 });
+      const check = await renderedContrast();
+      expect(check.overflow, `${theme}@${width}px overflow`).toBeLessThanOrEqual(0);
+      expect(check.failures, `${theme}@${width}px contrast`).toEqual([]);
+      const shot = info.outputPath(`v2-rich-${theme}-${width}.png`);
+      await panel.screenshot({ path: shot, fullPage: false });
+      await info.attach(`v2-rich-${theme}-${width}`, { path: shot, contentType: "image/png" });
+    }
+  }
+});

@@ -11,9 +11,45 @@ export type WorkbenchState = {
   statuses: Record<string, Data>;
   errors: Record<string, string>;
   compactions: Record<string, CompactionState>;
+  inbox: Record<string, Data[]>;
+  jobs: Record<string, Data[]>;
 };
-export const initialWorkbench: WorkbenchState = { messages: {}, questions: [], permissions: [], statuses: {}, errors: {}, compactions: {} };
+export const initialWorkbench: WorkbenchState = {
+  messages: {},
+  questions: [],
+  permissions: [],
+  statuses: {},
+  errors: {},
+  compactions: {},
+  inbox: {},
+  jobs: {},
+};
 const byId = <T extends Data>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
+
+function normalizeInboxItem(raw: Data, fallbackId?: string, fallbackSessionId?: string): Data | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw.item && typeof raw.item === "object" ? raw.item : raw;
+  const id = typeof raw.id === "string" ? raw.id : typeof raw.inboxID === "string" ? raw.inboxID : fallbackId;
+  if (!id) return null;
+  const type = typeof item.type === "string" ? item.type : "user";
+  const delivery = item.delivery === "queue" ? "queue" : "steer";
+  const text =
+    typeof item.payload?.text === "string"
+      ? item.payload.text
+      : typeof item.text === "string"
+        ? item.text
+        : type === "compaction"
+          ? "컨텍스트 압축"
+          : "";
+  return {
+    id,
+    sessionID: typeof raw.sessionID === "string" ? raw.sessionID : fallbackSessionId ?? "",
+    type,
+    text,
+    delivery,
+    created: typeof raw.time?.created === "number" ? raw.time.created : typeof raw.created === "number" ? raw.created : Date.now(),
+  };
+}
 
 export const DELTA_EVENT_TYPES = new Set([
   "message.part.delta",
@@ -85,20 +121,33 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     return { ...state, messages: { ...state.messages, [action.sessionID]: next } };
   }
   if (action.type === "forget") {
-    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions };
+    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions }, inbox = { ...state.inbox }, jobs = { ...state.jobs };
     delete messages[action.sessionID];
     delete statuses[action.sessionID];
     delete errors[action.sessionID];
     delete compactions[action.sessionID];
+    delete inbox[action.sessionID];
+    delete jobs[action.sessionID];
     return {
       ...state,
       messages,
       statuses,
       errors,
       compactions,
+      inbox,
+      jobs,
       questions: state.questions.filter(q => q.sessionID !== action.sessionID),
       permissions: state.permissions.filter(p => p.sessionID !== action.sessionID),
     };
+  }
+  if (action.type === "inbox") {
+    const items = (action.items as Data[])
+      .map(item => normalizeInboxItem(item, undefined, action.sessionID))
+      .filter((item): item is Data => item !== null && item.type !== "synthetic");
+    return { ...state, inbox: { ...state.inbox, [action.sessionID]: byId(items) } };
+  }
+  if (action.type === "jobs") {
+    return { ...state, jobs: { ...state.jobs, [action.sessionID]: byId((action.jobs as Data[]).filter(j => typeof j?.id === "string")) } };
   }
   if (action.type === "pending") return { ...state, questions: byId(action.questions), permissions: byId(action.permissions) };
   if (action.type === "statuses") return { ...state, statuses: action.statuses };
@@ -168,6 +217,34 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   }
   if (event.type === "session.compaction.failed" && typeof p.sessionID === "string") {
     return { ...next, compactions: { ...state.compactions, [p.sessionID]: { status: "failed", reason: p.reason, error: String(p.error?.message ?? "압축에 실패했습니다.") } } };
+  }
+
+  // --- v2 inbox lifecycle ---
+  if (event.type === "session.inbox.enqueued" && typeof p.sessionID === "string") {
+    const entry = normalizeInboxItem(p.item ?? p, typeof p.inboxID === "string" ? p.inboxID : undefined, p.sessionID);
+    if (!entry || entry.type === "synthetic") return next;
+    return { ...next, inbox: { ...state.inbox, [p.sessionID]: byId([...(state.inbox[p.sessionID] ?? []), entry]) } };
+  }
+  if (event.type === "session.inbox.delivery.changed" && typeof p.sessionID === "string") {
+    const inboxId = typeof p.inboxID === "string" ? p.inboxID : typeof p.item?.id === "string" ? p.item.id : "";
+    const delivery = p.delivery === "queue" || p.item?.delivery === "queue" ? "queue" : "steer";
+    if (!inboxId) return next;
+    const list = (state.inbox[p.sessionID] ?? []).map(item => item.id === inboxId ? { ...item, delivery } : item);
+    return { ...next, inbox: { ...state.inbox, [p.sessionID]: list } };
+  }
+  if ((event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") && typeof p.sessionID === "string") {
+    const inboxId = typeof p.inboxID === "string" ? p.inboxID : typeof p.id === "string" ? p.id : "";
+    if (!inboxId) return next;
+    const list = (state.inbox[p.sessionID] ?? []).filter(item => item.id !== inboxId);
+    return { ...next, inbox: { ...state.inbox, [p.sessionID]: list } };
+  }
+
+  // --- v2 background jobs lifecycle ---
+  if (event.type === "experimental.job.updated") {
+    const info = p.info ?? p.job;
+    if (info && typeof info.id === "string" && typeof info.sessionID === "string") {
+      return { ...next, jobs: { ...state.jobs, [info.sessionID]: byId([...(state.jobs[info.sessionID] ?? []), info]) } };
+    }
   }
 
   // --- v2 assistant step, text, reasoning, tool, shell, skill streaming ---

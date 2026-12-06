@@ -185,14 +185,20 @@ function ToolCard({ part, onOpenFile }: { part: Data; onOpenFile?: (part: Data) 
   const [open, setOpen] = useState(status === "error");
   // A call that fails after its card was drawn opens just like one that arrived failed.
   useEffect(() => { if (status === "error") setOpen(true); }, [status]);
-  const hint = toolHint(state.input);
+  const hint = (typeof state.progress?.message === "string" && state.progress.message) || toolHint(state.input) || (state.streaming && typeof state.raw === "string" ? state.raw.trim().slice(0, 64) : "");
   const duration = formatDuration(state.time?.start, state.time?.end);
+  const pct = typeof state.progress?.percent === "number" ? Math.max(0, Math.min(100, Math.round(state.progress.percent))) : undefined;
   const statusIcon = status === "completed"
     ? <CheckIcon size={12} className="tool-state-icon status-completed" />
     : status === "error"
       ? <AlertIcon size={12} className="tool-state-icon status-error" />
       : <span className={`tool-state-dot status-${status ?? "pending"}`} aria-hidden="true" />;
-  return <details className={`tool-card ${status ?? "pending"}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary><span className="tool-summary-main">{statusIcon}<span className="tool-summary-text"><span className="tool-summary-title">{state.title || toolLabel(part.tool) || part.tool || "도구"}</span>{hint && <small className="tool-hint">{hint}</small>}</span></span><span className="tool-meta">{duration && <small className="tool-duration">{duration}</small>}<span className={`tool-status-badge status-${status ?? "pending"}`}>{({ pending: "대기", running: "실행 중", completed: "완료", error: "오류" } as Data)[status] ?? status}</span></span></summary>
+  const statusText = state.streaming && status === "pending"
+    ? "인자 준비 중"
+    : pct !== undefined && status === "running"
+      ? `${pct}%`
+      : ({ pending: "대기", running: "실행 중", completed: "완료", error: "오류" } as Data)[status] ?? status;
+  return <details className={`tool-card ${status ?? "pending"}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary><span className="tool-summary-main">{statusIcon}<span className="tool-summary-text"><span className="tool-summary-title">{state.title || toolLabel(part.tool) || part.tool || "도구"}</span>{hint && <small className="tool-hint">{hint}</small>}</span></span><span className="tool-meta">{duration && <small className="tool-duration">{duration}</small>}<span className={`tool-status-badge status-${status ?? "pending"}`}>{statusText}</span></span></summary>
     {open && <ToolDetails part={part} raw={raw} outcome={outcome} onOpenFile={onOpenFile} />}
   </details>;
 }
@@ -287,8 +293,16 @@ export const MessageCard = memo(function MessageCard({ message, continued, enabl
       grouped.push(<div key={rendered[i]!.key}>{rendered[i]!.node}</div>);
     }
   }
+  const createdAt = message.info.time?.created;
+  const firstTokenAt = message.info.time?.firstToken;
+  const completedAt = message.info.time?.completed;
+  const ttftLabel = !user && typeof createdAt === "number" && typeof firstTokenAt === "number" && firstTokenAt >= createdAt
+    ? (firstTokenAt - createdAt < 1000 ? `첫 토큰 ${Math.round(firstTokenAt - createdAt)}ms` : `첫 토큰 ${((firstTokenAt - createdAt) / 1000).toFixed(1)}초`)
+    : "";
+  const totalDurLabel = !user && ttftLabel ? formatDuration(createdAt, completedAt) : "";
   return <article className={`message ${user ? "user" : "assistant"}${continued ? " continued" : ""}`} data-message-id={message.info.id}>
     {!continued && <header><strong className={user ? undefined : "assistant-name"}>{!user && <SparkleIcon size={12} />}{user ? "나" : message.info.agent ?? "OpenCode"}</strong><time>{time(message)}</time>
+      {ttftLabel && <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">{ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}</small>}
       {user && <span className="message-actions"><button onClick={() => onFork(message.info.id)}>여기서 분기</button><button onClick={() => setConfirmRevert(true)}>이전으로 되돌리기</button></span>}</header>}
     {confirmRevert && <div className="inline-confirm" role="group" aria-label="되돌리기 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setConfirmRevert(false); } }}><p>이 메시지 이전으로 대화·서버 파일 변경을 되돌릴까요? 이미 완료된 웹사이트 작업은 되돌리지 않습니다.</p><div className="toolbar"><button className="stop" onClick={() => { setConfirmRevert(false); onRevert(message.info.id); }}>되돌리기 확인</button><button autoFocus onClick={() => setConfirmRevert(false)}>취소</button></div></div>}
     {grouped}

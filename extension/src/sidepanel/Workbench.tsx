@@ -88,6 +88,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   },[wb.profileId,wb.directory,wb.sessionId]);
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState(""), [modelSearch, setModelSearch] = useState(""), [modelTools, setModelTools] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
   const [a2uiEnabled,setA2uiEnabled]=useState(true);
   useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});setA2uiEnabled(s.a2uiEnabled!==false);}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
@@ -318,7 +319,28 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     try {
       if (!wb.sessionId) throw new Error("새 세션을 만들거나 기존 세션을 선택하세요.");
       if (!model) throw new Error("이 실행 환경에서 사용할 수 있는 모델을 선택하세요.");
-      if (running) throw new Error("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.");
+      if (running) {
+        if (wb.apiVersion === "v2" && wb.capabilities.inbox !== false) {
+          const selectedApi = api(), activeSessionId = requireSessionId(), messageID = "msg_" + crypto.randomUUID().replaceAll("-", "");
+          const fileParts = filesToSend.filter(part => part.type === "file");
+          const agentParts = filesToSend.filter(part => part.type === "agent");
+          await selectedApi.sendPrompt(activeSessionId, {
+            messageID,
+            text: textToSend,
+            files: fileParts,
+            agents: agentParts,
+            delivery: deliveryMode,
+          });
+          if (canSubmit()) {
+            if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) {
+              setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {});
+            }
+            setNotice(deliveryMode === "steer" ? "실행 중인 대화에 즉시 반영 지시를 보냈습니다." : "다음 순서 대기열에 추가했습니다.");
+          }
+          return;
+        }
+        throw new Error("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.");
+      }
       // Started before any wait: the automatic target is the tab in focus when the person pressed send.
       const targetPromise=resolveRequestTarget(target);targetPromise.catch(()=>{});
       const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
@@ -629,7 +651,36 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {sessionError && <ErrorNotice message={sessionError} onDismiss={wb.clearSessionError} />}
       {stage === "runtime-failed" && turns.length > 0 && <div className="notice" role="status">OpenCode와 연결이 끊겼습니다. 대화 내용은 그대로 있습니다. <button onClick={retryRuntime}>다시 시도</button></div>}
       {heldOperation?.paused && <div className="notice" role="status">브라우저를 직접 조작하는 중입니다. 끝나면 [이어서 진행]을 누르세요. 에이전트는 기다립니다.</div>}
-      {currentSession?.revert && <div className="notice">이전 메시지로 되돌린 상태입니다. 새 메시지를 보내 이어갈 수 있습니다. {wb.apiVersion === "v2" && <button className="primary" onClick={() => void perform(async () => { await api().commitRevert(requireSessionId()); await wb.resync(); })}>되돌리기 확정</button>}<button onClick={() => void perform(async () => { await api().unrevertSession(requireSessionId()); await wb.resync(); })}>되돌리기 취소</button></div>}
+      {currentSession?.revert && (wb.apiVersion === "v2" ? (
+        <div className="notice revert-staging-banner" role="region" aria-label="되돌리기 미리보기">
+          <div className="revert-staging-head">
+            <strong>되돌리기 준비됨</strong>
+            {Array.isArray(currentSession.revert.files) && currentSession.revert.files.length > 0 && (
+              <span className="revert-file-count">변경 파일 {currentSession.revert.files.length}개</span>
+            )}
+          </div>
+          {Array.isArray(currentSession.revert.files) && currentSession.revert.files.length > 0 && (
+            <ul className="revert-file-list">
+              {currentSession.revert.files.slice(0, 6).map((file: Data, idx: number) => (
+                <li key={idx}>
+                  <span className="revert-file-path">{file.file ?? file.path ?? "파일"}</span>
+                  <small className="revert-file-stats">+{file.additions ?? 0} −{file.deletions ?? 0}</small>
+                </li>
+              ))}
+              {currentSession.revert.files.length > 6 && (
+                <li className="muted">외 {currentSession.revert.files.length - 6}개 파일</li>
+              )}
+            </ul>
+          )}
+          <p className="muted">이미 제출된 웹사이트 작업은 되돌릴 수 없습니다. 확정하면 선택한 시점 이전으로 적용됩니다.</p>
+          <div className="toolbar">
+            <button type="button" className="primary" onClick={() => void perform(async () => { await api().commitRevert(requireSessionId()); await wb.resync(); })}>되돌리기 확정</button>
+            <button type="button" onClick={() => void perform(async () => { await api().unrevertSession(requireSessionId()); await wb.resync(); })}>되돌리기 취소</button>
+          </div>
+        </div>
+      ) : (
+        <div className="notice">이전 메시지로 되돌린 상태입니다. 새 메시지를 보내 이어갈 수 있습니다. <button onClick={() => void perform(async () => { await api().unrevertSession(requireSessionId()); await wb.resync(); })}>되돌리기 취소</button></div>
+      ))}
       {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
       <div className="viewport-wrap">
       <div className="message-viewport" ref={messageViewport} onScroll={event => { if (view !== "chat" || drawer !== null) return; const el = event.currentTarget; const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80; followMessages.current = atBottom; setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 120); }} aria-label="대화 메시지">
@@ -646,7 +697,40 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       </div>
       {showJumpToBottom && <button type="button" className="jump-to-bottom" onClick={() => { followMessages.current = true; setShowJumpToBottom(false); if (messageViewport.current) messageViewport.current.scrollTop = messageViewport.current.scrollHeight; }}>↓ 최신 메시지로</button>}
       </div>
-      <LiveActivityDock sessionId={wb.sessionId} messages={messages} sessionStatus={sessionStatus} operation={heldOperation ?? operation} todos={wb.todos} onFocusTab={heldOperation ? focusTab : undefined} />
+      <LiveActivityDock
+        sessionId={wb.sessionId}
+        apiVersion={wb.apiVersion}
+        messages={messages}
+        sessionStatus={sessionStatus}
+        operation={heldOperation ?? operation}
+        todos={wb.todos}
+        compaction={wb.state.compactions[wb.sessionId]}
+        inbox={wb.state.inbox[wb.sessionId] ?? []}
+        jobs={wb.state.jobs[wb.sessionId] ?? []}
+        onFocusTab={heldOperation ? focusTab : undefined}
+        onBackground={wb.apiVersion === "v2" ? () => void perform(async () => {
+          const sid = requireSessionId();
+          await api().backgroundSession?.(sid);
+          setNotice("실행 중인 도구를 백그라운드로 전환했습니다.");
+          await wb.resync();
+        }) : undefined}
+        onToggleInboxDelivery={wb.apiVersion === "v2" ? item => void perform(async () => {
+          const sid = requireSessionId();
+          const next = item.delivery === "queue" ? "steer" : "queue";
+          await api().updateInbox?.(sid, item.id, next);
+        }) : undefined}
+        onCancelInbox={wb.apiVersion === "v2" ? item => void perform(async () => {
+          const sid = requireSessionId();
+          await api().cancelInbox?.(sid, item.id);
+        }) : undefined}
+        onOpenChildSession={wb.apiVersion === "v2" ? childId => void perform(async () => {
+          const targetSession = wb.knownSessions[childId] ?? await api().getSession(childId);
+          if (targetSession?.id) await selectSession(targetSession);
+        }) : undefined}
+        onCancelJob={wb.apiVersion === "v2" ? jobId => void perform(async () => {
+          await api().cancelJob?.(jobId);
+        }) : undefined}
+      />
       <form className={dragOver ? "composer drag-over" : "composer"} onSubmit={event => { event.preventDefault(); void send(); }}
         onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); setDragOver(true); } }}
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false); }}
@@ -673,7 +757,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         {commandSuggestions && <div id="composer-command-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="명령 자동완성">{commandSuggestions.map(item => <button type="button" role="option" key={item.name} onClick={() => { setDraft(`/${item.name} `); composer.current?.focus(); }}><span>/{item.name}</span>{item.description && <small className="suggestion-desc">{item.description}</small>}</button>)}</div>}
         {modelsPanel}
-        <div className="composer-actions"><div className="composer-tools"><label className="attach-button icon-text-btn"><AttachIcon size={11} />파일·이미지<input type="file" multiple onChange={event => { const selectedFiles = [...(event.target.files ?? [])]; event.target.value = ""; void perform(() => addFiles(selectedFiles)); }} /></label><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("current-tab"))}><TabIcon size={11} />현재 탭</button><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("selection"))}><SelectionIcon size={11} />선택 영역</button></div><div className="composer-send"><TargetPicker chosen={target} onChange={(tabId, closed) => { setTarget(tabId); if (closed) setNotice("선택한 대상 탭이 닫혀 자동으로 돌아갔습니다. 다음 요청은 보낼 때 보고 있는 탭에서 합니다."); }} /><button className="primary icon-text-btn" disabled={!wb.connected || !wb.profiles.length || sending || running || (!draft.trim() && !attachments.length)}><SendIcon size={11} />{sending ? "전송 중…" : "보내기"}</button>
+        <div className="composer-actions"><div className="composer-tools"><label className="attach-button icon-text-btn"><AttachIcon size={11} />파일·이미지<input type="file" multiple onChange={event => { const selectedFiles = [...(event.target.files ?? [])]; event.target.value = ""; void perform(() => addFiles(selectedFiles)); }} /></label><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("current-tab"))}><TabIcon size={11} />현재 탭</button><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("selection"))}><SelectionIcon size={11} />선택 영역</button></div><div className="composer-send">{wb.apiVersion === "v2" && running && wb.capabilities.inbox !== false && (
+          <div className="delivery-toggle" role="group" aria-label="전송 방식">
+            <button type="button" className="quiet" aria-pressed={deliveryMode === "steer"} title="현재 실행 흐름에 즉시 반영" onClick={() => setDeliveryMode("steer")}>즉시</button>
+            <button type="button" className="quiet" aria-pressed={deliveryMode === "queue"} title="현재 단계가 끝난 뒤 순서대로 실행" onClick={() => setDeliveryMode("queue")}>대기</button>
+          </div>
+        )}<TargetPicker chosen={target} onChange={(tabId, closed) => { setTarget(tabId); if (closed) setNotice("선택한 대상 탭이 닫혀 자동으로 돌아갔습니다. 다음 요청은 보낼 때 보고 있는 탭에서 합니다."); }} /><button className="primary icon-text-btn" disabled={!wb.connected || !wb.profiles.length || sending || (running && !(wb.apiVersion === "v2" && wb.capabilities.inbox !== false)) || (!draft.trim() && !attachments.length)}><SendIcon size={11} />{sending ? "전송 중…" : running && wb.apiVersion === "v2" && wb.capabilities.inbox !== false ? (deliveryMode === "steer" ? "즉시 반영" : "대기열 추가") : "보내기"}</button>
           <button type="button" className="icon-text-btn" hidden={!running && !sending && !requestHeld} disabled={stopping || !wb.sessionId || (!running && !sending && !requestHeld)} onClick={() => void perform(async () => {
             if(stopLock.current)return;
             stopLock.current=true;setStopping(true);
@@ -710,7 +799,86 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           })}>{heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
       </form>
     </section>;
-  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(usage.session)}{usage.sessionCost !== null ? ` · 비용 ${formatCost(usage.sessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료" } as Data)[usage.compaction]}</dd></dl><button disabled={!model || !wb.sessionId || running} onClick={() => void perform(compact)}>지금 컨텍스트 압축</button></details>;
+  const liveSessionCost = typeof currentSession?.cost === "number" && (usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
+  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(usage.session)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료" } as Data)[usage.compaction]}</dd></dl>
+    {wb.usageLimits && (
+      <div className="usage-limits" aria-label="워크스페이스 사용 한도">
+        <h4>워크스페이스 사용 한도</h4>
+        {wb.usageLimits.go && (
+          <div className="limit-meters">
+            {(["rolling", "weekly", "monthly"] as const).map(windowKey => {
+              const meter = wb.usageLimits!.go?.[windowKey];
+              if (!meter || typeof meter.percent !== "number") return null;
+              const pct = Math.max(0, Math.min(100, Math.round(meter.percent)));
+              const label = windowKey === "rolling" ? "단기 한도" : windowKey === "weekly" ? "주간 한도" : "월간 한도";
+              return (
+                <div key={windowKey} className={`limit-row${meter.limited ? " limited" : ""}`}>
+                  <span className="limit-label">{label}</span>
+                  <span className="limit-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+                  <span className="limit-value">{pct}%{meter.limited ? " · 제한" : ""}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {Array.isArray(wb.usageLimits.budgets) && wb.usageLimits.budgets.length > 0 && (
+          <div className="limit-meters">
+            {wb.usageLimits.budgets.map((budget: Data, idx: number) => {
+              const spent = Number(budget.spent ?? 0);
+              const limit = Number(budget.limit ?? 0);
+              const pct = limit > 0 ? Math.max(0, Math.min(100, Math.round((spent / limit) * 100))) : 0;
+              return (
+                <div key={budget.id ?? idx} className={`limit-row${pct >= 100 ? " limited" : ""}`}>
+                  <span className="limit-label">{budget.coverage === "all" ? "전체 예산" : `예산 #${idx + 1}`}</span>
+                  <span className="limit-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+                  <span className="limit-value">{formatCost(spent)} / {formatCost(limit)}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {wb.usageLimits.cost && typeof wb.usageLimits.cost.limit === "number" && (
+          <div className="limit-meters">
+            <div className="limit-row">
+              <span className="limit-label">비용 한도</span>
+              <span className="limit-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round((Number(wb.usageLimits.cost.used ?? 0) / wb.usageLimits.cost.limit) * 100))}%` }} /></span>
+              <span className="limit-value">{formatCost(Number(wb.usageLimits.cost.used ?? 0))} / {formatCost(wb.usageLimits.cost.limit)}</span>
+            </div>
+          </div>
+        )}
+      </div>
+    )}
+    <button disabled={!model || !wb.sessionId || running} onClick={() => void perform(compact)}>지금 컨텍스트 압축</button></details>;
+  const savedPermissionsPanel = wb.apiVersion === "v2" && wb.capabilities.savedPermissions ? (
+    <details className="workspace-section">
+      <summary>저장된 권한 규칙 ({wb.savedPermissions.length})</summary>
+      {wb.savedPermissions.length === 0 ? (
+        <p className="muted">항상 허용으로 저장된 권한 규칙이 없습니다.</p>
+      ) : (
+        <ul className="saved-permissions-list">
+          {wb.savedPermissions.map((rule: Data) => (
+            <li key={rule.id} className="saved-permission-item">
+              <div className="saved-permission-info">
+                <strong>{rule.action ?? rule.permission ?? "권한"}</strong>
+                <code title={rule.resource ?? ""}>{rule.resource ?? "*"}</code>
+              </div>
+              <button
+                type="button"
+                className="quiet"
+                aria-label={`권한 규칙 삭제: ${rule.action ?? rule.id}`}
+                onClick={() => void perform(async () => {
+                  await api().deleteSavedPermission?.(rule.id);
+                  await wb.refreshSavedPermissions();
+                })}
+              >
+                삭제
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  ) : null;
   const tasksPanel = <details className="workspace-section"><summary>작업·하위 작업·파일 변경</summary><ul>{wb.todos.map((todo, index) => <li key={index}>{todo.status} · {todo.content} <small>{todo.priority}</small></li>)}</ul>{wb.children.map(child => <button key={child.id} onClick={() => void perform(() => selectSession(child))}>{child.title} · 하위 세션 열기</button>)}{wb.diff.map((file, index) => {
         const diffText = file.patch ?? (file.before !== undefined ? `--- 이전\n${file.before}\n+++ 이후\n${file.after ?? ""}` : JSON.stringify(file, null, 2));
         return <details key={index}><summary>{file.file ?? file.path ?? "변경 파일"} · +{file.additions ?? "?"} −{file.deletions ?? "?"}</summary><pre className="diff-view">{typeof diffText === "string" && (file.patch || file.before !== undefined) ? renderDiffLines(diffText) : diffText}</pre><button onClick={() => download("diff.json", JSON.stringify(file, null, 2), "application/json")}>변경 내보내기</button></details>;
@@ -729,7 +897,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><span className="connection-line" role="status">{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span></div>
+    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><span className="connection-line" role="status">{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && wb.vcs?.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
@@ -737,7 +905,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{tasksPanel}{commandsPanel}</div>
+        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><p className="muted">화면 밝기와 취향에 맞는 색을 선택하세요.</p><label>테마<select aria-label="테마" value={theme} onChange={event => chooseTheme(event.target.value)}>{(["system", ...THEMES] as const).map(name => <option key={name} value={name}>{themeNames[name]}</option>)}</select></label><div className="theme-grid">{THEMES.map(name => { const colors = themeTokens(name); return <button key={name} className="theme-card" aria-pressed={theme === name} onClick={() => chooseTheme(name)}><span className="theme-preview" style={{ background: colors["--canvas"] }} aria-hidden="true"><span style={{ background: colors["--surface"], borderColor: colors["--control-border"] }}><i style={{ background: colors["--accent"] }} /><i style={{ background: colors["--text"] }} /><i style={{ background: colors["--muted"] }} /></span></span><strong>{themeNames[name].split(" · ")[0]}</strong><small>{themeNames[name].split(" · ")[1]}</small></button>; })}</div><p className="theme-credit">Catppuccin 색상 · MIT License</p></div>
       </aside>
     </div>

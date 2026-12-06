@@ -268,4 +268,89 @@ describe("OpenCodeV2Adapter & normalization", () => {
     state = workbenchReducer(state, { type: "event", event: { type: "form.replied", properties: { id: "frm_1", sessionID: "ses_1" } } });
     expect(state.questions).toEqual([]);
   });
+
+  it("reduces v2 inbox, job, and durable log replay events cleanly", async () => {
+    let state = initialWorkbench;
+    state = workbenchReducer(state, {
+      type: "event",
+      event: {
+        type: "session.inbox.enqueued",
+        properties: {
+          sessionID: "ses_1",
+          inboxID: "inb_1",
+          item: { type: "user", payload: { text: "방향 수정" }, delivery: "steer" },
+        },
+      },
+    });
+    expect(state.inbox.ses_1).toEqual([expect.objectContaining({ id: "inb_1", text: "방향 수정", delivery: "steer" })]);
+
+    state = workbenchReducer(state, {
+      type: "event",
+      event: { type: "session.inbox.delivery.changed", properties: { sessionID: "ses_1", inboxID: "inb_1", delivery: "queue" } },
+    });
+    expect(state.inbox.ses_1?.[0]?.delivery).toBe("queue");
+
+    state = workbenchReducer(state, {
+      type: "event",
+      event: { type: "session.inbox.cancelled", properties: { sessionID: "ses_1", inboxID: "inb_1" } },
+    });
+    expect(state.inbox.ses_1).toEqual([]);
+
+    state = workbenchReducer(state, {
+      type: "event",
+      event: {
+        type: "experimental.job.updated",
+        properties: { info: { id: "job_1", sessionID: "ses_1", kind: "shell", status: "running", title: "cargo test" } },
+      },
+    });
+    expect(state.jobs.ses_1).toEqual([expect.objectContaining({ id: "job_1", status: "running" })]);
+
+    state = workbenchReducer(state, { type: "forget", sessionID: "ses_1" });
+    expect(state.inbox.ses_1).toBeUndefined();
+    expect(state.jobs.ses_1).toBeUndefined();
+
+    // Durable log follow replay + log.synced callback
+    const controller = new AbortController();
+    const logFetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const u = new URL(String(input));
+      expect(u.pathname).toBe("/api/experimental/session/ses_1/log");
+      expect(u.searchParams.get("after")).toBe("5");
+      expect(u.searchParams.get("follow")).toBe("true");
+      return sseResponse([
+        `data: ${JSON.stringify({ id: "e6", type: "session.execution.started", durable: { aggregateID: "ses_1", seq: 6, version: 1 }, data: { sessionID: "ses_1" } })}\n\n`,
+        `data: ${JSON.stringify({ id: "sync", type: "log.synced", data: { seq: 6 } })}\n\n`,
+      ]);
+    });
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, logFetcher);
+    const replayed: string[] = [];
+    let syncedSeq = -1;
+    await client.followSessionLog(
+      "ses_1",
+      5,
+      ev => replayed.push(ev.type),
+      seq => { syncedSeq = seq; controller.abort(); },
+      controller.signal,
+    );
+    expect(replayed).toEqual(["session.execution.started"]);
+    expect(syncedSeq).toBe(6);
+
+    // Real v2.4.5 GET /api/vcs returns Vcs.Branch object `{ current?, default? }` (or `{}` in non-git dirs)
+    const nonGitClient = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/tmp/no-git", apiVersion: "v2" },
+      vi.fn(async (u: RequestInfo | URL) =>
+        String(u).includes("/api/vcs/status") ? jsonResponse({ data: [] }) : jsonResponse({ data: { branch: {} } }),
+      ),
+    );
+    expect(await nonGitClient.getVcsInfo()).toBeNull();
+
+    const gitClient = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/repo", apiVersion: "v2" },
+      vi.fn(async (u: RequestInfo | URL) =>
+        String(u).includes("/api/vcs/status")
+          ? jsonResponse({ data: [{ path: "a.ts", status: "modified" }] })
+          : jsonResponse({ data: { provider: "git", branch: { current: "feat/v2", default: "main" } } }),
+      ),
+    );
+    expect(await gitClient.getVcsInfo()).toEqual({ branch: "feat/v2", status: [{ path: "a.ts", status: "modified" }] });
+  });
 });
