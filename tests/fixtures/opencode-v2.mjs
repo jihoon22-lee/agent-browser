@@ -32,8 +32,15 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     eventLog: new Map(),
     vcs: { branch: 'feat/v2-preview', status: [{ path: 'README.md', status: 'modified' }] },
     usageLimits: {
-      cost: { used: 0.42, limit: 5.0, period: 'monthly' },
-      tokens: { used: 12000, limit: 100000, period: 'daily' },
+      workspace: { id: 'ws_1', name: 'Synthetic', usageURL: 'https://opencode.ai/usage' },
+      go: {
+        rolling: { percent: 35, limited: false, resetsAt: Date.now() + 3600_000 },
+        weekly: { percent: 52, limited: false, resetsAt: Date.now() + 86400_000 },
+        monthly: { percent: 18, limited: false, resetsAt: Date.now() + 86400_000 * 10 },
+      },
+      budgets: [
+        { id: 'b1', limit: 10.0, spent: 2.45, scope: 'combined', per: 'set', coverage: 'all' },
+      ],
     },
     seqBySession: new Map(),
     modelsCalled: 0,
@@ -247,12 +254,14 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       sessionID,
       kind: 'shell',
       status: 'running',
-      label: '백그라운드 빌드',
-      created: Date.now(),
+      title: '백그라운드 빌드',
+      command: 'pnpm test',
+      shellID: next('sh'),
+      time: { created: Date.now() },
       ...overrides,
     };
     state.jobs.push(job);
-    emit('experimental.job.updated', { job }, sessionID);
+    emit('experimental.job.updated', { info: job }, sessionID);
     return job;
   };
 
@@ -349,7 +358,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const job = state.jobs.find((j) => j.id === jobCancel[1]);
         if (!job) return send({ error: { message: 'Job not found' } }, 404);
         job.status = 'cancelled';
-        emit('experimental.job.updated', { job }, job.sessionID);
+        emit('experimental.job.updated', { info: job }, job.sessionID);
         return send({ data: job });
       }
 
@@ -487,7 +496,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         return send({ data: true });
       }
       if (action === 'background' && req.method === 'POST') {
-        const job = addJob(id, { label: '백그라운드로 전환된 도구' });
+        const job = addJob(id, { title: '백그라운드로 전환된 도구' });
         state.active.delete(id);
         emit('session.execution.succeeded', { sessionID: id, reason: 'backgrounded' }, id);
         return send({ data: { job } });
@@ -603,12 +612,12 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         if (!item) return send({ error: { message: 'Inbox item not found' } }, 404);
         if (req.method === 'PATCH') {
           item.delivery = body.delivery || item.delivery;
-          emit('session.inbox.delivery.changed', { sessionID: id, item }, id);
+          emit('session.inbox.delivery.changed', { sessionID: id, inboxID: item.id, delivery: item.delivery }, id);
           return send({ data: item });
         }
         if (req.method === 'DELETE') {
           state.inbox.set(id, list.filter((i) => i.id !== item.id));
-          emit('session.inbox.cancelled', { sessionID: id, id: item.id }, id);
+          emit('session.inbox.cancelled', { sessionID: id, inboxID: item.id }, id);
           return send({ data: true });
         }
       }
@@ -640,12 +649,20 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
           time: { created: Date.now() },
         };
         if (state.active.has(id) && (body.delivery === 'steer' || body.delivery === 'queue')) {
-          const item = { id: next('inb'), text: body.text || '', delivery: body.delivery, created: Date.now() };
+          const inboxId = next('inb');
+          const entry = {
+            id: inboxId,
+            sessionID: id,
+            type: 'user',
+            payload: { text: body.text || '' },
+            delivery: body.delivery,
+            time: { created: Date.now() },
+          };
           const list = state.inbox.get(id) || [];
-          list.push(item);
+          list.push(entry);
           state.inbox.set(id, list);
-          emit('session.inbox.enqueued', { sessionID: id, item }, id);
-          return send({ data: { queued: true, item } }, 202);
+          emit('session.inbox.enqueued', { sessionID: id, inboxID: inboxId, item: { type: 'user', payload: { text: body.text || '' }, delivery: body.delivery } }, id);
+          return send({ data: { queued: true, item: entry } }, 202);
         }
         saveMessage(id, userMsg);
         if (Array.isArray(body.skills) && body.skills.length > 0) {
@@ -656,7 +673,34 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         state.active.add(id);
         emit('session.execution.started', { sessionID: id, messageID }, id);
         send({ data: { id: messageID } }, 202);
-        if (!body.hold) {
+        const holdRunning = String(body.text || '').includes('[HOLD_TOOL]');
+        if (holdRunning) {
+          const mid = next('msg');
+          const now = Date.now();
+          saveMessage(id, {
+            id: mid,
+            type: 'assistant',
+            agent: current?.agent || 'build',
+            model: current?.model || { providerID: 'fixture', id: 'fixture' },
+            time: { created: now },
+            content: [{
+              type: 'tool',
+              id: 'call_hold_1',
+              name: 'browser_batch',
+              time: { created: now, ran: now + 5 },
+              state: {
+                status: 'running',
+                input: { steps: [{ tool: 'read' }] },
+                metadata: { percent: 45, message: '배치 2/4 단계 실행 중', title: '묶음 실행' },
+              },
+            }],
+          });
+          emit('session.step.started', { sessionID: id, assistantMessageID: mid, agent: current?.agent || 'build', started: now }, id);
+          emit('session.step.first-token', { sessionID: id, assistantMessageID: mid }, id);
+          emit('session.tool.input.started', { sessionID: id, assistantMessageID: mid, id: 'call_hold_1', name: 'browser_batch' }, id);
+          emit('session.tool.called', { sessionID: id, assistantMessageID: mid, id: 'call_hold_1', input: { steps: [{ tool: 'read' }] } }, id);
+          emit('session.tool.progress', { sessionID: id, assistantMessageID: mid, id: 'call_hold_1', metadata: { percent: 45, message: '배치 2/4 단계 실행 중', title: '묶음 실행' } }, id);
+        } else if (!body.hold) {
           const includeTool = String(body.text || '').includes('도구');
           schedule(() => answer(id, undefined, { includeTool }));
         }

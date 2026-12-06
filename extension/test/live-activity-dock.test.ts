@@ -128,4 +128,85 @@ describe("LiveActivityDock", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders v2 tool-preparing, tool progress + background button, compacting, inbox chips, and background jobs", async () => {
+    const onBackground = vi.fn();
+    const onToggleInboxDelivery = vi.fn();
+    const onCancelInbox = vi.fn();
+    const onOpenChildSession = vi.fn();
+    const onCancelJob = vi.fn();
+
+    // 1. tool-preparing (tool.input.delta streaming)
+    const prepPhase = deriveLivePhase(
+      [{
+        info: { id: "a1", role: "assistant", time: { created: 1000, firstToken: 1400 } },
+        parts: [{ type: "tool", tool: "browser_open", state: { status: "pending", streaming: true, raw: '{"url":"https://ex.test' } }],
+      }],
+      { type: "busy" },
+      null,
+    );
+    expect(prepPhase.kind).toBe("tool-preparing");
+    expect(prepPhase.ttftMs).toBe(400);
+
+    // 2. compacting live phase
+    const compactPhase = deriveLivePhase([], { type: "idle" }, null, { status: "running", text: "요약 첫 줄\n핵심 맥락 정리" });
+    expect(compactPhase.kind).toBe("compacting");
+    expect(compactPhase.detail).toContain("핵심 맥락 정리");
+
+    // 3. v2 running tool with progress + inbox + background jobs (todos hidden on v2)
+    const messages = [{
+      info: { id: "a2", role: "assistant", time: { created: 1000, firstToken: 1250 } },
+      parts: [{
+        type: "tool",
+        tool: "browser_batch",
+        state: { status: "running", input: {}, progress: { percent: 60, message: "3/5 단계 진행 중" } },
+      }],
+    }];
+    const inbox = [{ id: "inb_1", sessionID: "s1", type: "user", text: "추가 필터 적용해줘", delivery: "steer" }];
+    const jobs = [
+      { id: "job_1", sessionID: "s1", kind: "shell", status: "running", title: "테스트 실행" },
+      { id: "job_2", sessionID: "s1", kind: "subagent", status: "running", title: "하위 탐색", childSessionID: "ses_child" },
+    ];
+    await act(async () =>
+      root.render(
+        createElement(LiveActivityDock, {
+          sessionId: "s1",
+          apiVersion: "v2",
+          messages,
+          sessionStatus: { type: "busy" },
+          operation: null,
+          todos: [{ content: "v1 전용 할 일", status: "pending" }],
+          inbox,
+          jobs,
+          onBackground,
+          onToggleInboxDelivery,
+          onCancelInbox,
+          onOpenChildSession,
+          onCancelJob,
+        }),
+      ),
+    );
+
+    expect(host.textContent).toContain("60%");
+    expect(host.textContent).toContain("3/5 단계 진행 중");
+    expect(host.textContent).toContain("첫 토큰 250ms");
+    expect(host.textContent).not.toContain("v1 전용 할 일");
+    expect(host.textContent).toContain("대기 중인 지시 1건");
+    expect(host.textContent).toContain("백그라운드 작업 2건");
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".live-bg-btn")!.click());
+    expect(onBackground).toHaveBeenCalledTimes(1);
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".inbox-chip .chip-action")!.click());
+    expect(onToggleInboxDelivery).toHaveBeenCalledWith(inbox[0]);
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".inbox-chip [aria-label^='대기 지시 취소']")!.click());
+    expect(onCancelInbox).toHaveBeenCalledWith(inbox[0]);
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".job-link")!.click());
+    expect(onOpenChildSession).toHaveBeenCalledWith("ses_child");
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".job-chip [aria-label^='백그라운드 작업 취소']")!.click());
+    expect(onCancelJob).toHaveBeenCalledWith("job_1");
+  });
 });

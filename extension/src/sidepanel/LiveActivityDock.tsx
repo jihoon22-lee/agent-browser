@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ApiVersion } from "../agents/types";
 import { toolLabel } from "./tool-names";
 import { ChecklistIcon, CheckIcon, ChevronIcon, SparkleIcon, TabIcon } from "./Icons";
 import type { Operation } from "./status-store";
-import type { Data, UiMessage } from "./workbench-state";
+import type { CompactionState, Data, UiMessage } from "./workbench-state";
 
 export type LivePhase = {
-  kind: "idle" | "waiting" | "thinking" | "tool" | "responding" | "retry" | "paused";
+  kind: "idle" | "waiting" | "thinking" | "tool-preparing" | "tool" | "compacting" | "responding" | "retry" | "paused";
   label: string;
   detail?: string;
   toolCount: number;
   completedTools: number;
   startedAt?: number;
+  ttftMs?: number;
+  progress?: { percent?: number; message?: string };
+  canBackground?: boolean;
 };
 
 function toolHintOf(input: unknown): string {
@@ -22,12 +26,41 @@ function toolHintOf(input: unknown): string {
   return "";
 }
 
+function extractProgress(state: Data | undefined): { percent?: number; message?: string } | undefined {
+  const src = state?.progress ?? state?.metadata;
+  if (!src || typeof src !== "object") return undefined;
+  const rawPct = typeof src.percent === "number" ? src.percent
+    : typeof src.progress === "number" && typeof src.total === "number" && src.total > 0
+      ? (src.progress / src.total) * 100
+      : undefined;
+  const percent = rawPct !== undefined && Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : undefined;
+  const message = typeof src.message === "string" && src.message.trim()
+    ? src.message.trim().slice(0, 72)
+    : typeof src.status === "string" && src.status.trim()
+      ? src.status.trim().slice(0, 72)
+      : undefined;
+  if (percent === undefined && !message) return undefined;
+  return { percent, message };
+}
+
 /** Derives a compact, live execution phase from the current turn's messages and session/operation status. */
 export function deriveLivePhase(
   messages: UiMessage[],
   sessionStatus: Data | undefined,
   operation: Operation | null,
+  compaction?: CompactionState,
 ): LivePhase {
+  if (compaction?.status === "running") {
+    const lastLine = compaction.text?.trim().split("\n").map(l => l.trim()).filter(Boolean).at(-1) ?? "";
+    return {
+      kind: "compacting",
+      label: "컨텍스트 압축 중",
+      detail: lastLine.slice(0, 72) || "대화 내용을 요약하고 있습니다",
+      toolCount: 0,
+      completedTools: 0,
+    };
+  }
+
   const running = sessionStatus?.type === "busy" || sessionStatus?.type === "retry";
   if (!running && !operation?.paused) {
     return { kind: "idle", label: "", toolCount: 0, completedTools: 0 };
@@ -44,10 +77,16 @@ export function deriveLivePhase(
   let latestReasoning = "";
   let hasStreamingText = false;
   let startedAt: number | undefined;
+  let ttftMs: number | undefined;
 
   for (const msg of assistantTurn) {
-    if (typeof msg.info.time?.created === "number" && (startedAt === undefined || msg.info.time.created < startedAt)) {
-      startedAt = msg.info.time.created;
+    const created = msg.info.time?.created;
+    const firstToken = msg.info.time?.firstToken;
+    if (typeof created === "number" && (startedAt === undefined || created < startedAt)) {
+      startedAt = created;
+    }
+    if (typeof created === "number" && typeof firstToken === "number" && firstToken >= created) {
+      ttftMs = firstToken - created;
     }
     for (const part of msg.parts) {
       if (part.type === "tool") tools.push(part);
@@ -63,7 +102,7 @@ export function deriveLivePhase(
   const completedTools = tools.filter(t => t.state?.status === "completed" || t.state?.status === "error").length;
 
   if (operation?.paused) {
-    return { kind: "paused", label: "직접 조작 대기 중", detail: "완료 후 [이어서 진행]을 누르세요", toolCount, completedTools, startedAt };
+    return { kind: "paused", label: "직접 조작 대기 중", detail: "완료 후 [이어서 진행]을 누르세요", toolCount, completedTools, startedAt, ttftMs };
   }
   if (sessionStatus?.type === "retry") {
     const attempt = sessionStatus.attempt ? ` (${sessionStatus.attempt}회)` : "";
@@ -74,28 +113,52 @@ export function deriveLivePhase(
       toolCount,
       completedTools,
       startedAt,
+      ttftMs,
     };
   }
 
   const activeTool = [...tools].reverse().find(t => t.state?.status === "running" || t.state?.status === "pending");
   if (activeTool) {
     const name = activeTool.state?.title || toolLabel(activeTool.tool) || activeTool.tool || "도구 실행";
-    const hint = toolHintOf(activeTool.state?.input);
-    return { kind: "tool", label: `${name} 실행 중`, detail: hint || undefined, toolCount, completedTools, startedAt };
+    if (activeTool.state?.streaming === true || activeTool.state?.status === "pending") {
+      const hint = toolHintOf(activeTool.state?.input) || (typeof activeTool.state?.raw === "string" ? activeTool.state.raw.trim().slice(0, 64) : "");
+      return {
+        kind: "tool-preparing",
+        label: `${name} 인자 준비 중`,
+        detail: hint || undefined,
+        toolCount,
+        completedTools,
+        startedAt,
+        ttftMs,
+      };
+    }
+    const progress = extractProgress(activeTool.state);
+    const hint = progress?.message || toolHintOf(activeTool.state?.input);
+    return {
+      kind: "tool",
+      label: name.endsWith("실행") ? `${name} 중` : `${name} 실행 중`,
+      detail: hint || undefined,
+      toolCount,
+      completedTools,
+      startedAt,
+      ttftMs,
+      progress,
+      canBackground: true,
+    };
   }
 
   // If the last part in the latest assistant message is reasoning, show live thinking preview.
   const lastPart = assistantTurn.at(-1)?.parts.at(-1);
   if (lastPart?.type === "reasoning" && latestReasoning) {
     const lastLine = latestReasoning.split("\n").map(l => l.trim()).filter(Boolean).at(-1) ?? "";
-    return { kind: "thinking", label: "추론 중", detail: lastLine.slice(0, 72) || undefined, toolCount, completedTools, startedAt };
+    return { kind: "thinking", label: "추론 중", detail: lastLine.slice(0, 72) || undefined, toolCount, completedTools, startedAt, ttftMs };
   }
 
   if (hasStreamingText) {
-    return { kind: "responding", label: "응답 작성 중", detail: toolCount ? `도구 ${completedTools}/${toolCount} 완료` : undefined, toolCount, completedTools, startedAt };
+    return { kind: "responding", label: "응답 작성 중", detail: toolCount ? `도구 ${completedTools}/${toolCount} 완료` : undefined, toolCount, completedTools, startedAt, ttftMs };
   }
 
-  return { kind: "waiting", label: "응답을 준비하는 중", detail: toolCount ? `도구 ${completedTools}/${toolCount} 완료` : undefined, toolCount, completedTools, startedAt };
+  return { kind: "waiting", label: "응답을 준비하는 중", detail: toolCount ? `도구 ${completedTools}/${toolCount} 완료` : undefined, toolCount, completedTools, startedAt, ttftMs };
 }
 
 function formatElapsed(ms: number): string {
@@ -105,22 +168,62 @@ function formatElapsed(ms: number): string {
   return `${Math.floor(sec / 60)}분 ${sec % 60}초`;
 }
 
+function formatTtft(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `첫 토큰 ${Math.round(ms)}ms`;
+  return `첫 토큰 ${(ms / 1000).toFixed(1)}초`;
+}
+
+const JOB_KIND_LABEL: Record<string, string> = {
+  shell: "셸",
+  subagent: "하위 작업",
+  codemode: "코드",
+  image: "이미지",
+  video: "비디오",
+};
+
+const JOB_STATUS_LABEL: Record<string, string> = {
+  pending: "대기",
+  running: "실행 중",
+  completed: "완료",
+  failed: "실패",
+  cancelled: "취소됨",
+};
+
 export function LiveActivityDock({
   sessionId,
+  apiVersion = "v1",
   messages,
   sessionStatus,
   operation,
   todos,
+  compaction,
+  inbox = [],
+  jobs = [],
   onFocusTab,
+  onBackground,
+  onToggleInboxDelivery,
+  onCancelInbox,
+  onOpenChildSession,
+  onCancelJob,
 }: {
   sessionId?: string;
+  apiVersion?: ApiVersion;
   messages: UiMessage[];
   sessionStatus: Data | undefined;
   operation: Operation | null;
   todos: Data[];
+  compaction?: CompactionState;
+  inbox?: Data[];
+  jobs?: Data[];
   onFocusTab?: (tabId: number) => void;
+  onBackground?: () => void;
+  onToggleInboxDelivery?: (item: Data) => void;
+  onCancelInbox?: (item: Data) => void;
+  onOpenChildSession?: (childSessionId: string) => void;
+  onCancelJob?: (jobId: string) => void;
 }) {
-  const phase = useMemo(() => deriveLivePhase(messages, sessionStatus, operation), [messages, sessionStatus, operation]);
+  const phase = useMemo(() => deriveLivePhase(messages, sessionStatus, operation, compaction), [messages, sessionStatus, operation, compaction]);
   const [todosOpen, setTodosOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const active = phase.kind !== "idle";
@@ -164,7 +267,15 @@ export function LiveActivityDock({
     return { total, done, current };
   }, [todos]);
 
-  if (!active && !todoStats.total) return null;
+  const visibleJobs = useMemo(
+    () => jobs.filter(j => j && typeof j.id === "string" && j.status !== "cancelled"),
+    [jobs],
+  );
+  const showTodos = apiVersion === "v1" && todoStats.total > 0;
+  const showInbox = apiVersion === "v2" && inbox.length > 0;
+  const showJobs = apiVersion === "v2" && visibleJobs.length > 0;
+
+  if (!active && !showTodos && !showInbox && !showJobs) return null;
 
   const startedAt = phase.startedAt ?? activeSince;
   const elapsed = active && startedAt ? formatElapsed(Math.max(0, now - startedAt)) : "";
@@ -181,25 +292,131 @@ export function LiveActivityDock({
               {phase.toolCount > 0 && (
                 <span className="live-chip">{phase.completedTools}/{phase.toolCount}단계</span>
               )}
+              {phase.ttftMs !== undefined && phase.kind !== "waiting" && (
+                <span className="live-chip live-ttft">{formatTtft(phase.ttftMs)}</span>
+              )}
               {elapsed && <span className="live-elapsed">{elapsed}</span>}
             </div>
             {phase.detail && <span className="live-phase-detail" title={phase.detail}>{phase.detail}</span>}
+            {phase.progress?.percent !== undefined && (
+              <div className="live-progress-row" aria-label={`도구 진행률 ${phase.progress.percent}%`}>
+                <span className="live-progress-bar" aria-hidden="true">
+                  <span style={{ width: `${phase.progress.percent}%` }} />
+                </span>
+                <span className="live-progress-pct">{phase.progress.percent}%</span>
+              </div>
+            )}
           </div>
-          {operation?.currentTab && onFocusTab && (
-            <button
-              type="button"
-              className="quiet live-tab-jump"
-              title="작업 중인 탭으로 이동"
-              onClick={() => onFocusTab(operation.currentTab)}
-            >
-              <TabIcon size={12} />
-              <span>탭 #{operation.currentTab}</span>
-            </button>
-          )}
+          <div className="live-phase-actions">
+            {apiVersion === "v2" && phase.canBackground && onBackground && (
+              <button
+                type="button"
+                className="quiet live-bg-btn"
+                title="현재 실행 중인 도구를 백그라운드로 전환"
+                onClick={onBackground}
+              >
+                백그라운드로 보내기
+              </button>
+            )}
+            {operation?.currentTab && onFocusTab && (
+              <button
+                type="button"
+                className="quiet live-tab-jump"
+                title="작업 중인 탭으로 이동"
+                onClick={() => onFocusTab(operation.currentTab)}
+              >
+                <TabIcon size={12} />
+                <span>탭 #{operation.currentTab}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {todoStats.total > 0 && (
+      {showInbox && (
+        <div className="live-tray live-inbox" aria-label="대기 중인 지시">
+          <div className="live-tray-head">
+            <strong>대기 중인 지시 {inbox.length}건</strong>
+          </div>
+          <ul className="live-chip-list">
+            {inbox.map(item => {
+              const isSteer = item.delivery !== "queue";
+              return (
+                <li key={item.id} className={`inbox-chip delivery-${isSteer ? "steer" : "queue"}`}>
+                  <span className="inbox-badge">{isSteer ? "즉시 반영" : "순서 대기"}</span>
+                  <span className="inbox-text" title={item.text}>{item.text || "(메시지)"}</span>
+                  {onToggleInboxDelivery && (
+                    <button
+                      type="button"
+                      className="quiet chip-action"
+                      title={isSteer ? "순서 대기로 변경" : "즉시 반영으로 변경"}
+                      onClick={() => onToggleInboxDelivery(item)}
+                    >
+                      {isSteer ? "대기로" : "즉시로"}
+                    </button>
+                  )}
+                  {onCancelInbox && (
+                    <button
+                      type="button"
+                      className="quiet chip-action"
+                      aria-label={`대기 지시 취소: ${item.text || item.id}`}
+                      onClick={() => onCancelInbox(item)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {showJobs && (
+        <div className="live-tray live-jobs" aria-label="백그라운드 작업">
+          <div className="live-tray-head">
+            <strong>백그라운드 작업 {visibleJobs.length}건</strong>
+          </div>
+          <ul className="live-chip-list">
+            {visibleJobs.map(job => {
+              const kind = JOB_KIND_LABEL[String(job.kind ?? "")] ?? String(job.kind ?? "작업");
+              const status = JOB_STATUS_LABEL[String(job.status ?? "running")] ?? String(job.status ?? "");
+              const label = job.title || job.label || job.description || job.command || job.agent || job.id;
+              const isRunning = job.status === "running" || job.status === "pending";
+              return (
+                <li key={job.id} className={`job-chip status-${job.status ?? "running"}`}>
+                  <span className="job-kind">{kind}</span>
+                  {job.childSessionID && onOpenChildSession ? (
+                    <button
+                      type="button"
+                      className="quiet job-link"
+                      title="하위 세션 열기"
+                      onClick={() => onOpenChildSession(job.childSessionID)}
+                    >
+                      {label}
+                    </button>
+                  ) : (
+                    <span className="job-label" title={label}>{label}</span>
+                  )}
+                  <span className="job-status">{status}</span>
+                  {isRunning && onCancelJob && (
+                    <button
+                      type="button"
+                      className="quiet chip-action"
+                      aria-label={`백그라운드 작업 취소: ${label}`}
+                      onClick={() => onCancelJob(job.id)}
+                    >
+                      취소
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {showTodos && (
         <div className="live-todos">
           <button
             type="button"

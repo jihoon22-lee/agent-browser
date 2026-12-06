@@ -24,13 +24,13 @@
 
 ## Phase 2: 리치 v2 이벤트 UX · 디자인 (`feat/v2-rich-ux`)
 
-- [ ] Durable Session Log (`/api/experimental/session/:id/log?after=seq&follow=true`) 무손실 재연결 및 폴백
-- [ ] `LiveActivityDock` v2 정밀 시각화(TTFT, `tool.input.delta`, `tool.progress`, `compaction` 라이브, v2 하단 인박스/작업) + Bridge MCP `notifications/progress` 연동 검증
-- [ ] 실행 중 `Steer` / `Queue` 인박스 UI (컴포저 전송 모드·대기 칩 전환/취소)
-- [ ] 백그라운드 작업(`Job`) 트레이 + `[백그라운드로 보내기]` (`POST /background`)
-- [ ] 3단계 `Revert` 스테이징 미리보기 배너 (`stage`/`commit`/`clear`)
-- [ ] 저장된 권한(`permission/saved`) 관리 서랍 + 작업 공간 Git(`vcs`) 배지 + 실시간 비용/예산(`usage.updated`/`usage/limits`) 게이지
-- [ ] Phase 2 검증(Vitest, Playwright E2E, 320/440px × Latte/Mocha WCAG 4.5:1 대비 & PNG 육안 확인) → PR #2 → CI → `main` 병합
+- [x] Durable Session Log (`/api/experimental/session/:id/log?after=seq&follow=true`) 무손실 재연결 및 폴백
+- [x] `LiveActivityDock` v2 정밀 시각화(TTFT, `tool.input.delta`, `tool.progress`, `compaction` 라이브, v2 하단 인박스/작업) + Bridge MCP `notifications/progress` 연동 검증
+- [x] 실행 중 `Steer` / `Queue` 인박스 UI (컴포저 전송 모드·대기 칩 전환/취소)
+- [x] 백그라운드 작업(`Job`) 트레이 + `[백그라운드로 보내기]` (`POST /background`)
+- [x] 3단계 `Revert` 스테이징 미리보기 배너 (`stage`/`commit`/`clear`)
+- [x] 저장된 권한(`permission/saved`) 관리 서랍 + 작업 공간 Git(`vcs`) 배지 + 실시간 비용/예산(`usage.updated`/`usage/limits`) 게이지
+- [x] Phase 2 검증(Vitest, Playwright E2E, 320/440px × Latte/Mocha WCAG 4.5:1 대비 & PNG 육안 확인) → PR #2 → CI → `main` 병합
 
 ## Phase 3: A2UI v2 심화 통합 & `v0.7.0` 릴리스 (`feat/v2-a2ui`)
 

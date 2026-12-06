@@ -52,3 +52,5 @@
 - **Todo API 부재:** v2 OpenAPI에 `/todo` 경로와 `todo.updated` 이벤트가 없다. v2 세션에서는 `LiveActivityDock` 하단을 인박스 대기열(`Inbox`)과 백그라운드 작업(`Job`)으로 대체한다.
 - **`POST /prompt`의 `system` 필드 제거:** 브라우저 요청 지시문(`requestId`, 작업 탭, 첨부, vision/debugger 플래그)과 A2UI 가이드는 `instructions/entries/{key}`(기능 감지) 또는 `POST /synthetic (resume: false)`로 전달한다.
 - **MCP 초기화 지연:** location 최초 요청 직후 `/api/mcp`가 빈 배열 `[]` 또는 `pending`을 반환할 수 있으므로 Bridge 준비 루프에서 `connected`까지 대기한다.
+- **카탈로그 비동기 초기화:** 새 location 최초 요청 직후 `/api/provider`·`/api/model`이 빈 배열 `[]`을 반환한 뒤 약 1초 후 `provider.updated`·`model.updated`·`agent.updated`·`command.updated` 이벤트와 함께 채워진다. Extension은 해당 이벤트를 수신해 카탈로그를 자동 갱신한다.
+- **MCP `notifications/progress` 실측 결과:** `opencode v2.4.5` MCP 클라이언트는 아직 MCP `notifications/progress`를 `session.tool.progress`로 전달하지 않으며, `session.tool.progress`는 OpenCode 내장 도구(셸·코드모드·하위 작업 등)가 `metadata`를 담아 방출한다. 따라서 Bridge MCP에 미사용 진행 알림을 추가하지 않고, Extension `LiveActivityDock`·`ToolCard`는 `session.tool.progress`를 범용 렌더링한다.
