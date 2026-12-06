@@ -451,4 +451,66 @@ describe("A2uiCard & SafeMarkdown integration", () => {
     await act(async () => root.render(createElement(A2uiCard, { source: noRoot, markdownRenderer: plainMd })));
     expect(host.querySelector(".a2ui-fallback")).not.toBeNull();
   });
+
+  it("renders DiffPreview, ArtifactEmbed (with URL safety guard), and StepList custom widgets", async () => {
+    const payload = JSON.stringify({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "v2_widgets",
+        catalogId: AGENT_BROWSER_CATALOG_ID,
+        components: [
+          { id: "root", component: "Column", children: ["diff1", "art_safe", "art_unsafe", "steps1"] },
+          {
+            id: "diff1",
+            component: "DiffPreview",
+            file: "src/app.ts",
+            additions: 2,
+            deletions: 1,
+            patch: "@@ -1,2 +1,3 @@\n-old line\n+new line\n+second line",
+          },
+          {
+            id: "art_safe",
+            component: "ArtifactEmbed",
+            title: "리포트",
+            kind: "static",
+            url: "https://artifacts.example/report.html",
+            text: "요약 내용",
+          },
+          {
+            id: "art_unsafe",
+            component: "ArtifactEmbed",
+            title: "차단 대상",
+            url: "javascript:alert(1)",
+            text: "안전 텍스트만 표시",
+          },
+          {
+            id: "steps1",
+            component: "StepList",
+            title: "실행 단계",
+            steps: [
+              { label: "페이지 열기", status: "completed", detail: "200 OK" },
+              { label: "표 추출", status: "running" },
+            ],
+          },
+        ],
+        dataModel: {},
+      },
+    });
+
+    await act(async () => root.render(createElement(A2uiCard, { source: payload, markdownRenderer: plainMd })));
+
+    expect(host.querySelector(".a2ui-diff-card")?.textContent).toContain("src/app.ts");
+    expect(host.querySelectorAll(".a2ui-diff-body .diff-add")).toHaveLength(2);
+    expect(host.querySelectorAll(".a2ui-diff-body .diff-del")).toHaveLength(1);
+
+    // Only the safe HTTP(S) artifact link renders an <a>; javascript: URL is stripped, no <img> or <iframe>.
+    expect(host.querySelectorAll("iframe")).toHaveLength(0);
+    const links = [...host.querySelectorAll<HTMLAnchorElement>(".a2ui-artifact-card a")];
+    expect(links).toHaveLength(1);
+    expect(links[0]!.href).toBe("https://artifacts.example/report.html");
+    expect(host.textContent).toContain("안전 텍스트만 표시");
+
+    expect(host.querySelector(".a2ui-step-list")?.textContent).toContain("실행 단계");
+    expect(host.querySelectorAll(".a2ui-step")).toHaveLength(2);
+  });
 });

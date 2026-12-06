@@ -6,10 +6,11 @@ import { CopyButton } from "./CopyButton";
 import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/A2uiCard";
+import { FormCard } from "./a2ui/FormCard";
 
 export function QuestionCard({ request, onReply, onReplyForm }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void>; onReplyForm?: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {
   if (request.kind === "form" && Array.isArray(request.fields)) {
-    return <BasicFormCard request={request} onReply={answer => (onReplyForm ? onReplyForm(request, answer) : onReply(request, answer === null ? undefined : []))} />;
+    return <FormCard request={request} onReplyForm={(req, answer) => (onReplyForm ? onReplyForm(req, answer) : onReply(req, answer === null ? undefined : []))} />;
   }
   const [answers, setAnswers] = useState<string[][]>(() => (request.questions ?? []).map(() => []));
   const [custom, setCustom] = useState<string[]>(() => (request.questions ?? []).map(() => "")), [busy, setBusy] = useState(false);
@@ -18,121 +19,6 @@ export function QuestionCard({ request, onReply, onReplyForm }: { request: Data;
     {(question.options ?? []).map((option: Data) => <label className="choice" key={option.label}><input type={question.multiple ? "checkbox" : "radio"} name={`${request.id}-${index}`} checked={answers[index]?.includes(option.label) ?? false} onChange={event => { setAnswers(previous => previous.map((value, i) => i !== index ? value : question.multiple ? event.target.checked ? [...value, option.label] : value.filter(item => item !== option.label) : [option.label])); if (!question.multiple) setCustom(previous => previous.map((value, i) => i === index ? "" : value)); }} /><span>{option.label}{option.description && <small>{option.description}</small>}</span></label>)}
     {question.custom !== false && <label>직접 답변<input value={custom[index] ?? ""} onChange={event => { setCustom(previous => previous.map((value, i) => i === index ? event.target.value : value)); if (!question.multiple) setAnswers(previous => previous.map((value, i) => i === index ? [] : value)); }} /></label>}
   </fieldset>)}<div className="toolbar"><button className="primary" disabled={busy || answers.some((answer, i) => !answer.length && !custom[i]?.trim())} onClick={() => void submit()}>답변 제출</button><button disabled={busy} onClick={() => void submit(true)}>질문 취소</button></div></article>;
-}
-function BasicFormCard({ request, onReply }: { request: Data; onReply: (answer: Record<string, unknown> | null) => Promise<void> }) {
-  const fields: Data[] = Array.isArray(request.fields) ? request.fields : [];
-  const [values, setValues] = useState<Record<string, unknown>>(() => {
-    const init: Record<string, unknown> = {};
-    for (const f of fields) {
-      if (f.default !== undefined) init[f.key] = f.default;
-      else if (f.type === "boolean") init[f.key] = false;
-      else if (f.type === "multiselect") init[f.key] = [];
-      else if (f.type !== "external") init[f.key] = "";
-    }
-    return init;
-  });
-  const [busy, setBusy] = useState(false);
-  const submit = async (cancel = false) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (cancel) { await onReply(null); return; }
-      const answer: Record<string, unknown> = {};
-      for (const f of fields) {
-        if (f.type === "external" || f.hidden) continue;
-        const raw = values[f.key];
-        if (f.type === "number" || f.type === "integer") {
-          if (raw !== "" && raw !== undefined) answer[f.key] = Number(raw);
-        } else if (f.type === "boolean") {
-          answer[f.key] = Boolean(raw);
-        } else if (f.type === "multiselect") {
-          answer[f.key] = Array.isArray(raw) ? raw : [];
-        } else if (typeof raw === "string" && (raw !== "" || f.required)) {
-          answer[f.key] = raw;
-        }
-      }
-      await onReply(answer);
-    } finally { setBusy(false); }
-  };
-  const missingRequired = fields.some(f => {
-    if (!f.required || f.hidden || f.type === "external") return false;
-    const v = values[f.key];
-    if (f.type === "multiselect") return !Array.isArray(v) || v.length === 0;
-    if (f.type === "boolean") return typeof v !== "boolean";
-    return v === undefined || v === null || String(v).trim() === "";
-  });
-  return (
-    <article className="request-card" aria-label={request.title || "입력 폼"}>
-      <h3><SparkleIcon size={14} /> {request.title || "답변이 필요합니다"}</h3>
-      {fields.filter(f => !f.hidden).map((field: Data) => {
-        if (field.type === "external") {
-          const href = safeLink(String(field.url ?? ""));
-          return (
-            <div key={field.key} className="form-field">
-              <strong>{field.title || field.key}</strong>
-              {field.description && <p className="muted">{field.description}</p>}
-              {href ? <a href={href} target="_blank" rel="noopener noreferrer">외부 링크 열기</a> : <small className="muted">허용되지 않은 링크입니다.</small>}
-            </div>
-          );
-        }
-        if (field.type === "boolean") {
-          return (
-            <label key={field.key} className="choice">
-              <input type="checkbox" disabled={busy} checked={Boolean(values[field.key])} onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.checked }))} />
-              <span>{field.title || field.key}{field.description && <small>{field.description}</small>}</span>
-            </label>
-          );
-        }
-        if (field.type === "multiselect") {
-          const selected = Array.isArray(values[field.key]) ? (values[field.key] as string[]) : [];
-          return (
-            <fieldset key={field.key} disabled={busy}>
-              <legend>{field.title || field.key}</legend>
-              {field.description && <p>{field.description}</p>}
-              {(field.options ?? []).map((opt: Data) => (
-                <label key={opt.value} className="choice">
-                  <input type="checkbox" checked={selected.includes(opt.value)} onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.checked ? [...selected, opt.value] : selected.filter(v => v !== opt.value) }))} />
-                  <span>{opt.label}{opt.description && <small>{opt.description}</small>}</span>
-                </label>
-              ))}
-            </fieldset>
-          );
-        }
-        if (field.type === "string" && Array.isArray(field.options) && field.options.length > 0) {
-          return (
-            <fieldset key={field.key} disabled={busy}>
-              <legend>{field.title || field.key}</legend>
-              {field.description && <p>{field.description}</p>}
-              {field.options.map((opt: Data) => (
-                <label key={opt.value} className="choice">
-                  <input type="radio" name={`${request.id}-${field.key}`} checked={values[field.key] === opt.value} onChange={() => setValues(prev => ({ ...prev, [field.key]: opt.value }))} />
-                  <span>{opt.label}{opt.description && <small>{opt.description}</small>}</span>
-                </label>
-              ))}
-              {field.custom && <label>직접 입력<input value={String(values[field.key] ?? "")} onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.value }))} /></label>}
-            </fieldset>
-          );
-        }
-        return (
-          <label key={field.key} className="form-field">
-            <span>{field.title || field.key}</span>
-            {field.description && <small className="muted">{field.description}</small>}
-            <input
-              disabled={busy}
-              type={field.type === "number" || field.type === "integer" ? "number" : field.format === "email" ? "email" : field.format === "date" ? "date" : "text"}
-              placeholder={field.placeholder}
-              value={String(values[field.key] ?? "")}
-              onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.value }))}
-            />
-          </label>
-        );
-      })}
-      <div className="toolbar">
-        <button className="primary" disabled={busy || missingRequired} onClick={() => void submit(false)}>답변 제출</button>
-        <button disabled={busy} onClick={() => void submit(true)}>취소</button>
-      </div>
-    </article>
-  );
 }
 export function PermissionCard({ request, onReply }: { request: Data; onReply: (request: Data, reply: "once" | "always" | "reject") => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -300,12 +186,27 @@ export const MessageCard = memo(function MessageCard({ message, continued, enabl
     ? (firstTokenAt - createdAt < 1000 ? `첫 토큰 ${Math.round(firstTokenAt - createdAt)}ms` : `첫 토큰 ${((firstTokenAt - createdAt) / 1000).toFixed(1)}초`)
     : "";
   const totalDurLabel = !user && ttftLabel ? formatDuration(createdAt, completedAt) : "";
-  return <article className={`message ${user ? "user" : "assistant"}${continued ? " continued" : ""}`} data-message-id={message.info.id}>
+  const a2uiMeta = user && message.info.metadata?.source === "a2ui" ? (message.info.metadata as Data) : null;
+  return <article className={`message ${user ? "user" : "assistant"}${continued ? " continued" : ""}${a2uiMeta ? " a2ui-action-msg" : ""}`} data-message-id={message.info.id}>
     {!continued && <header><strong className={user ? undefined : "assistant-name"}>{!user && <SparkleIcon size={12} />}{user ? "나" : message.info.agent ?? "OpenCode"}</strong><time>{time(message)}</time>
       {ttftLabel && <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">{ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}</small>}
       {user && <span className="message-actions"><button onClick={() => onFork(message.info.id)}>여기서 분기</button><button onClick={() => setConfirmRevert(true)}>이전으로 되돌리기</button></span>}</header>}
     {confirmRevert && <div className="inline-confirm" role="group" aria-label="되돌리기 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setConfirmRevert(false); } }}><p>이 메시지 이전으로 대화·서버 파일 변경을 되돌릴까요? 이미 완료된 웹사이트 작업은 되돌리지 않습니다.</p><div className="toolbar"><button className="stop" onClick={() => { setConfirmRevert(false); onRevert(message.info.id); }}>되돌리기 확인</button><button autoFocus onClick={() => setConfirmRevert(false)}>취소</button></div></div>}
-    {grouped}
+    {a2uiMeta ? (
+      <details className="a2ui-action-chip">
+        <summary>
+          <SparkleIcon size={12} />
+          <span className="a2ui-badge tone-ai">A2UI 액션</span>
+          <strong>{String(a2uiMeta.actionName ?? "action")}</strong>
+          {typeof a2uiMeta.surfaceId === "string" && a2uiMeta.surfaceId && <small className="muted">({a2uiMeta.surfaceId})</small>}
+        </summary>
+        {a2uiMeta.context && Object.keys(a2uiMeta.context).length > 0 ? (
+          <pre>{JSON.stringify(a2uiMeta.context, null, 2)}</pre>
+        ) : (
+          <p className="muted">{String(a2uiMeta.summary ?? messageText(message))}</p>
+        )}
+      </details>
+    ) : grouped}
     {message.info.error && <div className="error" role="alert"><span>{message.info.error.data?.message ?? message.info.error.message ?? message.info.error.name}</span>{!user && retryText && onRetry && <div className="toolbar"><button type="button" onClick={() => onRetry(retryText)}>수정 후 재전송</button></div>}</div>}
   </article>;
 });

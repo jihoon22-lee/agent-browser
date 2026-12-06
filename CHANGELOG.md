@@ -1,5 +1,24 @@
 # 변경 기록
 
+## [0.7.0] - 2026-12-06
+
+OpenCode v2(`v2.4.5` 실측 기준)를 자동 감지 듀얼 어댑터로 전면 지원하며, v2의 리치 이벤트 스트림을 활용한 사이드 패널 UX 고도화와 `Form` ↔ A2UI 통합을 추가했습니다. 기존 OpenCode v1(1.18~1.19) 호환성은 그대로 유지됩니다.
+
+- **OpenCode v1/v2 자동 감지 코어 (Bridge · Installer · Extension):**
+  - **Bridge:** `/api/info` + `/openapi.json` (v2)과 `/global/health` + `/doc` (v1)을 자동 판별하고 `RuntimeInfo`에 `apiVersion`·`capabilities`를 노출합니다. v2에서는 `--pure`를 생략하고 `opencode --server <url> <dir>` attach 명령과 `mcp.servers.browser`(`disabled: false`) 오버레이를 생성하며, `/api/mcp` 배열·`/api/session/active` 맵을 파싱합니다.
+  - **Windows 설치 마법사 및 PowerShell:** 감지한 OpenCode 버전(v1/v2)에 따라 `mcp.browser` 또는 `mcp.servers.browser`를 자동으로 병합·제거합니다(기존 설치 경로 호환성 정책 유지).
+  - **Chrome Extension (`AgentClient`):** `OpenCodeV1Adapter`와 `OpenCodeV2Adapter`를 통합해 `/api/*`, `location[directory]`, 커서 페이지네이션, `/api/event` SSE, `/openapi.json` 기능 감지, 전용 `/model`·`/agent` 전환, `instructions/entries`(+ `synthetic` 폴백)을 자동 선택합니다.
+- **v2 리치 이벤트 UX & Durable Session Log:**
+  - **Durable Session Log (`/api/experimental/session/:id/log?after=seq&follow=true`):** 시퀀스 기반 무손실 재연결을 지원하고 정상 동기화 중 2초 폴링을 억제하며, 미지원 환경에서는 기존 `/api/event` + `resync`로 안전 폴백합니다.
+  - **`LiveActivityDock` v2 정밀 시각화:** 첫 토큰 응답 시간(TTFT), `tool.input.delta` 인자 준비 미리보기, `tool.progress` 진행 바, `compaction` 라이브 요약 미리보기, 실행 중 도구의 `[백그라운드로 보내기]`(`POST /background`)를 제공합니다.
+  - **실행 중 `Steer` / `Queue` 인박스 UI:** v2 응답 중에도 입력란에서 `즉시(Steer)` / `대기(Queue)` 모드로 후속 지시를 보내고 대기 칩의 전달 모드 전환·취소가 가능합니다.
+  - **백그라운드 `Job` 트레이, 3단계 `Revert` 미리보기, 작업 공간 배지·권한·사용 한도:** 백그라운드 작업 칩(하위 세션 바로가기·취소), 파일 변경 목록이 포함된 3단계 `Revert` 스테이징 배너(`stage`/`commit`/`clear`), 작업 공간 상단 Git 브랜치/변경 수 배지(`Vcs.Branch`), **작업 도구**의 저장된 권한 규칙(`permission/saved`) 관리 및 워크스페이스 사용 한도(`usage/limits`)·아티팩트(`artifacts`) 보기를 추가했습니다.
+- **A2UI v2 심화 통합 및 `Form` 통합 렌더러:**
+  - OpenCode v2 `Form` API 6종 필드(`string[email/uri/date/date-time/options/custom]`, `number`, `integer`, `boolean`, `multiselect[minItems/maxItems/custom]`, `external` HTTP(S) 보안 가드)와 `when` 조건부 표시 엔진을 A2UI 라이트 DOM 디자인 시스템으로 통합(`FormCard.tsx`)했습니다.
+  - A2UI 토글 전환 시 v2 `instructions/entries/agent-browser-a2ui`를 즉시 동기화하고, v2 스킬은 파일 첨부 우회 대신 네이티브 스킬 활성화(`POST /api/experimental/session/:id/skill`)를 사용합니다.
+  - v2 A2UI 카드 버튼 클릭 시 `metadata: { source: "a2ui", ... }`와 함께 회신(실행 중 기본 `steer`)하며 채팅에 접이식 **A2UI 액션 칩**으로 표시합니다.
+  - 선별 커스텀 A2UI 위젯 3종(`DiffPreview`, `ArtifactEmbed`, `StepList`)을 추가하고 `SKILL.md`에 문서화했습니다(무료 모델 안정성을 위해 기본 시스템 프롬프트는 경량 유지).
+
 ## [0.6.2] - 2026-11-27
 
 실제 LLM 라이브 검증(`opencode/deepseek-v4.1-flash-free`)에서 발견된 A2UI 폼 입력 바인딩 누락 문제를 보완한 패치입니다.

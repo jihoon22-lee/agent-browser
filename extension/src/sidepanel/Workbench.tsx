@@ -19,6 +19,7 @@ import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
+import { ArtifactCard } from "./a2ui/catalog";
 import { A2UI_SKILL_MARKDOWN, A2UI_SYSTEM_PROMPT } from "./a2ui/skill";
 
 export type WorkspaceView = "chat" | "sessions" | "browser";
@@ -92,7 +93,17 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
   const [a2uiEnabled,setA2uiEnabled]=useState(true);
   useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});setA2uiEnabled(s.a2uiEnabled!==false);}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
-  const toggleA2ui = (enabled: boolean) => { setA2uiEnabled(enabled); void chrome.storage.local?.set?.({ a2uiEnabled: enabled }).catch(() => {}); };
+  const toggleA2ui = (enabled: boolean) => {
+    setA2uiEnabled(enabled);
+    void chrome.storage.local?.set?.({ a2uiEnabled: enabled }).catch(() => {});
+    if (wb.apiVersion === "v2" && wb.sessionId && wb.capabilities.instructions && wb.client.current) {
+      const sid = wb.sessionId;
+      void (enabled
+        ? wb.client.current.putInstruction?.(sid, "agent-browser-a2ui", A2UI_SYSTEM_PROMPT)
+        : wb.client.current.deleteInstruction?.(sid, "agent-browser-a2ui")
+      )?.catch(() => {});
+    }
+  };
   const [favorites, setFavorites] = useState<string[]>([]);
   const { theme, chooseTheme } = useTheme();
   const [drawer, setDrawer] = useState<"environment" | "tools" | "theme" | null>(null);
@@ -279,7 +290,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   async function selectSession(session: Data) { const selection = wb.selectSession(session), current = wb.captureScope(); await selection; if (current()) { onViewChange("chat"); setDrawer(null); } }
   async function selectParent() { if (!currentSession?.parentID) return; const current = wb.captureScope(), parent = wb.knownSessions[currentSession.parentID] ?? await api().getSession(currentSession.parentID); if (current() && parent?.id) await selectSession(parent); }
   async function compact() { const current = wb.captureScope(); if (!model) throw new Error("압축에 사용할 모델을 선택하세요."); await api().compactSession(requireSessionId(), { providerID: model.providerID, modelID: model.id }); if (current()) await wb.resync(); }
-  async function send(overrideText?: string) {
+  async function send(overrideText?: string, opts?: { metadata?: Record<string, unknown>; delivery?: "steer" | "queue" }) {
     const isOverride = typeof overrideText === "string";
     const textToSend = isOverride ? overrideText : draft;
     const filesToSend = isOverride ? [] : attachments;
@@ -324,18 +335,20 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           const selectedApi = api(), activeSessionId = requireSessionId(), messageID = "msg_" + crypto.randomUUID().replaceAll("-", "");
           const fileParts = filesToSend.filter(part => part.type === "file");
           const agentParts = filesToSend.filter(part => part.type === "agent");
+          const chosenDelivery = opts?.delivery ?? deliveryMode;
           await selectedApi.sendPrompt(activeSessionId, {
             messageID,
             text: textToSend,
             files: fileParts,
             agents: agentParts,
-            delivery: deliveryMode,
+            delivery: chosenDelivery,
+            ...(opts?.metadata ? { metadata: opts.metadata } : {}),
           });
           if (canSubmit()) {
             if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) {
               setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {});
             }
-            setNotice(deliveryMode === "steer" ? "실행 중인 대화에 즉시 반영 지시를 보냈습니다." : "다음 순서 대기열에 추가했습니다.");
+            setNotice(chosenDelivery === "steer" ? "실행 중인 대화에 즉시 반영 지시를 보냈습니다." : "다음 순서 대기열에 추가했습니다.");
           }
           return;
         }
@@ -391,6 +404,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           instructions,
           model: modelSel,
           ...(agent ? { agent } : {}),
+          ...(opts?.metadata ? { metadata: opts.metadata } : {}),
         });
       }
       if (canSubmit()) { wb.watchResponse(); if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) { setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {}); } setNotice(""); await wb.resync(); }
@@ -483,13 +497,24 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         setNotice("세션과 모델이 연결된 상태에서 A2UI 액션을 전송할 수 있습니다.");
         return "blocked";
       }
+      const metadata = wb.apiVersion === "v2" ? {
+        source: "a2ui",
+        surfaceId: action.surfaceId,
+        actionName: action.name,
+        context: action.context,
+        summary: formatted,
+      } : undefined;
       if (running || sendLock.current) {
+        if (wb.apiVersion === "v2" && running && !sendLock.current && wb.capabilities.inbox !== false) {
+          void send(formatted, { metadata, delivery: "steer" });
+          return "sent";
+        }
         setDraft(formatted);
         composer.current?.focus();
         setNotice("응답이 진행 중입니다. 완료 후 보낼 수 있도록 입력란에 채웠습니다.");
         return "drafted";
       }
-      void send(formatted);
+      void send(formatted, { metadata });
       return "sent";
     },
   };
@@ -884,9 +909,40 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         return <details key={index}><summary>{file.file ?? file.path ?? "변경 파일"} · +{file.additions ?? "?"} −{file.deletions ?? "?"}</summary><pre className="diff-view">{typeof diffText === "string" && (file.patch || file.before !== undefined) ? renderDiffLines(diffText) : diffText}</pre><button onClick={() => download("diff.json", JSON.stringify(file, null, 2), "application/json")}>변경 내보내기</button></details>;
       })}
       <details><summary>셸 명령</summary><p>선택한 실행 환경의 작업 디렉터리에서 실행합니다. 대화형 터미널·외부 편집기는 기존 CLI를 사용하세요.</p><textarea aria-label="셸 명령" value={shell} onChange={event => setShell(event.target.value)} /><button disabled={!wb.sessionId || (wb.apiVersion === "v1" && !agent) || !shell.trim() || running} onClick={() => void perform(async () => { const current = wb.captureScope(); await api().sendShell(requireSessionId(), { agent, command: shell, ...(model ? { model: { providerID: model.providerID, modelID: model.id } } : {}) }); if (!current()) return; setShell(""); await wb.resync(); })}>셸 실행</button></details>
+      {wb.apiVersion === "v2" && wb.artifacts.length > 0 && (
+        <details open>
+          <summary>아티팩트 ({wb.artifacts.length})</summary>
+          <div className="artifacts-list">
+            {wb.artifacts.map((item: Data, index: number) => (
+              <ArtifactCard
+                key={item.id ?? index}
+                title={item.title ?? item.entry ?? "아티팩트"}
+                kind={item.provider}
+                url={item.url}
+                filename={item.entry}
+              />
+            ))}
+          </div>
+        </details>
+      )}
     </details>;
   const paletteTerm = (["commands", "skills"].includes(palette) ? "" : palette).toLowerCase();
-  const commandsPanel = <details className="workspace-section" open={paletteOpen} onToggle={event => setPaletteOpen(event.currentTarget.open)}><summary>커맨드·스킬·MCP</summary><input aria-label="커맨드·스킬 검색" placeholder="검색" value={palette === "commands" || palette === "skills" ? "" : palette} onChange={event => setPalette(event.target.value)} /><ul className="command-list">{wb.commands.filter(command => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(command => <li key={command.name}><button onClick={() => { setDraft(`/${command.name} `); setDrawer(null); composer.current?.focus(); }}>/{command.name}</button><span>{command.source === "mcp" ? "MCP 프롬프트" : command.source === "skill" ? "스킬" : "사용자 커맨드"}</span><p>{command.description}</p>{command.hints?.length > 0 && <small>인수: {command.hints.join(" · ")}</small>}</li>)}{wb.skills.filter(skill => !wb.commands.some(command => command.name === skill.name) && `${skill.name} ${skill.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(skill => <li key={skill.name}><button onClick={() => void perform(async () => { const current = wb.captureScope(); const part = await textFilePart(`${skill.name}-SKILL.md`, `스킬 위치: ${skill.location}\n\n${skill.content}`); if (!current()) return; setAttachments(previous => [...previous, part]); setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`); setDrawer(null); composer.current?.focus(); })}>{skill.name} 스킬 첨부</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. 그 외 스킬은 정의를 첨부해 기존 에이전트에게 사용을 요청합니다.</p><pre>{JSON.stringify(wb.mcp, null, 2)}</pre></details>;
+  const commandsPanel = <details className="workspace-section" open={paletteOpen} onToggle={event => setPaletteOpen(event.currentTarget.open)}><summary>커맨드·스킬·MCP</summary><input aria-label="커맨드·스킬 검색" placeholder="검색" value={palette === "commands" || palette === "skills" ? "" : palette} onChange={event => setPalette(event.target.value)} /><ul className="command-list">{wb.commands.filter(command => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(command => <li key={command.name}><button onClick={() => { setDraft(`/${command.name} `); setDrawer(null); composer.current?.focus(); }}>/{command.name}</button><span>{command.source === "mcp" ? "MCP 프롬프트" : command.source === "skill" ? "스킬" : "사용자 커맨드"}</span><p>{command.description}</p>{command.hints?.length > 0 && <small>인수: {command.hints.join(" · ")}</small>}</li>)}{wb.skills.filter(skill => !wb.commands.some(command => command.name === skill.name) && `${skill.name} ${skill.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(skill => <li key={skill.id ?? skill.name}><button onClick={() => void perform(async () => {
+    const current = wb.captureScope();
+    if (wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId) {
+      await api().activateSkill?.(requireSessionId(), skill.id);
+      if (!current()) return;
+      setNotice(`${skill.name} 스킬을 현재 세션에 활성화했습니다.`);
+      setDrawer(null);
+      return;
+    }
+    const part = await textFilePart(`${skill.name}-SKILL.md`, `스킬 위치: ${skill.location}\n\n${skill.content}`);
+    if (!current()) return;
+    setAttachments(previous => [...previous, part]);
+    setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`);
+    setDrawer(null);
+    composer.current?.focus();
+  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><pre>{JSON.stringify(wb.mcp, null, 2)}</pre></details>;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
@@ -897,7 +953,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><span className="connection-line" role="status">{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && wb.vcs?.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div>
+    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><span className="connection-line" role="status">{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && typeof wb.vcs?.branch === "string" && wb.vcs.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>

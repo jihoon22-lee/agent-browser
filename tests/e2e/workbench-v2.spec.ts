@@ -113,7 +113,7 @@ test("V2-02 pending v2 Form and Permission survive panel closure and submit once
   await expect(formCard).toBeVisible();
   await formCard.getByRole("radio", { name: "정밀" }).check();
   await formCard.getByRole("textbox", { name: "메모" }).fill("테스트 메모");
-  await formCard.getByRole("button", { name: "답변 제출" }).click();
+  await formCard.getByRole("button", { name: "확인 제출" }).click();
   await expect(formCard).toHaveCount(0);
 
   expect(api.state.replies.filter((r) => r.id === form.id)).toEqual([
@@ -314,4 +314,55 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
       await info.attach(`v2-rich-${theme}-${width}`, { path: shot, contentType: "image/png" });
     }
   }
+});
+
+test("V2-08 unified Form when/external, native skill activation, instructions/entries toggle, A2UI metadata chip & new widgets", async () => {
+  const id = await createSession();
+
+  // 1. Live A2UI toggle updates instructions/entries via DELETE/PUT
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await panel.getByText("A2UI 생성형 카드", { exact: true }).click();
+  const a2uiToggle = panel.getByRole("checkbox", { name: /인터랙티브 카드로 생성/ });
+  await a2uiToggle.uncheck();
+  await expect.poll(() =>
+    api.state.requests.some((r) => r.method === "DELETE" && r.path === `/api/experimental/session/${id}/instructions/entries/agent-browser-a2ui`),
+  ).toBe(true);
+  await a2uiToggle.check();
+  await expect.poll(() =>
+    api.state.requests.some((r) => r.method === "PUT" && r.path === `/api/experimental/session/${id}/instructions/entries/agent-browser-a2ui`),
+  ).toBe(true);
+
+  // 2. Native v2 skill activation
+  await panel.getByText("커맨드·스킬·MCP", { exact: true }).click();
+  await panel.getByRole("button", { name: "v2-skill 스킬 활성화", exact: true }).click();
+  await expect.poll(() =>
+    api.state.requests.some((r) => r.method === "POST" && r.path === `/api/experimental/session/${id}/skill`),
+  ).toBe(true);
+
+  // 3. Render A2UI card with DiffPreview, ArtifactEmbed, StepList & interactive Button -> triggers v2 metadata action chip!
+  const a2uiBlock = JSON.stringify({
+    version: "1.0",
+    createSurface: {
+      surfaceId: "v2_card",
+      catalogId: "https://agent-browser.local/catalogs/v1",
+      components: [
+        { id: "root", component: "Column", children: ["diff1", "steps1", "btn1"] },
+        { id: "diff1", component: "DiffPreview", file: "index.ts", additions: 1, deletions: 1, patch: "-old\n+new" },
+        { id: "steps1", component: "StepList", title: "체크리스트", steps: [{ label: "분석 완료", status: "completed" }] },
+        { id: "btn1", component: "Button", child: "btn_txt", variant: "primary", action: { event: { name: "confirm_plan", context: { step: 1 } } } },
+        { id: "btn_txt", component: "Text", text: "계획 실행" },
+      ],
+      dataModel: {},
+    },
+  });
+  api.answer(id, `결과를 확인하세요.\n\n\`\`\`a2ui\n${a2uiBlock}\n\`\`\``);
+  await expect(panel.locator(".a2ui-diff-card")).toContainText("index.ts");
+  await expect(panel.locator(".a2ui-step-list")).toContainText("분석 완료");
+
+  // Click A2UI button -> sends structured metadata & renders compact A2UI action chip!
+  await panel.getByRole("button", { name: "계획 실행", exact: true }).click();
+  await expect.poll(() =>
+    api.state.requests.some((r) => r.path === `/api/session/${id}/prompt` && r.body?.metadata?.source === "a2ui"),
+  ).toBe(true);
+  await expect(panel.locator(".a2ui-action-chip")).toContainText("confirm_plan");
 });

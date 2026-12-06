@@ -88,6 +88,9 @@ When responding inside the AgentBrowser Chrome side panel, you can emit interact
   - \`DataTable\`: \`{ title?, columns: string[], rows: string[][], searchable?: boolean, selectable?: boolean, actionLabel?, onSelectAction? }\`
   - \`TabLink\`: \`{ title, tabId?: number, url?: string, subtitle? }\`
   - \`ProgressBar\`: \`{ label, value: number, max?: number, caption?, tone? }\`
+  - \`DiffPreview\`: \`{ title?, file?, additions?: number, deletions?: number, patch?, before?, after? }\`
+  - \`ArtifactEmbed\`: \`{ title?, kind?, mime?, url?, text?, filename?, caption? }\` (safe text/inline raster image/HTTP(S) link only; no auto-fetch/iframe)
+  - \`StepList\`: \`{ title?, steps: [{ label, status?: "pending"|"running"|"completed"|"error", detail? }] }\`
 
 ## Guidelines
 
