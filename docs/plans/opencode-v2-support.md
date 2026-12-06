@@ -1,6 +1,6 @@
 # OpenCode v2.4.5 지원 및 리치 이벤트 UX · A2UI 고도화 (`v0.7.0`)
 
-상태: Phase 1 착수 (2026-12-06). 설계 결정 8건 확정 완료. 요구사항 원장은 [handoff.md](../handoff.md), 호환성 실측은 [opencode-v1-compatibility.md](../opencode-v1-compatibility.md)·[opencode-v2-compatibility.md](../opencode-v2-compatibility.md), 검증 기록은 [status.md](../status.md)를 따른다.
+상태: Phase 1 완료 (2026-12-06). 설계 결정 8건 확정 완료. 요구사항 원장은 [handoff.md](../handoff.md), 호환성 실측은 [opencode-v1-compatibility.md](../opencode-v1-compatibility.md)·[opencode-v2-compatibility.md](../opencode-v2-compatibility.md), 검증 기록은 [status.md](../status.md)를 따른다.
 
 ## 확정된 설계 결정
 
@@ -16,11 +16,11 @@
 ## Phase 1: OpenCode v2 코어 호환 (`feat/v2-core`)
 
 - [x] `docs/reference/opencode-2.4.5-openapi.json`, `docs/opencode-v2-compatibility.md`, 본 계획 문서 작성 및 `AGENTS.md`/`docs/handoff.md` 정합 갱신
-- [ ] Bridge v1/v2 자동 감지·실행(`--pure` 분기, `--server` attach)·헬스(`/api/info`, `/openapi.json`)·MCP(`/api/mcp` 배열, `mcp.servers.browser`)·활성 세션(`/api/session/active`)·진단
-- [ ] Installer(`Discovery.cs`, `InstallerEngine.cs`, `Jsonc.cs`) & PowerShell(`installer-common.ps1`, `setup.ps1`) v2 버전 감지 및 `mcp.servers.browser` 병합/제거
-- [ ] Extension `AgentClient` 추상화 + `OpenCodeV1Adapter` + `OpenCodeV2Adapter` (`/api/*`, `location[directory]`, `/api/event`, `capabilities`, `model`/`agent` 전환, `instructions/entries`+`synthetic` 폴백)
-- [ ] Service Worker(`panel-requests.ts`, `vision-evidence.ts`) & Side Panel(`use-workbench.ts`, `workbench-state.ts`, `Workbench.tsx`, 기본 `Form` 카드) `AgentClient` 전환
-- [ ] Phase 1 검증(Bridge/Extension TDD, 합성 v2 E2E, 실제 격리 WSL `opencode v2.4.5` API/스트림 통합 테스트, 기존 v1 회귀) → PR #1 → CI → `main` 병합
+- [x] Bridge v1/v2 자동 감지·실행(`--pure` 분기, `--server` attach)·헬스(`/api/info`, `/openapi.json`)·MCP(`/api/mcp` 배열, `mcp.servers.browser`)·활성 세션(`/api/session/active`)·진단
+- [x] Installer(`Discovery.cs`, `InstallerEngine.cs`, `Jsonc.cs`) & PowerShell(`installer-common.ps1`, `setup.ps1`) v2 버전 감지 및 `mcp.servers.browser` 병합/제거
+- [x] Extension `AgentClient` 추상화 + `OpenCodeV1Adapter` + `OpenCodeV2Adapter` (`/api/*`, `location[directory]`, `/api/event`, `capabilities`, `model`/`agent` 전환, `instructions/entries`+`synthetic` 폴백)
+- [x] Service Worker(`panel-requests.ts`, `vision-evidence.ts`) & Side Panel(`use-workbench.ts`, `workbench-state.ts`, `Workbench.tsx`, 기본 `Form` 카드) `AgentClient` 전환
+- [x] Phase 1 검증(Bridge/Extension TDD, 합성 v2 E2E, 실제 격리 WSL `opencode v2.4.5` API/스트림 통합 테스트, 기존 v1 회귀) → PR #1 → CI → `main` 병합
 
 ## Phase 2: 리치 v2 이벤트 UX · 디자인 (`feat/v2-rich-ux`)
 
