@@ -1,0 +1,707 @@
+/** Synthetic OpenCode v2.4.5 HTTP/SSE fixture for UI and E2E verification. No model or OpenCode process is called. */
+import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+
+export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
+  const password = randomBytes(16).toString('hex');
+  const username = 'opencode';
+  const auth = 'Basic ' + Buffer.from(username + ':' + password).toString('base64');
+  const streams = new Set();
+  const logStreams = new Map();
+  const timers = new Set();
+  let sequence = 0;
+  const next = (prefix) => prefix + '_' + String(++sequence).padStart(6, '0');
+  const directory = '/synthetic/workspace-v2';
+
+  const state = {
+    sessions: [],
+    messages: new Map(),
+    forms: [],
+    permissions: [],
+    savedPermissions: [
+      { id: 'rule_1', action: 'browser_read', resource: '*', scope: 'workspace', decision: 'allow' },
+    ],
+    active: new Set(),
+    inbox: new Map(),
+    jobs: [],
+    artifacts: new Map(),
+    instructions: new Map(),
+    requests: [],
+    replies: [],
+    eventLog: new Map(),
+    vcs: { branch: 'feat/v2-preview', status: [{ path: 'README.md', status: 'modified' }] },
+    usageLimits: {
+      cost: { used: 0.42, limit: 5.0, period: 'monthly' },
+      tokens: { used: 12000, limit: 100000, period: 'daily' },
+    },
+    seqBySession: new Map(),
+    modelsCalled: 0,
+  };
+
+  const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
+  const model = {
+    id: 'fixture',
+    modelID: 'fixture',
+    providerID: 'fixture',
+    name: '합성 v2 모델',
+    family: 'fixture',
+    status: 'active',
+    enabled: true,
+    capabilities: {
+      temperature: true,
+      tools: true,
+      input: ['text', 'image', 'pdf'],
+      output: ['text'],
+    },
+    limit: { context: 16384, input: 14000, output: 2048 },
+    variants: [{ id: 'brief', settings: {} }, { id: 'deep', settings: {} }],
+  };
+  const alternateModel = { ...model, id: 'alternate', modelID: 'alternate', name: '대체 v2 모델' };
+  const hiddenModel = { ...model, providerID: 'unavailable', id: 'hidden', modelID: 'hidden', name: '노출 금지 v2 모델', enabled: false };
+  const providers = [
+    { id: 'fixture', name: '합성 v2 제공자', activation: 'enabled' },
+    { id: 'unavailable', name: '미연결 제공자', activation: 'disabled' },
+  ];
+  const agents = [
+    { id: 'build', name: 'build', description: '기본 빌드 에이전트', mode: 'primary', native: true },
+    { id: 'plan', name: 'plan', description: '계획 에이전트', mode: 'primary', native: true },
+    { id: 'custom-v2', name: 'custom-v2', description: '사용자 v2 에이전트', mode: 'all' },
+  ];
+  const commands = [
+    { name: 'command-v2', source: 'command', description: '합성 v2 커맨드', template: 'v2 $ARGUMENTS' },
+  ];
+  const skills = [
+    { id: 'skill-v2-a2ui', name: 'v2-skill', description: 'v2 네이티브 스킬', path: '/synthetic/skills/v2/SKILL.md', content: '# v2 스킬\n요약을 작성한다.' },
+  ];
+
+  const spec = JSON.parse(await readFile(new URL('../../docs/reference/opencode-2.4.5-openapi.json', import.meta.url), 'utf8'));
+
+  const emit = (type, data, sessionID = data?.sessionID) => {
+    let durable;
+    if (sessionID) {
+      const seq = (state.seqBySession.get(sessionID) || 0) + 1;
+      state.seqBySession.set(sessionID, seq);
+      durable = { aggregateID: sessionID, seq, version: 1 };
+    }
+    const event = {
+      id: next('evt'),
+      created: Date.now(),
+      type,
+      location: { directory },
+      ...(durable ? { durable } : {}),
+      data,
+    };
+    if (sessionID) {
+      const list = state.eventLog.get(sessionID) || [];
+      list.push(event);
+      state.eventLog.set(sessionID, list);
+      const targets = logStreams.get(sessionID);
+      if (targets) {
+        for (const stream of targets) stream.write('data: ' + JSON.stringify(event) + '\n\n');
+      }
+    }
+    for (const stream of streams) stream.write('data: ' + JSON.stringify(event) + '\n\n');
+    return event;
+  };
+
+  const schedule = (fn) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      fn();
+    }, responseDelayMs);
+    timers.add(timer);
+  };
+
+  function session(body = {}, dir = directory) {
+    const now = Date.now();
+    const value = {
+      id: next('ses'),
+      slug: 'synthetic-v2',
+      location: { directory: body.location?.directory || dir },
+      title: body.title || '새 합성 v2 세션',
+      time: { created: now, updated: now },
+      model: body.model || { providerID: 'fixture', id: 'fixture' },
+      agent: body.agent || 'build',
+      ...(body.parentID ? { parentID: body.parentID } : {}),
+    };
+    state.sessions.push(value);
+    state.messages.set(value.id, []);
+    state.inbox.set(value.id, []);
+    state.artifacts.set(value.id, []);
+    emit('session.created', { session: value }, value.id);
+    return value;
+  }
+
+  function saveMessage(sessionID, msg) {
+    const list = state.messages.get(sessionID);
+    if (!list) throw new Error('Unknown v2 fixture session: ' + sessionID);
+    const idx = list.findIndex((item) => item.id === msg.id);
+    if (idx < 0) list.push(msg);
+    else list[idx] = msg;
+    return msg;
+  }
+
+  function answer(sessionID, text = '합성 v2 응답입니다. **안전한 Markdown**\n\n```text\n한글 v2 코드 블록\n```\n<img src=x onerror=alert(1)>', opts = {}) {
+    const now = Date.now();
+    const messageID = next('msg');
+    const current = state.sessions.find((s) => s.id === sessionID);
+    const assistantMsg = {
+      id: messageID,
+      type: 'assistant',
+      agent: current?.agent || 'build',
+      model: current?.model || { providerID: 'fixture', id: 'fixture' },
+      time: { created: now, completed: now + 20 },
+      tokens,
+      cost: 0.002,
+      finish: 'stop',
+      content: [
+        { type: 'reasoning', text: 'v2 추론 단계 확인' },
+        ...(opts.includeTool
+          ? [{
+              type: 'tool',
+              id: 'call_v2_1',
+              name: 'browser_read',
+              time: { created: now, ran: now + 5, completed: now + 15 },
+              state: {
+                status: 'completed',
+                input: { mode: 'interactive' },
+                content: [{ type: 'text', text: '페이지 스냅샷 완료' }],
+                metadata: { title: '브라우저 읽기' },
+              },
+            }]
+          : []),
+        { type: 'text', text },
+      ],
+    };
+
+    emit('session.step.started', { sessionID, assistantMessageID: messageID, agent: assistantMsg.agent, model: assistantMsg.model, started: now }, sessionID);
+    emit('session.step.first-token', { sessionID, assistantMessageID: messageID }, sessionID);
+    emit('session.reasoning.started', { sessionID, assistantMessageID: messageID, ordinal: 0 }, sessionID);
+    emit('session.reasoning.delta', { sessionID, assistantMessageID: messageID, ordinal: 0, delta: 'v2 추론 단계 확인' }, sessionID);
+    emit('session.reasoning.ended', { sessionID, assistantMessageID: messageID, ordinal: 0, text: 'v2 추론 단계 확인' }, sessionID);
+    if (opts.includeTool) {
+      emit('session.tool.input.started', { sessionID, assistantMessageID: messageID, id: 'call_v2_1', name: 'browser_read' }, sessionID);
+      emit('session.tool.input.delta', { sessionID, assistantMessageID: messageID, id: 'call_v2_1', delta: '{"mode":"interactive"}' }, sessionID);
+      emit('session.tool.input.ended', { sessionID, assistantMessageID: messageID, id: 'call_v2_1', text: '{"mode":"interactive"}' }, sessionID);
+      emit('session.tool.called', { sessionID, assistantMessageID: messageID, id: 'call_v2_1', input: { mode: 'interactive' } }, sessionID);
+      emit('session.tool.progress', { sessionID, assistantMessageID: messageID, id: 'call_v2_1', metadata: { percent: 50, message: '요소 수집 중', title: '브라우저 읽기' } }, sessionID);
+      emit('session.tool.success', {
+        sessionID,
+        assistantMessageID: messageID,
+        id: 'call_v2_1',
+        content: [{ type: 'text', text: '페이지 스냅샷 완료' }],
+        metadata: { title: '브라우저 읽기' },
+      }, sessionID);
+    }
+    const textOrdinal = opts.includeTool ? 2 : 1;
+    emit('session.text.started', { sessionID, assistantMessageID: messageID, ordinal: textOrdinal }, sessionID);
+    emit('session.text.delta', { sessionID, assistantMessageID: messageID, ordinal: textOrdinal, delta: text.slice(0, 8) }, sessionID);
+    emit('session.text.delta', { sessionID, assistantMessageID: messageID, ordinal: textOrdinal, delta: text.slice(8) }, sessionID);
+    emit('session.text.ended', { sessionID, assistantMessageID: messageID, ordinal: textOrdinal, text }, sessionID);
+    saveMessage(sessionID, assistantMsg);
+    emit('session.step.streamed', { sessionID, assistantMessageID: messageID }, sessionID);
+    emit('session.step.ended', { sessionID, assistantMessageID: messageID, finish: 'stop', tokens, cost: 0.002 }, sessionID);
+    emit('session.usage.updated', { sessionID, assistantMessageID: messageID, tokens, cost: 0.002 }, sessionID);
+    state.active.delete(sessionID);
+    emit('session.execution.succeeded', { sessionID, reason: 'stop' }, sessionID);
+    return assistantMsg;
+  }
+
+  const addForm = (sessionID, customForm) => {
+    const form = customForm || {
+      id: next('frm'),
+      sessionID,
+      title: 'v2 설정 폼',
+      description: '실행 옵션을 선택하세요',
+      submitLabel: '확인 제출',
+      cancelLabel: '건너뛰기',
+      fields: [
+        { key: 'mode', type: 'string', title: '실행 모드', required: true, options: [{ value: 'fast', label: '빠름' }, { value: 'deep', label: '정밀' }] },
+        { key: 'note', type: 'string', title: '메모', required: false, placeholder: '선택 메모' },
+        { key: 'confirm', type: 'boolean', title: '자동 계속', default: true },
+      ],
+    };
+    state.forms.push(form);
+    emit('form.created', { form }, sessionID);
+    return form;
+  };
+
+  const addPermission = (sessionID) => {
+    const request = {
+      id: next('per'),
+      sessionID,
+      action: 'bash',
+      resources: ['echo 합성v2'],
+      save: ['echo *'],
+      metadata: { command: 'echo 합성v2', description: '합성 v2 권한 요청' },
+    };
+    state.permissions.push(request);
+    emit('permission.asked', request, sessionID);
+    return request;
+  };
+
+  const addJob = (sessionID, overrides = {}) => {
+    const job = {
+      id: next('job'),
+      sessionID,
+      kind: 'shell',
+      status: 'running',
+      label: '백그라운드 빌드',
+      created: Date.now(),
+      ...overrides,
+    };
+    state.jobs.push(job);
+    emit('experimental.job.updated', { job }, sessionID);
+    return job;
+  };
+
+  const server = createServer(async (req, res) => {
+    const origin = req.headers.origin;
+    if (origin?.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const send = (value, code = 200) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(value === undefined ? '' : JSON.stringify(value));
+    };
+    if (req.headers.authorization !== auth) {
+      send({ error: { message: 'Unauthorized' } }, 401);
+      return;
+    }
+
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const path = decodeURIComponent(url.pathname);
+    let raw = '';
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 25 * 1024 * 1024) {
+        send({ error: { message: 'Too large' } }, 413);
+        return;
+      }
+    }
+    let body = {};
+    try {
+      if (raw) body = JSON.parse(raw);
+    } catch {
+      send({ error: { message: 'Bad JSON' } }, 400);
+      return;
+    }
+    const query = Object.fromEntries(url.searchParams);
+    state.requests.push({ method: req.method, path, query, body });
+
+    try {
+      if (path === '/api/info') return send({ version: '2.4.5', uptime: 1000, capabilities: { persistentPty: true } });
+      if (path === '/openapi.json') return send(spec);
+      if (path === '/api/provider') return send({ data: providers });
+      if (path === '/api/model') return send({ data: [model, alternateModel, hiddenModel] });
+      if (path === '/api/model/default') return send({ data: { providerID: 'fixture', modelID: 'fixture', id: 'fixture' } });
+      if (path === '/api/agent') return send({ data: agents });
+      if (path === '/api/command') return send({ data: commands });
+      if (path === '/api/skill') return send({ data: skills });
+      if (path === '/api/mcp') return send({ data: [{ name: 'browser', status: { type: 'connected' } }] });
+      if (path === '/api/vcs') return send({ data: { branch: state.vcs.branch } });
+      if (path === '/api/vcs/status') return send({ data: state.vcs.status });
+      if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
+      if (path === '/api/experimental/artifacts') {
+        const sid = url.searchParams.get('sessionID');
+        return send({ data: sid ? (state.artifacts.get(sid) || []) : [] });
+      }
+
+      if (path === '/api/event') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        streams.add(res);
+        res.write('data: ' + JSON.stringify({ id: next('evt'), created: Date.now(), type: 'server.connected', data: {} }) + '\n\n');
+        req.on('close', () => streams.delete(res));
+        return;
+      }
+
+      if (path === '/api/form' && req.method === 'GET') {
+        return send({ data: state.forms });
+      }
+
+      if (path === '/api/permission/request' && req.method === 'GET') {
+        return send({ data: state.permissions });
+      }
+
+      if (path === '/api/permission/saved' && req.method === 'GET') {
+        return send({ data: state.savedPermissions });
+      }
+      const savedPermDel = /^\/api\/permission\/saved\/([^/]+)$/.exec(path);
+      if (savedPermDel && req.method === 'DELETE') {
+        state.savedPermissions = state.savedPermissions.filter((r) => r.id !== savedPermDel[1]);
+        return send({ data: true });
+      }
+
+      if (path === '/api/experimental/job' && req.method === 'GET') {
+        const sid = url.searchParams.get('sessionID');
+        return send({ data: sid ? state.jobs.filter((j) => j.sessionID === sid) : state.jobs });
+      }
+      const jobCancel = /^\/api\/experimental\/job\/([^/]+)\/cancel$/.exec(path);
+      if (jobCancel && req.method === 'POST') {
+        const job = state.jobs.find((j) => j.id === jobCancel[1]);
+        if (!job) return send({ error: { message: 'Job not found' } }, 404);
+        job.status = 'cancelled';
+        emit('experimental.job.updated', { job }, job.sessionID);
+        return send({ data: job });
+      }
+
+      if (path === '/api/fs/find') {
+        const q = url.searchParams.get('query') || '';
+        return send({ data: ['합성 v2 파일.txt', 'README.md'].filter((f) => f.includes(q)).map((p) => ({ path: p, name: p, type: 'file' })) });
+      }
+      if (path === '/api/fs/list') {
+        return send({ data: [{ name: '합성 v2 파일.txt', path: '합성 v2 파일.txt', type: 'file', ignored: false }] });
+      }
+      if (path.startsWith('/api/fs/read/')) {
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('v2 서버 파일 합성 내용');
+        return;
+      }
+
+      if (path === '/api/session/active' && req.method === 'GET') {
+        const activeMap = Object.fromEntries([...state.active].map((sid) => [sid, { type: 'running' }]));
+        return send({ data: activeMap });
+      }
+      if (path === '/api/session') {
+        if (req.method === 'POST') {
+          const dir = url.searchParams.get('location[directory]') || directory;
+          return send({ data: session(body, dir) });
+        }
+        const search = url.searchParams.get('search') || '';
+        const parentID = url.searchParams.get('parentID');
+        const limit = Number(url.searchParams.get('limit') || 100);
+        const list = state.sessions
+          .filter((s) => s.title.includes(search) && (parentID ? s.parentID === parentID : true))
+          .sort((a, b) => b.time.updated - a.time.updated)
+          .slice(0, limit);
+        return send({ data: list });
+      }
+
+      const expInstr = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/([^/]+)$/.exec(path);
+      if (expInstr) {
+        const [, sid, key] = expInstr;
+        const map = state.instructions.get(sid) || {};
+        if (req.method === 'PUT') {
+          map[key] = body;
+          state.instructions.set(sid, map);
+          return send({ data: { key, ...body } });
+        }
+        if (req.method === 'DELETE') {
+          delete map[key];
+          state.instructions.set(sid, map);
+          return send({ data: true });
+        }
+      }
+
+      const expSkill = /^\/api\/experimental\/session\/([^/]+)\/skill$/.exec(path);
+      if (expSkill && req.method === 'POST') {
+        const sid = expSkill[1];
+        emit('session.skill.activated', { sessionID: sid, skillID: body.id || body.skillID, name: body.name || body.id || body.skillID }, sid);
+        return send({ data: true });
+      }
+
+      const expLog = /^\/api\/experimental\/session\/([^/]+)\/log$/.exec(path);
+      if (expLog && req.method === 'GET') {
+        const sid = expLog[1];
+        const after = Number(url.searchParams.get('after') || 0);
+        const follow = url.searchParams.get('follow') === 'true';
+        const history = (state.eventLog.get(sid) || []).filter((e) => (e.durable?.seq ?? 0) > after);
+        if (follow) {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          for (const ev of history) res.write('data: ' + JSON.stringify(ev) + '\n\n');
+          res.write('data: ' + JSON.stringify({ id: next('evt'), created: Date.now(), type: 'log.synced', data: { sessionID: sid } }) + '\n\n');
+          let set = logStreams.get(sid);
+          if (!set) {
+            set = new Set();
+            logStreams.set(sid, set);
+          }
+          set.add(res);
+          req.on('close', () => set.delete(res));
+          return;
+        }
+        return send({ data: history });
+      }
+
+      const match = /^\/api\/session\/([^/]+)(?:\/(.*))?$/.exec(path);
+      if (!match) return send({ error: { message: 'Unknown v2 fixture API: ' + path } }, 404);
+      const id = match[1];
+      const action = match[2];
+      const current = state.sessions.find((s) => s.id === id);
+      if (!current) return send({ error: { message: 'Session not found' } }, 404);
+
+      if (!action) {
+        if (req.method === 'DELETE') {
+          state.sessions = state.sessions.filter((s) => s.id !== id);
+          state.messages.delete(id);
+          state.active.delete(id);
+          emit('session.deleted', { sessionID: id }, id);
+          return send({ data: true });
+        }
+        if (req.method === 'PATCH') {
+          Object.assign(current, body);
+          current.time.updated = Date.now();
+          if (typeof body.title === 'string') emit('session.renamed', { sessionID: id, title: current.title }, id);
+        }
+        return send({ data: current });
+      }
+
+      if (action === 'message' && req.method === 'GET') {
+        const list = state.messages.get(id) || [];
+        const order = url.searchParams.get('order');
+        const limit = Number(url.searchParams.get('limit') || 0);
+        let out = order === 'desc' ? [...list].reverse() : list;
+        if (limit > 0) out = out.slice(0, limit);
+        return send({ data: out });
+      }
+      if (action === 'diff' && req.method === 'GET') {
+        return send({ data: [{ file: 'fixture-v2.txt', before: '이전 v2', after: '변경 v2', additions: 1, deletions: 1 }] });
+      }
+      if (action === 'model' && req.method === 'POST') {
+        const m = body.model || body;
+        current.model = {
+          providerID: m.providerID,
+          id: m.id || m.modelID,
+          ...(m.variant ? { variant: m.variant } : {}),
+        };
+        current.time.updated = Date.now();
+        emit('session.updated', { session: current }, id);
+        return send({ data: current });
+      }
+      if (action === 'agent' && req.method === 'POST') {
+        current.agent = body.agent;
+        current.time.updated = Date.now();
+        emit('session.updated', { session: current }, id);
+        return send({ data: current });
+      }
+      if (action === 'interrupt' && req.method === 'POST') {
+        state.active.delete(id);
+        emit('session.execution.interrupted', { sessionID: id }, id);
+        return send({ data: true });
+      }
+      if (action === 'background' && req.method === 'POST') {
+        const job = addJob(id, { label: '백그라운드로 전환된 도구' });
+        state.active.delete(id);
+        emit('session.execution.succeeded', { sessionID: id, reason: 'backgrounded' }, id);
+        return send({ data: { job } });
+      }
+      if (action === 'fork' && req.method === 'POST') {
+        const branch = session({ title: current.title + ' (fork #1)', model: current.model, agent: current.agent }, current.location.directory);
+        const records = state.messages.get(id) || [];
+        const before = body.before || body.messageID;
+        const end = before ? records.findIndex((r) => r.id === before) : records.length;
+        state.messages.set(
+          branch.id,
+          records.slice(0, end < 0 ? records.length : end).map((r) => ({ ...r, id: next('msg') })),
+        );
+        return send({ data: branch });
+      }
+      if (action === 'revert/stage' && req.method === 'POST') {
+        current.revert = {
+          messageID: body.messageID,
+          staged: true,
+          files: [{ path: 'fixture-v2.txt', additions: 0, deletions: 2 }],
+        };
+        emit('session.revert.staged', { sessionID: id, revert: current.revert }, id);
+        return send({ data: current.revert });
+      }
+      if (action === 'revert/commit' && req.method === 'POST') {
+        delete current.revert;
+        emit('session.revert.committed', { sessionID: id }, id);
+        return send({ data: current });
+      }
+      if (action === 'revert' && req.method === 'DELETE') {
+        delete current.revert;
+        emit('session.revert.cleared', { sessionID: id }, id);
+        return send({ data: current });
+      }
+      if (action === 'compact' && req.method === 'POST') {
+        const msgId = next('msg');
+        const now = Date.now();
+        emit('session.compaction.started', { sessionID: id, messageID: msgId }, id);
+        emit('session.compaction.delta', { sessionID: id, messageID: msgId, text: '합성 v2 압축 요약' }, id);
+        saveMessage(id, {
+          id: msgId,
+          type: 'compaction',
+          reason: 'manual',
+          status: 'completed',
+          text: '합성 v2 압축 요약',
+          time: { created: now, completed: now + 10 },
+          tokens,
+          cost: 0,
+        });
+        emit('session.compaction.ended', { sessionID: id, messageID: msgId, text: '합성 v2 압축 요약' }, id);
+        return send({ data: true });
+      }
+      if (action === 'shell' && req.method === 'POST') {
+        const msgId = next('msg');
+        const now = Date.now();
+        const shellMsg = {
+          id: msgId,
+          type: 'shell',
+          shellID: next('sh'),
+          command: body.command,
+          status: 'exited',
+          exit: 0,
+          output: { output: '합성 v2 셸 실행 결과: ' + body.command },
+          time: { created: now, completed: now + 10 },
+        };
+        saveMessage(id, shellMsg);
+        emit('session.execution.succeeded', { sessionID: id, reason: 'stop' }, id);
+        return send({ data: shellMsg });
+      }
+      if (action === 'synthetic' && req.method === 'POST') {
+        return send({ data: { ok: true } });
+      }
+
+      if (action === 'form' && req.method === 'GET') {
+        return send({ data: state.forms.filter((f) => f.sessionID === id) });
+      }
+      const formReply = /^form\/([^/]+)\/reply$/.exec(action);
+      if (formReply && req.method === 'POST') {
+        const idx = state.forms.findIndex((f) => f.id === formReply[1]);
+        if (idx < 0) return send({ error: { message: 'Form not found' } }, 404);
+        const form = state.forms.splice(idx, 1)[0];
+        state.replies.push({ kind: 'form', id: form.id, body });
+        emit('form.replied', { id: form.id, sessionID: id, answer: body.answer }, id);
+        return send({ data: true });
+      }
+      const formCancel = /^form\/([^/]+)$/.exec(action);
+      if (formCancel && req.method === 'DELETE') {
+        const idx = state.forms.findIndex((f) => f.id === formCancel[1]);
+        if (idx < 0) return send({ error: { message: 'Form not found' } }, 404);
+        const form = state.forms.splice(idx, 1)[0];
+        state.replies.push({ kind: 'form-cancel', id: form.id });
+        emit('form.cancelled', { id: form.id, sessionID: id }, id);
+        return send({ data: true });
+      }
+
+      const permReply = /^permission\/([^/]+)\/reply$/.exec(action);
+      if (permReply && req.method === 'POST') {
+        const idx = state.permissions.findIndex((p) => p.id === permReply[1]);
+        if (idx < 0) return send({ error: { message: 'Permission request not found' } }, 404);
+        const item = state.permissions.splice(idx, 1)[0];
+        state.replies.push({ kind: 'permission', id: item.id, body });
+        emit('permission.replied', { requestID: item.id, sessionID: item.sessionID, decision: body.decision }, item.sessionID);
+        return send({ data: true });
+      }
+
+      if (action === 'inbox' && req.method === 'GET') {
+        return send({ data: state.inbox.get(id) || [] });
+      }
+      const inboxItem = /^inbox\/([^/]+)$/.exec(action);
+      if (inboxItem) {
+        const list = state.inbox.get(id) || [];
+        const item = list.find((i) => i.id === inboxItem[1]);
+        if (!item) return send({ error: { message: 'Inbox item not found' } }, 404);
+        if (req.method === 'PATCH') {
+          item.delivery = body.delivery || item.delivery;
+          emit('session.inbox.delivery.changed', { sessionID: id, item }, id);
+          return send({ data: item });
+        }
+        if (req.method === 'DELETE') {
+          state.inbox.set(id, list.filter((i) => i.id !== item.id));
+          emit('session.inbox.cancelled', { sessionID: id, id: item.id }, id);
+          return send({ data: true });
+        }
+      }
+
+      if (action === 'command' && req.method === 'POST') {
+        const messageID = next('msg');
+        saveMessage(id, {
+          id: messageID,
+          type: 'user',
+          text: '/' + body.name + (body.text ? ' ' + body.text : ''),
+          time: { created: Date.now() },
+        });
+        state.active.add(id);
+        emit('session.execution.started', { sessionID: id, messageID }, id);
+        const reply = answer(id, '합성 v2 커맨드 실행 결과');
+        return send({ data: reply });
+      }
+
+      if (action === 'prompt' && req.method === 'POST') {
+        const messageID = body.id || next('msg');
+        const userMsg = {
+          id: messageID,
+          type: 'user',
+          text: body.text || '',
+          ...(body.files ? { files: body.files } : {}),
+          ...(body.agents ? { agents: body.agents } : {}),
+          ...(body.skills ? { skills: body.skills } : {}),
+          ...(body.metadata ? { metadata: body.metadata } : {}),
+          time: { created: Date.now() },
+        };
+        if (state.active.has(id) && (body.delivery === 'steer' || body.delivery === 'queue')) {
+          const item = { id: next('inb'), text: body.text || '', delivery: body.delivery, created: Date.now() };
+          const list = state.inbox.get(id) || [];
+          list.push(item);
+          state.inbox.set(id, list);
+          emit('session.inbox.enqueued', { sessionID: id, item }, id);
+          return send({ data: { queued: true, item } }, 202);
+        }
+        saveMessage(id, userMsg);
+        if (Array.isArray(body.skills) && body.skills.length > 0) {
+          for (const sk of body.skills) {
+            emit('session.skill.activated', { sessionID: id, skillID: sk.id, name: sk.name || sk.id }, id);
+          }
+        }
+        state.active.add(id);
+        emit('session.execution.started', { sessionID: id, messageID }, id);
+        send({ data: { id: messageID } }, 202);
+        if (!body.hold) {
+          const includeTool = String(body.text || '').includes('도구');
+          schedule(() => answer(id, undefined, { includeTool }));
+        }
+        return;
+      }
+
+      return send({ error: { message: 'Unsupported v2 fixture action: ' + action } }, 404);
+    } catch (error) {
+      if (!res.headersSent) send({ error: { message: error.message } }, 500);
+      else res.end();
+    }
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    username,
+    password,
+    directory,
+    state,
+    emit,
+    addForm,
+    addPermission,
+    addJob,
+    saveMessage,
+    answer,
+    session,
+    disconnectEvents() {
+      for (const stream of streams) stream.end();
+      streams.clear();
+      for (const set of logStreams.values()) {
+        for (const stream of set) stream.end();
+      }
+      logStreams.clear();
+    },
+    async close() {
+      for (const timer of timers) clearTimeout(timer);
+      for (const stream of streams) stream.end();
+      streams.clear();
+      for (const set of logStreams.values()) {
+        for (const stream of set) stream.end();
+      }
+      logStreams.clear();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}

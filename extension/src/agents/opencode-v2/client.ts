@@ -1,4 +1,4 @@
-import { OpenCodeApiError } from "../opencode-v1/client";
+import { OpenCodeApiError } from "../opencode-v1/client.ts";
 import type { ProviderCatalog } from "../opencode-v1/types";
 import type {
   AgentClient,
@@ -21,7 +21,7 @@ import {
   normalizeProviderCatalog,
   normalizeSession,
   normalizeV2Event,
-} from "./normalize";
+} from "./normalize.ts";
 import type {
   V2Event,
   V2FormInfo,

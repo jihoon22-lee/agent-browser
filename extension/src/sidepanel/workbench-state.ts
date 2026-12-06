@@ -1,4 +1,4 @@
-import { extractToolFiles, extractToolText, normalizeForm, normalizePermission, parsePartialToolInput } from "../agents/opencode-v2/normalize";
+import { extractToolFiles, extractToolText, normalizeForm, normalizePermission, parsePartialToolInput } from "../agents/opencode-v2/normalize.ts";
 
 // View data stays keyed by server session/message/part IDs; it is never a second agent runtime.
 export type Data = Record<string, any>;
