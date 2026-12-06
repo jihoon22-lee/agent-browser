@@ -77,20 +77,46 @@ namespace AgentBrowser.Installer {
             }
             return text.Substring(0,start)+(comments.Length==0?"":"\n"+comments+"\n")+text.Substring(end);
         }
-        public static JsonEdit Edit(string text,object entry,string expected=null,bool remove=false,bool removeEmpty=false,bool registerMissing=false) {
+        public static bool UsesV2Schema(string text) {
+            try {
+                Minify(text);var t=Tokens(text);if(t.Count==0||t[0].Kind!="{") return false;
+                var mcp=Properties(t,0).FirstOrDefault(p=>p.Name=="mcp");if(mcp==null||t[mcp.First].Kind!="{") return false;
+                var entries=Properties(t,mcp.First);
+                return entries.Any(p=>p.Name=="servers"&&t[p.First].Kind=="{")&&!entries.Any(p=>p.Name=="browser");
+            } catch { return false; }
+        }
+        public static JsonEdit Edit(string text,object entry,string expected=null,bool remove=false,bool removeEmpty=false,bool registerMissing=false,bool v2=false) {
             Minify(text);var t=Tokens(text);if(t.Count==0||t[0].Kind!="{") throw new FormatException("OpenCode settings must be an object.");
             var mcp=Properties(t,0).FirstOrDefault(p=>p.Name=="mcp");
             var entries=mcp==null?new List<Property>():Properties(t,mcp.First);
-            var browser=entries.FirstOrDefault(p=>p.Name=="browser");string oldHash=null;
+            var legacyBrowser=entries.FirstOrDefault(p=>p.Name=="browser");
+            var servers=entries.FirstOrDefault(p=>p.Name=="servers");
+            if(servers!=null&&t[servers.First].Kind!="{") throw new FormatException("OpenCode mcp.servers must be an object.");
+            var serverEntries=servers==null?new List<Property>():Properties(t,servers.First);
+            var v2Browser=serverEntries.FirstOrDefault(p=>p.Name=="browser");
+            bool useV2=legacyBrowser==null&&(v2Browser!=null||servers!=null||v2);
+            var browser=useV2?v2Browser:legacyBrowser;string oldHash=null;
             if(browser!=null) {
                 oldHash=NativeIO.TextHash(Minify(text.Substring(t[browser.First].Start,t[browser.Last].End-t[browser.First].Start)));
                 if(String.IsNullOrEmpty(expected)||oldHash!=expected) throw new InvalidOperationException("mcp.browser belongs to another installation or was changed. No settings were overwritten.");
             } else if(!remove&&!String.IsNullOrEmpty(expected)&&!registerMissing) throw new InvalidOperationException("The owned mcp.browser entry was removed. Explicitly register it again.");
             string edited=text;string hash=null;bool created=false;
-            if(remove) {if(browser!=null) edited=Remove(text,t,removeEmpty&&entries.Count==1?mcp:browser);}
-            else {
+            if(remove) {
+                if(browser!=null) {
+                    if(useV2) {
+                        if(removeEmpty&&entries.Count==1&&serverEntries.Count==1) edited=Remove(text,t,mcp);
+                        else if(removeEmpty&&serverEntries.Count==1) edited=Remove(text,t,servers);
+                        else edited=Remove(text,t,browser);
+                    } else edited=Remove(text,t,removeEmpty&&entries.Count==1?mcp:browser);
+                }
+            } else {
                 string value=NativeIO.Json.Serialize(entry);hash=NativeIO.TextHash(Minify(value));
                 if(browser!=null) {if(oldHash!=hash) edited=text.Substring(0,t[browser.First].Start)+value+text.Substring(t[browser.Last].End);}
+                else if(useV2) {
+                    if(servers!=null) edited=Insert(text,t,servers.First,"browser",value);
+                    else if(mcp!=null) edited=Insert(text,t,mcp.First,"servers","{\"browser\":"+value+"}");
+                    else {edited=Insert(text,t,0,"mcp","{\"servers\":{\"browser\":"+value+"}}");created=true;}
+                }
                 else if(mcp!=null) edited=Insert(text,t,mcp.First,"browser",value);
                 else {edited=Insert(text,t,0,"mcp","{\"browser\":"+value+"}");created=true;}
             }

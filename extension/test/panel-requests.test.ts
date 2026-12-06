@@ -304,3 +304,50 @@ describe('cleanup and waiting while running side by side',()=>{
     expect(storage.panelBrowserRequest).toEqual(lease('two'));
   });
 });
+
+describe('OpenCode v2 runtime support', () => {
+  it('reconciles completed messages and cancels via v2 interrupt endpoint', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/session/active') {
+        return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.pathname === '/api/session/session-one/message') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 'msg-one', type: 'user', text: 'hi', time: { created: 1 } },
+              {
+                id: 'msg-two',
+                type: 'assistant',
+                time: { created: 2, completed: 3 },
+                finish: 'stop',
+                content: [{ type: 'text', text: 'done' }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/session/session-two/interrupt' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ data: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    call.mockImplementation(async (method: string) =>
+      method === 'runtime.status'
+        ? { state: 'ready', baseUrl: 'http://127.0.0.1:4444', apiVersion: 'v2' }
+        : {},
+    );
+
+    storage.panelBrowserRequest = lease('one');
+    const manager = panelRequests(call);
+    await manager.prepare(lease('two'), { tabId: 15, windowId: 1 });
+    expect(call).toHaveBeenCalledWith('request.end', { requestId: 'one', clientId: 'browser' });
+    expect(storage.panelBrowserRequest).toEqual(lease('two'));
+
+    await expect(manager.cancel(lease('two'))).resolves.toEqual({ handled: true, abortSent: true });
+    expect(fetchMock.mock.calls.some(([u, init]) => String(u).includes('/api/session/session-two/interrupt') && init?.method === 'POST')).toBe(true);
+  });
+});

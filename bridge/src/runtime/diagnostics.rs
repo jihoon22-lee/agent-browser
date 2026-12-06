@@ -25,30 +25,47 @@ pub(super) fn wsl_probe_reason(code: Option<i32>) -> &'static str {
     }
 }
 
+/// Extracts the `browser` MCP status object from either v1 (`{"browser":{...}}`)
+/// or v2 (`{"data":[{"name":"browser","status":{...}}]}`).
+fn browser_mcp_status(value: &Value) -> Result<Option<&Value>, ()> {
+    let Some(obj) = value.as_object() else { return Err(()); };
+    if let Some(servers) = obj.get("data").and_then(Value::as_array) {
+        let entry = servers
+            .iter()
+            .find(|item| item["name"].as_str() == Some("browser"))
+            .and_then(|item| item.get("status"));
+        return Ok(entry);
+    }
+    Ok(obj.get("browser"))
+}
+
 pub(super) fn mcp_check(profile_id: &str, managed: bool, result: Result<&Value, &RpcError>) -> Value {
     let (reason, message) = match result {
         Err(error) if error.details["reason"] == "timeout" => ("query_timeout", "OpenCode MCP status request timed out; registration state is unknown."),
         Err(error) if matches!(error.details["httpStatus"].as_u64(), Some(401 | 403)) => ("query_authentication_failed", "OpenCode rejected the MCP status request credentials; registration state is unknown."),
         Err(_) => ("query_failed", "OpenCode MCP status could not be read; registration state is unknown."),
-        Ok(value) if !value.is_object() => ("invalid_response", "OpenCode returned an invalid MCP status response; registration state is unknown."),
-        Ok(value) if value.get("browser").is_none() => ("registration_missing", if managed {"This managed OpenCode instance has no browser MCP registration. Inspect this profile's runtime overlay; a missing global mcp block is not itself an error."} else {"This external OpenCode instance has no browser MCP registration. Check the configuration used by this instance."}),
-        Ok(value) => match value["browser"]["status"].as_str() {
-            Some("connected") => ("connected", "browser MCP is connected to OpenCode."),
-            Some("disabled") => ("disabled", "OpenCode reports browser MCP disabled in this instance's effective configuration."),
-            Some("needs_auth" | "needs_client_registration") => ("authentication_required", "OpenCode reports that browser MCP needs authentication or client registration."),
-            Some("failed") => {
-                // Never expose the raw error: OpenCode may include a command,
-                // environment values, credentials or arbitrary subprocess output.
-                let error=value["browser"]["error"].as_str().unwrap_or("").to_ascii_lowercase();
-                if error.contains("enoent") || error.contains("file not found") || error.contains("no such file") {
-                    ("executable_missing", "OpenCode reports that the browser MCP executable or working directory was not found (ENOENT). Check the effective Bridge path for this Windows/WSL profile.")
-                } else if error.contains("eacces") || error.contains("eperm") || error.contains("access is denied") || error.contains("permission denied") {
-                    ("permission_denied", "OpenCode reports access denied while starting browser MCP. Check the selected file's permissions and applicable company policy; no policy was changed.")
-                } else if error.contains("timeout") || error.contains("timed out") || error.contains("-32001") {
-                    ("connection_timeout", "OpenCode reports a browser MCP connection timeout. Check this profile's Bridge executable, data home and port.")
-                } else { ("connection_failed", "OpenCode reports browser MCP connection failure. Its raw error was withheld because it may contain credentials; check this profile's effective Bridge executable, data home and port.") }
-            }
-            _ => ("unknown_status", "OpenCode returned an unrecognized browser MCP status; no registration change was made."),
+        Ok(value) => match browser_mcp_status(value) {
+            Err(()) => ("invalid_response", "OpenCode returned an invalid MCP status response; registration state is unknown."),
+            Ok(None) => ("registration_missing", if managed {"This managed OpenCode instance has no browser MCP registration. Inspect this profile's runtime overlay; a missing global mcp block is not itself an error."} else {"This external OpenCode instance has no browser MCP registration. Check the configuration used by this instance."}),
+            Ok(Some(browser)) => match browser["status"].as_str() {
+                Some("connected") => ("connected", "browser MCP is connected to OpenCode."),
+                Some("pending") => ("connecting", "OpenCode reports that browser MCP is still connecting."),
+                Some("disabled") => ("disabled", "OpenCode reports browser MCP disabled in this instance's effective configuration."),
+                Some("needs_auth" | "needs_client_registration") => ("authentication_required", "OpenCode reports that browser MCP needs authentication or client registration."),
+                Some("failed") => {
+                    // Never expose the raw error: OpenCode may include a command,
+                    // environment values, credentials or arbitrary subprocess output.
+                    let error=browser["error"].as_str().unwrap_or("").to_ascii_lowercase();
+                    if error.contains("enoent") || error.contains("file not found") || error.contains("no such file") {
+                        ("executable_missing", "OpenCode reports that the browser MCP executable or working directory was not found (ENOENT). Check the effective Bridge path for this Windows/WSL profile.")
+                    } else if error.contains("eacces") || error.contains("eperm") || error.contains("access is denied") || error.contains("permission denied") {
+                        ("permission_denied", "OpenCode reports access denied while starting browser MCP. Check the selected file's permissions and applicable company policy; no policy was changed.")
+                    } else if error.contains("timeout") || error.contains("timed out") || error.contains("-32001") {
+                        ("connection_timeout", "OpenCode reports a browser MCP connection timeout. Check this profile's Bridge executable, data home and port.")
+                    } else { ("connection_failed", "OpenCode reports browser MCP connection failure. Its raw error was withheld because it may contain credentials; check this profile's effective Bridge executable, data home and port.") }
+                }
+                _ => ("unknown_status", "OpenCode returned an unrecognized browser MCP status; no registration change was made."),
+            },
         },
     };
     json!({"id":"mcp","profileId":profile_id,"status":if reason=="connected" {"ok"} else {"warning"},"reason":reason,"scope":if managed {"managed_runtime"} else {"external_instance"},"message":message})
@@ -71,6 +88,13 @@ mod tests {
             (json!({"browser":{"status":"needs_auth"}}), "authentication_required"),
             (json!({"browser":{"status":"future-state","environment":{"TOKEN":"do-not-print"}}}), "unknown_status"),
             (json!([]), "invalid_response"),
+            // v2 array response format
+            (json!({"location":{"directory":"/w"},"data":[]}), "registration_missing"),
+            (json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"connected"}}]}), "connected"),
+            (json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"pending"}}]}), "connecting"),
+            (json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"disabled"}}]}), "disabled"),
+            (json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"needs_auth"}}]}), "authentication_required"),
+            (json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"failed","error":"spawn missing.exe ENOENT secret-path"}}]}), "executable_missing"),
         ];
         for (value, expected) in cases {
             let check=mcp_check("fixture",true,Ok(&value));
@@ -87,4 +111,3 @@ mod tests {
         assert_eq!(mcp_check("fixture",false,Err(&unauthorized))["reason"],"query_authentication_failed");
     }
 }
-

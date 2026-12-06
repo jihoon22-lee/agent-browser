@@ -2,6 +2,22 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.7.0 준비 — Phase 1 OpenCode v2 코어 호환 (`feat/v2-core`, 2026-12-06)
+
+- **반영 내용:**
+  - OpenCode v2.4.5 실측 OpenAPI 명세(`docs/reference/opencode-2.4.5-openapi.json`), 호환성 문서(`docs/opencode-v2-compatibility.md`), 3단계 계획(`docs/plans/opencode-v2-support.md`) 추가.
+  - **Bridge:** v1/v2 자동 감지(`/api/info` + `/openapi.json` vs `/global/health` + `/doc`), `parse_cli_version` v1/v2 분기, v2 `--pure` 미전달 및 `--server` attach, `mcp.servers.browser`(`disabled: false`) 오버레이, `/api/mcp` 배열·`/api/session/active` 맵 파싱, `RuntimeInfo`의 `apiVersion`·`capabilities` 노출.
+  - **Installer(C# & PowerShell):** v1/v2 버전 파싱 및 감지 버전에 따른 `mcp.servers.browser` / `mcp.browser` 병합·제거(기존 설치 호환성 원칙 유지).
+  - **Extension:** `AgentClient` 추상화(`OpenCodeV1Adapter`, `OpenCodeV2Adapter`, `createAgentClient`), `/api/*` + `location[directory]` + `/api/event` SSE + `/openapi.json` capability 감지, `model`/`agent` 전용 전환, `instructions/entries` + `synthetic` 폴백, v2 `Form`/권한/세션/스트리밍 리듀서, Service Worker `panel-requests.ts`·`vision-evidence.ts` 전환.
+- **로컬 검증(Linux):**
+  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`(경고 0건), `cargo test --offline --locked --workspace -- --test-threads=4`(전체 통과).
+  - 확장 Vitest(**78 파일 / 977 테스트 통과**), 확장 Vite 빌드 + MV3 CSP(`eval`/`new Function` 0건), `node scripts/ci-checks.mjs`(31 tracked `.md`), `pnpm --filter agent-browser-e2e check`, Playwright `workbench.spec.ts` + `workbench-v2.spec.ts`(**25/25 통과**).
+  - 실제 격리 WSL `opencode v2.4.5` 통합 검증(실제 LLM 호출 0건): `tests/integration/opencode-v2-api.mjs`(11개 capability·카탈로그·세션 CRUD·`instructions/entries`·인증 SSE `session.renamed`·파일 조회 통과), `tests/integration/opencode-v2-stream.mjs`(실제 `opencode v2.4.5` → SSE → `OpenCodeV2Adapter` → `workbenchReducer` 실시간 청크 스트리밍 통과).
+- **로컬 실제 Windows 검증(WSL interop):**
+  - `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` + 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.6.2`).
+  - PowerShell 5.1 `tests/install/jsonc.tests.ps1`(4개 그룹 전체 통과, v2 `mcp.servers.browser` 포함) 및 C# `NativeCoreTests.exe`(v1/v2 probe 및 Jsonc v2 병합/제거 통과).
+- **미검증(PR CI 및 후속 Phase):** 원격 Windows CI 전체 스위트(PR #1 CI 대기), Phase 2 리치 UX 및 Phase 3 A2UI/Form 통합 및 Zen 무료 모델 라이브 검증.
+
 ## v0.6.2 Windows preview — 게시 완료 (2026-11-27)
 
 [v0.6.2](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.6.2)(prerelease)를 **2026-11-27 02:57:10 UTC / 11:57:10 KST**에 게시했다. 주석 태그는 [PR #57](https://github.com/jihoon22-lee/agent-browser/pull/57)의 main 병합 커밋 **`550f864e074cbd1680f41cbe7b49951751dceec9`**를 가리킨다.

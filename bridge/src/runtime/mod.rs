@@ -32,6 +32,10 @@ pub struct RuntimeRecord {
     pub wsl_owner_file: Option<String>,
     pub version: Option<String>,
     #[serde(default)]
+    pub api_version: Option<ApiVersion>,
+    #[serde(default)]
+    pub capabilities: Option<RuntimeCapabilities>,
+    #[serde(default)]
     pub bridge_port: Option<u16>,
     #[serde(default)]
     pub bridge_executable: Option<String>,
@@ -150,16 +154,19 @@ impl Manager {
     async fn ensure_inner(&self, profile: &Profile, origin: &str) -> Result<Value, RpcError> {
         if profile.kind == Kind::External {
             let url = profile.external_url()?.to_string();
-            let version = health(&url, profile.username.as_deref(), profile.password.as_deref(), false, &self.verified_docs).await?;
-            return Ok(json!({"profileId":profile.id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"username":profile.username,"password":profile.password,"version":version,"owned":false,"attachCommand":attach(&profile.id,&self.home)}));
+            let found = health(&url, profile.username.as_deref(), profile.password.as_deref(), false, None, &self.verified_docs).await?;
+            return Ok(json!({"profileId":profile.id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"username":profile.username,"password":profile.password,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false,"attachCommand":attach(&profile.id,&self.home)}));
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(&profile.id).cloned() {
             let inspection = self.inspect(profile,&mut record).await?;
             if inspection.listener {
                 if !self.overlay_current(&record) { return Err(failure("The managed runtime needs its browser MCP configuration refreshed (Bridge endpoint or owned WSL keeper). Stop this profile in Options, then start it again. The existing runtime was left running.")); }
-                let version = health(&record.base_url, Some(&record.username), Some(&record.password), true, &self.verified_docs).await?;
+                let found = health(&record.base_url, Some(&record.username), Some(&record.password), true, record.api_version, &self.verified_docs).await?;
+                record.version = Some(found.version);
+                record.api_version = Some(found.api_version);
+                record.capabilities = Some(found.capabilities);
                 browser_mcp(profile,&record).await?;
-                record.version = Some(version); self.persist_changed(&record)?;
+                self.persist_changed(&record)?;
                 return Ok(info(profile, &record, "ready", true,&self.home));
             }
             if inspection.owned { return Err(failure("The owned runtime is running but its listener cannot be verified; stop it before retrying")); }
@@ -175,19 +182,25 @@ impl Manager {
         let instance = uuid::Uuid::new_v4().simple().to_string();
         let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let executable = profile.executable.as_deref().ok_or_else(|| invalid("Missing OpenCode executable"))?;
+        let detected_api = probe_cli_version(profile).await.map(|(_, api)| api);
         let mut env = profile.env.clone().unwrap_or_default();
         env.insert("OPENCODE_SERVER_USERNAME".into(), "opencode".into());
         env.insert("OPENCODE_SERVER_PASSWORD".into(), password.clone());
         env.insert("AGENT_BROWSER_RUNTIME_ID".into(), instance.clone());
-        self.overlay(profile, &mut env)?;
-        let serve_args = vec!["serve".into(), "--hostname".into(), "127.0.0.1".into(), "--port".into(), port.to_string(), "--cors".into(), origin.into(), "--pure".into()];
+        self.overlay_for(profile, &mut env, detected_api.unwrap_or(ApiVersion::V1))?;
+        let mut serve_args = vec!["serve".into(), "--hostname".into(), "127.0.0.1".into(), "--port".into(), port.to_string(), "--cors".into(), origin.into()];
+        if detected_api != Some(ApiVersion::V2) {
+            serve_args.push("--pure".into());
+        }
         let mut record = if profile.kind == Kind::Wsl {
             let mut command = vec![executable.into()]; command.extend(serve_args);
-            self.launch_wsl(profile,port,instance,password,env,command).await?
+            let mut launched = self.launch_wsl(profile,port,instance,password,env,command).await?;
+            launched.api_version = detected_api;
+            launched
         } else {
             let (program, args) = native_command(executable, serve_args);
             let launcher = process::spawn(&program, &args, Some(&profile.directory), &env).map_err(os_failure("Cannot launch OpenCode; check the executable, working directory, and environment"))?;
-            RuntimeRecord {profile_id:profile.id.clone(),instance,base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher,server:None,wsl_owner_file:None,version:None,bridge_port:Some(self.port),bridge_executable:std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),wsl_keeper:None}
+            RuntimeRecord {profile_id:profile.id.clone(),instance,base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher,server:None,wsl_owner_file:None,version:None,api_version:detected_api,capabilities:None,bridge_port:Some(self.port),bridge_executable:std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),wsl_keeper:None}
         };
         if profile.kind != Kind::Wsl {
             // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
@@ -208,14 +221,17 @@ impl Manager {
                 Err(error) => { let _ = self.stop_inner(profile).await; return Err(error); }
             };
             if inspection.listener {
-                match health(&record.base_url,Some(&record.username),Some(&record.password),true,&self.verified_docs).await {
-                    Ok(version) => {
+                match health(&record.base_url,Some(&record.username),Some(&record.password),true,record.api_version,&self.verified_docs).await {
+                    Ok(found) => {
                         last_check.passed(Check::Http);
+                        record.version = Some(found.version);
+                        record.api_version = Some(found.api_version);
+                        record.capabilities = Some(found.capabilities);
                         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                         match tokio::time::timeout(remaining,browser_mcp(profile,&record)).await {
                             Ok(Ok(())) => {
-                                record.version = Some(version); self.persist(&record)?;
-                                tracing::info!(profile_id = %profile.id, "OpenCode HTTP and browser MCP ready");
+                                self.persist(&record)?;
+                                tracing::info!(profile_id = %profile.id, api_version = ?record.api_version, "OpenCode HTTP and browser MCP ready");
                                 return Ok(info(profile,&record,"ready",true,&self.home));
                             }
                             Ok(Err(error)) => last_check.failed(Check::Mcp,error.message),
@@ -242,7 +258,11 @@ impl Manager {
         let unchanged = self.store.read()?.runtimes.get(&record.profile_id).is_some_and(|stored| serde_json::to_value(stored).ok() == serde_json::to_value(record).ok());
         if unchanged { Ok(()) } else { self.persist(record) }
     }
+    #[cfg(test)]
     fn overlay(&self, profile: &Profile, env: &mut BTreeMap<String,String>) -> Result<(), RpcError> {
+        self.overlay_for(profile, env, ApiVersion::V1)
+    }
+    fn overlay_for(&self, profile: &Profile, env: &mut BTreeMap<String,String>, api: ApiVersion) -> Result<(), RpcError> {
         let existing = env.get("OPENCODE_CONFIG_CONTENT").cloned().or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok());
         let mut overlay: Value = existing.map(|text| serde_json::from_str(&text).map_err(|_| invalid("OPENCODE_CONFIG_CONTENT must be a JSON object"))).transpose()?.unwrap_or_else(|| json!({}));
         let object = overlay.as_object_mut().ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT must be a JSON object"))?;
@@ -261,7 +281,12 @@ impl Manager {
             let forwarded: Vec<String> = mcp_env.as_object().into_iter().flatten().map(|(key,_)| format!("{key}/w")).collect();
             mcp_env["WSLENV"] = json!(forwarded.join(":"));
         }
-        mcp.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"enabled":true}));
+        if api == ApiVersion::V2 {
+            let servers = mcp.entry("servers").or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT.mcp.servers must be an object"))?;
+            servers.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false}));
+        } else {
+            mcp.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"enabled":true}));
+        }
         env.insert("OPENCODE_CONFIG_CONTENT".into(), overlay.to_string()); Ok(())
     }
     async fn inspect(&self, profile: &Profile, record: &mut RuntimeRecord) -> Result<Inspection,RpcError> {
@@ -383,7 +408,7 @@ impl Manager {
     pub fn record_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
         let profile: Profile = serde_json::from_value(profile).expect("test profile");
         let identity = process::identity(std::process::id()).expect("test process identity");
-        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
         self.store.update(|config| { config.profiles.insert(profile.id.clone(), profile); Ok(()) }).expect("store test profile");
         self.persist(&record).expect("store test runtime");
     }
@@ -400,12 +425,20 @@ impl Manager {
     /// Sessions of one directory that are not idle, read from the runtime itself.
     pub async fn busy_in(&self, runtime: &RuntimeRef, directory: &str) -> Result<Vec<String>, RpcError> {
         let record = &runtime.record;
-        let mut url = reqwest::Url::parse(&format!("{}/session/status", record.base_url.trim_end_matches('/'))).map_err(|_| failure("Invalid managed runtime URL"))?;
-        url.query_pairs_mut().append_pair("directory", directory);
+        let is_v2 = record.api_version == Some(ApiVersion::V2);
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/{}",
+            record.base_url.trim_end_matches('/'),
+            if is_v2 { "api/session/active" } else { "session/status" }
+        )).map_err(|_| failure("Invalid managed runtime URL"))?;
+        if !is_v2 {
+            url.query_pairs_mut().append_pair("directory", directory);
+        }
         let response = http_client(&record.base_url)?.get(url).basic_auth(&record.username, Some(&record.password)).send().await
             .map_err(|_| failure("Cannot read the runtime's session status"))?;
         if !response.status().is_success() { return Err(failure("The runtime refused the session status request")); }
-        busy_from(&limited_json(response, 1 << 20).await?)
+        let json = limited_json(response, 1 << 20).await?;
+        if is_v2 { busy_from_v2(&json) } else { busy_from(&json) }
     }
 
     /// Busy sessions of one OpenCode directory on the runtime launched as `instance`.
@@ -424,8 +457,8 @@ impl Manager {
         let profile = self.profile(id)?; // Re-read under the cross-process lock before persisting ownership.
         if profile.kind == Kind::External {
             let url = profile.external_url()?.to_string();
-            return Ok(match health(&url, profile.username.as_deref(), profile.password.as_deref(), false, &self.verified_docs).await {
-                Ok(version) => json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":version,"owned":false}),
+            return Ok(match health(&url, profile.username.as_deref(), profile.password.as_deref(), false, None, &self.verified_docs).await {
+                Ok(found) => json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
                 Err(error) => json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
             });
         }
@@ -438,15 +471,17 @@ impl Manager {
             }
             if inspection.listener {
                 if !self.overlay_current(&record) { let mut value = info(&profile,&record,"error",false,&self.home); value["reason"] = json!("OVERLAY_OUTDATED"); value["error"] = json!("Bridge MCP configuration changed. Stop this profile in Options, then start it again; its existing runtime was left running."); return Ok(value); }
-                if let Ok(version) = health(&record.base_url,Some(&record.username),Some(&record.password),true,&self.verified_docs).await {
-                    record.version = Some(version);
+                if let Ok(found) = health(&record.base_url,Some(&record.username),Some(&record.password),true,record.api_version,&self.verified_docs).await {
+                    record.version = Some(found.version);
+                    record.api_version = Some(found.api_version);
+                    record.capabilities = Some(found.capabilities);
                     if browser_mcp(&profile,&record).await.is_ok() { return Ok(info(&profile,&record,"ready",false,&self.home)); }
                     let mut value=info(&profile,&record,"error",false,&self.home);
                     value["httpReady"]=json!(true);
                     value["error"]=json!("OpenCode HTTP is available but browser MCP is not ready");
                     return Ok(value);
                 }
-                let mut value = info(&profile,&record,"error",false,&self.home); value["error"] = json!("Owned runtime failed its authenticated v1 HTTP or browser MCP readiness check"); return Ok(value);
+                let mut value = info(&profile,&record,"error",false,&self.home); value["error"] = json!("Owned runtime failed its authenticated HTTP or browser MCP readiness check"); return Ok(value);
             }
             if inspection.owned { let mut value = info(&profile,&record,"error",false,&self.home); value["error"] = json!("Owned process is running, but its listener ownership cannot be verified"); return Ok(value); }
             self.forget_ended(&profile,&record,&inspection.state).await;
@@ -514,15 +549,27 @@ impl Manager {
             if let Some(reason) = check["runtime"]["reason"].as_str() { check["reason"] = json!(reason); }
             checks.push(check);
             if status["state"] == "ready" || status["httpReady"] == true {
-                let mcp = self.diagnostic_api(&profile,"mcp").await;
+                let is_v2 = status["apiVersion"] == "v2";
+                let mcp = self.diagnostic_api(&profile, if is_v2 { "api/mcp" } else { "mcp" }, is_v2).await;
                 checks.push(diagnostics::mcp_check(&id,profile.kind != Kind::External,mcp.as_ref()));
-                let providers = self.diagnostic_api(&profile,"provider").await;
-                let (provider_count,model_count) = providers.as_ref().map(|value| {
-                    let connected = value["connected"].as_array().cloned().unwrap_or_default();
-                    let count = value["all"].as_array().map(|providers| providers.iter().filter(|provider| connected.contains(&provider["id"])).map(|provider| provider["models"].as_object().map_or(0,|models| models.len())).sum::<usize>()).unwrap_or(0);
-                    (connected.len(),count)
-                }).unwrap_or((0,0));
-                checks.push(json!({"id":"model","profileId":id,"status":"warning","message":if providers.is_ok() {"Configured model metadata was read; inference is untested and delegated to the user after deployment"} else {"Provider metadata is unavailable; no inference or provider request was attempted"},"providerCount":provider_count,"modelCount":model_count,"inferenceTested":false}));
+                let (providers_ok, provider_count, model_count) = if is_v2 {
+                    let providers = self.diagnostic_api(&profile, "api/provider", true).await;
+                    let models = self.diagnostic_api(&profile, "api/model", true).await;
+                    let p_count = providers.as_ref().ok().and_then(|v| v["data"].as_array()).map_or(0, Vec::len);
+                    let m_count = models.as_ref().ok().and_then(|v| v["data"].as_array()).map_or(0, |items| {
+                        items.iter().filter(|m| m["enabled"] != false && m["status"] != "deprecated").count()
+                    });
+                    (providers.is_ok() || models.is_ok(), p_count, m_count)
+                } else {
+                    let providers = self.diagnostic_api(&profile, "provider", false).await;
+                    let (p_count, m_count) = providers.as_ref().map(|value| {
+                        let connected = value["connected"].as_array().cloned().unwrap_or_default();
+                        let count = value["all"].as_array().map(|providers| providers.iter().filter(|provider| connected.contains(&provider["id"])).map(|provider| provider["models"].as_object().map_or(0,|models| models.len())).sum::<usize>()).unwrap_or(0);
+                        (connected.len(),count)
+                    }).unwrap_or((0,0));
+                    (providers.is_ok(), p_count, m_count)
+                };
+                checks.push(json!({"id":"model","profileId":id,"status":"warning","message":if providers_ok {"Configured model metadata was read; inference is untested and delegated to the user after deployment"} else {"Provider metadata is unavailable; no inference or provider request was attempted"},"providerCount":provider_count,"modelCount":model_count,"inferenceTested":false}));
             } else {
                 checks.push(json!({"id":"mcp","profileId":id,"status":"warning","message":"MCP was not checked because OpenCode is not ready; doctor does not start it"}));
                 checks.push(json!({"id":"model","profileId":id,"status":"warning","message":"Model inference is untested and delegated to the user after deployment","inferenceTested":false}));
@@ -531,7 +578,7 @@ impl Manager {
         Ok(json!({"ok":checks.iter().all(|check| check["status"] != "error"),"checks":checks}))
     }
 
-    async fn diagnostic_api(&self, profile: &Profile, path: &str) -> Result<Value,RpcError> {
+    async fn diagnostic_api(&self, profile: &Profile, path: &str, v2: bool) -> Result<Value,RpcError> {
         let (base,username,password) = if profile.kind == Kind::External { (profile.external_url()?.to_string(),profile.username.clone(),profile.password.clone()) }
         else {
             // Inspection can record the listener: never race Stop or a profile edit with that write.
@@ -544,7 +591,11 @@ impl Manager {
         };
         let client = http_client(&base)?;
         let mut url = reqwest::Url::parse(&format!("{}/{}",base.trim_end_matches('/'),path)).map_err(|_| invalid("Invalid runtime API URL"))?;
-        url.query_pairs_mut().append_pair("directory",&profile.directory);
+        if v2 {
+            url.query_pairs_mut().append_pair("location[directory]", &profile.directory);
+        } else {
+            url.query_pairs_mut().append_pair("directory", &profile.directory);
+        }
         let mut request = client.get(url).timeout(Duration::from_secs(12));
         if let Some(password) = password.filter(|value| !value.is_empty()) { request = request.basic_auth(username.unwrap_or_else(|| "opencode".into()),Some(password)); }
         let response = request.send().await.map_err(|error| failure("Runtime diagnostic API is unavailable").with_details(json!({"reason":if error.is_timeout() {"timeout"} else {"network"}})))?;
@@ -555,6 +606,7 @@ impl Manager {
     pub async fn attach(&self, id: &str, origin: &str) -> Result<(),RpcError> {
         let ready = self.ensure(id,origin).await?;
         if ready["state"] != "ready" { return Err(failure(ready["error"].as_str().unwrap_or("Runtime is not ready"))); }
+        let is_v2 = ready["apiVersion"] == "v2";
         let profile = self.profile(id)?;
         let mut env = profile.env.clone().unwrap_or_default();
         if let Some(username) = ready["username"].as_str() { env.insert("OPENCODE_SERVER_USERNAME".into(),username.into()); }
@@ -563,17 +615,31 @@ impl Manager {
         let executable = profile.executable.as_deref().unwrap_or("opencode");
         let mut command;
         if profile.kind == Kind::Wsl {
-            let mut args = wsl_args(&profile); args.extend(["--exec".into(),"/bin/sh".into(),"-c".into(),"cd -- \"$1\" && exec \"$2\" attach \"$3\" --dir \"$1\"".into(),"agent-browser".into(),profile.directory.clone(),executable.into(),url.into()]);
+            let script = if is_v2 {
+                "cd -- \"$1\" && exec \"$2\" --server \"$3\" \"$1\""
+            } else {
+                "cd -- \"$1\" && exec \"$2\" attach \"$3\" --dir \"$1\""
+            };
+            let mut args = wsl_args(&profile); args.extend(["--exec".into(),"/bin/sh".into(),"-c".into(),script.into(),"agent-browser".into(),profile.directory.clone(),executable.into(),url.into()]);
             forward_wsl_env(&mut env);
             command = std::process::Command::new(process::wsl_executable()); command.args(args);
         } else {
             command = std::process::Command::new(executable);
-            command.args(["attach",url,"--dir",&profile.directory]).current_dir(&profile.directory);
+            if is_v2 {
+                command.args(["--server",url,&profile.directory]).current_dir(&profile.directory);
+            } else {
+                command.args(["attach",url,"--dir",&profile.directory]).current_dir(&profile.directory);
+            }
             #[cfg(windows)] if executable.to_ascii_lowercase().ends_with(".cmd") {
                 use std::os::windows::process::CommandExt;
                 env.insert("AGENT_BROWSER_ATTACH_EXEC".into(),executable.into()); env.insert("AGENT_BROWSER_ATTACH_URL".into(),url.into()); env.insert("AGENT_BROWSER_ATTACH_DIRECTORY".into(),profile.directory.clone());
                 command = std::process::Command::new(format!("{}\\System32\\cmd.exe",std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())));
-                command.args(["/d","/v:off","/s","/c"]).raw_arg("\"\"%AGENT_BROWSER_ATTACH_EXEC%\" attach \"%AGENT_BROWSER_ATTACH_URL%\" --dir \"%AGENT_BROWSER_ATTACH_DIRECTORY%\"\"").current_dir(&profile.directory);
+                let raw = if is_v2 {
+                    "\"\"%AGENT_BROWSER_ATTACH_EXEC%\" --server \"%AGENT_BROWSER_ATTACH_URL%\" \"%AGENT_BROWSER_ATTACH_DIRECTORY%\"\""
+                } else {
+                    "\"\"%AGENT_BROWSER_ATTACH_EXEC%\" attach \"%AGENT_BROWSER_ATTACH_URL%\" --dir \"%AGENT_BROWSER_ATTACH_DIRECTORY%\"\""
+                };
+                command.args(["/d","/v:off","/s","/c"]).raw_arg(raw).current_dir(&profile.directory);
             }
         }
         let status = command.env_remove("OPENCODE_SERVER_USERNAME").env_remove("OPENCODE_SERVER_PASSWORD").envs(env).status().map_err(|_| failure("Cannot launch the OpenCode attach client"))?;
@@ -588,7 +654,8 @@ fn ended(record: &RuntimeRecord) -> bool {
 }
 fn starting(id: &str, profile: &Profile) -> Value { json!({"profileId":id,"state":"starting","directory":profile.directory,"owned":false,"reason":"PROFILE_OPERATION_IN_PROGRESS"}) }
 fn info(profile: &Profile, record: &RuntimeRecord, state: &str, secrets: bool, home: &std::path::Path) -> Value {
-    let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"owned":true,"attachCommand":attach(&profile.id,home)});
+    let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"apiVersion":record.api_version.unwrap_or(ApiVersion::V1),"owned":true,"attachCommand":attach(&profile.id,home)});
+    if let Some(capabilities) = &record.capabilities { value["capabilities"] = json!(capabilities); }
     if secrets { value["username"] = json!(record.username); value["password"] = json!(record.password); } value
 }
 fn attach(id: &str, home: &std::path::Path) -> String { format!("& {} --home {} attach --profile {}",quote_display(&std::env::current_exe().map(|exe| exe.to_string_lossy().into_owned()).unwrap_or_else(|_| "browser-bridge.exe".into())),quote_display(&home.to_string_lossy()),quote_display(id)) }
@@ -611,7 +678,7 @@ fn native_command(executable: &str, args: Vec<String>) -> (String,Vec<String>) {
     }
     (executable.into(),args)
 }
-async fn installation_check(profile: &Profile) -> Value {
+async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     let mut env = profile.env.clone().unwrap_or_default();
     if profile.kind == Kind::Wsl { forward_wsl_env(&mut env); }
     let executable = profile.executable.as_deref().unwrap_or_default();
@@ -620,7 +687,7 @@ async fn installation_check(profile: &Profile) -> Value {
         let mut args = wsl_args(profile); args.extend(["--exec".into(),"/bin/sh".into(),"-c".into(),"cd -- \"$1\" && test -x \"$2\" && exec \"$2\" --version".into(),"agent-browser".into(),profile.directory.clone(),executable.into()]);
         command = tokio::process::Command::new(process::wsl_executable()); command.args(args);
     } else {
-        if !std::path::Path::new(executable).is_file() || !std::path::Path::new(&profile.directory).is_dir() { return json!({"id":"executable","profileId":profile.id,"status":"error","message":"The configured OpenCode executable or working directory does not exist"}); }
+        if !std::path::Path::new(executable).is_file() || !std::path::Path::new(&profile.directory).is_dir() { return None; }
         let (program,args) = native_command(executable,vec!["--version".into()]); command = tokio::process::Command::new(program);
         #[cfg(windows)] {
             if executable.to_ascii_lowercase().ends_with(".cmd") { use std::os::windows::process::CommandExt; command.as_std_mut().args(&args[..3]).raw_arg(&args[3]); }
@@ -631,13 +698,21 @@ async fn installation_check(profile: &Profile) -> Value {
     }
     command.envs(env).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     #[cfg(windows)] { command.creation_flags(0x08000000); }
-    let version = match tokio::time::timeout(Duration::from_secs(8),limited_stdout(command,4096)).await {
-        Ok(Some(output)) => Some(output.trim().to_string()).filter(|value| value.len() < 40 && value.starts_with("1.") && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))),
+    match tokio::time::timeout(Duration::from_secs(8),limited_stdout(command,4096)).await {
+        Ok(Some(output)) => parse_cli_version(&output),
         _ => None,
-    };
-    match version {
-        Some(version) => json!({"id":"executable","profileId":profile.id,"status":"ok","version":version,"message":"Configured OpenCode v1 executable and working directory are available"}),
-        None => json!({"id":"executable","profileId":profile.id,"status":"error","message":"Cannot verify OpenCode v1; check the executable, working directory, WSL distribution/user, and interop availability"}),
+    }
+}
+async fn installation_check(profile: &Profile) -> Value {
+    if profile.kind != Kind::Wsl {
+        let executable = profile.executable.as_deref().unwrap_or_default();
+        if !std::path::Path::new(executable).is_file() || !std::path::Path::new(&profile.directory).is_dir() {
+            return json!({"id":"executable","profileId":profile.id,"status":"error","message":"The configured OpenCode executable or working directory does not exist"});
+        }
+    }
+    match probe_cli_version(profile).await {
+        Some((version, api)) => json!({"id":"executable","profileId":profile.id,"status":"ok","version":version,"apiVersion":api,"message":format!("Configured OpenCode {} executable and working directory are available", api.label())}),
+        None => json!({"id":"executable","profileId":profile.id,"status":"error","message":"Cannot verify OpenCode v1/v2; check the executable, working directory, WSL distribution/user, and interop availability"}),
     }
 }
 /// Standard output of a successful run, refused beyond `limit` bytes: a version probe prints
@@ -701,7 +776,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows","directory":"C:\\w","executable":"C:\\o\\opencode.exe"})).unwrap();
         manager.store.update(|config| { config.profiles.insert("p".into(), profile); Ok(()) }).unwrap();
-        manager.persist(&RuntimeRecord{profile_id:"p".into(),instance:"rid-now".into(),base_url:base,username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord{profile_id:"p".into(),instance:"rid-now".into(),base_url:base,username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
         let found = manager.busy_sessions("rid-now","C:\\w").await.unwrap();
         assert_eq!((found.profile_id.as_str(),found.wsl),("p",false));
         let mut busy = found.busy; busy.sort(); assert_eq!(busy,vec!["ses_a","ses_c"]);
@@ -789,13 +864,149 @@ mod tests {
             }
         });
         let cache = DocCache::default();
-        assert_eq!(health(&base, None, None, false, &cache).await.unwrap(), "1.18.29");
-        assert_eq!(health(&base, None, None, false, &cache).await.unwrap(), "1.18.29");
+        assert_eq!(health(&base, None, None, false, None, &cache).await.unwrap().version, "1.18.29");
+        assert_eq!(health(&base, None, None, false, None, &cache).await.unwrap().version, "1.18.29");
         assert_eq!(docs.load(Ordering::SeqCst), 1);
     }
 
+    #[test]
+    fn cli_version_parser_recognizes_v1_and_v2_formats() {
+        assert_eq!(parse_cli_version("1.18.29\n"), Some(("1.18.29".into(), ApiVersion::V1)));
+        assert_eq!(parse_cli_version("opencode v2.4.5\n"), Some(("2.4.5".into(), ApiVersion::V2)));
+        assert_eq!(parse_cli_version("v2.0.0-rc.1"), Some(("2.0.0-rc.1".into(), ApiVersion::V2)));
+        assert_eq!(parse_cli_version("2.4.5"), Some(("2.4.5".into(), ApiVersion::V2)));
+        assert_eq!(parse_cli_version("3.0.0"), None);
+        assert_eq!(parse_cli_version("not-a-version"), None);
+    }
+
+    #[tokio::test]
+    async fn health_detects_v2_server_extracts_capabilities_and_reports_401_over_spa_html() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let docs = Arc::new(AtomicUsize::new(0));
+        let counter = docs.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0; 4096];
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    let line = request.lines().next().unwrap_or_default();
+                    let authed = request.to_ascii_lowercase().contains("authorization: basic ");
+                    let (status, ctype, body) = if line.starts_with("GET /api/info ") {
+                        if authed { ("200 OK", "application/json", r#"{"version":"2.4.5","pid":1,"urls":[],"paths":{"tmp":"/tmp"},"capabilities":{"persistentPty":true}}"#.to_string()) }
+                        else { ("401 Unauthorized", "application/json", r#"{"_tag":"UnauthorizedError"}"#.to_string()) }
+                    } else if line.starts_with("GET /openapi.json ") {
+                        if authed {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            ("200 OK", "application/json", json!({"paths":{
+                                "/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{},
+                                "/api/form":{},"/api/session/{sessionID}/form/{formID}/reply":{},
+                                "/api/session/{sessionID}/inbox":{},"/api/session/{sessionID}/revert/stage":{},
+                                "/api/permission/saved":{},"/api/vcs":{},"/api/vcs/status":{},
+                                "/api/experimental/session/{sessionID}/log":{},
+                                "/api/experimental/session/{sessionID}/instructions/entries/{key}":{},
+                                "/api/experimental/job":{},"/api/experimental/session/{sessionID}/skill":{},
+                                "/api/experimental/usage/limits":{},"/api/experimental/artifacts":{}
+                            }}).to_string())
+                        } else { ("401 Unauthorized", "application/json", "{}".to_string()) }
+                    } else {
+                        ("200 OK", "text/html", "<!doctype html><html><body>SPA</body></html>".to_string())
+                    };
+                    let resp = format!("HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let cache = DocCache::default();
+        let unauth_err = health(&base, None, None, false, None, &cache).await.unwrap_err();
+        assert!(unauth_err.message.contains("401"), "expected 401 not invalid JSON: {}", unauth_err.message);
+        let found = health(&base, Some("opencode"), Some("pw"), true, None, &cache).await.unwrap();
+        assert_eq!(found.version, "2.4.5");
+        assert_eq!(found.api_version, ApiVersion::V2);
+        assert!(found.capabilities.durable_log && found.capabilities.instructions && found.capabilities.forms && found.capabilities.inbox && found.capabilities.persistent_pty && found.capabilities.vcs);
+        let cached = health(&base, Some("opencode"), Some("pw"), true, Some(ApiVersion::V2), &cache).await.unwrap();
+        assert_eq!(cached, found);
+        assert_eq!(docs.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn v2_busy_sessions_and_doctor_use_v2_endpoints_and_location_query() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let line = req.lines().next().unwrap_or_default().to_string();
+                    log.lock().unwrap().push(line.clone());
+                    let body = if line.starts_with("GET /api/info ") {
+                        json!({"version":"2.4.5","pid":1,"urls":[],"paths":{"tmp":"/tmp"}}).to_string()
+                    } else if line.starts_with("GET /openapi.json ") {
+                        json!({"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}}).to_string()
+                    } else if line.starts_with("GET /api/session/active") {
+                        json!({"data":{"ses_1":{"type":"running"},"ses_2":{"type":"idle"}}}).to_string()
+                    } else if line.starts_with("GET /api/mcp") {
+                        json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"connected"}}]}).to_string()
+                    } else if line.starts_with("GET /api/provider") {
+                        json!({"location":{"directory":"/w"},"data":[{"id":"opencode","name":"OpenCode"}]}).to_string()
+                    } else if line.starts_with("GET /api/model") {
+                        json!({"location":{"directory":"/w"},"data":[{"id":"m1","enabled":true,"status":"active"},{"id":"m2","enabled":false,"status":"active"}]}).to_string()
+                    } else { "{}".to_string() };
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::new(home.path().into(), 4317);
+        let ext: Profile = serde_json::from_value(json!({"id":"v2ext","name":"V2","kind":"external","directory":"/w","baseUrl":base})).unwrap();
+        manager.save(ext, false).unwrap();
+        let report = manager.doctor(Some("v2ext")).await.unwrap();
+        let checks = report["checks"].as_array().unwrap();
+        assert!(checks.iter().any(|c| c["id"] == "opencode" && c["status"] == "ok" && c["runtime"]["apiVersion"] == "v2"));
+        assert!(checks.iter().any(|c| c["id"] == "mcp" && c["status"] == "ok"));
+        assert!(checks.iter().any(|c| c["id"] == "model" && c["providerCount"] == 1 && c["modelCount"] == 1));
+        assert!(seen.lock().unwrap().iter().any(|l| l.contains("/api/mcp?location%5Bdirectory%5D=%2Fw")));
+
+        let mut rec = native_record(process::identity(std::process::id()).unwrap());
+        rec.profile_id = "v2ext".into();
+        rec.instance = "rid-v2".into();
+        rec.base_url = base;
+        rec.api_version = Some(ApiVersion::V2);
+        manager.persist(&rec).unwrap();
+        let busy = manager.busy_sessions("rid-v2", "/w").await.unwrap();
+        assert_eq!(busy.busy, vec!["ses_1"]);
+        server.abort();
+    }
+
+    #[test]
+    fn v2_overlay_writes_mcp_servers_browser_with_disabled_false() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::new(home.path().into(), 54321);
+        let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":"/fixture","executable":"/fixture/opencode"})).unwrap();
+        let mut env = BTreeMap::from([("OPENCODE_CONFIG_CONTENT".into(), json!({"mcp":{"servers":{"other":{"type":"local","command":["x"]}}}}).to_string())]);
+        manager.overlay_for(&profile, &mut env, ApiVersion::V2).unwrap();
+        let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        assert_eq!(value["mcp"]["servers"]["other"]["type"], "local");
+        assert_eq!(value["mcp"]["servers"]["browser"]["disabled"], false);
+        assert_eq!(value["mcp"]["servers"]["browser"]["environment"]["AGENT_BROWSER_PORT"], "54321");
+    }
+
     fn native_record(launcher: Identity) -> RuntimeRecord {
-        RuntimeRecord{profile_id:"p".into(),instance:"rid".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"private".into(),launcher,server:None,wsl_owner_file:None,version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}
+        RuntimeRecord{profile_id:"p".into(),instance:"rid".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"private".into(),launcher,server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}
     }
     // No process can have this id: Linux caps PIDs far below it and Windows PIDs are multiples of four.
     fn gone() -> Identity { Identity{pid:4_000_000_001,created:1,image:"ended-fixture".into()} }
@@ -941,7 +1152,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let owned = process::spawn("/bin/sleep",&["60".into()],None,&BTreeMap::new()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let result = manager.verify_listener(&profile,&mut record).await;
         let alive = process::matches(&owned);
@@ -955,7 +1166,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let own = process::identity(std::process::id()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own.clone(),server:Some(own),wsl_owner_file:None,version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own.clone(),server:Some(own),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
         manager.persist(&record).unwrap();
         let file = || std::fs::metadata(home.path().join("runtime.json")).unwrap().ino();
         let before = file();
@@ -970,12 +1181,12 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let own = process::identity(std::process::id()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        manager.persist(&RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:9".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own,server:None,wsl_owner_file:None,version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:9".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own,server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
         let held = manager.operation_lock("fixture").unwrap();
-        let busy = manager.diagnostic_api(&profile,"mcp").await.unwrap_err();
+        let busy = manager.diagnostic_api(&profile,"mcp",false).await.unwrap_err();
         assert!(busy.message.contains("Another operation"),"{}",busy.message);
         drop(held);
-        let unreachable = manager.diagnostic_api(&profile,"mcp").await.unwrap_err();
+        let unreachable = manager.diagnostic_api(&profile,"mcp",false).await.unwrap_err();
         assert!(!unreachable.message.contains("Another operation"),"{}",unreachable.message);
         assert!(manager.operation_lock("fixture").is_ok(),"the lock is released before the HTTP request returns");
     }
@@ -986,7 +1197,7 @@ mod stop_all_tests {
         let external = process::spawn("/bin/sleep",&["60".into()],None,&BTreeMap::new()).unwrap();
         let managed: Profile = serde_json::from_value(json!({"id":"owned","name":"Owned fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap(); manager.save(managed,false).unwrap();
         let other: Profile = serde_json::from_value(json!({"id":"external","name":"External fixture","kind":"external","directory":"/fixture","baseUrl":"http://127.0.0.1:65530"})).unwrap(); manager.save(other,false).unwrap();
-        manager.persist(&RuntimeRecord {profile_id:"owned".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord {profile_id:"owned".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
         let result = manager.stop_all().await.unwrap();
         assert_eq!(result["stoppedProfiles"],json!(["owned"])); assert_eq!(result["skippedExternal"],json!(["external"])); assert_eq!(result["errors"],json!([]));
         assert!(!process::matches(&owned)); assert!(process::matches(&external)); assert!(!result.to_string().contains("fixture-private"));
@@ -1018,7 +1229,7 @@ mod overlay_identity_tests {
     #[test]
     fn overlay_reuse_requires_same_port_and_an_existing_original_bridge_executable() {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54321); let executable = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:4096".into(),username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,bridge_port:Some(54321),bridge_executable:Some(executable),wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:4096".into(),username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(54321),bridge_executable:Some(executable),wsl_keeper:None};
         assert!(manager.overlay_current(&record)); record.bridge_port = Some(4317); assert!(!manager.overlay_current(&record));
         record.bridge_port = Some(54321); record.bridge_executable = Some(home.path().join("removed-bridge.exe").to_string_lossy().into_owned()); assert!(!manager.overlay_current(&record));
     }
@@ -1154,7 +1365,7 @@ mod wsl_persist_failure_tests {
         args.extend(["--exec".into(),"/usr/bin/setsid".into(),"--wait".into(),"/bin/sh".into(),"-c".into(),format!("sleep 1; {WSL_LAUNCH}"),"fixture".into(),"/tmp".into(),mapped.clone(),"fixture".into(),"/bin/sh".into(),"-c".into(),"printf executed > \"$1\"; exec /bin/sleep 10".into(),"fixture".into(),executed_linux]);
         let mut env = BTreeMap::from([("AGENT_BROWSER_RUNTIME_ID".into(),"fixture".into())]); forward_wsl_env(&mut env);
         let launcher = process::spawn(&process::wsl_executable(),&args,None,&env).unwrap();
-        let record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture".into(),launcher,server:None,wsl_owner_file:Some(mapped),version:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture".into(),launcher,server:None,wsl_owner_file:Some(mapped),version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
         let pending = std::fs::read_to_string(&owner).unwrap() == "pending fixture\n";
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let persist_failed = manager.persist(&record).is_err();
@@ -1215,7 +1426,7 @@ mod issue8_runtime_tests {
         let profile:Profile=serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":home.path().join("absent-opencode.exe")})).unwrap();
         manager.save(profile,false).unwrap();
         let identity=process::identity(std::process::id()).unwrap();
-        manager.persist(&RuntimeRecord{profile_id:"fixture".into(),instance:"fixture".into(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password:"private-fixture-password".into(),launcher:identity.clone(),server:Some(identity),wsl_owner_file:None,version:None,bridge_port:Some(0),bridge_executable:Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord{profile_id:"fixture".into(),instance:"fixture".into(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password:"private-fixture-password".into(),launcher:identity.clone(),server:Some(identity),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(0),bridge_executable:Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),wsl_keeper:None}).unwrap();
         let status=manager.status("fixture").await.unwrap();
         assert_eq!(status["state"],"error");
         let doctor=manager.doctor(Some("fixture")).await.unwrap();server.abort();
@@ -1246,7 +1457,7 @@ mod issue8_runtime_tests {
                 });
             }
         });
-        let err = health(&format!("http://127.0.0.1:{port}"), None, None, false, &DocCache::default()).await.unwrap_err();
+        let err = health(&format!("http://127.0.0.1:{port}"), None, None, false, None, &DocCache::default()).await.unwrap_err();
         server.abort();
         assert!(err.message.contains("503"), "expected 503 in error: {}", err.message);
 
@@ -1260,7 +1471,7 @@ mod issue8_runtime_tests {
         manager.persist(&RuntimeRecord {
             profile_id: "p1".into(), instance: "inst".into(), base_url: format!("http://127.0.0.1:{overlay_port}"),
             username: "opencode".into(), password: "pw".into(), launcher: identity.clone(), server: Some(identity),
-            wsl_owner_file: None, version: None, bridge_port: Some(9999),
+            wsl_owner_file: None, version: None, api_version: None, capabilities: None, bridge_port: Some(9999),
             bridge_executable: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()), wsl_keeper: None,
         }).unwrap();
         let st = manager.status("p1").await.unwrap();

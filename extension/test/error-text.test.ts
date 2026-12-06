@@ -78,6 +78,7 @@ it("explains a start failure by its last check when that cause is known", () => 
   expect(friendlyError(mcp).text).toContain("브라우저 MCP가 연결되지 않았습니다");
   expect(friendlyError(mcp).original).toBe(mcp);
   expect(friendlyError(base + " Last check: Only OpenCode v1 is supported.").text).toContain("OpenCode v1 API를 찾지 못했습니다");
+  expect(friendlyError(base + " Last check: Only OpenCode v1 and v2 are supported.").text).toContain("OpenCode API(v1/v2)");
   const other = base + " Last check: OpenCode reported a state this version does not know.";
   expect(friendlyError(other).text).toContain("60초 안에 준비되지 않았습니다");
   expect(friendlyError(other).original).toBe(other);

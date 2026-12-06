@@ -26,8 +26,8 @@
 | 항목 | 내용 |
 |---|---|
 | 제품 플랫폼 | Windows x64, 기존 Google Chrome |
-| OpenCode 실행 방식 | 기존 Windows 네이티브 또는 WSL2 설치, 기존 외부 v1 서버 |
-| API 계약 | 설치본 OpenCode 1.18.29 및 저장된 OpenAPI 명세 |
+| OpenCode 실행 방식 | 기존 Windows 네이티브 또는 WSL2 설치, 기존 외부 v1/v2 서버 |
+| API 계약 | 설치본 OpenCode v1(1.18.29) 및 v2(2.4.5) 실측 OpenAPI 명세(자동 감지 듀얼 어댑터, 2026-12-06 사용자 결정) |
 | 개발용 모델 | OpenCode Zen 무료 모델만 사용 |
 | 배포 환경의 모델 | 해당 OpenCode에 이미 구성된 provider·모델·인증을 그대로 사용 |
 | 배포 | 이 저장소의 GitHub Releases에 동일 Windows Bridge·Extension 제공 |

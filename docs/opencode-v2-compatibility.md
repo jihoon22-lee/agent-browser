@@ -1,0 +1,54 @@
+# OpenCode v2 호환성
+
+기준: WSL 설치본 **opencode v2.4.5**(`~/.opencode/bin/opencode`)를 격리된 임시 `XDG_*` 환경에서 `opencode serve`로 기동해 `GET /openapi.json`에서 받은 OpenAPI 3.1 명세([reference/opencode-2.4.5-openapi.json](./reference/opencode-2.4.5-openapi.json)), 2026-12-06 확인.
+
+기존 OpenCode v1(1.18.29~1.19.x) 호환성은 [opencode-v1-compatibility.md](./opencode-v1-compatibility.md)를 그대로 유지하며, AgentBrowser는 런타임 버전과 API 프로브 결과에 따라 v1/v2 어댑터를 자동 선택한다.
+
+## 확인된 서버 특성 (v2.4.5 실측)
+
+| 항목 | 확인 결과 | 비고 |
+|---|---|---|
+| `--version` 출력 | `opencode v2.4.5` | v1의 `1.18.29`와 달리 `opencode v` 접두사 포함 |
+| `serve` 플래그 | `--hostname`, `--port`, `--cors`, `--service`, `--stdio` | `--pure` 제거됨(전달 시 exit 1) |
+| CLI 연결 명령 | `opencode --server <url> [<directory>]` | v1의 `opencode attach` 제거됨 |
+| 헬스·서버 정보 | `GET /api/info` → `{"version":"2.4.5","pid":...,"urls":[...],"paths":{...},"capabilities":{...}}` | `/global/health`·`/doc` 등 non-`/api/*` 경로는 웹 SPA HTML(`200 text/html`) 반환 |
+| OpenAPI 명세 | `GET /openapi.json` (544,431 bytes, 166 경로, 593 스키마, 106 `V2Event`) | 인증 필요 |
+| 인증 | `OPENCODE_SERVER_PASSWORD` 미설정 시에도 랜덤 비밀번호를 생성·출력하고 `/api/*`·`/openapi.json`에 Basic Auth(`opencode:<pw>`) 강제. Bearer는 401 | `OPENCODE_SERVER_PASSWORD` 지정 시 해당 비밀번호 사용 |
+| CORS | `--cors chrome-extension://<id>` → OPTIONS 204 + `access-control-allow-origin` 반환 | 정상 동작 |
+| 위치 쿼리 | `location[directory]=/abs/path` (OpenAPI `deepObject`) | 평문 `location=/path` 또는 JSON 문자열은 HTTP 400 |
+| 응답 래퍼 | 대부분 `{ location?, data, cursor? }` 형식 | `/api/mcp`는 `{ location, data: Mcp.Server[] }` 배열 |
+| MCP 설정 | 정식: `mcp.servers.<name>` + `disabled: false` (`environment`, `timeout`, `codemode`, `pool` 지원) | v1 형식 `mcp.<name>` + `enabled: true`도 `OPENCODE_CONFIG_CONTENT`에서 자동 변환됨. Location 부팅 후 비동기(1~2초) 초기화 |
+| 이벤트 스트림 | `GET /api/event?types=...` (`text/event-stream`), `: heartbeat`, 연결 시 `server.connected` | 봉투: `{ id, created?, type, location?, durable?: { aggregateID, seq, version }, metadata?, data }` |
+| 내구성 세션 로그 | `GET /api/experimental/session/{id}/log?after=<seq>&follow=true` | `durable.seq` 기반 무손실 재생·구독(기능 감지 후 사용, 미지원 시 `/api/event`+재조회 폴백) |
+
+## 기능별 v2 경로 매핑
+
+| 기능 | v2 경로 | 비고 |
+|---|---|---|
+| 상태·버전 | `GET /api/info`, `GET /openapi.json` | JSON Content-Type 검증 필수 |
+| 위치·프로젝트 | `GET /api/location`, `GET /api/project` | `location[directory]` |
+| 세션 목록·하위 | `GET /api/session?limit&order&search&parentID&archived&directory&cursor` | `{ data, cursor: { previous, next } }` |
+| 세션 생성·조회·수정·삭제 | `POST /api/session`, `GET/PATCH/DELETE /api/session/{id}` | 생성 body에 `location: { directory }`, `PATCH`에 `archived` |
+| 활성 세션 | `GET /api/session/active` | `{ data: { [id]: { type: "running" } } }`, 없으면 idle |
+| 메시지 전송 | `POST /api/session/{id}/prompt` | `{ id?, text, files?, agents?, skills?, metadata?, delivery?: "steer"\|"queue", resume? }` (`additionalProperties: false`) |
+| 모델·에이전트 전환 | `POST /api/session/{id}/model`, `POST /api/session/{id}/agent` | 세션 단위 전환(프롬프트 body에서 분리) |
+| 지시문·합성 메시지 | `PUT/DELETE /api/experimental/session/{id}/instructions/entries/{key}`, `POST /api/session/{id}/synthetic` | `instructions/entries` 우선, 미지원 시 `synthetic(resume: false)` 폴백 |
+| 메시지·컨텍스트 | `GET /api/session/{id}/message`, `GET /api/session/{id}/context` | `Session.Message.Info` 판별 유니온(`user\|assistant\|synthetic\|system\|skill\|shell\|compaction\|...`) |
+| 인박스 대기열 | `GET /api/session/{id}/inbox`, `PATCH/DELETE /api/session/{id}/inbox/{inboxID}` | 실행 중 `steer`/`queue` 관리 |
+| 중단·백그라운드 | `POST /api/session/{id}/interrupt?resume=...`, `POST /api/session/{id}/background` | v1 `/abort` 대체 + 블로킹 도구 백그라운드화 |
+| 분기·압축 | `POST /api/session/{id}/fork`, `POST /api/session/{id}/compact` | `fork` body `{ before? }`, `compact` body `{ id?, delivery? }` |
+| 되돌리기 | `POST /api/session/{id}/revert/stage`, `POST /revert/commit`, `DELETE /revert` | 3단계 스테이징 되돌리기 |
+| Diff·VCS | `GET /api/session/{id}/diff`, `GET /api/vcs`, `GET /api/vcs/status`, `GET /api/vcs/diff` | 턴 단위 diff + Git 브랜치·상태 |
+| 커맨드·스킬·셸 | `GET /api/command`, `POST /api/session/{id}/command`, `GET /api/skill`, `POST /api/experimental/session/{id}/skill`, `POST /api/session/{id}/shell` | 스킬 1급 활성화 지원 |
+| 모델·프로바이더 | `GET /api/provider`, `GET /api/model`, `GET /api/model/default` | `Model.Capabilities`: `tools`, `input: string[]`, `output: string[]`, `variants: Model.Variant[]` |
+| MCP 상태 | `GET /api/mcp` | `{ location, data: Mcp.Server[] }` |
+| 폼(구 질문) | `GET /api/form`, `GET/POST /api/session/{id}/form`, `POST /form/{fid}/reply`, `DELETE /form/{fid}` | v1 `/question` 제거 → 6종 필드 + `when` 조건부 분기 |
+| 권한 | `GET /api/permission/request`, `POST /api/session/{id}/permission/{rid}/reply` (`{ decision, message? }`), `GET/PATCH/DELETE /api/permission/saved` | 저장된 권한 조회/삭제 신설 |
+| 파일 참조 | `GET /api/fs/find`, `GET /api/fs/list`, `GET /api/fs/read/*` | 바이너리 스트리밍 + Range/ETag |
+| 백그라운드 작업·아티팩트·예산 | `GET /api/experimental/job`, `POST /api/experimental/job/{id}/cancel`, `GET /api/experimental/artifacts`, `GET /api/experimental/usage/limits` | 기능 감지 후 선택 활성화 |
+
+## v1 대비 제거·변경 주의 사항
+
+- **Todo API 부재:** v2 OpenAPI에 `/todo` 경로와 `todo.updated` 이벤트가 없다. v2 세션에서는 `LiveActivityDock` 하단을 인박스 대기열(`Inbox`)과 백그라운드 작업(`Job`)으로 대체한다.
+- **`POST /prompt`의 `system` 필드 제거:** 브라우저 요청 지시문(`requestId`, 작업 탭, 첨부, vision/debugger 플래그)과 A2UI 가이드는 `instructions/entries/{key}`(기능 감지) 또는 `POST /synthetic (resume: false)`로 전달한다.
+- **MCP 초기화 지연:** location 최초 요청 직후 `/api/mcp`가 빈 배열 `[]` 또는 `pending`을 반환할 수 있으므로 Bridge 준비 루프에서 `connected`까지 대기한다.

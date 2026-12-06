@@ -1,6 +1,8 @@
 import { visionEvidence } from './vision-evidence';
 import { advancedAvailable } from '../agents/opencode-v1/capabilities';
-import { OpenCodeApiError, OpenCodeV1Client } from '../agents/opencode-v1/client';
+import { OpenCodeApiError } from '../agents/opencode-v1/client';
+import { createAgentClient } from '../agents/factory';
+import type { AgentClient } from '../agents/types';
 import { completedRequest, leaseOf, leaseStorageValue, requestInstructions, sameLeaseScope, storedLeases, type RequestLease, type RequestTarget } from '../sidepanel/request-target';
 import { uploads } from './uploads';
 type Call=(method:string,params:Record<string,unknown>)=>Promise<any>;
@@ -29,7 +31,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     const tracked=lookup.finally(()=>{if(probes.get(profileId)===tracked)probes.delete(profileId);});
     probes.set(profileId,tracked);return tracked;
   };
-  type Discovery={kind:'gone'}|{kind:'error'}|{kind:'ready';api:OpenCodeV1Client};
+  type Discovery={kind:'gone'}|{kind:'error'}|{kind:'ready';api:AgentClient};
   const discover=async(lease:RequestLease,shared=true):Promise<Discovery>=>{
     // Concurrent completion/prepare reads must not contend for the Bridge's
     // runtime lock and mistake the other read for a starting runtime.
@@ -37,7 +39,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     if(runtime===null||runtime?.state==='stopped')return {kind:'gone'};
     if(runtime?.state==='error')return {kind:'error'};
     if(runtime?.state!=='ready')throw Error('실행 환경의 상태를 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
-    return {kind:'ready',api:new OpenCodeV1Client({...runtime,directory:lease.directory})};
+    return {kind:'ready',api:createAgentClient({...runtime,directory:lease.directory})};
   };
   const client=async(lease:RequestLease,shared=true)=>{const found=await discover(lease,shared);return found.kind==='ready'?found.api:null;};
   async function end(lease:RequestLease,clientId:string,abort=false) {
@@ -55,10 +57,10 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     // Only a user-initiated new request may clear it; background polling retains it.
     if(found.kind==='error')return unattended?null:{abort:true};
     const api=found.api;
-    const [messages,statuses]=await Promise.all([api.get<any[]>(`/session/${encodeURIComponent(saved.sessionId)}/message`).catch(error=>{
+    const [messages,statuses]=await Promise.all([api.listMessages(saved.sessionId).catch(error=>{
       if(error instanceof OpenCodeApiError&&error.status===404)return null;
       throw error;
-    }),api.get<Record<string,any>>('/session/status')]);
+    }),api.getSessionStatuses()]);
     if(['busy','retry'].includes(statuses[saved.sessionId]?.type)||(messages!==null&&!completedRequest(saved,messages)))return null;
     return {abort:false};
   }
@@ -97,10 +99,9 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         if(!saved||saved.vision?.image!=='supported'||!saved.vision.toolcall)return false;
         const generation=state(saved.profileId).generation;check(saved.profileId,generation);
         const api=await client(saved);if(!api)return false;
-        const get=<T>(path:string)=>api.request<T>('GET',path,{timeoutMs:2000});
-        const before=await get<Record<string,{type?:string}>>('/session/status');
-        const [messages,catalogue]=await Promise.all([get<any[]>(`/session/${encodeURIComponent(saved.sessionId)}/message`),get<any>('/provider')]);
-        const after=await get<Record<string,{type?:string}>>('/session/status');
+        const before=await api.getSessionStatuses({timeoutMs:2000});
+        const [messages,catalogue]=await Promise.all([api.listMessages(saved.sessionId,{timeoutMs:2000}),api.getProviderCatalog({timeoutMs:2000})]);
+        const after=await api.getSessionStatuses({timeoutMs:2000});
         check(saved.profileId,generation);
         const current=(await leases()).find(lease=>lease.requestId===requestId);
         return JSON.stringify(current)===JSON.stringify(saved)&&visionEvidence(saved,args,messages,catalogue,before)&&visionEvidence(saved,args,messages,catalogue,after);
@@ -132,7 +133,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       if(!blocking.length&&previousOperationId) {
         const api=await client(lease);
         if(!api)throw Error('이전 작업의 실행 상태를 확인하지 못했습니다. 해당 작업을 중단한 뒤 다시 시도하세요.');
-        const statuses=await api.get<Record<string,any>>('/session/status');
+        const statuses=await api.getSessionStatuses();
         if(Object.values(statuses).some(s=>['busy','retry'].includes(s?.type)))throw Error('실행 중인 요청이 있어 이전 작업 탭을 해제하지 않았습니다.');
         await call('operation.abort',{operationId:previousOperationId});
       }
@@ -164,7 +165,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         for(const saved of await leases()){
           const api=await client(saved).catch(()=>null);
           if(!api)continue;
-          const [questions,permissions]=await Promise.all([api.get<any[]>('/question'),api.get<any[]>('/permission')]);
+          const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
           const mine=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
           if(mine(questions))return {waiting:true,kind:'question'};
           if(mine(permissions))return {waiting:true,kind:'permission'};
@@ -197,7 +198,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       // back to the panel's already captured connection after closing the gate.
       const api=await client(saved,false).catch(()=>null);
       if(!api)return {handled:true,abortSent:false};
-      try { await api.post(`/session/${encodeURIComponent(saved.sessionId)}/abort`); }
+      try { await api.abortSession(saved.sessionId); }
       catch(error) { if(!(error instanceof OpenCodeApiError && error.status===404))throw error; }
       return {handled:true,abortSent:true};
     }),

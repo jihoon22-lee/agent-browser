@@ -229,18 +229,26 @@ function Remove-JsonProperty([string]$Text, $Tokens, $Property) {
     return $Text.Substring(0, $start) + $middle + $Text.Substring($end)
 }
 function Edit-BrowserMcp {
-    param([string]$Text, $Entry, [string]$ExpectedEntryHash, [switch]$Remove, [switch]$RemoveEmptyMcp, [switch]$RegisterMissing)
+    param([string]$Text, $Entry, [string]$ExpectedEntryHash, [switch]$Remove, [switch]$RemoveEmptyMcp, [switch]$RegisterMissing, [switch]$V2)
     $null = Get-JsonMinified $Text
     $tokens = Get-JsonTokens $Text
     if (-not $tokens.Count -or $tokens[0].Kind -ne '{') { throw 'OpenCode settings must be a JSON object.' }
     $root = Get-JsonObjectProperties $tokens 0
     $mcp = @($root | Where-Object { $_.Name -ceq 'mcp' })
-    $browser = @(); $createdMcp = $false
+    $entries = @(); $legacyBrowser = @(); $servers = @(); $serverEntries = @(); $v2Browser = @(); $createdMcp = $false
     if ($mcp.Count) {
         if ($tokens[$mcp[0].First].Kind -ne '{') { throw 'OpenCode mcp must be an object.' }
         $entries = Get-JsonObjectProperties $tokens $mcp[0].First
-        $browser = @($entries | Where-Object { $_.Name -ceq 'browser' })
+        $legacyBrowser = @($entries | Where-Object { $_.Name -ceq 'browser' })
+        $servers = @($entries | Where-Object { $_.Name -ceq 'servers' })
+        if ($servers.Count) {
+            if ($tokens[$servers[0].First].Kind -ne '{') { throw 'OpenCode mcp.servers must be an object.' }
+            $serverEntries = Get-JsonObjectProperties $tokens $servers[0].First
+            $v2Browser = @($serverEntries | Where-Object { $_.Name -ceq 'browser' })
+        }
     }
+    $useV2 = (-not $legacyBrowser.Count) -and ($v2Browser.Count -or $servers.Count -or $V2)
+    if ($useV2) { $browser = $v2Browser } else { $browser = $legacyBrowser }
     if ($browser.Count) {
         $property = $browser[0]
         $oldValue = $Text.Substring($tokens[$property.First].Start, $tokens[$property.Last].End - $tokens[$property.First].Start)
@@ -249,8 +257,14 @@ function Edit-BrowserMcp {
     } elseif ($ExpectedEntryHash -and -not $Remove -and -not $RegisterMissing) { throw 'The previously registered mcp.browser entry was removed. Refusing to recreate it without an explicit new registration.' }
     if ($Remove) {
         if (-not $browser.Count) { return [pscustomobject]@{ Text=$Text; Changed=$false; EntryHash=$null; CreatedMcp=$false; ReRegistered=$false } }
-        if ($RemoveEmptyMcp -and $entries.Count -eq 1) { $edited = Remove-JsonProperty $Text $tokens $mcp[0] }
-        else { $edited = Remove-JsonProperty $Text $tokens $browser[0] }
+        if ($useV2) {
+            if ($RemoveEmptyMcp -and $entries.Count -eq 1 -and $serverEntries.Count -eq 1) { $edited = Remove-JsonProperty $Text $tokens $mcp[0] }
+            elseif ($RemoveEmptyMcp -and $serverEntries.Count -eq 1) { $edited = Remove-JsonProperty $Text $tokens $servers[0] }
+            else { $edited = Remove-JsonProperty $Text $tokens $browser[0] }
+        } else {
+            if ($RemoveEmptyMcp -and $entries.Count -eq 1) { $edited = Remove-JsonProperty $Text $tokens $mcp[0] }
+            else { $edited = Remove-JsonProperty $Text $tokens $browser[0] }
+        }
         $null = Get-JsonMinified $edited
         return [pscustomobject]@{ Text=$edited; Changed=($edited -ne $Text); EntryHash=$null; CreatedMcp=$false; ReRegistered=$false }
     }
@@ -258,6 +272,10 @@ function Edit-BrowserMcp {
     if ($browser.Count) {
         if ((Get-TextHash (Get-JsonMinified $value)) -eq $oldHash) { $edited = $Text }
         else { $edited = $Text.Substring(0, $tokens[$property.First].Start) + $value + $Text.Substring($tokens[$property.Last].End) }
+    } elseif ($useV2) {
+        if ($servers.Count) { $edited = Insert-JsonProperty $Text $tokens $servers[0].First 'browser' $value }
+        elseif ($mcp.Count) { $edited = Insert-JsonProperty $Text $tokens $mcp[0].First 'servers' ('{"browser":' + $value + '}') }
+        else { $edited = Insert-JsonProperty $Text $tokens 0 'mcp' ('{"servers":{"browser":' + $value + '}}'); $createdMcp = $true }
     } elseif ($mcp.Count) { $edited = Insert-JsonProperty $Text $tokens $mcp[0].First 'browser' $value }
     else { $edited = Insert-JsonProperty $Text $tokens 0 'mcp' ('{"browser":' + $value + '}'); $createdMcp = $true }
     $null = Get-JsonMinified $edited
@@ -591,10 +609,11 @@ function Get-WslPath([string]$Path, [string]$Distribution) {
     if (-not $result -or -not ([string]$result).StartsWith('/')) { throw 'Could not convert the installed executable path through the selected WSL distribution.' }
     return ([string]$result).Trim()
 }
-function New-BrowserMcpEntry($State, [string]$Kind='windows', [string]$Distribution) {
+function New-BrowserMcpEntry($State, [string]$Kind='windows', [string]$Distribution, [switch]$V2) {
     $executable = $State.CurrentExe
     $environment = [ordered]@{ AGENT_BROWSER_HOME=$State.DataDir; AGENT_BROWSER_PORT=[string]$State.Port }
     if ($Kind -eq 'wsl') { $executable = Get-WslPath $executable $Distribution; $environment.WSLENV='AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w' }
+    if ($V2) { return [ordered]@{ type='local'; command=@($executable, 'mcp'); disabled=$false; environment=$environment } }
     return [ordered]@{ type='local'; command=@($executable, 'mcp'); enabled=$true; environment=$environment }
 }
 function Quote-NativeArgument([string]$Value) {

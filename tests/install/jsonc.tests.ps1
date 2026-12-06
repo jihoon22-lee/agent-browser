@@ -48,3 +48,19 @@ Assert-Throws { Edit-BrowserMcp -Text '{}' -Entry $entry -ExpectedEntryHash $edi
 $reRegistered = Edit-BrowserMcp -Text '{}' -Entry $entry -ExpectedEntryHash $edit.EntryHash -RegisterMissing
 Assert ((ConvertFrom-Json (Get-JsonMinified $reRegistered.Text)).mcp.browser.enabled -and $reRegistered.ReRegistered) '-RegisterMissing did not re-register browser entry'
 Write-Output 'PASS -RegisterMissing re-registers removed browser entry'
+
+# v2 mcp.servers.browser merge, preservation and clean removal.
+$v2Entry = [ordered]@{ type='local'; command=@('C:\Agent Browser\app\browser-bridge.exe','mcp'); disabled=$false; environment=@{ AGENT_BROWSER_HOME='C:\Agent Browser\data' } }
+$v2Created = Edit-BrowserMcp -Text '{}' -Entry $v2Entry -V2
+$v2Parsed = ConvertFrom-Json (Get-JsonMinified $v2Created.Text)
+Assert ($v2Parsed.mcp.servers.browser.disabled -eq $false -and $v2Created.CreatedMcp) 'v2 mcp.servers.browser was not created'
+$v2Removed = Edit-BrowserMcp -Text $v2Created.Text -Remove -RemoveEmptyMcp -ExpectedEntryHash $v2Created.EntryHash
+Assert ((Get-JsonMinified $v2Removed.Text) -eq '{}') 'v2 empty mcp.servers removal failed'
+$v2Existing = '{ // v2 config' + "`r`n" + '  "mcp": { "servers": { "other": {"type":"local","command":["other.exe"]} } }' + "`r`n" + '}'
+$v2Merged = Edit-BrowserMcp -Text $v2Existing -Entry $v2Entry
+$v2MergedParsed = ConvertFrom-Json (Get-JsonMinified $v2Merged.Text)
+Assert ($v2Merged.Text.Contains('// v2 config') -and $v2MergedParsed.mcp.servers.other.command[0] -eq 'other.exe' -and $v2MergedParsed.mcp.servers.browser.disabled -eq $false) 'Existing v2 mcp.servers merge failed'
+$v2MergedRemoved = Edit-BrowserMcp -Text $v2Merged.Text -Remove -ExpectedEntryHash $v2Merged.EntryHash
+$v2MergedAfter = ConvertFrom-Json (Get-JsonMinified $v2MergedRemoved.Text)
+Assert ($null -eq $v2MergedAfter.mcp.servers.browser -and $v2MergedAfter.mcp.servers.other.command[0] -eq 'other.exe') 'v2 removal damaged sibling server'
+Write-Output 'PASS v2 mcp.servers.browser merge and removal'

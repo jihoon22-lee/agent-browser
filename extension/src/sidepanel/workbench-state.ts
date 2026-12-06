@@ -1,9 +1,28 @@
+import { extractToolFiles, extractToolText, normalizeForm, normalizePermission, parsePartialToolInput } from "../agents/opencode-v2/normalize.ts";
+
 // View data stays keyed by server session/message/part IDs; it is never a second agent runtime.
 export type Data = Record<string, any>;
 export type UiMessage = { info: Data; parts: Data[] };
-export type WorkbenchState = { messages: Record<string, UiMessage[]>; questions: Data[]; permissions: Data[]; statuses: Record<string, Data>; errors: Record<string, string> };
-export const initialWorkbench: WorkbenchState = { messages: {}, questions: [], permissions: [], statuses: {}, errors: {} };
+export type CompactionState = { status: "running" | "completed" | "failed"; reason?: string; text?: string; error?: string };
+export type WorkbenchState = {
+  messages: Record<string, UiMessage[]>;
+  questions: Data[];
+  permissions: Data[];
+  statuses: Record<string, Data>;
+  errors: Record<string, string>;
+  compactions: Record<string, CompactionState>;
+};
+export const initialWorkbench: WorkbenchState = { messages: {}, questions: [], permissions: [], statuses: {}, errors: {}, compactions: {} };
 const byId = <T extends Data>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
+
+export const DELTA_EVENT_TYPES = new Set([
+  "message.part.delta",
+  "session.text.delta",
+  "session.reasoning.delta",
+  "session.tool.input.delta",
+  "session.compaction.delta",
+]);
+
 /** Whether a message fetched from the server is exactly what the view already holds. */
 export function sameMessage(held: UiMessage | undefined, fetched: UiMessage): boolean {
   if (!held) return false;
@@ -25,6 +44,30 @@ export function sameMessage(held: UiMessage | undefined, fetched: UiMessage): bo
   }
   return JSON.stringify(held) === JSON.stringify({ ...fetched, parts: fetchedParts });
 }
+
+function upsertAssistant(state: WorkbenchState, sessionID: string, messageID: string, mutate: (message: UiMessage) => void): WorkbenchState {
+  const list = [...(state.messages[sessionID] ?? [])];
+  let index = list.findIndex(m => m.info.id === messageID);
+  if (index < 0) {
+    const lastUser = [...list].reverse().find(m => m.info.role === "user");
+    index = list.length;
+    list.push({ info: { id: messageID, sessionID, role: "assistant", parentID: lastUser?.info.id ?? "", time: { created: Date.now() } }, parts: [] });
+  }
+  const message: UiMessage = { info: { ...list[index]!.info }, parts: [...list[index]!.parts] };
+  mutate(message);
+  list[index] = message;
+  return { ...state, messages: { ...state.messages, [sessionID]: list } };
+}
+
+function upsertPart(parts: Data[], id: string, create: () => Data, update: (part: Data) => Data): Data[] {
+  const index = parts.findIndex(part => part.id === id);
+  const current = index >= 0 ? { ...parts[index]! } : create();
+  const next = update(current);
+  if (index >= 0) parts[index] = next;
+  else parts.push(next);
+  return parts;
+}
+
 export function workbenchReducer(state: WorkbenchState, action: Data): WorkbenchState {
   if (action.type === "events") {
     let next = state;
@@ -42,15 +85,17 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     return { ...state, messages: { ...state.messages, [action.sessionID]: next } };
   }
   if (action.type === "forget") {
-    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors };
+    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions };
     delete messages[action.sessionID];
     delete statuses[action.sessionID];
     delete errors[action.sessionID];
+    delete compactions[action.sessionID];
     return {
       ...state,
       messages,
       statuses,
       errors,
+      compactions,
       questions: state.questions.filter(q => q.sessionID !== action.sessionID),
       permissions: state.permissions.filter(p => p.sessionID !== action.sessionID),
     };
@@ -65,8 +110,10 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   }
   if (action.type !== "event") return state;
   const event = action.event, p = event.properties ?? {};
-  // Replayed events are dropped by event ID in the stream client (OpenCodeV1Client.events), not here.
+  // Replayed events are dropped by event ID in the stream client, not here.
   const next = state;
+
+  // --- Shared / v1 status, error, question, permission events ---
   if (event.type === "session.status") {
     const errors = { ...state.errors }; if (p.status?.type === "busy") delete errors[p.sessionID];
     return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: p.status } };
@@ -74,9 +121,269 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (event.type === "session.idle") return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
   if (event.type === "session.error") return { ...next, errors: { ...state.errors, [p.sessionID ?? "global"]: String(p.error?.data?.message ?? p.error?.message ?? p.error?.name ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000) } };
   if (event.type === "question.asked") return { ...next, questions: byId([...state.questions, p]) };
-  if (event.type === "permission.asked") return { ...next, permissions: byId([...state.permissions, p]) };
+  if (event.type === "permission.asked") return { ...next, permissions: byId([...state.permissions, normalizePermission(p)]) };
   if (["question.replied", "question.rejected"].includes(event.type)) return { ...next, questions: state.questions.filter(q => q.id !== p.requestID) };
   if (event.type === "permission.replied") return { ...next, permissions: state.permissions.filter(q => q.id !== p.requestID) };
+
+  // --- v2 form events ---
+  if (event.type === "form.created" && p.form?.id) {
+    return { ...next, questions: byId([...state.questions, normalizeForm(p.form)]) };
+  }
+  if ((event.type === "form.replied" || event.type === "form.cancelled") && typeof p.id === "string") {
+    return { ...next, questions: state.questions.filter(q => q.id !== p.id) };
+  }
+
+  // --- v2 session execution & retry lifecycle ---
+  if (event.type === "session.execution.started" && typeof p.sessionID === "string") {
+    const errors = { ...state.errors }; delete errors[p.sessionID];
+    return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: { type: "busy" } } };
+  }
+  if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") && typeof p.sessionID === "string") {
+    return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
+  }
+  if (event.type === "session.execution.failed" && typeof p.sessionID === "string") {
+    const msg = String(p.error?.message ?? p.error?.type ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000);
+    return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } }, errors: { ...state.errors, [p.sessionID]: msg } };
+  }
+  if (event.type === "session.retry.scheduled" && typeof p.sessionID === "string") {
+    return {
+      ...next,
+      statuses: {
+        ...state.statuses,
+        [p.sessionID]: { type: "retry", attempt: p.attempt, next: p.at, message: p.error?.message ?? "" },
+      },
+    };
+  }
+
+  // --- v2 compaction lifecycle ---
+  if (event.type === "session.compaction.started" && typeof p.sessionID === "string") {
+    return { ...next, compactions: { ...state.compactions, [p.sessionID]: { status: "running", reason: p.reason, text: "" } } };
+  }
+  if (event.type === "session.compaction.delta" && typeof p.sessionID === "string") {
+    const prev = state.compactions[p.sessionID] ?? { status: "running", text: "" };
+    return { ...next, compactions: { ...state.compactions, [p.sessionID]: { ...prev, status: "running", text: (prev.text ?? "") + String(p.text ?? "") } } };
+  }
+  if (event.type === "session.compaction.ended" && typeof p.sessionID === "string") {
+    return { ...next, compactions: { ...state.compactions, [p.sessionID]: { status: "completed", reason: p.reason, text: String(p.text ?? "") } } };
+  }
+  if (event.type === "session.compaction.failed" && typeof p.sessionID === "string") {
+    return { ...next, compactions: { ...state.compactions, [p.sessionID]: { status: "failed", reason: p.reason, error: String(p.error?.message ?? "압축에 실패했습니다.") } } };
+  }
+
+  // --- v2 assistant step, text, reasoning, tool, shell, skill streaming ---
+  const v2Sid = typeof p.sessionID === "string" ? p.sessionID : "";
+  const v2Mid = typeof p.assistantMessageID === "string" ? p.assistantMessageID : "";
+  const ts = typeof event.created === "number" ? event.created : Date.now();
+
+  if (v2Sid && v2Mid) {
+    if (event.type === "session.step.started") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        m.info = {
+          ...m.info,
+          agent: p.agent ?? m.info.agent,
+          providerID: p.model?.providerID ?? m.info.providerID,
+          modelID: p.model?.id ?? m.info.modelID,
+          variant: p.model?.variant ?? m.info.variant,
+          time: { ...m.info.time, created: typeof p.started === "number" ? p.started : ts },
+        };
+      });
+    }
+    if (event.type === "session.step.first-token") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        m.info.time = { ...m.info.time, firstToken: ts };
+      });
+    }
+    if (event.type === "session.step.streamed") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        m.info.time = { ...m.info.time, streamed: ts };
+      });
+    }
+    if (event.type === "session.step.ended") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        m.info = {
+          ...m.info,
+          finish: p.finish ?? m.info.finish,
+          tokens: p.tokens ?? m.info.tokens,
+          cost: p.cost ?? m.info.cost,
+          time: { ...m.info.time, completed: ts },
+        };
+      });
+    }
+    if (event.type === "session.step.failed") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        m.info = {
+          ...m.info,
+          finish: p.finish ?? "error",
+          tokens: p.tokens ?? m.info.tokens,
+          cost: p.cost ?? m.info.cost,
+          error: p.error ? { name: p.error.type ?? "Error", data: { message: p.error.message ?? "요청에 실패했습니다." } } : m.info.error,
+          time: { ...m.info.time, completed: ts },
+        };
+      });
+    }
+    if (event.type === "session.text.started" || event.type === "session.text.delta" || event.type === "session.text.ended") {
+      const ordinal = typeof p.ordinal === "number" ? p.ordinal : 0;
+      const partId = `${v2Mid}:text:${ordinal}`;
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          partId,
+          () => ({ id: partId, sessionID: v2Sid, messageID: v2Mid, type: "text", text: "" }),
+          part => ({
+            ...part,
+            text: event.type === "session.text.delta"
+              ? String(part.text ?? "") + String(p.delta ?? "")
+              : event.type === "session.text.ended"
+                ? String(p.text ?? part.text ?? "")
+                : String(part.text ?? ""),
+          }),
+        );
+      });
+    }
+    if (event.type === "session.reasoning.started" || event.type === "session.reasoning.delta" || event.type === "session.reasoning.ended") {
+      const ordinal = typeof p.ordinal === "number" ? p.ordinal : 0;
+      const partId = `${v2Mid}:reasoning:${ordinal}`;
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          partId,
+          () => ({ id: partId, sessionID: v2Sid, messageID: v2Mid, type: "reasoning", text: "", time: { start: ts } }),
+          part => ({
+            ...part,
+            text: event.type === "session.reasoning.delta"
+              ? String(part.text ?? "") + String(p.delta ?? "")
+              : event.type === "session.reasoning.ended"
+                ? String(p.text ?? part.text ?? "")
+                : String(part.text ?? ""),
+            time: event.type === "session.reasoning.ended"
+              ? { ...(part.time ?? { start: ts }), end: ts }
+              : (part.time ?? { start: ts }),
+          }),
+        );
+      });
+    }
+    if (event.type === "session.tool.input.started" && typeof p.id === "string") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: String(p.name ?? ""), state: { status: "pending", streaming: true, raw: "", input: {}, time: { start: ts } } }),
+          part => ({ ...part, tool: String(p.name ?? part.tool ?? "") }),
+        );
+      });
+    }
+    if (event.type === "session.tool.input.delta" && typeof p.id === "string") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "pending", streaming: true, raw: "", input: {}, time: { start: ts } } }),
+          part => {
+            const raw = String(part.state?.raw ?? "") + String(p.delta ?? "");
+            return { ...part, state: { ...(part.state ?? {}), status: "pending", streaming: true, raw, input: parsePartialToolInput(raw) } };
+          },
+        );
+      });
+    }
+    if (event.type === "session.tool.input.ended" && typeof p.id === "string") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "pending", streaming: false, raw: String(p.text ?? ""), input: parsePartialToolInput(String(p.text ?? "")), time: { start: ts } } }),
+          part => ({ ...part, state: { ...(part.state ?? {}), streaming: false, raw: String(p.text ?? part.state?.raw ?? ""), input: parsePartialToolInput(String(p.text ?? part.state?.raw ?? "")) } }),
+        );
+      });
+    }
+    if (event.type === "session.tool.called" && typeof p.id === "string") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "running", input: p.input ?? {}, metadata: {}, time: { start: ts } } }),
+          part => ({ ...part, state: { ...(part.state ?? {}), status: "running", streaming: false, input: p.input ?? part.state?.input ?? {}, time: { start: part.state?.time?.start ?? ts } } }),
+        );
+      });
+    }
+    if (event.type === "session.tool.progress" && typeof p.id === "string") {
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "running", input: {}, metadata: p.metadata ?? {}, progress: p.metadata ?? {}, time: { start: ts } } }),
+          part => ({
+            ...part,
+            state: {
+              ...(part.state ?? {}),
+              metadata: { ...(part.state?.metadata ?? {}), ...(p.metadata ?? {}) },
+              progress: p.metadata ?? part.state?.progress,
+              ...(typeof p.metadata?.title === "string" ? { title: p.metadata.title } : {}),
+            },
+          }),
+        );
+      });
+    }
+    if (event.type === "session.tool.success" && typeof p.id === "string") {
+      const attachments = extractToolFiles(p.content);
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "completed", input: {}, output: extractToolText(p.content), metadata: p.metadata ?? {}, ...(attachments.length ? { attachments } : {}), time: { start: ts, end: ts } } }),
+          part => ({
+            ...part,
+            state: {
+              ...(part.state ?? {}),
+              status: "completed",
+              streaming: false,
+              output: extractToolText(p.content),
+              metadata: { ...(part.state?.metadata ?? {}), ...(p.metadata ?? {}) },
+              ...(typeof p.metadata?.title === "string" ? { title: p.metadata.title } : {}),
+              ...(attachments.length ? { attachments } : {}),
+              time: { start: part.state?.time?.start ?? ts, end: ts },
+            },
+          }),
+        );
+      });
+    }
+    if (event.type === "session.tool.failed" && typeof p.id === "string") {
+      const attachments = extractToolFiles(p.content);
+      return upsertAssistant(next, v2Sid, v2Mid, m => {
+        upsertPart(
+          m.parts,
+          p.id,
+          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "error", input: {}, error: p.error?.message ?? "도구 실행에 실패했습니다.", output: extractToolText(p.content), metadata: p.metadata ?? {}, ...(attachments.length ? { attachments } : {}), time: { start: ts, end: ts } } }),
+          part => ({
+            ...part,
+            state: {
+              ...(part.state ?? {}),
+              status: "error",
+              streaming: false,
+              error: p.error?.message ?? "도구 실행에 실패했습니다.",
+              output: extractToolText(p.content),
+              metadata: { ...(part.state?.metadata ?? {}), ...(p.metadata ?? {}) },
+              ...(attachments.length ? { attachments } : {}),
+              time: { start: part.state?.time?.start ?? ts, end: ts },
+            },
+          }),
+        );
+      });
+    }
+  }
+
+  if (v2Sid && event.type === "session.skill.activated" && typeof p.id === "string") {
+    const skillMsgId = `skill_${event.id ?? p.id}`;
+    return upsertAssistant(next, v2Sid, skillMsgId, m => {
+      upsertPart(
+        m.parts,
+        `${skillMsgId}:skill`,
+        () => ({ id: `${skillMsgId}:skill`, sessionID: v2Sid, messageID: skillMsgId, type: "skill", skillId: p.id, name: String(p.name ?? p.id) }),
+        part => part,
+      );
+    });
+  }
+
+  // --- v1 message & part events ---
   if (!["message.updated", "message.removed", "message.part.updated", "message.part.removed", "message.part.delta"].includes(event.type)) return next;
   const sessionID = p.sessionID ?? p.info?.sessionID ?? p.part?.sessionID;
   const messageID = p.messageID ?? p.info?.id ?? p.part?.messageID;

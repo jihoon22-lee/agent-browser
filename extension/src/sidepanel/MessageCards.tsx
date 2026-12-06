@@ -7,14 +7,132 @@ import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/A2uiCard";
 
-export function QuestionCard({ request, onReply }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void> }) {
-  const [answers, setAnswers] = useState<string[][]>(() => request.questions.map(() => []));
-  const [custom, setCustom] = useState<string[]>(() => request.questions.map(() => "")), [busy, setBusy] = useState(false);
+export function QuestionCard({ request, onReply, onReplyForm }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void>; onReplyForm?: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {
+  if (request.kind === "form" && Array.isArray(request.fields)) {
+    return <BasicFormCard request={request} onReply={answer => (onReplyForm ? onReplyForm(request, answer) : onReply(request, answer === null ? undefined : []))} />;
+  }
+  const [answers, setAnswers] = useState<string[][]>(() => (request.questions ?? []).map(() => []));
+  const [custom, setCustom] = useState<string[]>(() => (request.questions ?? []).map(() => "")), [busy, setBusy] = useState(false);
   const submit = async (reject = false) => { if (busy) return; setBusy(true); try { await onReply(request, reject ? undefined : answers.map((answer, i) => custom[i]?.trim() ? [...answer, custom[i]!.trim()] : answer)); } finally { setBusy(false); } };
-  return <article className="request-card" aria-label="질문"><h3><SparkleIcon size={14} /> 답변이 필요합니다</h3>{request.questions.map((question: Data, index: number) => <fieldset key={index} disabled={busy}><legend>{question.header}</legend><p>{question.question}</p>
+  return <article className="request-card" aria-label="질문"><h3><SparkleIcon size={14} /> 답변이 필요합니다</h3>{(request.questions ?? []).map((question: Data, index: number) => <fieldset key={index} disabled={busy}><legend>{question.header}</legend><p>{question.question}</p>
     {(question.options ?? []).map((option: Data) => <label className="choice" key={option.label}><input type={question.multiple ? "checkbox" : "radio"} name={`${request.id}-${index}`} checked={answers[index]?.includes(option.label) ?? false} onChange={event => { setAnswers(previous => previous.map((value, i) => i !== index ? value : question.multiple ? event.target.checked ? [...value, option.label] : value.filter(item => item !== option.label) : [option.label])); if (!question.multiple) setCustom(previous => previous.map((value, i) => i === index ? "" : value)); }} /><span>{option.label}{option.description && <small>{option.description}</small>}</span></label>)}
     {question.custom !== false && <label>직접 답변<input value={custom[index] ?? ""} onChange={event => { setCustom(previous => previous.map((value, i) => i === index ? event.target.value : value)); if (!question.multiple) setAnswers(previous => previous.map((value, i) => i === index ? [] : value)); }} /></label>}
   </fieldset>)}<div className="toolbar"><button className="primary" disabled={busy || answers.some((answer, i) => !answer.length && !custom[i]?.trim())} onClick={() => void submit()}>답변 제출</button><button disabled={busy} onClick={() => void submit(true)}>질문 취소</button></div></article>;
+}
+function BasicFormCard({ request, onReply }: { request: Data; onReply: (answer: Record<string, unknown> | null) => Promise<void> }) {
+  const fields: Data[] = Array.isArray(request.fields) ? request.fields : [];
+  const [values, setValues] = useState<Record<string, unknown>>(() => {
+    const init: Record<string, unknown> = {};
+    for (const f of fields) {
+      if (f.default !== undefined) init[f.key] = f.default;
+      else if (f.type === "boolean") init[f.key] = false;
+      else if (f.type === "multiselect") init[f.key] = [];
+      else if (f.type !== "external") init[f.key] = "";
+    }
+    return init;
+  });
+  const [busy, setBusy] = useState(false);
+  const submit = async (cancel = false) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (cancel) { await onReply(null); return; }
+      const answer: Record<string, unknown> = {};
+      for (const f of fields) {
+        if (f.type === "external" || f.hidden) continue;
+        const raw = values[f.key];
+        if (f.type === "number" || f.type === "integer") {
+          if (raw !== "" && raw !== undefined) answer[f.key] = Number(raw);
+        } else if (f.type === "boolean") {
+          answer[f.key] = Boolean(raw);
+        } else if (f.type === "multiselect") {
+          answer[f.key] = Array.isArray(raw) ? raw : [];
+        } else if (typeof raw === "string" && (raw !== "" || f.required)) {
+          answer[f.key] = raw;
+        }
+      }
+      await onReply(answer);
+    } finally { setBusy(false); }
+  };
+  const missingRequired = fields.some(f => {
+    if (!f.required || f.hidden || f.type === "external") return false;
+    const v = values[f.key];
+    if (f.type === "multiselect") return !Array.isArray(v) || v.length === 0;
+    if (f.type === "boolean") return typeof v !== "boolean";
+    return v === undefined || v === null || String(v).trim() === "";
+  });
+  return (
+    <article className="request-card" aria-label={request.title || "입력 폼"}>
+      <h3><SparkleIcon size={14} /> {request.title || "답변이 필요합니다"}</h3>
+      {fields.filter(f => !f.hidden).map((field: Data) => {
+        if (field.type === "external") {
+          const href = safeLink(String(field.url ?? ""));
+          return (
+            <div key={field.key} className="form-field">
+              <strong>{field.title || field.key}</strong>
+              {field.description && <p className="muted">{field.description}</p>}
+              {href ? <a href={href} target="_blank" rel="noopener noreferrer">외부 링크 열기</a> : <small className="muted">허용되지 않은 링크입니다.</small>}
+            </div>
+          );
+        }
+        if (field.type === "boolean") {
+          return (
+            <label key={field.key} className="choice">
+              <input type="checkbox" disabled={busy} checked={Boolean(values[field.key])} onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.checked }))} />
+              <span>{field.title || field.key}{field.description && <small>{field.description}</small>}</span>
+            </label>
+          );
+        }
+        if (field.type === "multiselect") {
+          const selected = Array.isArray(values[field.key]) ? (values[field.key] as string[]) : [];
+          return (
+            <fieldset key={field.key} disabled={busy}>
+              <legend>{field.title || field.key}</legend>
+              {field.description && <p>{field.description}</p>}
+              {(field.options ?? []).map((opt: Data) => (
+                <label key={opt.value} className="choice">
+                  <input type="checkbox" checked={selected.includes(opt.value)} onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.checked ? [...selected, opt.value] : selected.filter(v => v !== opt.value) }))} />
+                  <span>{opt.label}{opt.description && <small>{opt.description}</small>}</span>
+                </label>
+              ))}
+            </fieldset>
+          );
+        }
+        if (field.type === "string" && Array.isArray(field.options) && field.options.length > 0) {
+          return (
+            <fieldset key={field.key} disabled={busy}>
+              <legend>{field.title || field.key}</legend>
+              {field.description && <p>{field.description}</p>}
+              {field.options.map((opt: Data) => (
+                <label key={opt.value} className="choice">
+                  <input type="radio" name={`${request.id}-${field.key}`} checked={values[field.key] === opt.value} onChange={() => setValues(prev => ({ ...prev, [field.key]: opt.value }))} />
+                  <span>{opt.label}{opt.description && <small>{opt.description}</small>}</span>
+                </label>
+              ))}
+              {field.custom && <label>직접 입력<input value={String(values[field.key] ?? "")} onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.value }))} /></label>}
+            </fieldset>
+          );
+        }
+        return (
+          <label key={field.key} className="form-field">
+            <span>{field.title || field.key}</span>
+            {field.description && <small className="muted">{field.description}</small>}
+            <input
+              disabled={busy}
+              type={field.type === "number" || field.type === "integer" ? "number" : field.format === "email" ? "email" : field.format === "date" ? "date" : "text"}
+              placeholder={field.placeholder}
+              value={String(values[field.key] ?? "")}
+              onChange={e => setValues(prev => ({ ...prev, [field.key]: e.target.value }))}
+            />
+          </label>
+        );
+      })}
+      <div className="toolbar">
+        <button className="primary" disabled={busy || missingRequired} onClick={() => void submit(false)}>답변 제출</button>
+        <button disabled={busy} onClick={() => void submit(true)}>취소</button>
+      </div>
+    </article>
+  );
 }
 export function PermissionCard({ request, onReply }: { request: Data; onReply: (request: Data, reply: "once" | "always" | "reject") => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -130,7 +248,8 @@ function renderPart(
     case "file": return <FileResult part={part} onOpenFile={options.onOpenFile} />;
     case "subtask": return <details className="subtask-card" open><summary><StepsIcon size={12} /> 하위 작업 · <span className="chip">{part.agent}</span></summary><p>{part.description}</p><SafeMarkdown text={part.prompt ?? ""} /></details>;
     case "agent": return <span className="chip">@{part.name}</span>;
-    case "compaction": return <p className="notice">컨텍스트 압축{part.auto ? " · 자동" : ""}</p>;
+    case "skill": return <span className="chip">스킬 · {part.name ?? part.skillId}</span>;
+    case "compaction": return <p className="notice">컨텍스트 압축{part.auto ? " · 자동" : ""}{part.status === "running" ? " · 진행 중" : part.status === "failed" ? " · 실패" : ""}</p>;
     case "patch": return <details className="patch-card"><summary>파일 변경</summary><pre>{JSON.stringify(part.files ?? part, null, 2)}</pre></details>;
     case "retry": return <p className="notice">재시도 {part.attempt}: {part.error?.data?.message ?? part.error?.message}</p>;
     default: return null;
@@ -138,7 +257,7 @@ function renderPart(
 }
 /** Step markers, snapshots and empty text/reasoning parts carry nothing to read. */
 export function hasVisibleContent(message: UiMessage): boolean {
-  return !!message.info.error || message.info.role === "user" || message.parts.some(part => ["text", "reasoning"].includes(part.type) ? hasText(part) : ["tool", "file", "subtask", "agent", "compaction", "patch", "retry"].includes(part.type));
+  return !!message.info.error || message.info.role === "user" || message.parts.some(part => ["text", "reasoning"].includes(part.type) ? hasText(part) : ["tool", "file", "subtask", "agent", "skill", "compaction", "patch", "retry"].includes(part.type));
 }
 export const messageText = (message: UiMessage) => message.parts.filter(part => part.type === "text" && !part.synthetic && !part.ignored).map(part => String(part.text ?? "")).join("\n");
 const time = (message: UiMessage) => message.info.time?.created ? new Date(message.info.time.created).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
