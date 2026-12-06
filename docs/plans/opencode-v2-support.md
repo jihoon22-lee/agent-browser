@@ -1,6 +1,6 @@
 # OpenCode v2.4.5 지원 및 리치 이벤트 UX · A2UI 고도화 (`v0.7.0`)
 
-상태: Phase 1 완료 (2026-12-06). 설계 결정 8건 확정 완료. 요구사항 원장은 [handoff.md](../handoff.md), 호환성 실측은 [opencode-v1-compatibility.md](../opencode-v1-compatibility.md)·[opencode-v2-compatibility.md](../opencode-v2-compatibility.md), 검증 기록은 [status.md](../status.md)를 따른다.
+상태: Phase 1–3 구현·로컬 및 라이브 검증 완료 (2026-12-06). 설계 결정 8건 확정 완료. 요구사항 원장은 [handoff.md](../handoff.md), 호환성 실측은 [opencode-v1-compatibility.md](../opencode-v1-compatibility.md)·[opencode-v2-compatibility.md](../opencode-v2-compatibility.md), 검증 기록은 [status.md](../status.md)를 따른다.
 
 ## 확정된 설계 결정
 
@@ -34,8 +34,8 @@
 
 ## Phase 3: A2UI v2 심화 통합 & `v0.7.0` 릴리스 (`feat/v2-a2ui`)
 
-- [ ] `Form` ↔ A2UI 통합 렌더러 (6종 필드, `when` 조건부 분기, `external` 보안 가드, A2UI 토큰·라이트 DOM 공유)
-- [ ] `instructions/entries` 기반 A2UI/브라우저 컨텍스트 관리 + 네이티브 스킬 활성화(`POST /experimental/session/:id/skill`, `session.skill.activated`)
-- [ ] A2UI 액션 회신(`POST /prompt` + `metadata({ source: "a2ui" })` + 컴팩트 액션 칩 + 실행 중 `steer`)
-- [ ] 선별 신규 A2UI 위젯 3종(`DiffPreview`, `ArtifactEmbed`, `StepList`) + `SKILL.md` 및 서버 이벤트 자동 카드 연동
-- [ ] 버전 `0.7.0` 승격, 실제 WSL `opencode v2.4.5` + Zen 무료 모델 라이브 검증, 문서 갱신 → PR #3 → CI → `main` 병합 → `v0.7.0` GitHub Release 게시·검증·정리
+- [x] `Form` ↔ A2UI 통합 렌더러 (6종 필드, `when` 조건부 분기, `external` 보안 가드, A2UI 토큰·라이트 DOM 공유)
+- [x] `instructions/entries` 기반 A2UI/브라우저 컨텍스트 관리 + 네이티브 스킬 활성화(`POST /experimental/session/:id/skill`, `session.skill.activated`)
+- [x] A2UI 액션 회신(`POST /prompt` + `metadata({ source: "a2ui" })` + 컴팩트 액션 칩 + 실행 중 `steer`)
+- [x] 선별 신규 A2UI 위젯 3종(`DiffPreview`, `ArtifactEmbed`, `StepList`) + `SKILL.md` 및 서버 이벤트 자동 카드 연동
+- [x] 버전 `0.7.0` 승격, 실제 WSL `opencode v2.4.5` + Zen 무료 모델 라이브 검증, 문서 갱신 → PR #3 → CI → `main` 병합 → `v0.7.0` GitHub Release 게시·검증·정리

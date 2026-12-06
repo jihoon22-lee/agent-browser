@@ -27,6 +27,7 @@ export function useWorkbench() {
   const [vcs, setVcs] = useState<{ branch?: string; status?: Data[] } | null>(null);
   const [usageLimits, setUsageLimits] = useState<Data | null>(null);
   const [savedPermissions, setSavedPermissions] = useState<Data[]>([]);
+  const [artifacts, setArtifacts] = useState<Data[]>([]);
   const [durableSynced, setDurableSynced] = useState(false);
   const durableSyncedRef = useRef(false);
   const lastSeqBySession = useRef(new Map<string, number>());
@@ -248,6 +249,11 @@ export function useWorkbench() {
                 if (revision === epoch.current && id === selected.current) dispatch({ type: "jobs", sessionID: id, jobs });
               }).catch(() => {});
             }
+            if (caps.artifacts && api.listArtifacts) {
+              void api.listArtifacts(id).then(list => {
+                if (revision === epoch.current && id === selected.current) setArtifacts(list);
+              }).catch(() => {});
+            }
           }
         }
         const messages = snapshot ?? await api.listMessages(id);
@@ -313,7 +319,7 @@ export function useWorkbench() {
     sessionQuery.current = { search: "", limit: 50, cursor: null }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
     lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
-    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
+    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
@@ -352,6 +358,7 @@ export function useWorkbench() {
           const sid = selected.current;
           if (sid && caps.inbox && api.listInbox) void api.listInbox(sid).then(items => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "inbox", sessionID: sid, items }); }).catch(() => {});
           if (sid && caps.jobs && api.listJobs) void api.listJobs(sid).then(jobs => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "jobs", sessionID: sid, jobs }); }).catch(() => {});
+          if (sid && caps.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }).catch(() => {});
       const controller = new AbortController(); stream.current = controller;
@@ -436,7 +443,13 @@ export function useWorkbench() {
         if (event.type === "command.updated") void api.getCommands().then(next => { if (revision === epoch.current) setCommands(next); }).catch(() => {});
         if (event.type === "skill.updated") void api.getSkills().then(next => { if (revision === epoch.current) setSkills(next); }).catch(() => {});
         if (event.type === "vcs.branch.updated") {
-          setVcs(previous => ({ ...(previous ?? {}), branch: typeof properties.branch === "string" ? properties.branch : previous?.branch }));
+          const nextBranch =
+            typeof properties.branch === "string"
+              ? properties.branch
+              : typeof properties.branch?.current === "string"
+                ? properties.branch.current
+                : undefined;
+          setVcs(previous => (nextBranch ? { ...(previous ?? {}), branch: nextBranch } : previous));
           if (api.getVcsInfo) void api.getVcsInfo().then(next => { if (revision === epoch.current) setVcs(next); }).catch(() => {});
         }
         if (event.type === "session.permissions" && api.listSavedPermissions && capabilitiesRef.current.savedPermissions) {
@@ -444,6 +457,10 @@ export function useWorkbench() {
         }
         if (event.type === "session.execution.succeeded" && api.getUsageLimits && capabilitiesRef.current.usageLimits) {
           void api.getUsageLimits().then(next => { if (revision === epoch.current) setUsageLimits(next); }).catch(() => {});
+        }
+        if (event.type === "artifact.updated" && api.listArtifacts && capabilitiesRef.current.artifacts) {
+          const sid = selected.current;
+          if (sid) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }, online => {
         if (revision !== epoch.current || controller.signal.aborted) return;
@@ -589,5 +606,5 @@ export function useWorkbench() {
   }, []);
 
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, durableSynced, refreshSavedPermissions, refreshUsageLimits, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }

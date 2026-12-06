@@ -136,6 +136,10 @@ const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: Record<s
   metadata: { target: "KeyValue" },
   link: { target: "TabLink" },
   progress: { target: "ProgressBar" },
+  diff: { target: "DiffPreview" },
+  artifact: { target: "ArtifactEmbed" },
+  steps: { target: "StepList" },
+  checklist: { target: "StepList" },
   input: { target: "TextField" },
   textinput: { target: "TextField" },
   textarea: { target: "TextField", preset: { variant: "longText" } },
@@ -145,7 +149,7 @@ const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: Record<s
   dropdown: { target: "ChoicePicker", preset: { variant: "mutuallyExclusive" } },
 };
 
-const CUSTOM_COMPONENT_NAMES = new Set(["StatCard", "Badge", "KeyValue", "DataTable", "TabLink", "ProgressBar"]);
+const CUSTOM_COMPONENT_NAMES = new Set(["StatCard", "Badge", "KeyValue", "DataTable", "TabLink", "ProgressBar", "DiffPreview", "ArtifactEmbed", "StepList"]);
 const FORM_INPUT_COMPONENTS = new Set(["TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
 const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 const CHECKABLE_COMPONENTS = new Set(["Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
@@ -936,6 +940,53 @@ function sanitizeComponents(
         const tone = normalizeTone(copy.tone ?? copy.variant ?? copy.color);
         if (tone) copy.tone = tone;
         else delete copy.tone;
+        break;
+      }
+
+      case "DiffPreview": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        if (copy.file !== undefined || copy.path !== undefined) copy.file = coerceDynamicString(copy.file ?? copy.path, "");
+        if (copy.additions !== undefined) copy.additions = coerceDynamicNumber(copy.additions, 0);
+        if (copy.deletions !== undefined) copy.deletions = coerceDynamicNumber(copy.deletions, 0);
+        if (typeof copy.patch === "string") copy.patch = copy.patch.slice(0, 30_000);
+        if (typeof copy.before === "string") copy.before = copy.before.slice(0, 15_000);
+        if (typeof copy.after === "string") copy.after = copy.after.slice(0, 15_000);
+        break;
+      }
+
+      case "ArtifactEmbed": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        if (copy.kind !== undefined) copy.kind = coerceDynamicString(copy.kind, "");
+        if (copy.filename !== undefined) copy.filename = coerceDynamicString(copy.filename, "");
+        if (copy.caption !== undefined) copy.caption = coerceDynamicString(copy.caption, "");
+        if (typeof copy.text === "string") copy.text = copy.text.slice(0, 16_000);
+        if (typeof copy.url === "string") {
+          const trimmed = copy.url.trim();
+          const isHttp = /^https?:\/\//i.test(trimmed);
+          const isRaster = /^data:image\/(png|jpeg|webp|gif);base64,/i.test(trimmed);
+          if (!isHttp && !isRaster) delete copy.url;
+        }
+        break;
+      }
+
+      case "StepList": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        const rawSteps = Array.isArray(copy.steps) ? copy.steps : Array.isArray(copy.items) ? copy.items : [];
+        const validStatus = new Set(["pending", "running", "completed", "error"]);
+        copy.steps = rawSteps.slice(0, 50).map((s: unknown) => {
+          if (typeof s === "string") return { label: s.slice(0, 200), status: "pending" };
+          if (s && typeof s === "object") {
+            const rec = s as Record<string, unknown>;
+            const status = typeof rec.status === "string" && validStatus.has(rec.status) ? rec.status : "pending";
+            return {
+              label: String(rec.label ?? rec.title ?? rec.name ?? "단계").slice(0, 200),
+              status,
+              ...(typeof rec.detail === "string" && rec.detail ? { detail: rec.detail.slice(0, 300) } : {}),
+            };
+          }
+          return { label: "단계", status: "pending" };
+        });
+        delete copy.items;
         break;
       }
 

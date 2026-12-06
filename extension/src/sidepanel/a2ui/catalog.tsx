@@ -25,7 +25,7 @@ import {
 } from "@a2ui/web_core/catalogs/basic/v1";
 import { basicCatalog as v09BasicCatalog } from "@a2ui/web_core/v0_9/basic_catalog";
 import { ImagePreview, InteractiveTable } from "../RichResultViewers";
-import { ExternalIcon, TabIcon } from "../Icons";
+import { AlertIcon, CheckIcon, ExternalIcon, TabIcon } from "../Icons";
 import { safeLink } from "../SafeMarkdown";
 import { AGENT_BROWSER_CATALOG_ID } from "./parser";
 
@@ -360,6 +360,166 @@ export const ProgressBarComponent = createComponentImplementation(ProgressBarApi
   );
 });
 
+// 7. DiffPreview: safe bounded unified diff preview card (pure text, no HTML)
+export const DiffPreviewApi = {
+  name: "DiffPreview",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    file: CommonSchemas.DynamicString.optional(),
+    additions: CommonSchemas.DynamicNumber.optional(),
+    deletions: CommonSchemas.DynamicNumber.optional(),
+    patch: CommonSchemas.DynamicString.optional(),
+    before: CommonSchemas.DynamicString.optional(),
+    after: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
+export const DiffPreviewComponent = createComponentImplementation(DiffPreviewApi, ({ props }) => {
+  const rawPatch = typeof props.patch === "string" && props.patch
+    ? props.patch
+    : props.before !== undefined || props.after !== undefined
+      ? [
+          ...(typeof props.before === "string" ? props.before.split("\n").map(l => `- ${l}`) : []),
+          ...(typeof props.after === "string" ? props.after.split("\n").map(l => `+ ${l}`) : []),
+        ].join("\n")
+      : "";
+  const lines = rawPatch.slice(0, 30_000).split("\n").slice(0, 500);
+  const heading = props.title || props.file || "변경 미리보기";
+  return (
+    <div className="a2ui-diff-card">
+      <div className="a2ui-diff-head">
+        <strong title={heading}>{heading}</strong>
+        {(props.additions !== undefined || props.deletions !== undefined) && (
+          <small className="a2ui-diff-stats">
+            {props.additions !== undefined && <span className="diff-add">+{props.additions}</span>}
+            {props.deletions !== undefined && <span className="diff-del">−{props.deletions}</span>}
+          </small>
+        )}
+      </div>
+      {rawPatch && (
+        <pre className="a2ui-diff-body">
+          {lines.map((line, i) => {
+            const cls = line.startsWith("+") && !line.startsWith("+++")
+              ? "diff-add"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "diff-del"
+                : line.startsWith("@@")
+                  ? "diff-hunk"
+                  : undefined;
+            return <span key={i} className={cls}>{line}{"\n"}</span>;
+          })}
+        </pre>
+      )}
+    </div>
+  );
+});
+
+// 8. ArtifactEmbed: safe bounded artifact preview (inline text, inline raster image, or safe HTTP(S) link — never auto-fetches/iframes)
+export const ArtifactEmbedApi = {
+  name: "ArtifactEmbed",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    kind: CommonSchemas.DynamicString.optional(),
+    mime: CommonSchemas.DynamicString.optional(),
+    url: CommonSchemas.DynamicString.optional(),
+    text: CommonSchemas.DynamicString.optional(),
+    filename: CommonSchemas.DynamicString.optional(),
+    caption: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
+export function ArtifactCard({
+  title,
+  kind,
+  url,
+  text,
+  filename,
+  caption,
+}: {
+  title?: string;
+  kind?: string;
+  url?: string;
+  text?: string;
+  filename?: string;
+  caption?: string;
+}) {
+  const rawUrl = typeof url === "string" ? url.trim() : "";
+  const safeHref = rawUrl ? safeLink(rawUrl) : undefined;
+  const isInlineImg = rawUrl ? isSafeRasterDataUrl(rawUrl) : false;
+  const label = title || filename || "아티팩트";
+  return (
+    <div className="a2ui-artifact-card">
+      <div className="a2ui-artifact-head">
+        <strong title={label}>{label}</strong>
+        {kind && <span className="a2ui-badge">{kind}</span>}
+      </div>
+      {caption && <small className="muted">{caption}</small>}
+      {isInlineImg && <ImagePreview src={rawUrl} alt={label} downloadName={filename || "artifact.png"} />}
+      {typeof text === "string" && text && (
+        <pre className="a2ui-artifact-text">{text.slice(0, 16_000)}{text.length > 16_000 ? "\n…" : ""}</pre>
+      )}
+      {!isInlineImg && safeHref && (
+        <a className="a2ui-tab-link" href={safeHref} target="_blank" rel="noopener noreferrer">
+          <ExternalIcon size={14} />
+          <span className="a2ui-tab-link-text">
+            <strong>{filename || "아티팩트 열기"}</strong>
+            <small>{safeHref}</small>
+          </span>
+        </a>
+      )}
+    </div>
+  );
+}
+
+export const ArtifactEmbedComponent = createComponentImplementation(ArtifactEmbedApi, ({ props }) => (
+  <ArtifactCard
+    title={props.title}
+    kind={props.kind}
+    url={props.url}
+    text={props.text}
+    filename={props.filename}
+    caption={props.caption}
+  />
+));
+
+// 9. StepList: compact visual step checklist / execution rail (bounded max 50 steps)
+export const StepListApi = {
+  name: "StepList",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    steps: z.array(z.object({
+      label: z.string(),
+      status: z.enum(["pending", "running", "completed", "error"]).optional(),
+      detail: z.string().optional(),
+    })).max(50),
+  }),
+};
+
+export const StepListComponent = createComponentImplementation(StepListApi, ({ props }) => {
+  const steps = Array.isArray(props.steps) ? props.steps.slice(0, 50) : [];
+  return (
+    <div className="a2ui-step-list">
+      {props.title && <strong className="a2ui-step-list-title">{props.title}</strong>}
+      <ol className="a2ui-steps">
+        {steps.map((step, idx) => {
+          const st = step.status ?? "pending";
+          return (
+            <li key={idx} className={`a2ui-step status-${st}`}>
+              <span className="a2ui-step-icon" aria-hidden="true">
+                {st === "completed" ? <CheckIcon size={11} /> : st === "error" ? <AlertIcon size={11} /> : st === "running" ? "●" : "○"}
+              </span>
+              <span className="a2ui-step-body">
+                <strong>{step.label}</strong>
+                {step.detail && <small className="muted">{step.detail}</small>}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+});
+
 const SAFE_BASIC_V1_COMPONENTS: ReactCatalogComponent[] = [
   A2uiText,
   SafeImageComponent,
@@ -386,6 +546,9 @@ const CUSTOM_COMPONENTS: ReactCatalogComponent[] = [
   DataTableComponent,
   TabLinkComponent,
   ProgressBarComponent,
+  DiffPreviewComponent,
+  ArtifactEmbedComponent,
+  StepListComponent,
 ];
 
 /** Hardened v0.9 catalog: drops Video/AudioPlayer and replaces Image & TextField with safe React implementations. */

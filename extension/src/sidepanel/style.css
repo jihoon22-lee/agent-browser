@@ -384,6 +384,33 @@ code, pre { font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regul
 .a2ui-field-error { color: var(--danger); font-size: 11px; font-weight: 500; }
 .a2ui-toggle-label { display: flex !important; align-items: flex-start; gap: 8px; font-weight: 500 !important; }
 .a2ui-toggle-label input { margin-top: 3px; accent-color: var(--ai); }
+.a2ui-form-desc { margin: 0; font-size: 12px; }
+.a2ui-form-fieldset { border: 0; border-top: 1px solid var(--line); padding: 8px 0 2px; margin: 4px 0; display: flex; flex-direction: column; gap: 6px; }
+.a2ui-form-fieldset legend { font-size: 12px; font-weight: 650; padding: 0; }
+.a2ui-form-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; }
+.a2ui-form-check input, .a2ui-form-fieldset .choice input { margin: 3px 0 0; accent-color: var(--ai); }
+.a2ui-form-custom-row { display: flex; gap: 6px; align-items: center; }
+.a2ui-form-custom-row .a2ui-field-input { flex: 1; }
+.a2ui-action-chip { border: 1px solid var(--ai); border-radius: 10px; background: var(--ai-surface); padding: 6px 9px; font-size: 12px; }
+.a2ui-action-chip > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+.a2ui-action-chip > pre { margin: 6px 0 0; padding: 6px 8px; border-radius: 7px; background: var(--base); font-size: 11px; overflow: auto; max-height: 160px; }
+.a2ui-diff-card, .a2ui-artifact-card, .a2ui-step-list { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.a2ui-diff-head, .a2ui-artifact-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; min-width: 0; }
+.a2ui-diff-head strong, .a2ui-artifact-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a2ui-diff-stats { display: inline-flex; gap: 6px; flex: none; font-variant-numeric: tabular-nums; }
+.a2ui-diff-body, .a2ui-artifact-text { margin: 0; padding: 7px 8px; border-radius: 7px; background: var(--base); border: 1px solid var(--line); font-size: 11px; line-height: 1.45; max-height: 220px; overflow: auto; }
+.a2ui-diff-body .diff-add, .a2ui-diff-stats .diff-add { color: var(--success); }
+.a2ui-diff-body .diff-del, .a2ui-diff-stats .diff-del { color: var(--danger); }
+.a2ui-diff-body .diff-hunk { color: var(--ai); }
+.a2ui-step-list-title { font-size: 12px; }
+.a2ui-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.a2ui-step { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.4; }
+.a2ui-step-icon { width: 15px; text-align: center; flex: none; margin-top: 1px; color: var(--muted); }
+.a2ui-step.status-completed .a2ui-step-icon { color: var(--success); }
+.a2ui-step.status-running .a2ui-step-icon { color: var(--ai); }
+.a2ui-step.status-error .a2ui-step-icon { color: var(--danger); }
+.a2ui-step-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.artifacts-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 
 /* Request & Permission Cards (visually distinct from A2UI) */
 .request-card { padding: 13px; margin: 12px 0; border: 1px solid var(--accent); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }

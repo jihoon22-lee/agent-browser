@@ -2,21 +2,25 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.7.0 준비 — Phase 1 OpenCode v2 코어 호환 (`feat/v2-core`, 2026-12-06)
+## v0.7.0 준비 — Phase 1–3 완료 (`feat/v2-core` [PR #58](https://github.com/jihoon22-lee/agent-browser/pull/58) 병합 완료, 2026-12-06)
 
-- **반영 내용:**
-  - OpenCode v2.4.5 실측 OpenAPI 명세(`docs/reference/opencode-2.4.5-openapi.json`), 호환성 문서(`docs/opencode-v2-compatibility.md`), 3단계 계획(`docs/plans/opencode-v2-support.md`) 추가.
-  - **Bridge:** v1/v2 자동 감지(`/api/info` + `/openapi.json` vs `/global/health` + `/doc`), `parse_cli_version` v1/v2 분기, v2 `--pure` 미전달 및 `--server` attach, `mcp.servers.browser`(`disabled: false`) 오버레이, `/api/mcp` 배열·`/api/session/active` 맵 파싱, `RuntimeInfo`의 `apiVersion`·`capabilities` 노출.
-  - **Installer(C# & PowerShell):** v1/v2 버전 파싱 및 감지 버전에 따른 `mcp.servers.browser` / `mcp.browser` 병합·제거(기존 설치 호환성 원칙 유지).
-  - **Extension:** `AgentClient` 추상화(`OpenCodeV1Adapter`, `OpenCodeV2Adapter`, `createAgentClient`), `/api/*` + `location[directory]` + `/api/event` SSE + `/openapi.json` capability 감지, `model`/`agent` 전용 전환, `instructions/entries` + `synthetic` 폴백, v2 `Form`/권한/세션/스트리밍 리듀서, Service Worker `panel-requests.ts`·`vision-evidence.ts` 전환.
-- **로컬 검증(Linux):**
-  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`(경고 0건), `cargo test --offline --locked --workspace -- --test-threads=4`(전체 통과).
-  - 확장 Vitest(**78 파일 / 977 테스트 통과**), 확장 Vite 빌드 + MV3 CSP(`eval`/`new Function` 0건), `node scripts/ci-checks.mjs`(31 tracked `.md`), `pnpm --filter agent-browser-e2e check`, Playwright `workbench.spec.ts` + `workbench-v2.spec.ts`(**25/25 통과**).
-  - 실제 격리 WSL `opencode v2.4.5` 통합 검증(실제 LLM 호출 0건): `tests/integration/opencode-v2-api.mjs`(11개 capability·카탈로그·세션 CRUD·`instructions/entries`·인증 SSE `session.renamed`·파일 조회 통과), `tests/integration/opencode-v2-stream.mjs`(실제 `opencode v2.4.5` → SSE → `OpenCodeV2Adapter` → `workbenchReducer` 실시간 청크 스트리밍 통과).
-- **로컬 실제 Windows 검증(WSL interop):**
-  - `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` + 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.6.2`).
-  - PowerShell 5.1 `tests/install/jsonc.tests.ps1`(4개 그룹 전체 통과, v2 `mcp.servers.browser` 포함) 및 C# `NativeCoreTests.exe`(v1/v2 probe 및 Jsonc v2 병합/제거 통과).
-- **미검증(PR CI 및 후속 Phase):** 원격 Windows CI 전체 스위트(PR #1 CI 대기), Phase 2 리치 UX 및 Phase 3 A2UI/Form 통합 및 Zen 무료 모델 라이브 검증.
+- **Phase 1 (`feat/v2-core`, PR #58 병합):**
+  - PR #58 CI(Linux 13m6s·Windows 28m2s) 모두 통과 후 `main`에 병합 완료.
+  - OpenCode v2.4.5 실측 OpenAPI(`docs/reference/opencode-2.4.5-openapi.json`), 호환성 문서(`docs/opencode-v2-compatibility.md`), Bridge v1/v2 자동 감지·`mcp.servers.browser` 오버레이·`--server` attach, Installer(C#/PowerShell) v1/v2 분기, Extension `AgentClient` + `OpenCodeV1Adapter` + `OpenCodeV2Adapter` 반영.
+- **Phase 2 (`feat/v2-rich-ux`):**
+  - Durable Session Log(`/api/experimental/session/:id/log?after=seq&follow=true`) 무손실 재연결 및 2초 폴링 억제(미지원 시 `/api/event` + `resync` 폴백), `LiveActivityDock` v2 정밀 시각화(TTFT·`tool.input.delta` 인자 준비·`tool.progress` 진행 바·`compaction` 라이브·`[백그라운드로 보내기]`), 실행 중 `Steer`/`Queue` 인박스 UI, 백그라운드 `Job` 트레이, 3단계 `Revert` 스테이징 파일 미리보기 배너, 저장된 권한 규칙(`permission/saved`) 관리, Git 브랜치/변경 수 배지(`Vcs.Branch`), 워크스페이스 사용 한도(`usage/limits`) 게이지.
+  - 320px/440px × Latte/Mocha WCAG ≥4.5:1 대비 및 가로 오버플로우 0 검사 + 렌더링 PNG 육안 검증 완료(320px 컴포저 버튼 줄바꿈·`vcs-pill` 말줄임표·한국어 문구 폴리싱 반영).
+- **Phase 3 (`feat/v2-a2ui`, 버전 `0.7.0` 승격):**
+  - `Form` ↔ A2UI 통합 렌더러(`FormCard.tsx`: 6종 필드, `when` 조건부 표시 엔진, `external` HTTP(S) 보안 가드, 인라인 검증), A2UI 토글과 `instructions/entries/agent-browser-a2ui` 즉시 동기화, v2 네이티브 스킬 활성화(`POST /api/experimental/session/:id/skill`), v2 A2UI 버튼 회신 `metadata({ source: "a2ui" })` + 접이식 **A2UI 액션 칩** + 실행 중 `steer`, 선별 신규 커스텀 위젯 3종(`DiffPreview`, `ArtifactEmbed`, `StepList`, `SKILL.md` 문서화), `artifacts` 목록 연동.
+  - 실측 `opencode v2.4.5` 라이브 검증에서 발견한 두 가지 실환경 이슈(`GET /api/vcs`의 `Vcs.Branch` 객체 `{ current?, default? }` 파싱 및 `GET /api/session/:id/message` 기본 `desc` 정렬에 대한 `order=asc` 명시)를 즉시 수정하고 회귀 테스트 추가.
+- **실제 격리 WSL `opencode v2.4.5` + Zen 무료 모델 라이브 검증 (`opencode/big-pickle`, 2026-12-06):**
+  - 격리 `XDG_*` + `OPENCODE_CONFIG_CONTENT`(`mcp.servers.browser` 연결 확인)로 실제 `opencode v2.4.5` + `browser-bridge 0.7.0` + Chrome Extension `0.7.0` 실행.
+  - 로컬 `search.html` 탭을 실제 브라우저 MCP 도구(7회 호출)로 읽고 A2UI 대시보드 카드(`StatCard` 2개 + `KeyValue` + `Button`, Validation 폴백 0건) 생성 → 버튼 클릭 시 구조화 `metadata` 기반 `A2UI 액션 · run_search` 칩 표시 및 실행 중 `즉시/대기` 전환까지 PNG 스크린샷으로 육안 확인 완료.
+- **로컬 검증(Linux + 실제 Windows interop):**
+  - `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`(경고 0건), `cargo test --offline --locked --workspace -- --test-threads=4`(전체 통과), `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` + 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.0`).
+  - 확장 Vitest(**79 파일 전체 통과**), 확장 Vite 빌드 + MV3 CSP(`eval`/`new Function` 0건), `node scripts/ci-checks.mjs`(31 tracked `.md`), `python3 tests/install/package_release_test.py`(4/4), `pnpm --filter agent-browser-e2e check`, Playwright `workbench.spec.ts` + `workbench-v2.spec.ts`(**29/29 통과**, V2-01~V2-08 포함), 격리 `opencode v2.4.5` 통합 테스트(`opencode-v2-api.mjs`, `opencode-v2-stream.mjs` 통과).
+  - PowerShell 5.1 `tests/install/jsonc.tests.ps1`(4개 그룹 통과) 및 C# `NativeCoreTests.exe` 통과.
+- **미검증(PR #2/#3 CI 및 `v0.7.0` 릴리스 대기):** 원격 Windows CI 전체 스위트(PR #2/#3 및 `main` CI), `v0.7.0` GitHub Release 게시 및 재다운로드 체크섬 검증.
 
 ## v0.6.2 Windows preview — 게시 완료 (2026-11-27)
 
