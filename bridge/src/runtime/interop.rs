@@ -108,7 +108,7 @@ impl Manager {
         let script = format!("{CANARY_FUNCTION}\n{KEEPER_SCRIPT}");
         let (launcher,owner_file) = self.spawn_wsl_owned(profile,&instance,"keeper",vec!["/bin/sh".into(),"-c".into(),script,"agent-browser-keeper".into(),mapped,instance.clone(),probe.clone()],&env).await?;
         // This provisional record also covers a crash between keeper and server launch.
-        let mut record = RuntimeRecord {profile_id:profile.id.clone(),instance:instance.clone(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher:launcher.clone(),server:None,wsl_owner_file:Some(owner_file.clone()),version:None,bridge_port:Some(self.port),bridge_executable:Some(bridge),wsl_keeper:Some(Keeper {launcher,owner_file,socket:String::new()})};
+        let mut record = RuntimeRecord {profile_id:profile.id.clone(),instance:instance.clone(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher:launcher.clone(),server:None,wsl_owner_file:Some(owner_file.clone()),version:None,api_version:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:Some(bridge),wsl_keeper:Some(Keeper {launcher,owner_file,socket:String::new()})};
         if let Err(error) = self.persist(&record) {
             if self.terminate_wsl(profile,&record).await.is_some() { self.remove_wsl_markers(&record); }
             return Err(error);
