@@ -127,7 +127,9 @@ namespace AgentBrowser.Installer {
                 // a user path into shell syntax, and disables delayed expansion.
                 version=NativeIO.CmdVersion(candidate.Executable);
             } else version=NativeIO.RunChecked(candidate.Executable,new [] {"--version"});
-            if(!System.Text.RegularExpressions.Regex.IsMatch(version,@"^1\.[0-9A-Za-z.+-]+$")) throw new IOException("OpenCode v1 실행파일인지 확인하지 못했습니다. nvm·npm으로 설치한 OpenCode라면 로그인 셸 없이 실행할 수 없을 수 있습니다. ~/.opencode/bin/opencode 같은 독립 실행 파일 경로를 사용하세요.");
+            var match=System.Text.RegularExpressions.Regex.Match(version.Trim(),@"^(?:opencode\s+)?v?([12]\.[0-9A-Za-z.+-]+)$");
+            if(!match.Success) throw new IOException("OpenCode v1/v2 실행파일인지 확인하지 못했습니다. nvm·npm으로 설치한 OpenCode라면 로그인 셸 없이 실행할 수 없을 수 있습니다. ~/.opencode/bin/opencode 같은 독립 실행 파일 경로를 사용하세요.");
+            version=match.Groups[1].Value;
             candidate.Version=version;return version;
         }
         // Runs in the selected distribution without a login shell, so also check common user-level

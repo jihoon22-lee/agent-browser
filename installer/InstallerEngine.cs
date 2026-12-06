@@ -44,6 +44,7 @@ namespace AgentBrowser.Installer {
     public sealed class McpRecord {
         public string Path {get;set;} public string Kind {get;set;} public string Distribution {get;set;} public string User {get;set;}
         public string EntryHash {get;set;} public bool CreatedMcp {get;set;} public bool CreatedFile {get;set;} public string[] Backups {get;set;}
+        public string Schema {get;set;}
     }
     public sealed class InstallState {
         public string Product {get;set;} public int SchemaVersion {get;set;} public string InstallId {get;set;} public string InstallDir {get;set;}
@@ -154,6 +155,7 @@ namespace AgentBrowser.Installer {
                 if(!exe.StartsWith("/")) throw new IOException("WSL executable path conversion failed.");
                 environment.Add("WSLENV","AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w");
             } else if(registration.Kind!="windows") throw new IOException("Select Windows or WSL.");
+            if(registration.Schema=="v2") return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"disabled",false},{"environment",environment}};
             return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"enabled",true},{"environment",environment}};
         }
         public static InstallPlan Prepare(SetupOptions options) {
@@ -166,7 +168,7 @@ namespace AgentBrowser.Installer {
                 p.Summary.Add("제거 대상: "+root+"\r\n버전: "+p.Old.Version+"\r\n페어링·프로필·사용자 데이터는 보존합니다.");
                 foreach(var record in Registrations(p.Old)) {
                     if(!File.Exists(record.Path)) {if(NativeIO.MapWsl(record.Path)==null) Add(p,record.Path,null,record.User,true);continue;}
-                    byte[] original=File.ReadAllBytes(record.Path);var edit=Jsonc.Edit(NativeIO.Utf8.GetString(original),null,record.EntryHash,true,record.CreatedMcp);
+                    byte[] original=File.ReadAllBytes(record.Path);var edit=Jsonc.Edit(NativeIO.Utf8.GetString(original),null,record.EntryHash,true,record.CreatedMcp,v2:record.Schema=="v2");
                     // Comments are user content too: only remove a whitespace-only empty object.
                     if(edit.Changed) {
                         BackupSettings(p,p.Old.DataDir,record.Path,original);
@@ -224,9 +226,11 @@ namespace AgentBrowser.Installer {
                 if(wslTarget!=null&&(record.Kind!="wsl"||!Same(wslTarget.Distribution,record.Distribution)))throw new IOException("The selected WSL settings path and distribution do not match.");
                 var previous=oldRecords.FirstOrDefault(x=>Same(x.Path,record.Path));
                 bool existed=File.Exists(record.Path);byte[] originalBytes=existed?File.ReadAllBytes(record.Path):NativeIO.Utf8.GetBytes("{}");string original=NativeIO.Utf8.GetString(originalBytes);
-                var edit=Jsonc.Edit(original,Entry(next,record),previous==null?null:previous.EntryHash,registerMissing:explicitPaths.Contains(record.Path));
+                bool useV2=record.Schema=="v2"||(previous!=null&&previous.Schema=="v2")||(previous==null&&Jsonc.UsesV2Schema(original));
+                var effective=new McpRecord{Path=record.Path,Kind=record.Kind,Distribution=record.Distribution,User=record.User,Schema=useV2?"v2":null};
+                var edit=Jsonc.Edit(original,Entry(next,effective),previous==null?null:previous.EntryHash,registerMissing:explicitPaths.Contains(record.Path),v2:useV2);
                 bool retainCreation=previous!=null&&!edit.ReRegistered;
-                var updated=new McpRecord{Path=record.Path,Kind=record.Kind,Distribution=record.Distribution,User=record.User,EntryHash=edit.EntryHash,CreatedMcp=edit.CreatedMcp||(retainCreation&&previous.CreatedMcp),CreatedFile=!existed||(retainCreation&&previous.CreatedFile),Backups=previous==null?new string[0]:previous.Backups};
+                var updated=new McpRecord{Path=record.Path,Kind=record.Kind,Distribution=record.Distribution,User=record.User,Schema=effective.Schema,EntryHash=edit.EntryHash,CreatedMcp=edit.CreatedMcp||(retainCreation&&previous.CreatedMcp),CreatedFile=!existed||(retainCreation&&previous.CreatedFile),Backups=previous==null?new string[0]:previous.Backups};
                 records.Add(updated);if(edit.Changed) {
                     if(existed) {
                         // Durable backups inherit the private data directory ACL and survive uninstall.
