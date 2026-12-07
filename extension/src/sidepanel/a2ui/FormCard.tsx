@@ -174,7 +174,7 @@ export function FormCard({
   return (
     <article className="a2ui-shell a2ui-form-card" aria-label={request.title || "입력 폼"}>
       <div className="a2ui-shell-header">
-        <span className="a2ui-shell-badge"><SparkleIcon size={12} /> <span>{request.title || "답변이 필요합니다"}</span></span>
+        <span className="a2ui-shell-badge"><SparkleIcon size={12} /><span>{request.title || "답변이 필요합니다"}</span></span>
         <span className="a2ui-badge tone-ai">Form</span>
       </div>
       <div className="a2ui-surface-host">
@@ -255,7 +255,10 @@ export function FormCard({
                     <input
                       type="checkbox"
                       checked
-                      onChange={() => setValues(prev => ({ ...prev, [field.key]: selected.filter(v => v !== val) }))}
+                      onChange={() => setValues(prev => {
+                        const cur = Array.isArray(prev[field.key]) ? (prev[field.key] as string[]) : [];
+                        return { ...prev, [field.key]: cur.filter(v => v !== val) };
+                      })}
                     />
                     <span>{val}</span>
                   </label>

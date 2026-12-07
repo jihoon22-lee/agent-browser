@@ -398,6 +398,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           { key: "agent-browser-request", value: baseSystem },
           ...(a2uiEnabled ? [{ key: "agent-browser-a2ui", value: A2UI_SYSTEM_PROMPT }] : []),
         ];
+        // Clear any stale server-side A2UI instruction on this v2 session when A2UI is disabled so
+        // models do not emit raw ```a2ui JSON blocks while rendering is off.
+        if (!a2uiEnabled && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
+          await selectedApi.deleteInstruction(activeSessionId, "agent-browser-a2ui").catch(() => {});
+        }
         await selectedApi.sendPrompt(activeSessionId, {
           messageID,
           text: textToSend,
@@ -711,8 +716,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
       <div className="viewport-wrap">
       <div className="message-viewport" ref={messageViewport} onScroll={event => { if (view !== "chat" || drawer !== null) return; const el = event.currentTarget; const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80; followMessages.current = atBottom; setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 120); }} aria-label="대화 메시지">
-      {turns.map(turn => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
-          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
+      {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
+          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={running && !turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
       {waiting && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
