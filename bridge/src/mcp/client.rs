@@ -14,9 +14,9 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const START_WAIT: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_millis(200);
 const START_COOLDOWN: Duration = Duration::from_secs(30);
-/// Must exceed the longest reply serve can take: its navigate/new-tab wait plus the snapshot and
-/// tab-list reads attached to the result (35s + 2 × 8s today; asserted in `server::router` tests).
-pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(60);
+/// Must exceed the longest reply serve can take: handoff wait (45s) + longest tool wait (48s)
+/// + follow-up snapshot/tab-list read (8s). Asserted in `server::router` tests.
+pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(105);
 
 /// Returns true when an agent-browser serve answers on `port`.
 ///
@@ -241,7 +241,7 @@ pub struct ServeClient {
     port: u16,
     exe: PathBuf,
     home: PathBuf,
-    token: String,
+    token: std::sync::Mutex<String>,
     conn: tokio::sync::Mutex<Option<Ws>>,
     spawn_lock: tokio::sync::Mutex<()>,
     last_error: std::sync::Mutex<Option<String>>,
@@ -256,7 +256,7 @@ impl ServeClient {
             port,
             exe: PathBuf::new(),
             home: home.to_path_buf(),
-            token,
+            token: std::sync::Mutex::new(token),
             conn: tokio::sync::Mutex::new(None),
             spawn_lock: tokio::sync::Mutex::new(()),
             last_error: std::sync::Mutex::new(None),
@@ -276,7 +276,7 @@ impl ServeClient {
             port,
             exe: exe.to_path_buf(),
             home: home.to_path_buf(),
-            token: cfg.token,
+            token: std::sync::Mutex::new(cfg.token),
             conn: tokio::sync::Mutex::new(None),
             spawn_lock: tokio::sync::Mutex::new(()),
             last_error: std::sync::Mutex::new(None),
@@ -291,6 +291,26 @@ impl ServeClient {
     }
 
     async fn open(&self) -> Result<Ws, String> {
+        let current = self.token.lock().unwrap().clone();
+        match self.open_with_token(&current).await {
+            Ok(ws) => Ok(ws),
+            Err(err) if err.starts_with("AUTH_FAILED:") => {
+                // Re-read an existing config.json in case Bridge was re-paired while this MCP proxy stayed running.
+                if !self.home.as_os_str().is_empty()
+                    && self.home.join("config.json").is_file()
+                    && let Ok(cfg) = config::load_or_init(&self.home)
+                    && cfg.token != current
+                {
+                    *self.token.lock().unwrap() = cfg.token.clone();
+                    return self.open_with_token(&cfg.token).await;
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn open_with_token(&self, token: &str) -> Result<Ws, String> {
         let (mut ws, _) = tokio::time::timeout(
             Duration::from_secs(2),
             tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/mcp-proxy", self.port)),
@@ -306,12 +326,12 @@ impl ServeClient {
         let challenge = auth_exchange(&mut ws, &hello).await?;
         let server_nonce = challenge["serverNonce"].as_str().unwrap_or_default();
         if challenge["authVersion"].as_u64() != Some(auth::VERSION) || !auth::valid_hex(server_nonce)
-            || !auth::verify(&self.token, &auth::transcript("server", "mcp", &client_id, &client_nonce, server_nonce, false),
+            || !auth::verify(token, &auth::transcript("server", "mcp", &client_id, &client_nonce, server_nonce, false),
                 challenge["serverProof"].as_str().unwrap_or_default())
         {
             return Err("AUTH_FAILED: Bridge server proof is invalid. Update both components and check pairing credentials.".to_string());
         }
-        let proof = auth::proof(&self.token, &auth::transcript("client", "mcp", &client_id, &client_nonce, server_nonce, false));
+        let proof = auth::proof(token, &auth::transcript("client", "mcp", &client_id, &client_nonce, server_nonce, false));
         let prove = Envelope::req("auth.prove", json!({"authVersion":auth::VERSION,"proof":proof}));
         let ack = auth_exchange(&mut ws, &prove).await?;
         if ack["authVersion"].as_u64() != Some(auth::VERSION) {
@@ -334,6 +354,11 @@ impl ServeClient {
             }
             Err(e) => e,
         };
+        // A running Bridge rejected our credentials: never spawn a duplicate serve or enter cooldown.
+        if cause.starts_with("AUTH_FAILED:") {
+            *self.last_error.lock().unwrap() = Some(cause);
+            return;
+        }
         // Serialize detached serve spawning across lanes so simultaneous disconnects do not double-spawn.
         let (waited, _spawn_guard) = match self.spawn_lock.try_lock() {
             Ok(guard) => (false, guard),
@@ -587,7 +612,7 @@ mod auth_tests {
         });
         let (ws,_) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}")).await.unwrap();
         let mut peer = server.await.unwrap();
-        let client = ServeClient {port,exe:PathBuf::new(),home:PathBuf::new(),token:"fixture".into(),conn:tokio::sync::Mutex::new(Some(ws)),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes:Lanes::default()};
+        let client = ServeClient {port,exe:PathBuf::new(),home:PathBuf::new(),token:std::sync::Mutex::new("fixture".into()),conn:tokio::sync::Mutex::new(Some(ws)),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes:Lanes::default()};
         let mut polls = 0;
         // First poll: before the mutex. Second: before the cached connection.
         // Third: the send select, before its send future has ever been polled.
@@ -655,7 +680,7 @@ mod auth_tests {
         let (lane_b, mut peer_b) = socket_pair().await;
         let lanes = Lanes::default();
         *lanes.extra[0].lock().await = Some(lane_a); *lanes.extra[1].lock().await = Some(lane_b);
-        let client = std::sync::Arc::new(ServeClient {port:0,exe:PathBuf::new(),home:PathBuf::new(),token:"fixture".into(),conn:tokio::sync::Mutex::new(None),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes});
+        let client = std::sync::Arc::new(ServeClient {port:0,exe:PathBuf::new(),home:PathBuf::new(),token:std::sync::Mutex::new("fixture".into()),conn:tokio::sync::Mutex::new(None),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes});
         let slow = { let client = client.clone(); tokio::spawn(async move { client.call_tool("browser_tabs", json!({"action":"attach","requestId":"a","tabId":1})).await.unwrap() }) };
         let quick = { let client = client.clone(); tokio::spawn(async move { client.call_tool("browser_tabs", json!({"action":"attach","requestId":"b","tabId":2})).await.unwrap() }) };
         assert_eq!(answer(&mut peer_b, json!({"ok":true,"operationId":"op-b"})).await["arguments"]["requestId"], "b");
@@ -680,7 +705,7 @@ mod auth_tests {
             // The client must drop auth instead of waiting for its five-second timeout.
             assert!(tokio::time::timeout(Duration::from_secs(1),ws.next()).await.is_ok());
         });
-        let client = ServeClient {port,exe:PathBuf::new(),home:PathBuf::new(),token:"fixture".into(),conn:tokio::sync::Mutex::new(None),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes:Lanes::default()};
+        let client = ServeClient {port,exe:PathBuf::new(),home:PathBuf::new(),token:std::sync::Mutex::new("fixture".into()),conn:tokio::sync::Mutex::new(None),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes:Lanes::default()};
         let outcome = tokio::time::timeout(Duration::from_secs(1), client.call_tool_cancellable("browser_tabs",json!({"action":"list"}),async {let _ = cancel.await;})).await.unwrap().unwrap();
         assert_eq!(outcome["error"]["code"],"CANCELLED"); assert_eq!(outcome["delivered"],false);
         fake.await.unwrap();
@@ -700,7 +725,7 @@ mod auth_tests {
             assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
         });
         let client = ServeClient {
-            port, exe: PathBuf::new(), home: PathBuf::new(), token: "secret-test-token".into(),
+            port, exe: PathBuf::new(), home: PathBuf::new(), token: std::sync::Mutex::new("secret-test-token".into()),
             conn: tokio::sync::Mutex::new(None), spawn_lock: tokio::sync::Mutex::new(()), last_error: std::sync::Mutex::new(None), start_failed_at: std::sync::Mutex::new(None), lanes: Lanes::default(),
         };
         assert!(client.open().await.unwrap_err().contains("server proof is invalid"));

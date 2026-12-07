@@ -92,6 +92,10 @@ impl Registry {
         self.inner.lock().unwrap().conns.get(&conn).map(|c| c.client_id.clone())
     }
 
+    pub fn has_client(&self, client_id: &str) -> bool {
+        self.inner.lock().unwrap().conns.values().any(|c| c.client_id == client_id)
+    }
+
     /// Only the selected profile's newest authenticated worker may send tab lifecycle events.
     pub fn selected_connection_client(&self, conn: ConnId) -> Option<String> {
         let g = self.inner.lock().unwrap();

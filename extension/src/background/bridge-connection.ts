@@ -68,9 +68,17 @@ export class BridgeConnection {
     this.setStatus({ state: "disconnected" });
   }
 
+  private pairingBackoff = PAIRING_POLL_MS;
+  private lastDetail: string | undefined;
+
   /** Called from alarms/startup: reconnect unless connected or waiting for re-pairing. */
   ensure() {
-    if (!this.stopped && !this.halted && !this.ws && !this.connecting) this.schedule(0);
+    if (this.stopped || this.halted || this.connecting) return;
+    if (this.ws && this.ws.readyState > 1) {
+      this.closeSocket(this.ws);
+      return;
+    }
+    if (!this.ws) this.schedule(0);
   }
 
   private clearTimers() { for (const t of this.timers) this.deps.clearTimer(t); this.timers.clear(); this.reconnectTimer = undefined; }
@@ -102,6 +110,7 @@ export class BridgeConnection {
       if (!clientId) { clientId = `cli-${crypto.randomUUID()}`; await this.deps.storage.set("clientId", clientId); }
       if (!valid()) return;
       if (!token) { this.setStatus({ state: "unpaired" }); this.requestPairing(url, clientId, lifecycle); return; }
+      this.pairingBackoff = PAIRING_POLL_MS;
       const repair = Boolean(await this.deps.storage.get("repairPending"));
       if (!valid()) return;
       this.setStatus({ state: "connecting" });
@@ -165,7 +174,11 @@ export class BridgeConnection {
     const finish = () => {
       if (settled) return;
       settled = true; this.pairingSocket = undefined; this.cancelTimer(deadline);
-      if (lifecycle === this.lifecycle && !this.stopped) this.schedule(PAIRING_POLL_MS);
+      if (lifecycle === this.lifecycle && !this.stopped) {
+        const wait = this.pairingBackoff;
+        this.pairingBackoff = Math.min(this.pairingBackoff * 2, MAX_BACKOFF_MS);
+        this.schedule(wait);
+      }
     };
     const deadline = this.later(() => { ws.close(); finish(); }, RESPONSE_TIMEOUT_MS);
     ws.onopen = () => { try { ws.send(JSON.stringify(makeReq("pair.request", { clientId }))); } catch { ws.close(); } };
@@ -222,6 +235,7 @@ export class BridgeConnection {
     if (this.ws !== ws) return;
     const code = response.error?.code;
     this.halted = code === "AUTH_FAILED" || code === "NOT_PAIRED";
+    this.lastDetail = response.error?.message;
     this.setStatus({ state: code === "NOT_PAIRED" ? "not_paired" : code === "AUTH_FAILED" ? "auth_failed" : "disconnected", detail: response.error?.message });
     this.closeSocket(ws);
   }
@@ -252,7 +266,11 @@ export class BridgeConnection {
           else this.closeSocket(ws);
         },
       });
-      this.send(ws, req);
+      if (!this.send(ws, req)) {
+        this.cancelTimer(deadline);
+        this.pending.delete(req.id);
+        this.closeSocket(ws);
+      }
     };
     this.later(beat, HEARTBEAT_MS);
   }
@@ -278,7 +296,9 @@ export class BridgeConnection {
   private retry() {
     const wait = this.backoff;
     this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF_MS);
-    this.setStatus({ state: "disconnected", retryInMs: wait });
+    const detail = this.lastDetail;
+    this.lastDetail = undefined;
+    this.setStatus({ state: "disconnected", retryInMs: wait, ...(detail ? { detail } : {}) });
     this.schedule(wait);
   }
 
@@ -330,7 +350,12 @@ export class BridgeConnection {
           else reject(new ProtocolError("INTERNAL", "Bridge returned an error without details"));
         },
       });
-      this.send(ws, req);
+      if (!this.send(ws, req)) {
+        this.cancelTimer(deadline);
+        this.pending.delete(req.id);
+        this.closeSocket(ws);
+        reject(new ProtocolError("BROWSER_DISCONNECTED", "Bridge connection closed before sending request", "safe"));
+      }
     });
   }
 }
