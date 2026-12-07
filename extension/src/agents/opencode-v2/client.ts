@@ -65,15 +65,25 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /** Parse v2 SSE (`data: {id, created?, type, durable?, location?, data}`). */
-export async function* parseV2Sse(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<V2Event> {
+export async function* parseV2Sse(stream: ReadableStream<Uint8Array>, signal?: AbortSignal, readTimeoutMs?: number): AsyncGenerator<V2Event> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  let buffer = "", dataLines: string[] = [], sseId: string | undefined, eventBytes = 0;
-  const cancel = () => { void reader.cancel().catch(() => {}); };
+  let buffer = "", dataLines: string[] = [], sseId: string | undefined, sseEvent: string | undefined, eventBytes = 0;
+  let timedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdle = () => {
+    if (!readTimeoutMs || readTimeoutMs <= 0) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { timedOut = true; void reader.cancel().catch(() => {}); }, readTimeoutMs);
+  };
+  const cancel = () => { clearTimeout(idleTimer); void reader.cancel().catch(() => {}); };
   signal?.addEventListener("abort", cancel, { once: true });
+  armIdle();
   try {
     while (!aborted(signal)) {
       const { done, value } = await reader.read();
+      if (timedOut) throw new Error("OpenCode 이벤트 스트림 응답이 지연되어 다시 연결합니다.");
+      armIdle();
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       if (buffer.length + eventBytes > 16 * 1024 * 1024) throw new Error("OpenCode 이벤트가 크기 제한을 초과했습니다.");
       let newline: number;
@@ -81,6 +91,9 @@ export async function* parseV2Sse(stream: ReadableStream<Uint8Array>, signal?: A
         const line = buffer.slice(0, newline).replace(/\r$/, "");
         buffer = buffer.slice(newline + 1);
         if (!line) {
+          if (sseEvent === "effect/http-api/stream/failure") {
+            throw new Error("OpenCode 이벤트 스트림 오류가 발생해 다시 연결합니다.");
+          }
           if (dataLines.length) {
             const payload = dataLines.join("\n").trim();
             if (payload) {
@@ -93,18 +106,21 @@ export async function* parseV2Sse(stream: ReadableStream<Uint8Array>, signal?: A
               }
             }
           }
-          dataLines = []; sseId = undefined; eventBytes = 0;
+          dataLines = []; sseId = undefined; sseEvent = undefined; eventBytes = 0;
         } else if (line.startsWith("data:")) {
           const next = line.slice(5).replace(/^ /, "");
           dataLines.push(next);
           eventBytes += next.length;
         } else if (line.startsWith("id:")) {
           sseId = line.slice(3).replace(/^ /, "");
+        } else if (line.startsWith("event:")) {
+          sseEvent = line.slice(6).replace(/^ /, "");
         }
       }
       if (done) break;
     }
   } finally {
+    clearTimeout(idleTimer);
     signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -149,6 +165,7 @@ export class OpenCodeV2Adapter implements AgentClient {
   readonly directory: string;
   private _capabilities: RuntimeCapabilities;
   private capabilitiesProbed: boolean;
+  private capabilitiesPromise: Promise<RuntimeCapabilities> | null = null;
   private readonly authorization?: string;
   private readonly sessionModels = new Map<string, string>();
   private readonly sessionAgents = new Map<string, string>();
@@ -156,7 +173,7 @@ export class OpenCodeV2Adapter implements AgentClient {
   constructor(
     connection: AgentConnection,
     private readonly fetcher: Fetch = (input, init) => globalThis.fetch(input, init),
-    private readonly options: { retryDelayMs?: number; connectTimeoutMs?: number } = {},
+    private readonly options: { retryDelayMs?: number; connectTimeoutMs?: number; readTimeoutMs?: number } = {},
   ) {
     const url = new URL(connection.baseUrl);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
@@ -222,27 +239,45 @@ export class OpenCodeV2Adapter implements AgentClient {
 
   async detectCapabilities(): Promise<RuntimeCapabilities> {
     if (this.capabilitiesProbed) return this._capabilities;
-    this.capabilitiesProbed = true;
-    try {
-      const doc = await this.request<{ paths?: Record<string, unknown> }>("GET", "/openapi.json", { timeoutMs: 10_000 });
-      const paths = doc?.paths ?? {};
-      const has = (p: string) => Object.prototype.hasOwnProperty.call(paths, p);
-      this._capabilities = {
-        ...this._capabilities,
-        durableLog: has("/api/experimental/session/{sessionID}/log"),
-        instructions: has("/api/experimental/session/{sessionID}/instructions/entries/{key}"),
-        jobs: has("/api/experimental/job"),
-        forms: has("/api/form") && has("/api/session/{sessionID}/form/{formID}/reply"),
-        inbox: has("/api/session/{sessionID}/inbox"),
-        skills: has("/api/experimental/session/{sessionID}/skill"),
-        usageLimits: has("/api/experimental/usage/limits"),
-        artifacts: has("/api/experimental/artifacts"),
-        savedPermissions: has("/api/permission/saved"),
-        vcs: has("/api/vcs") && has("/api/vcs/status"),
-        revertStage: has("/api/session/{sessionID}/revert/stage"),
-      };
-    } catch { /* keep existing or empty capabilities on discovery error */ }
-    return this._capabilities;
+    if (this.capabilitiesPromise) return this.capabilitiesPromise;
+    this.capabilitiesPromise = (async () => {
+      try {
+        const doc = await this.request<{ paths?: Record<string, unknown> }>("GET", "/openapi.json", { timeoutMs: 10_000 });
+        const paths = doc?.paths ?? {};
+        const has = (p: string) => Object.prototype.hasOwnProperty.call(paths, p);
+        this._capabilities = {
+          ...this._capabilities,
+          durableLog: has("/api/experimental/session/{sessionID}/log"),
+          instructions: has("/api/experimental/session/{sessionID}/instructions/entries/{key}"),
+          jobs: has("/api/experimental/job"),
+          forms: has("/api/form") && has("/api/session/{sessionID}/form/{formID}/reply"),
+          inbox: has("/api/session/{sessionID}/inbox"),
+          skills: has("/api/experimental/session/{sessionID}/skill"),
+          usageLimits: has("/api/experimental/usage/limits"),
+          artifacts: has("/api/experimental/artifacts"),
+          savedPermissions: has("/api/permission/saved"),
+          vcs: has("/api/vcs") && has("/api/vcs/status"),
+          revertStage: has("/api/session/{sessionID}/revert/stage"),
+        };
+        this.capabilitiesProbed = true;
+      } catch { /* keep existing or empty capabilities; allow retry on next probe */ }
+      finally { this.capabilitiesPromise = null; }
+      return this._capabilities;
+    })();
+    return this.capabilitiesPromise;
+  }
+
+  syncSessionSelection(sessionId: string, selection: { model?: ModelSelection; agent?: string }): void {
+    if (selection.model) {
+      this.sessionModels.set(sessionId, `${selection.model.providerID}/${selection.model.modelID}#${selection.model.variant ?? ""}`);
+    } else if ("model" in selection) {
+      this.sessionModels.delete(sessionId);
+    }
+    if (typeof selection.agent === "string" && selection.agent) {
+      this.sessionAgents.set(sessionId, selection.agent);
+    } else if ("agent" in selection) {
+      this.sessionAgents.delete(sessionId);
+    }
   }
 
   async getProviderCatalog(opts?: { timeoutMs?: number }): Promise<ProviderCatalog> {
@@ -377,16 +412,23 @@ export class OpenCodeV2Adapter implements AgentClient {
   }
 
   async listMessages(sessionId: string, opts?: { limit?: number; timeoutMs?: number }): Promise<UiMessage[]> {
+    // Request newest-first (`order=desc`) and reverse to ascending chronological order so long
+    // sessions (>200 raw entries including synthetic/idle/switch markers) never lose recent turns.
+    const requestLimit = opts?.limit !== undefined ? Math.max(opts.limit, opts.limit === 1 ? 5 : opts.limit) : 200;
     const res = await this.request<{ data: V2SessionMessage[] }>("GET", `/api/session/${encodeURIComponent(sessionId)}/message`, {
-      query: opts?.limit !== undefined ? { limit: opts.limit, order: "desc" } : { order: "asc", limit: 200 },
+      query: { order: "desc", limit: requestLimit },
       timeoutMs: opts?.timeoutMs,
     });
-    const items = opts?.limit !== undefined ? [...(res?.data ?? [])].reverse() : (res?.data ?? []);
-    return normalizeMessages(sessionId, items);
+    const items = [...(res?.data ?? [])].reverse();
+    const normalized = normalizeMessages(sessionId, items);
+    return opts?.limit !== undefined ? normalized.slice(-opts.limit) : normalized;
   }
 
   private async deliverInstructions(sessionId: string, entries: Array<{ key: string; value: string }>): Promise<void> {
     if (!entries.length) return;
+    if (!this.capabilitiesProbed && this._capabilities.instructions === undefined) {
+      await this.detectCapabilities().catch(() => {});
+    }
     for (const entry of entries) {
       if (!entry.value.trim()) continue;
       if (this._capabilities.instructions) {
@@ -394,9 +436,11 @@ export class OpenCodeV2Adapter implements AgentClient {
           await this.putInstruction(sessionId, entry.key, entry.value);
           continue;
         } catch (error) {
-          // Fall back to stable /synthetic if experimental instructions endpoint is unavailable.
-          if (!(error instanceof OpenCodeApiError) || ![404, 405, 501].includes(error.status)) {
+          // Fall back to stable /synthetic ONLY when the experimental instructions endpoint is unsupported.
+          if (error instanceof OpenCodeApiError && [404, 405, 501].includes(error.status)) {
             this._capabilities = { ...this._capabilities, instructions: false };
+          } else {
+            throw error;
           }
         }
       }
@@ -707,8 +751,9 @@ export class OpenCodeV2Adapter implements AgentClient {
         }
         onConnection(true);
         retry = 0;
-        for await (const raw of parseV2Sse(response.body, signal)) {
+        for await (const raw of parseV2Sse(response.body, signal, this.options.readTimeoutMs ?? 65_000)) {
           if (signal.aborted) break;
+          if (raw.type === "server.connected") seen.clear();
           if (raw.id && seen.has(raw.id)) continue;
           if (raw.id) {
             seen.add(raw.id);
@@ -740,33 +785,67 @@ export class OpenCodeV2Adapter implements AgentClient {
     onEvent: (event: NormalizedEvent) => void,
     onSynced: (seq: number) => void,
     signal: AbortSignal,
+    onDisconnected?: () => void,
   ): Promise<void> {
-    const url = this.buildUrl(`/api/experimental/session/${encodeURIComponent(sessionId)}/log`, {
-      after: afterSeq,
-      follow: true,
-    });
-    const response = await this.fetcher(url, {
-      headers: this.headers(true),
-      signal,
-      redirect: "error",
-      cache: "no-store",
-      credentials: "omit",
-    });
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new OpenCodeApiError(response.status, text);
-    }
-    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
-      throw new Error("OpenCode 세션 로그 스트림을 열 수 없습니다.");
-    }
-    for await (const raw of parseV2Sse(response.body, signal)) {
-      if (signal.aborted) break;
-      if (raw.type === "log.synced") {
-        const seq = typeof (raw as Data).seq === "number" ? (raw as Data).seq : typeof raw.data?.seq === "number" ? raw.data.seq : afterSeq;
-        onSynced(seq);
-        continue;
+    let currentAfter = afterSeq;
+    let retry = 0;
+    const connectTimeoutMs = this.options.connectTimeoutMs ?? 15_000;
+    const readTimeoutMs = this.options.readTimeoutMs ?? 65_000;
+    while (!signal.aborted) {
+      const connectController = new AbortController();
+      const onOuterAbort = () => connectController.abort(signal.reason);
+      signal.addEventListener("abort", onOuterAbort, { once: true });
+      const connectTimer = setTimeout(() => connectController.abort(new Error("OpenCode 세션 로그 연결 시간이 초과되었습니다.")), connectTimeoutMs);
+      try {
+        const url = this.buildUrl(`/api/experimental/session/${encodeURIComponent(sessionId)}/log`, {
+          after: currentAfter,
+          follow: true,
+        });
+        const response = await this.fetcher(url, {
+          headers: this.headers(true),
+          signal: connectController.signal,
+          redirect: "error",
+          cache: "no-store",
+          credentials: "omit",
+        });
+        clearTimeout(connectTimer);
+        if (!response.ok) {
+          const text = await response.text().catch(() => "");
+          throw new OpenCodeApiError(response.status, text);
+        }
+        if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+          throw new Error("OpenCode 세션 로그 스트림을 열 수 없습니다.");
+        }
+        retry = 0;
+        for await (const raw of parseV2Sse(response.body, signal, readTimeoutMs)) {
+          if (signal.aborted) break;
+          if (raw.type === "log.synced") {
+            const seq = typeof (raw as Data).seq === "number" ? (raw as Data).seq : typeof raw.data?.seq === "number" ? raw.data.seq : currentAfter;
+            if (seq > currentAfter) currentAfter = seq;
+            onSynced(seq);
+            continue;
+          }
+          const ev = normalizeV2Event(raw);
+          if (typeof ev.durable?.seq === "number" && ev.durable.seq > currentAfter) {
+            currentAfter = ev.durable.seq;
+          }
+          onEvent(ev);
+        }
+      } catch (error) {
+        clearTimeout(connectTimer);
+        if (signal.aborted) break;
+        if (error instanceof OpenCodeApiError && [401, 403, 404, 405, 501].includes(error.status)) {
+          onDisconnected?.();
+          throw error;
+        }
+      } finally {
+        clearTimeout(connectTimer);
+        signal.removeEventListener("abort", onOuterAbort);
       }
-      onEvent(normalizeV2Event(raw));
+      if (!signal.aborted) {
+        onDisconnected?.();
+        await delay(this.options.retryDelayMs ?? Math.min(5000, 500 * 2 ** retry++), signal);
+      }
     }
   }
 }

@@ -139,7 +139,15 @@ export interface AgentClient {
   events(onEvent: (event: NormalizedEvent) => void, onConnection: (connected: boolean) => void, signal: AbortSignal): Promise<void>;
 
   // Optional v2 rich capabilities (used in Phase 2 & 3 with capability detection)
-  followSessionLog?(sessionId: string, afterSeq: number, onEvent: (event: NormalizedEvent) => void, onSynced: (seq: number) => void, signal: AbortSignal): Promise<void>;
+  followSessionLog?(
+    sessionId: string,
+    afterSeq: number,
+    onEvent: (event: NormalizedEvent) => void,
+    onSynced: (seq: number) => void,
+    signal: AbortSignal,
+    onDisconnected?: () => void,
+  ): Promise<void>;
+  syncSessionSelection?(sessionId: string, selection: { model?: ModelSelection; agent?: string }): void;
   listInbox?(sessionId: string): Promise<Data[]>;
   updateInbox?(sessionId: string, inboxId: string, delivery: "steer" | "queue"): Promise<void>;
   cancelInbox?(sessionId: string, inboxId: string): Promise<void>;

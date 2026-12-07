@@ -345,10 +345,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             ...(opts?.metadata ? { metadata: opts.metadata } : {}),
           });
           if (canSubmit()) {
+            wb.watchResponse();
             if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) {
               setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {});
             }
             setNotice(chosenDelivery === "steer" ? "실행 중인 대화에 즉시 반영 지시를 보냈습니다." : "다음 순서 대기열에 추가했습니다.");
+            void wb.resync(false, false);
           }
           return;
         }
@@ -368,7 +370,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         // The files attached to this message are the only ones browser_upload may use, and only for this request.
         // Filtered here too: one runtime message must stay well under Chrome's message size limit.
         const uploadable=selectAttachments(filesToSend.filter(a=>a.type==='file'&&typeof a.url==='string'&&a.url.startsWith('data:')).map(a=>({name:a.filename,mime:a.mime,dataUrl:a.url})));
-        const response=await chrome.runtime.sendMessage({kind:'request-prepare',lease:{...scope,messageId:messageID,requestId,vision:requestModelCapability(models,modelKey,command?wb.commands.find(item=>item.name===command[1]):undefined)},target,files:uploadable.accepted,skippedFiles:uploadable.skipped,
+        const response=await chrome.runtime.sendMessage({kind:'request-prepare',lease:{...scope,messageId:messageID,requestId,createdAt:Date.now(),...(command?{command:true}:{}),vision:requestModelCapability(models,modelKey,command?wb.commands.find(item=>item.name===command[1]):undefined)},target,files:uploadable.accepted,skippedFiles:uploadable.skipped,
           ...(operation&&wb.operationOwner(operation.id)===activeSessionId?{previousOperationId:operation.id}:{})});
         if(!response?.ok)throw Error(response?.error?.message??'요청의 작업 탭을 고정하지 못했습니다.');
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
@@ -411,7 +413,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     } catch (error) {
       // Only explicit admission failures prove the mutation was not accepted.
       // Transport failures and 5xx retain the token until completion or Stop.
-      if(attempt.submitted&&error instanceof OpenCodeApiError&&[400,401,403,404,422].includes(error.status)) {
+      if(attempt.submitted&&error instanceof OpenCodeApiError&&[400,401,403,404,409,422,502].includes(error.status)) {
         try { await discard(); } catch(cleanup) { if(current())wb.setError(String(cleanup));return; }
       }
       if(!attempt.submitted&&!attempt.cancelled&&chrome.storage.local){

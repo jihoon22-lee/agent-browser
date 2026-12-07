@@ -60,7 +60,7 @@ export const DELTA_EVENT_TYPES = new Set([
 ]);
 
 /** Whether a message fetched from the server is exactly what the view already holds. */
-export function sameMessage(held: UiMessage | undefined, fetched: UiMessage): boolean {
+export function sameMessage(held: UiMessage | undefined, fetched: UiMessage, opts?: { ignoreParentID?: boolean }): boolean {
   if (!held) return false;
   const fetchedParts = byId(fetched.parts ?? []);
   // Fast-path structural checks avoid serializing multi-MB base64 attachments when messages obviously differ.
@@ -77,6 +77,11 @@ export function sameMessage(held: UiMessage | undefined, fetched: UiMessage): bo
     }
     if (a.state?.status !== b.state?.status) return false;
     if (typeof a.state?.output === "string" && typeof b.state?.output === "string" && a.state.output.length !== b.state.output.length) return false;
+  }
+  if (opts?.ignoreParentID) {
+    const heldNorm = { ...held, info: { ...held.info, parentID: "" } };
+    const fetchedNorm = { ...fetched, info: { ...fetched.info, parentID: "" }, parts: fetchedParts };
+    return JSON.stringify(heldNorm) === JSON.stringify(fetchedNorm);
   }
   return JSON.stringify(held) === JSON.stringify({ ...fetched, parts: fetchedParts });
 }
@@ -150,7 +155,16 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     return { ...state, jobs: { ...state.jobs, [action.sessionID]: byId((action.jobs as Data[]).filter(j => typeof j?.id === "string")) } };
   }
   if (action.type === "pending") return { ...state, questions: byId(action.questions), permissions: byId(action.permissions) };
-  if (action.type === "statuses") return { ...state, statuses: action.statuses };
+  if (action.type === "statuses") {
+    let compactions = state.compactions;
+    for (const [sid, comp] of Object.entries(state.compactions)) {
+      if (comp.status === "running" && action.statuses?.[sid]?.type === "idle") {
+        if (compactions === state.compactions) compactions = { ...state.compactions };
+        delete compactions[sid];
+      }
+    }
+    return { ...state, statuses: action.statuses, compactions };
+  }
   if (action.type === "clear-error") {
     const errors = { ...state.errors };
     if (action.sessionID) delete errors[action.sessionID];
@@ -167,8 +181,20 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     const errors = { ...state.errors }; if (p.status?.type === "busy") delete errors[p.sessionID];
     return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: p.status } };
   }
-  if (event.type === "session.idle") return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
-  if (event.type === "session.error") return { ...next, errors: { ...state.errors, [p.sessionID ?? "global"]: String(p.error?.data?.message ?? p.error?.message ?? p.error?.name ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000) } };
+  if (event.type === "session.idle") {
+    const compactions = state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, compactions, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
+  }
+  if (event.type === "session.error") {
+    const sid = p.sessionID ?? "global";
+    const isRetryable = p.error?.data?.isRetryable === true || p.error?.isRetryable === true;
+    const statuses = typeof p.sessionID === "string" && !isRetryable && ["busy", "retry"].includes(state.statuses[p.sessionID]?.type)
+      ? { ...state.statuses, [p.sessionID]: { type: "idle" } }
+      : state.statuses;
+    return { ...next, statuses, errors: { ...state.errors, [sid]: String(p.error?.data?.message ?? p.error?.message ?? p.error?.name ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000) } };
+  }
   if (event.type === "question.asked") return { ...next, questions: byId([...state.questions, p]) };
   if (event.type === "permission.asked") return { ...next, permissions: byId([...state.permissions, normalizePermission(p)]) };
   if (["question.replied", "question.rejected"].includes(event.type)) return { ...next, questions: state.questions.filter(q => q.id !== p.requestID) };
@@ -188,11 +214,17 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: { type: "busy" } } };
   }
   if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") && typeof p.sessionID === "string") {
-    return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
+    const compactions = state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, compactions, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
   }
   if (event.type === "session.execution.failed" && typeof p.sessionID === "string") {
     const msg = String(p.error?.message ?? p.error?.type ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000);
-    return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } }, errors: { ...state.errors, [p.sessionID]: msg } };
+    const compactions = state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, compactions, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } }, errors: { ...state.errors, [p.sessionID]: msg } };
   }
   if (event.type === "session.retry.scheduled" && typeof p.sessionID === "string") {
     return {
@@ -243,7 +275,14 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (event.type === "experimental.job.updated") {
     const info = p.info ?? p.job;
     if (info && typeof info.id === "string" && typeof info.sessionID === "string") {
-      return { ...next, jobs: { ...state.jobs, [info.sessionID]: byId([...(state.jobs[info.sessionID] ?? []), info]) } };
+      const jobs: Record<string, Data[]> = { ...state.jobs, [info.sessionID]: byId([...(state.jobs[info.sessionID] ?? []), info]) };
+      // Also update descendant copies tracked under parent sessions (loaded via listJobs(parentId, descendants=true)).
+      for (const [sid, list] of Object.entries(state.jobs)) {
+        if (sid !== info.sessionID && list.some(item => item.id === info.id)) {
+          jobs[sid] = byId([...list, info]);
+        }
+      }
+      return { ...next, jobs };
     }
   }
 
@@ -254,7 +293,10 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
 
   if (v2Sid && v2Mid) {
     if (event.type === "session.step.started") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
+      const clearedRetry = next.statuses[v2Sid]?.type === "retry"
+        ? { ...next, statuses: { ...next.statuses, [v2Sid]: { type: "busy" } } }
+        : next;
+      return upsertAssistant(clearedRetry, v2Sid, v2Mid, m => {
         m.info = {
           ...m.info,
           agent: p.agent ?? m.info.agent,
@@ -266,7 +308,10 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       });
     }
     if (event.type === "session.step.first-token") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
+      const clearedRetry = next.statuses[v2Sid]?.type === "retry"
+        ? { ...next, statuses: { ...next.statuses, [v2Sid]: { type: "busy" } } }
+        : next;
+      return upsertAssistant(clearedRetry, v2Sid, v2Mid, m => {
         m.info.time = { ...m.info.time, firstToken: ts };
       });
     }
@@ -451,6 +496,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (v2Sid && event.type === "session.skill.activated" && typeof p.id === "string") {
     const skillMsgId = `skill_${event.id ?? p.id}`;
     return upsertAssistant(next, v2Sid, skillMsgId, m => {
+      m.info = { ...m.info, v2Type: "skill" };
       upsertPart(
         m.parts,
         `${skillMsgId}:skill`,
@@ -458,6 +504,47 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
         part => part,
       );
     });
+  }
+  if (v2Sid && (event.type === "session.shell.started" || event.type === "session.shell.ended")) {
+    const shellMsgId = typeof p.messageID === "string" ? p.messageID : typeof p.shellID === "string" ? `shell_${p.shellID}` : "";
+    if (shellMsgId) {
+      const isEnd = event.type === "session.shell.ended";
+      const status = !isEnd ? "running" : p.status === "exited" && (p.exit === undefined || p.exit === 0) ? "completed" : "error";
+      return upsertAssistant(next, v2Sid, shellMsgId, m => {
+        m.info = { ...m.info, v2Type: "shell", agent: "shell" };
+        upsertPart(
+          m.parts,
+          `${shellMsgId}:shell`,
+          () => ({
+            id: `${shellMsgId}:shell`,
+            callID: p.shellID ?? shellMsgId,
+            sessionID: v2Sid,
+            messageID: shellMsgId,
+            type: "tool",
+            tool: "bash",
+            state: {
+              status,
+              input: { command: String(p.command ?? "") },
+              output: String(p.output?.output ?? ""),
+              title: String(p.command ?? ""),
+              metadata: p.metadata ?? {},
+              time: { start: ts, ...(isEnd ? { end: ts } : {}) },
+            },
+          }),
+          part => ({
+            ...part,
+            state: {
+              ...(part.state ?? {}),
+              status,
+              ...(p.command ? { input: { command: String(p.command) }, title: String(p.command) } : {}),
+              ...(p.output?.output !== undefined ? { output: String(p.output.output) } : {}),
+              ...(status === "error" ? { error: `셸 명령이 종료되었습니다 (상태: ${p.status ?? "error"}${p.exit !== undefined ? `, 코드 ${p.exit}` : ""})` } : {}),
+              time: { start: part.state?.time?.start ?? ts, ...(isEnd ? { end: ts } : {}) },
+            },
+          }),
+        );
+      });
+    }
   }
 
   // --- v1 message & part events ---

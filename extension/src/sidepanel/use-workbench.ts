@@ -2,7 +2,8 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { OpenCodeApiError } from "../agents/opencode-v1/client";
 import { createAgentClient } from "../agents/factory";
 import type { AgentClient, ApiVersion, RuntimeCapabilities } from "../agents/types";
-import { DELTA_EVENT_TYPES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, operationBindings, sameMessage, type Data, type UiMessage } from "./workbench-state";
+import { DELTA_EVENT_TYPES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, operationBindings, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
+import { extractToolText } from "../agents/opencode-v2/normalize";
 import { bridgeUnavailable } from "./error-text";
 
 // An event stream that stays down this long is treated as a restarted or stopped server.
@@ -79,6 +80,7 @@ export function useWorkbench() {
   // A failed event stream gets one automatic runtime.ensure; a second failure before the stream is back waits for the user.
   const autoRecovered = useRef(false), offlineTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), streamOnline = useRef(false);
   const reconnect = useRef<(id: string, workdir?: string, restoreId?: string, automatic?: boolean) => Promise<void>>(async () => {});
+  const streamEventHandler = useRef<(event: Data) => void>(() => {});
   const captureScope = useCallback(() => { const revision = epoch.current, selection = selectionRevision.current; return () => revision === epoch.current && selection === selectionRevision.current; }, []);
   const fail = useCallback((value: unknown) => setError(value instanceof Error ? value.message : String(value), codeOf(value)), [setError]);
   const mergeSessions = (items: Data[]) => setKnownSessions(previous => { const next = { ...previous }; for (const item of items) if (typeof item?.id === "string" && !deletedSessions.current.has(item.id)) next[item.id] = item; return next; });
@@ -197,6 +199,7 @@ export function useWorkbench() {
     if (syncing.current) { if (refreshDetails) rerunDetails.current = true; return; }
     flushDeltas();
     syncing.current = true; buffered.current = [];
+    let replacedMessages = false;
     try {
       if (refreshDetails) void refreshSessions().catch(value => { if (revision === epoch.current) fail(value); });
       const [questions, permissions, statuses] = await Promise.all([
@@ -206,9 +209,14 @@ export function useWorkbench() {
       ]);
       if (revision !== epoch.current) return;
       // Both v1 (/session/status) and v2 (/api/session/active) omit idle sessions from the map.
+      // Preserve active v2 retry metadata when /api/session/active only reports generic "busy".
       const authoritative: Data = { ...statuses };
+      const now = Date.now();
       for (const [session, status] of Object.entries(latestState.current.statuses)) {
         if (!(session in statuses) && (status.type === "busy" || status.type === "retry")) authoritative[session] = { type: "idle" };
+        else if (authoritative[session]?.type === "busy" && status.type === "retry" && typeof status.next === "number" && status.next > now) {
+          authoritative[session] = status;
+        }
       }
       const statusChanged = !!id && authoritative[id]?.type !== latestState.current.statuses[id]?.type;
       dispatch({ type: "pending", questions, permissions }); dispatch({ type: "statuses", statuses: authoritative });
@@ -220,7 +228,7 @@ export function useWorkbench() {
           const held = latestState.current.messages[id] ?? [], last = latest[0];
           // More than one message means the server ignored the limit: that answer is the whole conversation.
           if (latest.length > 1) snapshot = latest;
-          else if (last ? sameMessage(held.find(message => message.info.id === last.info?.id), last) : !held.length) return;
+          else if (last ? sameMessage(held.find(message => message.info.id === last.info?.id), last, { ignoreParentID: api.apiVersion === "v2" }) : !held.length) return;
         }
         // Optional metadata must not hold the message snapshot or the SSE buffer open.
         const metadata = refreshDetails ? ++metadataRevision.current : metadataRevision.current;
@@ -259,20 +267,34 @@ export function useWorkbench() {
         const messages = snapshot ?? await api.listMessages(id);
         if (revision !== epoch.current || id !== selected.current) return;
         dispatch({ type: "messages", sessionID: id, messages }); remember(messages, api);
+        replacedMessages = true;
       }
     } catch (value) { if (revision === epoch.current) fail(value); }
     finally {
       if (revision === epoch.current) {
         const events = buffered.current; buffered.current = []; syncing.current = false;
-        // Snapshot timing cannot establish whether a delta is already included. Replay
-        // authoritative updates; reconcile buffered deltas with another snapshot instead
-        // of appending them twice to the newly fetched message text.
-        for (const event of events) if (!DELTA_EVENT_TYPES.has(event.type)) dispatch({ type: "event", event });
+        if (!replacedMessages) {
+          // Messages were not overwritten (e.g. light-poll early return): replay every buffered event including deltas.
+          for (const event of events) {
+            if (DELTA_EVENT_TYPES.has(event.type)) queueDelta(event);
+            else { flushDeltas(); dispatch({ type: "event", event }); }
+          }
+        } else {
+          // Snapshot timing cannot establish whether a delta is already included. Replay
+          // authoritative updates; reconcile buffered deltas with a debounced message-only refresh.
+          for (const event of events) if (!DELTA_EVENT_TYPES.has(event.type)) dispatch({ type: "event", event });
+        }
         const rerun = rerunDetails.current; rerunDetails.current = false;
-        if (rerun || events.some(event => DELTA_EVENT_TYPES.has(event.type))) { clearTimeout(refreshTimer.current); refreshTimer.current = setTimeout(() => void resync(), rerun ? 50 : 300); }
+        if (rerun) {
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(() => void resync(true, false), 50);
+        } else if (replacedMessages && events.some(event => DELTA_EVENT_TYPES.has(event.type))) {
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(() => void resync(false, false), 600);
+        }
       }
     }
-  }, [refreshSessions]);
+  }, [refreshSessions, queueDelta, flushDeltas]);
   const watchResponse = useCallback(() => {
     responseWatch.current = { epoch: epoch.current, sessionID: selected.current, until: Date.now() + 15_000 };
     setWatchRevision(value => value + 1);
@@ -287,9 +309,12 @@ export function useWorkbench() {
     let active = true, timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       if (!active || revision !== epoch.current || id !== selected.current) return;
-      // Streaming already delivers this session's messages; poll only when the stream has gone quiet
-      // and the v2 durable session log is not actively synced.
-      if (!durableSyncedRef.current && document.visibilityState !== "hidden" && Date.now() - (lastMessageEvent.current.get(id) ?? 0) > 1_500) await resync(false, true);
+      // Poll when the stream has gone quiet; even if v2 durable log reports synced, fall back
+      // after 8s of silence while busy/retry so half-open streams never hide completion.
+      const silentMs = Date.now() - (lastMessageEvent.current.get(id) ?? 0);
+      if (document.visibilityState !== "hidden" && ((!durableSyncedRef.current && silentMs > 1_500) || silentMs > 8_000)) {
+        await resync(false, true);
+      }
       if (active && needsRefresh()) timer = setTimeout(() => void tick(), 2_000);
     };
     timer = setTimeout(() => void tick(), 2_000);
@@ -346,6 +371,8 @@ export function useWorkbench() {
       }
       client.current = api;
       setApiVersion(api.apiVersion);
+      setCapabilities(api.capabilities);
+      capabilitiesRef.current = api.capabilities;
       setDirectory(actualDirectory);
       setRuntime({ profileId: id, state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
       void api.detectCapabilities().then(caps => {
@@ -369,8 +396,7 @@ export function useWorkbench() {
         autoRecovered.current = true;
         void reconnect.current(id, api.directory, selected.current || undefined, true);
       };
-      let syncedOnOnline = false;
-      void api.events(event => {
+      const handleStreamEvent = (event: Data) => {
         if (revision !== epoch.current) return;
         if (event.id) {
           if (seenEventIds.current.has(event.id)) return;
@@ -387,13 +413,37 @@ export function useWorkbench() {
         const properties = event.properties as Data, part = properties.part;
         if (part?.type === "tool") remember([{ info: { sessionID: part.sessionID }, parts: [part] }], api);
         if (event.type === "session.tool.success" && typeof properties.sessionID === "string") {
-          // Check latest state on next tick or extract attach binding directly from tool success content.
-          const latestMsgs = latestState.current.messages[properties.sessionID] ?? [];
-          remember(latestMsgs, api);
+          // Extract attach binding directly from the event payload without waiting for React state commit.
+          const outcome = toolOutcome(extractToolText(properties.content));
+          if (outcome?.ok === true && outcome.tool === "browser_tabs" && typeof outcome.operationId === "string") {
+            bindings.current.set(outcome.operationId, { client: api, sessionID: properties.sessionID, profileId: currentProfile.current, directory: api.directory });
+          } else {
+            remember(latestState.current.messages[properties.sessionID] ?? [], api);
+          }
         }
-        if (event.type.startsWith("message.") || event.type.startsWith("session.text.") || event.type.startsWith("session.reasoning.") || event.type.startsWith("session.tool.") || event.type.startsWith("session.step.")) {
+        if (
+          event.type.startsWith("message.") ||
+          event.type.startsWith("session.text.") ||
+          event.type.startsWith("session.reasoning.") ||
+          event.type.startsWith("session.tool.") ||
+          event.type.startsWith("session.step.") ||
+          event.type.startsWith("session.shell.") ||
+          event.type === "session.message.content.updated"
+        ) {
           const sid = properties.sessionID ?? properties.info?.sessionID ?? part?.sessionID;
           if (sid) lastMessageEvent.current.set(sid, Date.now());
+        }
+        const terminalSid =
+          event.type === "session.idle" ||
+          event.type === "session.execution.succeeded" ||
+          event.type === "session.execution.failed" ||
+          event.type === "session.execution.interrupted" ||
+          (event.type === "session.status" && properties.status?.type === "idle")
+            ? properties.sessionID
+            : undefined;
+        if (typeof terminalSid === "string" && terminalSid === selected.current) {
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(() => void resync(true, false), 60);
         }
         const info = properties.info;
         if (event.type === "session.updated") {
@@ -422,9 +472,14 @@ export function useWorkbench() {
         }
         if (event.type === "session.agent.selected" && typeof properties.sessionID === "string") {
           patchSession(properties.sessionID, session => ({ ...session, agent: properties.agent }));
+          api.syncSessionSelection?.(properties.sessionID, { agent: typeof properties.agent === "string" ? properties.agent : undefined });
         }
         if (event.type === "session.model.selected" && typeof properties.sessionID === "string") {
           patchSession(properties.sessionID, session => ({ ...session, model: properties.model }));
+          const m = properties.model;
+          api.syncSessionSelection?.(properties.sessionID, {
+            model: m?.providerID && (m?.id ?? m?.modelID) ? { providerID: m.providerID, modelID: m.id ?? m.modelID, variant: m.variant } : undefined,
+          });
         }
         if (event.type === "session.usage.updated" && typeof properties.sessionID === "string") {
           patchSession(properties.sessionID, session => ({ ...session, cost: properties.cost, tokens: properties.tokens }));
@@ -435,6 +490,10 @@ export function useWorkbench() {
         if ((event.type === "session.revert.cleared" || event.type === "session.revert.committed") && typeof properties.sessionID === "string") {
           patchSession(properties.sessionID, session => { const copy = { ...session }; delete copy.revert; return copy; });
           if (event.type === "session.revert.committed" && properties.sessionID === selected.current) void resync(true);
+        }
+        if (event.type === "session.inbox.delivered" && properties.sessionID === selected.current) {
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(() => void resync(false, false), 150);
         }
         if (event.type === "todo.updated" && properties.sessionID === selected.current && Array.isArray(properties.todos)) setTodos(properties.todos);
         if (event.type === "mcp.status.changed") void api.getMcpStatus().then(next => { if (revision === epoch.current) setMcp(next); }).catch(() => {});
@@ -462,7 +521,10 @@ export function useWorkbench() {
           const sid = selected.current;
           if (sid) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
-      }, online => {
+      };
+      streamEventHandler.current = handleStreamEvent;
+      let syncedOnOnline = false;
+      void api.events(handleStreamEvent, online => {
         if (revision !== epoch.current || controller.signal.aborted) return;
         setConnected(online); streamOnline.current = online;
         if (online) {
@@ -551,8 +613,17 @@ export function useWorkbench() {
     }
     const controller = new AbortController();
     const afterSeq = lastSeqBySession.current.get(sessionId) ?? 0;
+    // On first open of a session (afterSeq === 0), skip replaying historical events before `log.synced`
+    // because authoritative hydration already happens via listMessages()/resync().
+    let initialHydrating = afterSeq === 0;
     durableSyncedRef.current = false;
     setDurableSynced(false);
+    const markDisconnected = () => {
+      if (revision === epoch.current) {
+        durableSyncedRef.current = false;
+        setDurableSynced(false);
+      }
+    };
     void api.followSessionLog(
       sessionId,
       afterSeq,
@@ -562,35 +633,31 @@ export function useWorkbench() {
           const prev = lastSeqBySession.current.get(event.durable.aggregateID) ?? 0;
           if (event.durable.seq > prev) lastSeqBySession.current.set(event.durable.aggregateID, event.durable.seq);
         }
-        if (event.id) {
-          if (seenEventIds.current.has(event.id)) return;
-          seenEventIds.current.add(event.id);
-          if (seenEventIds.current.size > 4096) seenEventIds.current.delete(seenEventIds.current.values().next().value!);
-        }
-        if (syncing.current) buffered.current.push(event);
-        else if (DELTA_EVENT_TYPES.has(event.type)) queueDelta(event);
-        else { flushDeltas(); dispatch({ type: "event", event }); }
+        if (initialHydrating) return;
+        streamEventHandler.current(event);
       },
       seq => {
         if (revision !== epoch.current || controller.signal.aborted) return;
         const prev = lastSeqBySession.current.get(sessionId) ?? 0;
         if (seq > prev) lastSeqBySession.current.set(sessionId, seq);
+        const wasInitial = initialHydrating;
+        initialHydrating = false;
         durableSyncedRef.current = true;
         setDurableSynced(true);
+        if (wasInitial && selected.current === sessionId) {
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(() => void resync(false, false), 60);
+        }
       },
       controller.signal,
-    ).catch(() => {
-      if (revision === epoch.current) {
-        durableSyncedRef.current = false;
-        setDurableSynced(false);
-      }
-    });
+      markDisconnected,
+    ).catch(() => {}).finally(markDisconnected);
     return () => {
       controller.abort();
       durableSyncedRef.current = false;
       setDurableSynced(false);
     };
-  }, [apiVersion, capabilities.durableLog, connected, sessionId, queueDelta, flushDeltas]);
+  }, [apiVersion, capabilities.durableLog, connected, sessionId, resync]);
 
   const refreshSavedPermissions = useCallback(async () => {
     const api = client.current, revision = epoch.current;

@@ -7,6 +7,12 @@ import { completedRequest, leaseOf, leaseStorageValue, requestInstructions, same
 import { uploads } from './uploads';
 type Call=(method:string,params:Record<string,unknown>)=>Promise<any>;
 const KEY='panelBrowserRequest';
+const ORPHAN_IDLE_GRACE_MS = 30_000;
+const isSelectionInProgress = (error: unknown): boolean => {
+  const err = error as { code?: string; message?: string; details?: { reason?: string } } | undefined;
+  if (err?.details?.reason === 'selection_in_progress') return true;
+  return err?.message === 'Browser selection is in progress.' || err?.message === 'Browser selection or attach is in progress.';
+};
 const leases=async()=>storedLeases((await chrome.storage.local.get(KEY))[KEY]);
 /** Writes are serialized by the caller's queue: only this worker writes the leases. */
 const saveLeases=async(list:RequestLease[])=>{const value=leaseStorageValue(list);if(value)await chrome.storage.local.set({[KEY]:value});else await chrome.storage.local.remove(KEY);};
@@ -61,8 +67,22 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       if(error instanceof OpenCodeApiError&&error.status===404)return null;
       throw error;
     }),api.getSessionStatuses()]);
-    if(['busy','retry'].includes(statuses[saved.sessionId]?.type)||(messages!==null&&!completedRequest(saved,messages)))return null;
-    return {abort:false};
+    if(['busy','retry'].includes(statuses[saved.sessionId]?.type))return null;
+    if(messages===null||completedRequest(saved,messages))return {abort:false};
+    // Safe orphan recovery: if the session is already idle past the grace window and has no
+    // pending question, permission, or queued inbox item, release the deadlocked lease.
+    if(typeof saved.createdAt==='number'&&Date.now()-saved.createdAt>=ORPHAN_IDLE_GRACE_MS) {
+      const [questions,permissions,inbox]=await Promise.all([
+        api.listPendingQuestions().catch(()=>[]),
+        api.listPendingPermissions().catch(()=>[]),
+        api.listInbox?api.listInbox(saved.sessionId).catch(()=>[]):Promise.resolve([]),
+      ]);
+      const hasPending=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
+      if(!hasPending(questions)&&!hasPending(permissions)&&(!Array.isArray(inbox)||inbox.length===0)) {
+        return {abort:true};
+      }
+    }
+    return null;
   }
   async function complete(saved:RequestLease,clientId:string) {
     const result=await completion(saved);
@@ -143,14 +163,15 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         check(lease.profileId,generation);
         // Another conversation's attach briefly holds browser selection; wait for it instead of failing the send.
         for(let attempt=0;;attempt++){try{await call('request.begin',{requestId:lease.requestId,clientId,tabId:target?.tabId??null,profileId:lease.profileId,sessionId:lease.sessionId,directory:lease.directory,...(side?{concurrent:true}:{})});break;}
-          catch(error){if(!side||attempt>=15||(error as any)?.message!=='Browser selection or attach is in progress.')throw error;await new Promise(resolve=>setTimeout(resolve,200));check(lease.profileId,generation);}}
+          catch(error){if(!side||attempt>=15||!isSelectionInProgress(error))throw error;await new Promise(resolve=>setTimeout(resolve,200));check(lease.profileId,generation);}}
         check(lease.profileId,generation);
       }
       catch(error){
         if(state(lease.profileId).generation!==generation||state(lease.profileId).active){await end(lease,clientId,true);throw error;}
         // A lost acknowledgement may have reserved the request. Keep its identity
         // so Stop can release it instead of silently forgetting the owner.
-        if(['BROWSER_BUSY','OPERATION_INVALID','INVALID_PARAMS'].includes((error as any)?.code))await forgetLease(lease.requestId);
+        const errCode=(error as any)?.code, errRetry=(error as any)?.retry;
+        if(['BROWSER_BUSY','OPERATION_INVALID','INVALID_PARAMS','FORBIDDEN_METHOD'].includes(errCode)||(errCode==='BROWSER_DISCONNECTED'&&errRetry==='safe'))await forgetLease(lease.requestId);
         throw error;
       }
       const attached=uploads.register(lease.requestId,files);

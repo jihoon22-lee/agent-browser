@@ -207,7 +207,7 @@ export function normalizeMessages(sessionID: string, raw: V2SessionMessage[]): U
     if (msg.type === "shell") {
       const status = msg.status === "running" ? "running" : msg.status === "exited" && (msg.exit === undefined || msg.exit === 0) ? "completed" : "error";
       out.push({
-        info: { id: msg.id, sessionID, role: "assistant", parentID: lastUserId, agent: "shell", time: msg.time },
+        info: { id: msg.id, sessionID, role: "assistant", v2Type: "shell", parentID: lastUserId, agent: "shell", time: msg.time },
         parts: [{
           id: `${msg.id}:shell`,
           callID: msg.shellID,
@@ -232,7 +232,7 @@ export function normalizeMessages(sessionID: string, raw: V2SessionMessage[]): U
     if (msg.type === "compaction") {
       const status = msg.status ?? (msg.error ? "failed" : msg.text ? "completed" : "running");
       out.push({
-        info: { id: msg.id, sessionID, role: "assistant", parentID: lastUserId, summary: status === "completed", time: msg.time, tokens: msg.tokens, cost: msg.cost },
+        info: { id: msg.id, sessionID, role: "assistant", v2Type: "compaction", parentID: lastUserId, summary: status === "completed", time: msg.time, tokens: msg.tokens, cost: msg.cost },
         parts: [{
           id: `${msg.id}:compaction`,
           sessionID,
@@ -249,7 +249,7 @@ export function normalizeMessages(sessionID: string, raw: V2SessionMessage[]): U
 
     if (msg.type === "skill") {
       out.push({
-        info: { id: msg.id, sessionID, role: "assistant", parentID: lastUserId, time: msg.time },
+        info: { id: msg.id, sessionID, role: "assistant", v2Type: "skill", parentID: lastUserId, time: msg.time },
         parts: [{
           id: `${msg.id}:skill`,
           sessionID,
@@ -267,9 +267,24 @@ export function normalizeMessages(sessionID: string, raw: V2SessionMessage[]): U
       const internal = msg.metadata?.internal === true || msg.description?.startsWith("agent-browser-");
       if (!internal && msg.description) {
         out.push({
-          info: { id: msg.id, sessionID, role: "assistant", parentID: lastUserId, time: msg.time, metadata: msg.metadata },
+          info: { id: msg.id, sessionID, role: "assistant", v2Type: "synthetic", parentID: lastUserId, time: msg.time, metadata: msg.metadata },
           parts: [{ id: `${msg.id}:synthetic`, sessionID, messageID: msg.id, type: "text", text: msg.description, synthetic: true }],
         });
+      }
+      continue;
+    }
+
+    if (msg.type === "idle") {
+      // Attach authoritative v2 turn-settlement marker to the preceding visible message without inserting a dummy card.
+      const prev = out.at(-1);
+      if (prev) {
+        prev.info = {
+          ...prev.info,
+          turnIdle: {
+            outcome: typeof msg.outcome === "string" ? msg.outcome : "succeeded",
+            at: typeof msg.time?.created === "number" ? msg.time.created : Date.now(),
+          },
+        };
       }
     }
   }

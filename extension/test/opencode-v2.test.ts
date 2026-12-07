@@ -353,4 +353,126 @@ describe("OpenCodeV2Adapter & normalization", () => {
     );
     expect(await gitClient.getVcsInfo()).toEqual({ branch: "feat/v2", status: [{ path: "a.ts", status: "modified" }] });
   });
+
+  it("fetches newest message window in ascending order, handles v2 idle markers & v2Type, and fixes deliverInstructions fallback", async () => {
+    // 1. listMessages requests order=desc so sessions >200 messages keep the latest turns, then reverses to ascending.
+    const seenUrls: string[] = [];
+    const listFetcher = vi.fn(async (input: RequestInfo | URL) => {
+      seenUrls.push(String(input));
+      return jsonResponse({
+        data: [
+          { id: "msg_idle", type: "idle", outcome: "interrupted", time: { created: 500 } },
+          { id: "msg_skill", type: "skill", skill: "s1", name: "a2ui", text: "", time: { created: 450 } },
+          { id: "msg_a2", type: "assistant", time: { created: 400, completed: 420 }, finish: "stop", agent: "build", model: { id: "m1", providerID: "p" }, content: [{ type: "text", text: "latest" }] },
+          { id: "msg_u2", type: "user", time: { created: 350 }, text: "second" },
+        ],
+      });
+    });
+    const listClient = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, listFetcher);
+    const msgs = await listClient.listMessages("ses_long");
+    expect(seenUrls[0]).toContain("order=desc");
+    expect(msgs.map(m => m.info.id)).toEqual(["msg_u2", "msg_a2", "msg_skill"]);
+    expect(msgs[1]!.info.parentID).toBe("msg_u2");
+    expect(msgs[2]!.info.v2Type).toBe("skill");
+    expect(msgs[2]!.info.turnIdle).toEqual({ outcome: "interrupted", at: 500 });
+
+    // 2. deliverInstructions disables instructions ONLY on 404/405/501 (not retrying every turn), and throws on 500.
+    const calls: string[] = [];
+    let status = 404;
+    const instrFetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const p = new URL(String(input)).pathname;
+      calls.push(`${init?.method ?? "GET"} ${p}`);
+      if (p.includes("/instructions/entries/")) return jsonResponse({ message: "err" }, status);
+      return jsonResponse({ data: {} });
+    });
+    const c404 = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2", capabilities: { instructions: true } },
+      instrFetcher,
+    );
+    await c404.sendPrompt("s1", { messageID: "m1", text: "hi", instructions: [{ key: "k", value: "v" }] });
+    expect(c404.capabilities.instructions).toBe(false);
+    calls.length = 0;
+    await c404.sendPrompt("s1", { messageID: "m2", text: "hi2", instructions: [{ key: "k", value: "v" }] });
+    // Should go straight to /synthetic without retrying PUT /instructions/entries/
+    expect(calls).toEqual(["POST /api/session/s1/synthetic", "POST /api/session/s1/prompt"]);
+
+    status = 500;
+    const c500 = new OpenCodeV2Adapter(
+      { baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2", capabilities: { instructions: true } },
+      instrFetcher,
+    );
+    await expect(c500.sendPrompt("s1", { messageID: "m3", text: "hi", instructions: [{ key: "k", value: "v" }] })).rejects.toThrow(/500/);
+    expect(c500.capabilities.instructions).toBe(true);
+
+    // 3. detectCapabilities retries after transient error instead of locking empty capabilities forever.
+    let probeCount = 0;
+    const probeFetcher = vi.fn(async () => {
+      probeCount++;
+      if (probeCount === 1) throw new Error("network down");
+      return jsonResponse({ paths: { "/api/experimental/session/{sessionID}/log": {} } });
+    });
+    const probeClient = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, probeFetcher);
+    expect((await probeClient.detectCapabilities()).durableLog).toBeUndefined();
+    expect((await probeClient.detectCapabilities()).durableLog).toBe(true);
+  });
+
+  it("reconnects followSessionLog after clean EOF with updated afterSeq and notifies onDisconnected", async () => {
+    const controller = new AbortController();
+    const afterValues: string[] = [];
+    let attempt = 0;
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      afterValues.push(new URL(String(input)).searchParams.get("after") ?? "");
+      attempt++;
+      if (attempt === 1) {
+        return sseResponse([
+          `data: ${JSON.stringify({ id: "e1", type: "session.execution.started", durable: { aggregateID: "s1", seq: 3, version: 1 }, data: { sessionID: "s1" } })}\n\n`,
+          `data: ${JSON.stringify({ id: "sync1", type: "log.synced", data: { seq: 3 } })}\n\n`,
+        ]);
+      }
+      return sseResponse([
+        `data: ${JSON.stringify({ id: "e2", type: "session.execution.succeeded", durable: { aggregateID: "s1", seq: 4, version: 1 }, data: { sessionID: "s1" } })}\n\n`,
+        `data: ${JSON.stringify({ id: "sync2", type: "log.synced", data: { seq: 4 } })}\n\n`,
+      ]);
+    });
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher, { retryDelayMs: 5 });
+    const types: string[] = [];
+    let disconnects = 0;
+    await client.followSessionLog(
+      "s1",
+      0,
+      ev => {
+        types.push(ev.type);
+        if (ev.type === "session.execution.succeeded") controller.abort();
+      },
+      () => {},
+      controller.signal,
+      () => { disconnects++; },
+    );
+    expect(afterValues).toEqual(["0", "3"]);
+    expect(disconnects).toBeGreaterThanOrEqual(1);
+    expect(types).toEqual(["session.execution.started", "session.execution.succeeded"]);
+  });
+
+  it("clears running compaction on terminal events, transitions retry->busy on step.started, and updates descendant jobs", () => {
+    let state = initialWorkbench;
+    state = workbenchReducer(state, { type: "event", event: { type: "session.compaction.started", properties: { sessionID: "s1", reason: "auto" } } });
+    expect(state.compactions.s1?.status).toBe("running");
+    state = workbenchReducer(state, { type: "event", event: { type: "session.execution.interrupted", properties: { sessionID: "s1" } } });
+    expect(state.compactions.s1).toBeUndefined();
+
+    state = workbenchReducer(state, { type: "event", event: { type: "session.retry.scheduled", properties: { sessionID: "s1", attempt: 2, at: Date.now() + 5000 } } });
+    expect(state.statuses.s1?.type).toBe("retry");
+    state = workbenchReducer(state, { type: "event", event: { type: "session.step.started", properties: { sessionID: "s1", assistantMessageID: "a1" } } });
+    expect(state.statuses.s1?.type).toBe("busy");
+
+    // Descendant job stored under parent session updates when experimental.job.updated arrives with child sessionID.
+    state = workbenchReducer(state, { type: "jobs", sessionID: "parent", jobs: [{ id: "job_child", sessionID: "child", status: "running", title: "sub" }] });
+    state = workbenchReducer(state, { type: "event", event: { type: "experimental.job.updated", properties: { info: { id: "job_child", sessionID: "child", status: "completed", title: "sub" } } } });
+    expect(state.jobs.parent?.[0]?.status).toBe("completed");
+
+    // v1 non-retryable session.error transitions busy -> idle.
+    state = workbenchReducer(state, { type: "event", event: { type: "session.status", properties: { sessionID: "s2", status: { type: "busy" } } } });
+    state = workbenchReducer(state, { type: "event", event: { type: "session.error", properties: { sessionID: "s2", error: { data: { message: "boom", isRetryable: false } } } } });
+    expect(state.statuses.s2?.type).toBe("idle");
+  });
 });
