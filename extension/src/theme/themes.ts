@@ -22,13 +22,17 @@ type ThemeTokenMap = {
   "--accent": string; "--accent-on": string; "--ai": string; "--ai-on": string;
   "--danger": string; "--danger-on": string; "--warning": string;
   "--success": string; "--focus": string;
+  "--shadow-sm": string; "--shadow-md": string;
 };
 const tokenCache = new Map<Theme, ThemeTokenMap>();
 export function themeTokens(theme: Theme): ThemeTokenMap {
   const cached = tokenCache.get(theme);
   if (cached) return cached;
   const flavor = palette[theme], colors = flavor.colors;
-  const base = colors.base.hex, canvas = colors.mantle.hex, raised = flavor.dark ? colors.surface0.hex : colors.base.hex, hover = flavor.dark ? colors.surface0.hex : colors.crust.hex;
+  const base = colors.base.hex, canvas = colors.mantle.hex;
+  // Give elevated cards distinct surface contrast on light themes and distinct hover feedback on dark themes.
+  const raised = flavor.dark ? colors.surface0.hex : mix(colors.base.hex, "#ffffff", 0.65);
+  const hover = flavor.dark ? colors.surface1.hex : colors.crust.hex;
   // User bubbles and AI surfaces are opaque mixes so text contrast stays deterministic across themes.
   const bubble = mix(base, colors.blue.hex, flavor.dark ? .16 : .12);
   const aiSurface = mix(base, colors.mauve.hex, flavor.dark ? .13 : .09);
@@ -49,6 +53,8 @@ export function themeTokens(theme: Theme): ThemeTokenMap {
     "--warning": warning,
     "--success": readable(colors.green.hex, text, backgrounds, 4.5),
     "--focus": readable(colors.mauve.hex, text, backgrounds, 3),
+    "--shadow-sm": flavor.dark ? "0 2px 6px rgba(0, 0, 0, 0.25)" : "0 1px 3px rgba(17, 17, 27, 0.08), 0 1px 2px rgba(17, 17, 27, 0.05)",
+    "--shadow-md": flavor.dark ? "0 8px 26px rgba(0, 0, 0, 0.42)" : "0 6px 20px rgba(17, 17, 27, 0.14)",
   };
   tokenCache.set(theme, tokens);
   return tokens;

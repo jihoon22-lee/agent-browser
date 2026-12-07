@@ -128,7 +128,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     if (draftRestored.current !== key || !chrome.storage.session || provisional(key)) return;
     void (text.trim() && text.length <= MAX_STORED_DRAFT ? chrome.storage.session.set({ [`draft:${key}`]: text }) : chrome.storage.session.remove(`draft:${key}`)).catch(() => {});
   };
-  const messageViewport = useRef<HTMLDivElement>(null), followMessages = useRef(true);
+  const messageViewport = useRef<HTMLDivElement>(null), followMessages = useRef(true), lastScrollTop = useRef(0);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false), [dragOver, setDragOver] = useState(false);
   // Id of the session created for the first message; only that session may auto-send it.
   const autoSend = useRef<string | undefined>(undefined), creating = useRef(false);
@@ -209,8 +209,25 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     autoSend.current = undefined;
     if (wb.sessionId === target && (draft.trim() || attachments.length)) void send();
   }, [wb.sessionId, draft, attachments, autoTick]);
-  useEffect(() => { if (view === "chat" && drawer === null && followMessages.current && messageViewport.current) messageViewport.current.scrollTop = messageViewport.current.scrollHeight; }, [messages, wb.state.questions, wb.state.permissions, view, drawer]);
-  useEffect(() => { followMessages.current = true; setShowJumpToBottom(false); setRenaming(null); }, [wb.sessionId]);
+  useEffect(() => {
+    if (view === "chat" && drawer === null && followMessages.current && messageViewport.current) {
+      messageViewport.current.scrollTop = messageViewport.current.scrollHeight;
+      lastScrollTop.current = messageViewport.current.scrollTop;
+    }
+  }, [messages, wb.state.questions, wb.state.permissions, artifact, view, drawer]);
+  useEffect(() => {
+    const el = messageViewport.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    const ro = new ResizeObserver(() => {
+      if (view === "chat" && drawer === null && followMessages.current) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTop.current = el.scrollTop;
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [view, drawer]);
+  useEffect(() => { followMessages.current = true; lastScrollTop.current = 0; setShowJumpToBottom(false); setRenaming(null); }, [wb.sessionId]);
   useEffect(() => {
     const key = `${wb.profileId}:${wb.sessionId}`;
     if (selectedControls.current.key !== key) selectedControls.current = { key, dirty: false };
@@ -679,7 +696,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         )}
         <span className={`status-pill ${running ? "busy" : ""}`} role="status">{sessionStatus?.type === "busy" ? "응답 중" : sessionStatus?.type === "retry" ? `재시도 ${sessionStatus.attempt ?? ""}` : wb.sessionId ? "대기" : "세션 없음"}</span>
         {currentSession?.id && <SessionMenu label="현재 세션 작업" actions={sessionActions(currentSession, "header")} />}</div>
-      {currentSession?.parentID && <div className="session-breadcrumb"><button className="quiet" onClick={() => void perform(selectParent)}>상위 세션으로</button><span>{wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}</span></div>}
+      {currentSession?.parentID && <div className="session-breadcrumb"><button className="quiet" onClick={() => void perform(selectParent)}>상위 세션으로</button><span title={wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}>{wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}</span></div>}
       {sessionError && <ErrorNotice message={sessionError} onDismiss={wb.clearSessionError} />}
       {stage === "runtime-failed" && turns.length > 0 && <div className="notice" role="status">OpenCode와 연결이 끊겼습니다. 대화 내용은 그대로 있습니다. <button onClick={retryRuntime}>다시 시도</button></div>}
       {heldOperation?.paused && <div className="notice" role="status">브라우저를 직접 조작하는 중입니다. 끝나면 [이어서 진행]을 누르세요. 에이전트는 기다립니다.</div>}
@@ -695,7 +712,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             <ul className="revert-file-list">
               {currentSession.revert.files.slice(0, 6).map((file: Data, idx: number) => (
                 <li key={idx}>
-                  <span className="revert-file-path">{file.file ?? file.path ?? "파일"}</span>
+                  <span className="revert-file-path" title={file.file ?? file.path ?? "파일"}>{file.file ?? file.path ?? "파일"}</span>
                   <small className="revert-file-stats">+{file.additions ?? 0} −{file.deletions ?? 0}</small>
                 </li>
               ))}
@@ -715,12 +732,21 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       ))}
       {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
       <div className="viewport-wrap">
-      <div className="message-viewport" ref={messageViewport} onScroll={event => { if (view !== "chat" || drawer !== null) return; const el = event.currentTarget; const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80; followMessages.current = atBottom; setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 120); }} aria-label="대화 메시지">
+      <div className="message-viewport" ref={messageViewport} onScroll={event => {
+        if (view !== "chat" || drawer !== null) return;
+        const el = event.currentTarget;
+        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        const scrolledUp = el.scrollTop < lastScrollTop.current - 2;
+        lastScrollTop.current = el.scrollTop;
+        const atBottom = scrolledUp ? false : distFromBottom <= 24;
+        followMessages.current = atBottom;
+        setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 100);
+      }} aria-label="대화 메시지">
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
           {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={running && !turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
-      {waiting && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
+      {waiting && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
         {stage === "ready" && <><div className="example-prompts" aria-label="요청 예시">{EXAMPLES.map(text => <button key={text} type="button" onClick={() => { setDraft(text); composer.current?.focus(); }}>{text}</button>)}</div>{!wb.sessionId && <button className="primary" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 대화 시작</button>}</>}</div>}
@@ -795,7 +821,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             <button type="button" className="quiet" aria-pressed={deliveryMode === "queue"} title="현재 단계가 끝난 뒤 순서대로 실행" onClick={() => setDeliveryMode("queue")}>대기</button>
           </div>
         )}<TargetPicker chosen={target} onChange={(tabId, closed) => { setTarget(tabId); if (closed) setNotice("선택한 대상 탭이 닫혀 자동으로 돌아갔습니다. 다음 요청은 보낼 때 보고 있는 탭에서 합니다."); }} /><button className="primary icon-text-btn" disabled={!wb.connected || !wb.profiles.length || sending || (running && !(wb.apiVersion === "v2" && wb.capabilities.inbox !== false)) || (!draft.trim() && !attachments.length)}><SendIcon size={11} />{sending ? "전송 중…" : running && wb.apiVersion === "v2" && wb.capabilities.inbox !== false ? (deliveryMode === "steer" ? "즉시 반영" : "대기열 추가") : "보내기"}</button>
-          <button type="button" className="icon-text-btn" hidden={!running && !sending && !requestHeld} disabled={stopping || !wb.sessionId || (!running && !sending && !requestHeld)} onClick={() => void perform(async () => {
+          <button type="button" className="icon-text-btn composer-stop" hidden={!running && !sending && !requestHeld} disabled={stopping || !wb.sessionId || (!running && !sending && !requestHeld)} onClick={() => void perform(async () => {
             if(stopLock.current)return;
             stopLock.current=true;setStopping(true);
             try {
@@ -823,12 +849,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             if(failures.length)throw Error(failures.join(' · '));
             if (!current()) return; setRequestHeld(false); setNotice("중단을 요청했습니다. 이미 제출된 웹사이트 요청은 취소되지 않습니다."); await wb.resync();
             } finally { stopLock.current=false;setStopping(false); }
-          })}><StopIcon size={10} />응답 중단</button>
+          })}><StopIcon size={10} />{stopping ? "중단 중…" : "응답 중단"}</button>
           {heldOperation && <button type="button" disabled={handoffBusy} onClick={() => void perform(async () => {
             setHandoffBusy(true);
             try { await bridgeRequest(heldOperation.paused ? "operation.resume" : "operation.pause", { operationId: heldOperation.id, clientId: ownClient }); }
             finally { setHandoffBusy(false); }
-          })}>{heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
+          })}>{handoffBusy ? "처리 중…" : heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
       </form>
     </section>;
   const liveSessionCost = typeof currentSession?.cost === "number" && (usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
@@ -960,7 +986,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><span className="connection-line" role="status">{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && typeof wb.vcs?.branch === "string" && wb.vcs.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div>
+    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && typeof wb.vcs?.branch === "string" && wb.vcs.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
