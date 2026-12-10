@@ -324,7 +324,12 @@ test("W12 a successful submit with no initial SSE event is still observed for a 
     api.state.messages.get(id)!.push({ info: { id: messageID, sessionID: id, role: "assistant", parentID: submitted, time: { created: Date.now(), completed: Date.now() } }, parts: [{ id: `prt_delayed_${id}`, sessionID: id, messageID, type: "text", text: "첫 이벤트가 없어도 관찰한 합성 결과" }] });
     api.emit("server.heartbeat", {});
     await expect(panel.getByText("첫 이벤트가 없어도 관찰한 합성 결과", { exact: true })).toBeVisible();
-    await expect.poll(() => panel.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest)).toBeUndefined();
+    // Only this session's request is in question: an earlier test's request may still be waiting for its own release
+    // (W04 leaves a reply without a completion time, which holds its request until the 30 s orphan grace).
+    await expect.poll(() => panel.evaluate(async session => {
+      const held = (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest;
+      return (held === undefined ? [] : Array.isArray(held) ? held : [held]).filter((lease: any) => lease.sessionId === session).length;
+    }, id)).toBe(0);
     expect(api.state.requests.filter(request => request.path === `/session/${id}/abort`)).toHaveLength(0);
   } finally { await panel.unroute(`**${path}*`); }
 });
