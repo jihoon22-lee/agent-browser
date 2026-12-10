@@ -246,3 +246,98 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   expect(v1.state.requests.some(request => request.path.endsWith("/abort"))).toBe(false);
   await page.close();
 });
+
+test("T06 v2 automations are made for a session and listed, paused, resumed, run and deleted; v1 has no automation section", async ({}, info) => {
+  await openPanel("v1");
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await expect(panel.getByText("커맨드·스킬·MCP", { exact: true })).toBeVisible();
+  await expect(panel.locator(".automation-section")).toHaveCount(0);
+  await panel.close();
+
+  const target = v2.session({ title: "자동화 대상 합성 세션" });
+  const automationRequests = () => v2.state.requests.filter(request => request.path.startsWith("/api/experimental/automation"));
+  const posts = () => automationRequests().filter(request => request.method === "POST" && request.path === "/api/experimental/automation");
+  await openPanel("v2");
+  await openTools("자동화");
+  const section = panel.locator(".automation-section");
+  await expect(section).toContainText("OpenCode 서버가 켜져 있는 동안만 실행");
+  await expect(section).toContainText("만든 자동화가 없습니다.");
+  expect(automationRequests().at(-1)).toMatchObject({ method: "GET", query: { directory: v2.directory } });
+
+  const create = async (name: string, prompt: string) => {
+    const before = posts().length;
+    await section.getByLabel("자동화 이름").fill(name);
+    await section.getByLabel("지시를 받을 세션").selectOption(target.id);
+    await section.getByLabel("보낼 지시").fill(prompt);
+    await section.getByRole("button", { name: "자동화 만들기", exact: true }).click();
+    await expect(section.getByRole("status")).toHaveText(`자동화를 만들었습니다: ${name}`);
+    expect(posts()).toHaveLength(before + 1);
+    return posts().at(-1)!;
+  };
+  await section.getByLabel("반복 간격").fill("30");
+  await section.getByLabel("반복 단위").selectOption("minute");
+  expect((await create("합성 점검", "합성 페이지의 상태를 점검해 줘")).body).toEqual({ name: "합성 점검", sessionID: target.id, trigger: { type: "every", every: "30 minutes" }, action: { type: "prompt", prompt: "합성 페이지의 상태를 점검해 줘" } });
+  await section.getByLabel("실행 방식").selectOption("cron");
+  await section.getByLabel("cron 식").fill("0 9 * * 1-5");
+  await section.getByLabel("시간대").fill("Asia/Seoul");
+  expect((await create("합성 평일 아침", "평일 아침 합성 요약")).body.trigger).toEqual({ type: "cron", cron: "0 9 * * 1-5", tz: "Asia/Seoul" });
+  await section.getByLabel("실행 방식").selectOption("at");
+  await section.getByLabel("실행 시각").fill("2026-12-31T09:30");
+  expect((await create("합성 한 번 알림", "한 번만 보내는 합성 지시")).body.trigger).toEqual({ type: "at", at: "2026-12-31T09:30", tz: "Asia/Seoul" });
+  expect(automationRequests().every(request => !Object.keys(request.query).some(key => key.startsWith("location")))).toBe(true);
+
+  // Under a minute never reaches the server.
+  await section.getByLabel("실행 방식").selectOption("every");
+  await section.getByLabel("자동화 이름").fill("너무 잦은 합성 자동화");
+  await section.getByLabel("반복 간격").fill("0");
+  await section.getByLabel("보낼 지시").fill("합성");
+  const before = posts().length;
+  await section.getByRole("button", { name: "자동화 만들기", exact: true }).click();
+  await expect(section.getByRole("alert")).toContainText("가장 짧은 간격은 1분");
+  expect(posts()).toHaveLength(before);
+
+  const row = section.locator(".automation-row").filter({ has: panel.locator(".automation-name", { hasText: "합성 점검" }) });
+  await expect(row).toContainText("활성");
+  await expect(row).toContainText("30분마다");
+  await expect(row).toContainText("대상: 자동화 대상 합성 세션");
+  await expect(row).toContainText("아직 실행하지 않음");
+  await expect(row).not.toContainText("다음 실행: 없음");
+  await expect(section.locator(".automation-row").filter({ hasText: "합성 평일 아침" })).toContainText("cron 0 9 * * 1-5 · Asia/Seoul");
+  await expect(section.locator(".automation-row").filter({ hasText: "합성 한 번 알림" })).toContainText("한 번 · 2026-12-31 09:30 · Asia/Seoul");
+
+  await row.getByRole("button", { name: "합성 점검 일시 정지", exact: true }).click();
+  await expect(row.locator(".automation-status")).toHaveText("일시 정지됨");
+  await expect(row).toContainText("다음 실행: 없음");
+  await row.getByRole("button", { name: "합성 점검 재개", exact: true }).click();
+  await expect(row.locator(".automation-status")).toHaveText("활성");
+  await row.getByRole("button", { name: "합성 점검 지금 실행", exact: true }).click();
+  await expect(row).toContainText("마지막 결과: 실행됨");
+  await expect(row.locator(".automation-output")).toHaveText("합성 자동화 실행 결과: 예약된 지시를 대상 세션에 보냈습니다.");
+  const id = v2.state.automations.find(item => item.name === "합성 점검")!.id;
+  expect(v2.state.automationRuns).toEqual([id]);
+  expect(automationRequests().filter(request => request.method === "POST" && request.path.startsWith(`/api/experimental/automation/${id}/`)).map(request => request.path.split("/").at(-1))).toEqual(["pause", "resume", "run"]);
+
+  // No automation event exists: a change made elsewhere shows after 새로 고침.
+  v2.state.automations.find(item => item.name === "합성 평일 아침")!.status = "paused";
+  await section.getByRole("button", { name: "새로 고침", exact: true }).click();
+  await expect(section.locator(".automation-row").filter({ hasText: "합성 평일 아침" }).locator(".automation-status")).toHaveText("일시 정지됨");
+
+  // The widest form shows with a one-time run: the date-time control and the time zone.
+  await section.getByLabel("실행 방식").selectOption("at");
+  for (const width of [440, 320]) {
+    const check = await fit(width, ".automation-section, .automation-section :is(summary, p, h4, label, li, div, span, strong, button, input, select, textarea)");
+    expect(check.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(check.bad, `${width}px automation section`).toEqual([]);
+    await section.locator(".automation-list").scrollIntoViewIfNeeded();
+    const shot = info.outputPath(`automation-v2-${width}.png`);
+    await panel.screenshot({ path: shot });
+    await info.attach(`automation-v2-${width}`, { path: shot, contentType: "image/png" });
+  }
+
+  await row.getByRole("button", { name: "합성 점검 삭제", exact: true }).click();
+  expect(v2.state.automations.some(item => item.id === id)).toBe(true);
+  await row.getByRole("button", { name: "삭제 확인", exact: true }).click();
+  await expect(row).toHaveCount(0);
+  expect(v2.state.automations.some(item => item.id === id)).toBe(false);
+  expect(v2.state.modelsCalled).toBe(0);
+});

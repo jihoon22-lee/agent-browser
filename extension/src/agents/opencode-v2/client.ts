@@ -3,6 +3,8 @@ import type { ProviderCatalog } from "../opencode-v1/types";
 import type {
   AgentClient,
   AgentConnection,
+  AutomationInfo,
+  AutomationInput,
   Data,
   FileReadResult,
   MessagePage,
@@ -168,6 +170,7 @@ export class OpenCodeV2Adapter implements AgentClient {
   private _capabilities: RuntimeCapabilities;
   private capabilitiesProbed: boolean;
   private capabilitiesPromise: Promise<RuntimeCapabilities> | null = null;
+  private panelProbe: Promise<RuntimeCapabilities> | null = null;
   private readonly authorization?: string;
   private readonly sessionModels = new Map<string, string>();
   private readonly sessionAgents = new Map<string, string>();
@@ -239,6 +242,30 @@ export class OpenCodeV2Adapter implements AgentClient {
     return value as T;
   }
 
+  /** Capabilities the Bridge does not report; see detectPanelCapabilities. */
+  private static panelCapabilities(has: (path: string) => boolean): RuntimeCapabilities {
+    return { automation: has("/api/experimental/automation") };
+  }
+
+  /**
+   * Adds the keys the Bridge does not report (`automation`), read from the server's spec once. With the Bridge's keys
+   * known, detectCapabilities still resolves at once, so the reads that depend on them never wait for this probe.
+   */
+  async detectPanelCapabilities(): Promise<RuntimeCapabilities> {
+    if (this._capabilities.automation !== undefined) return this._capabilities;
+    if (!this.capabilitiesProbed) return this.detectCapabilities();
+    this.panelProbe ??= (async () => {
+      try {
+        const doc = await this.request<{ paths?: Record<string, unknown> }>("GET", "/openapi.json", { timeoutMs: 10_000 });
+        const paths = doc?.paths ?? {};
+        this._capabilities = { ...this._capabilities, ...OpenCodeV2Adapter.panelCapabilities(p => Object.prototype.hasOwnProperty.call(paths, p)) };
+      } catch { /* unknown for now: the next call reads again */ }
+      finally { this.panelProbe = null; }
+      return this._capabilities;
+    })();
+    return this.panelProbe;
+  }
+
   async detectCapabilities(): Promise<RuntimeCapabilities> {
     if (this.capabilitiesProbed) return this._capabilities;
     if (this.capabilitiesPromise) return this.capabilitiesPromise;
@@ -249,6 +276,7 @@ export class OpenCodeV2Adapter implements AgentClient {
         const has = (p: string) => Object.prototype.hasOwnProperty.call(paths, p);
         this._capabilities = {
           ...this._capabilities,
+          ...OpenCodeV2Adapter.panelCapabilities(has),
           durableLog: has("/api/experimental/session/{sessionID}/log"),
           instructions: has("/api/experimental/session/{sessionID}/instructions/entries/{key}"),
           jobs: has("/api/experimental/job"),
@@ -746,6 +774,29 @@ export class OpenCodeV2Adapter implements AgentClient {
       query: sessionId ? { sessionID: sessionId } : undefined,
     });
     return res?.data ?? [];
+  }
+
+  // Automations (2.4.5/2.5.1, measured): the endpoints take no location; the list is narrowed to the project of the
+  // panel's folder. A prompt automation without `to` continues `sessionID`. No automation event exists.
+  async listAutomations(): Promise<AutomationInfo[]> {
+    const res = await this.request<{ data?: unknown }>("GET", "/api/experimental/automation", { query: this.directory ? { directory: this.directory } : undefined });
+    return Array.isArray(res?.data) ? res.data.filter((item): item is AutomationInfo => typeof item?.id === "string" && typeof item?.name === "string") : [];
+  }
+
+  async createAutomation(input: AutomationInput): Promise<AutomationInfo> {
+    const res = await this.request<{ data: AutomationInfo }>("POST", "/api/experimental/automation", {
+      body: { name: input.name, sessionID: input.sessionID, trigger: input.trigger, action: { type: "prompt", prompt: input.prompt } },
+    });
+    return res.data;
+  }
+
+  async controlAutomation(id: string, action: "pause" | "resume" | "run"): Promise<AutomationInfo> {
+    const res = await this.request<{ data: AutomationInfo }>("POST", `/api/experimental/automation/${encodeURIComponent(id)}/${action}`);
+    return res.data;
+  }
+
+  async deleteAutomation(id: string): Promise<void> {
+    await this.request("DELETE", `/api/experimental/automation/${encodeURIComponent(id)}`);
   }
 
   async events(onEvent: (event: NormalizedEvent) => void, onConnection: (connected: boolean) => void, signal: AbortSignal): Promise<void> {

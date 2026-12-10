@@ -419,6 +419,8 @@ export function useWorkbench() {
           if (sid && caps.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }).catch(() => {});
+      // Keys the Bridge does not report (automation) come from the server's spec later; the reads above never wait.
+      if (api.detectPanelCapabilities) void api.detectPanelCapabilities().then(() => { if (revision === epoch.current) setCapabilities(api.capabilities); }).catch(() => {});
       const controller = new AbortController(); stream.current = controller;
       const recover = (reason: unknown) => {
         if (revision !== epoch.current || controller.signal.aborted) return;

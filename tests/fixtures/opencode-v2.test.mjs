@@ -83,6 +83,33 @@ test('v2 fixture can answer the first VCS read empty, as a freshly booted 2.4.5/
   assert.deepEqual((await request('/api/vcs')).body.data, { provider: 'git', branch: { current: 'feat/v2-preview', default: 'main' } });
 });
 
+test('v2 fixture runs automations in the real 2.4.5/2.5.1 shapes: prompt to the session, every of 1 minute or more, pause/resume/run/delete', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  const session = fixture.session({ title: 'automation target' });
+  const base = '/api/experimental/automation';
+  const create = (trigger, extra = {}) => request(base, 'POST', { name: '합성 자동화', sessionID: session.id, trigger, action: { type: 'prompt', prompt: '합성 지시' }, ...extra });
+  assert.equal((await create({ type: 'every', every: '30 seconds' })).body._tag, 'InvalidRequestError');
+  assert.equal((await create({ type: 'every', every: '1 minute' }, { location: { directory: fixture.directory } })).status, 400);
+  assert.equal((await request(base, 'POST', { name: 'x', sessionID: 'ses_missing', trigger: { type: 'every', every: '1 minute' }, action: { type: 'prompt', prompt: 'p' } })).body._tag, 'SessionNotFoundError');
+  const every = (await create({ type: 'every', every: '5 minutes' })).body.data;
+  assert.match(every.id, /^aut_/);
+  assert.deepEqual([every.status, every.runCount, every.sessionID, every.directory, every.action], ['active', 0, session.id, fixture.directory, { type: 'prompt', prompt: '합성 지시', to: { session: session.id } }]);
+  assert.ok(every.nextDueAt > Date.now());
+  const cron = (await create({ type: 'cron', cron: '0 9 * * 1-5', tz: 'Asia/Seoul' })).body.data;
+  assert.equal(cron.tz, 'Asia/Seoul');
+  assert.equal((await create({ type: 'at', at: '2026-10-27T09:00', tz: 'Asia/Seoul' })).status, 200);
+  assert.equal((await request(`${base}?directory=${encodeURIComponent(fixture.directory)}`)).body.data.length, 3);
+  assert.equal((await request(`${base}?directory=/elsewhere`)).body.data.length, 0);
+  assert.equal((await request(`${base}/${every.id}/pause`, 'POST')).body.data.status, 'paused');
+  assert.equal((await request(`${base}/${every.id}/resume`, 'POST')).body.data.status, 'active');
+  const ran = (await request(`${base}/${every.id}/run`, 'POST')).body.data;
+  assert.deepEqual([ran.runCount, ran.lastOutcome, fixture.state.automationRuns], [1, 'fired', [every.id]]);
+  assert.equal((await request(`${base}/${every.id}`, 'DELETE')).status, 204);
+  assert.equal((await request(`${base}/${every.id}`)).body._tag, 'AutomationNotFoundError');
+  assert.equal(fixture.state.modelsCalled, 0);
+});
+
 test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const request = client(fixture);
