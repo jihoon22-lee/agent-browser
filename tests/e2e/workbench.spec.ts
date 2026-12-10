@@ -82,6 +82,8 @@ test("W03 pending question and permission survive panel closure and are submitte
   expect(api.state.replies.filter(reply => reply.id === question.id)).toEqual([expect.objectContaining({ body: { answers: [["파랑", "초록"], ["합성 이름"]] } })]);
   const card = panel.getByRole("article", { name: "권한 요청", exact: true });
   await expect(card).toContainText("echo 합성");
+  // v1 names the asking call under `tool` ({messageID, callID}); the card resolves it from the loaded tool part.
+  await expect(card.locator(".permission-origin")).toHaveText("요청한 도구: 셸 명령 (bash) · echo 합성");
   await card.getByRole("button", { name: "한 번 허용" }).click();
   await expect(card).toHaveCount(0);
   expect(api.state.replies.filter(reply => reply.id === permission.id)).toHaveLength(1);
