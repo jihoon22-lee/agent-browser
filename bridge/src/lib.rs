@@ -133,7 +133,11 @@ pub fn run_mcp() -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
         use rmcp::ServiceExt;
-        let client = std::sync::Arc::new(mcp::client::ServeClient::connect_or_start(&home, port, &exe).await?);
+        // The MCP handshake is answered at once: OpenCode marks a server failed when `initialize` is slow,
+        // and reaching serve (or starting it) can take longer than that. A call made meanwhile waits for the link.
+        let client = std::sync::Arc::new(mcp::client::ServeClient::new(&home, port, &exe)?);
+        let link = client.clone();
+        tokio::spawn(async move { link.warm_up().await });
         let server = mcp::BridgeMcp { client }.serve(rmcp::transport::stdio()).await?;
         server.waiting().await?;
         Ok(())

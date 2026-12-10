@@ -102,6 +102,7 @@ pub(super) fn busy_from_v2(active: &Value) -> Result<Vec<String>, RpcError> {
 
 pub(super) const UNREACHABLE: &str = "OpenCode is not reachable";
 pub(super) const MCP_UNFINISHED: &str = "OpenCode HTTP is available but browser MCP initialization did not finish";
+pub(super) const MCP_UNLINKED: &str = "OpenCode reports browser MCP connected, but that process has not reached this Bridge. Check the Bridge port and home in this profile's environment";
 
 fn capabilities_from_v2(info: &Value, doc: &Value) -> RuntimeCapabilities {
     let has = |path: &str| doc["paths"].get(path).is_some();

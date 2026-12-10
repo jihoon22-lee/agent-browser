@@ -27,8 +27,9 @@ async fn spawn_mcp(home: &std::path::Path, port: u16) -> McpChild {
 
 impl McpChild {
     async fn send(&mut self, v: Value) { self.stdin.write_all(format!("{v}\n").as_bytes()).await.unwrap(); }
-    async fn recv(&mut self) -> Value {
-        let line = tokio::time::timeout(std::time::Duration::from_secs(15), self.out.next_line()).await.unwrap().unwrap().unwrap();
+    async fn recv(&mut self) -> Value { self.recv_within(15).await }
+    async fn recv_within(&mut self, seconds: u64) -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(seconds), self.out.next_line()).await.unwrap().unwrap().unwrap();
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("stdout must be pure JSON-RPC, got {line:?}: {e}"))
     }
     async fn init(&mut self) {
@@ -51,6 +52,57 @@ async fn initialize_and_list_tools_over_stdio() {
     assert!(names.contains(&"browser_upload"));
     assert!(names.contains(&"browser_bookmarks"));
     assert!(names.contains(&"browser_snapshot"));
+}
+
+/// OpenCode v1 and older clients negotiate with `initialize`; each revision they may name is served as asked.
+#[tokio::test]
+async fn every_initialize_revision_is_served_as_requested() {
+    let (home, serve, _cfg) = common::start_test_serve().await;
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let mut m = spawn_mcp(home.path(), serve.port).await;
+        m.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version,"capabilities":{},"clientInfo":{"name":"test","version":"0"}}})).await;
+        let r = m.recv().await;
+        assert_eq!(r["result"]["protocolVersion"], version);
+        assert!(r["result"]["capabilities"]["tools"].is_object(), "{version}: {r}");
+        m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+        m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
+        assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17, "{version}");
+        m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"}}})).await;
+        assert!(m.recv().await["result"]["content"][0]["text"].as_str().unwrap().contains("BROWSER_DISCONNECTED"), "{version}");
+    }
+}
+
+/// A client that names a revision without `initialize` in an `initialize` request gets the newest one that has it.
+#[tokio::test]
+async fn initialize_naming_the_2026_revision_falls_back_to_the_newest_handshake_revision() {
+    let (home, serve, _cfg) = common::start_test_serve().await;
+    let mut m = spawn_mcp(home.path(), serve.port).await;
+    m.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test","version":"0"}}})).await;
+    assert_eq!(m.recv().await["result"]["protocolVersion"], "2025-11-25");
+}
+
+/// MCP 2026-07-28 has no `initialize`: `server/discover` describes the server and every request carries its own metadata.
+#[tokio::test]
+async fn the_2026_revision_is_served_without_initialize() {
+    let (home, serve, _cfg) = common::start_test_serve().await;
+    let mut m = spawn_mcp(home.path(), serve.port).await;
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"0"}});
+    m.send(json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":meta}})).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "agent-browser", "{r}");
+    assert!(r["result"]["supportedVersions"].as_array().unwrap().contains(&json!("2026-07-28")), "{r}");
+    assert!(r["result"]["capabilities"]["tools"].is_object(), "{r}");
+    m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":meta}})).await;
+    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17);
+    m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"},"_meta":meta}})).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("BROWSER_DISCONNECTED"), "{r}");
+    // A request without the metadata is refused and the connection stays usable.
+    m.send(json!({"jsonrpc":"2.0","id":4,"method":"tools/list"})).await;
+    assert!(m.recv().await["error"].is_object());
+    m.send(json!({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"_meta":meta}})).await;
+    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17);
 }
 
 #[tokio::test]
@@ -142,15 +194,20 @@ async fn tools_list_works_without_any_serve_and_calls_report_disconnected() {
     let port = squatter.local_addr().unwrap().port();
     let home = tempfile::tempdir().unwrap();
     let mut m = spawn_mcp(home.path(), port).await;
+    // OpenCode gives an MCP server a few seconds to answer; reaching the Bridge can take longer than that.
+    let started = std::time::Instant::now();
     m.init().await;
     m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
     assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "initialize and tools/list waited for the Bridge: {:?}", started.elapsed());
+    // The call waits for the start attempt that began with the process, then reports its failure.
     m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"}}})).await;
-    let r = m.recv().await;
+    let r = m.recv_within(25).await;
     assert_eq!(r["result"]["isError"], true);
     let text = r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("BROWSER_DISCONNECTED"), "{text}");
     assert!(text.contains("could not be started"), "{text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "the call waited longer than one start attempt: {:?}", started.elapsed());
 }
 
 fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
