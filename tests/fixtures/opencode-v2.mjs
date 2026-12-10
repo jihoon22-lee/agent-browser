@@ -44,6 +44,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     },
     seqBySession: new Map(),
     modelsCalled: 0,
+    failNextCompaction: false,
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -235,13 +236,23 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
   };
 
   const addPermission = (sessionID) => {
+    // Real 2.4.5/2.5.1 shape (measured): a shell call carries no metadata; `source` names the asking tool call.
+    const messageID = next('msg'), callID = next('call'), now = Date.now();
+    saveMessage(sessionID, {
+      id: messageID,
+      type: 'assistant',
+      agent: 'build',
+      model: { providerID: 'fixture', id: 'fixture' },
+      time: { created: now },
+      content: [{ type: 'tool', id: callID, name: 'shell', executed: false, time: { created: now, ran: now }, state: { status: 'running', input: { command: 'echo 합성v2', description: '합성 v2 권한 요청' }, metadata: {} } }],
+    });
     const request = {
       id: next('per'),
       sessionID,
-      action: 'bash',
+      action: 'shell',
       resources: ['echo 합성v2'],
       save: ['echo *'],
-      metadata: { command: 'echo 합성v2', description: '합성 v2 권한 요청' },
+      source: { type: 'tool', messageID, id: callID },
     };
     state.permissions.push(request);
     emit('permission.asked', request, sessionID);
@@ -535,6 +546,21 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (action === 'compact' && req.method === 'POST') {
         const msgId = next('msg');
         const now = Date.now();
+        const item = { id: msgId, sessionID: id, time: { created: now }, type: 'compaction', payload: {}, delivery: 'steer' };
+        if (state.failNextCompaction) {
+          // Real 2.4.5/2.5.1 sequence when the provider refuses the call (measured with the provider stopped).
+          state.failNextCompaction = false;
+          const error = { type: 'provider.transport', message: 'ECONNREFUSED: Unable to connect. Is the computer able to access the url?' };
+          state.active.add(id);
+          emit('session.execution.started', { sessionID: id }, id);
+          emit('session.compaction.started', { sessionID: id, reason: 'manual', inputID: msgId }, id);
+          saveMessage(id, { type: 'compaction', id: msgId, time: { created: now }, status: 'failed', reason: 'manual', error });
+          emit('session.compaction.failed', { sessionID: id, reason: 'manual', inputID: msgId, error }, id);
+          saveMessage(id, { id: next('msg'), time: { created: now + 1 }, type: 'idle', outcome: 'succeeded' });
+          state.active.delete(id);
+          emit('session.execution.succeeded', { sessionID: id }, id);
+          return send({ data: item });
+        }
         emit('session.compaction.started', { sessionID: id, messageID: msgId }, id);
         emit('session.compaction.delta', { sessionID: id, messageID: msgId, text: '합성 v2 압축 요약' }, id);
         saveMessage(id, {
@@ -624,17 +650,23 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
 
       if (action === 'command' && req.method === 'POST') {
+        // Real 2.4.5/2.5.1: the client message ID is not accepted, the stored user message holds only the
+        // expanded template (no command name), and the call answers 204.
+        const command = commands.find((item) => item.name === body.name);
+        if (!command) return send({ _tag: 'CommandNotFoundError', message: 'Command not found: ' + body.name }, 404);
         const messageID = next('msg');
         saveMessage(id, {
           id: messageID,
           type: 'user',
-          text: '/' + body.name + (body.text ? ' ' + body.text : ''),
+          text: command.template.replaceAll('$ARGUMENTS', body.text || ''),
           time: { created: Date.now() },
         });
         state.active.add(id);
-        emit('session.execution.started', { sessionID: id, messageID }, id);
-        const reply = answer(id, '합성 v2 커맨드 실행 결과');
-        return send({ data: reply });
+        emit('session.execution.started', { sessionID: id }, id);
+        answer(id, '합성 v2 커맨드 실행 결과');
+        res.writeHead(204);
+        res.end();
+        return;
       }
 
       if (action === 'prompt' && req.method === 'POST') {

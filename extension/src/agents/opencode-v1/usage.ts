@@ -41,9 +41,14 @@ export function computeUsage(records: MessageRecord[], model?: Model, sessionID 
   const compact = messages.filter(record => record.parts.some(part => part.type === "compaction")).at(-1);
   const compacted = compact && (
     compact.parts.some(part => part.type === "compaction" && (part as { status?: string }).status === "completed")
-    || messages.some(record => record.info.role === "assistant" && record.info.summary && record.info.parentID === compact.info.id && record.info.time.completed !== undefined)
+    || messages.some(record => record.info.role === "assistant" && record.info.summary && record.info.parentID === compact.info.id && record.info.time.completed !== undefined && !record.info.error)
   );
-  const compaction: "none" | "pending" | "completed" = compact ? compacted ? "completed" : "pending" : "none";
+  // v2 marks the compaction record itself failed; v1 puts the error on the summary reply.
+  const compactFailed = !compacted && compact && (
+    compact.parts.some(part => part.type === "compaction" && (part as { status?: string }).status === "failed")
+    || messages.some(record => record.info.role === "assistant" && record.info.summary && record.info.parentID === compact.info.id && !!record.info.error)
+  );
+  const compaction: "none" | "pending" | "completed" | "failed" = compact ? compacted ? "completed" : compactFailed ? "failed" : "pending" : "none";
   const lastContextCall = calls.filter(call => !call.message.summary && call.tokens.total > 0).at(-1);
   const currentContext = lastContextCall && (compaction !== "completed" || lastContextCall.message.time.created >= compact!.info.time.created) ? lastContextCall : undefined;
   return {

@@ -1,5 +1,5 @@
 import { OpenCodeV1Client } from "../src/agents/opencode-v1/client";
-import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages } from "../src/sidepanel/workbench-state";
+import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages, commandBaseline, commandMessageLabels } from "../src/sidepanel/workbench-state";
 
 it("updates parts by ID without mixing in another session", () => {
   let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "ses-a", messages: [{ info: { id: "msg-a", sessionID: "ses-a", role: "assistant" }, parts: [{ id: "prt-a", messageID: "msg-a", sessionID: "ses-a", type: "text", text: "시작" }] }] });
@@ -204,4 +204,19 @@ it("reloads as many session pages as were loaded, so sessions shown by \"more\" 
   asked.length = 0;
   expect((await loadSessionPages(list, 1)).sessions).toHaveLength(2);
   expect(asked).toEqual([undefined]);
+});
+
+it("labels the user message a command sent from the panel produced, without guessing from the text", () => {
+  // Real v2 /command (2.4.5, 2.5.1): the server ignores the client message ID and stores only the expanded template.
+  const before = [{ info: { id: "msg_old", sessionID: "s", role: "user", time: { created: 10 } }, parts: [{ id: "t0", type: "text", text: "이전 질문" }] }];
+  const sent = [{ messageID: "msg_client", name: "hello", arguments: "world", before: commandBaseline(before) }];
+  const after = [...before,
+    { info: { id: "msg_server", sessionID: "s", role: "user", time: { created: 20 } }, parts: [{ id: "t1", type: "text", text: "Say hello to world" }] },
+    { info: { id: "msg_next", sessionID: "s", role: "user", time: { created: 30 } }, parts: [{ id: "t2", type: "text", text: "/hello 처럼 보이는 일반 질문" }] }];
+  expect([...commandMessageLabels(sent, after)]).toEqual([["msg_server", "/hello world"]]);
+  // v1 keeps the client message ID: the exact message is labelled.
+  const v1 = [...before, { info: { id: "msg_client", sessionID: "s", role: "user", time: { created: 20 } }, parts: [] }];
+  expect([...commandMessageLabels(sent, v1)]).toEqual([["msg_client", "/hello world"]]);
+  // Nothing new yet: no label.
+  expect(commandMessageLabels(sent, before).size).toBe(0);
 });

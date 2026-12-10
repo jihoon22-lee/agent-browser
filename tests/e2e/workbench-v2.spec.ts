@@ -125,6 +125,8 @@ test("V2-02 pending v2 Form and Permission survive panel closure and submit once
 
   const permCard = panel.getByRole("article", { name: "권한 요청", exact: true });
   await expect(permCard).toContainText("echo 합성v2");
+  // Real v2 requests name the asking tool call only in `source`; the card resolves it from the loaded messages.
+  await expect(permCard.locator(".permission-origin")).toHaveText("요청한 도구: shell · echo 합성v2");
   await permCard.getByRole("button", { name: "한 번 허용" }).click();
   await expect(permCard).toHaveCount(0);
   expect(api.state.replies.filter((r) => r.id === permission.id)).toEqual([
@@ -161,6 +163,25 @@ test("V2-03 v2 revert staging + commit/cancel, fork, command, and shell work end
   await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("/command-v2 한글 v2 인수");
   await panel.getByRole("button", { name: "보내기", exact: true }).click();
   await expect(panel.getByText("합성 v2 커맨드 실행 결과").first()).toBeVisible();
+  // The server stores only the expanded template; the panel marks the message its command produced.
+  const commandMessage = panel.locator("article.message.user", { hasText: "v2 한글 v2 인수" });
+  await expect(commandMessage.locator(".command-badge")).toHaveText("/command-v2 한글 v2 인수");
+  await expect(panel.locator(".command-badge")).toHaveCount(1);
+});
+
+test("V2-09 a failed compaction reads as failed in the message list and the usage panel", async () => {
+  const id = await createSession();
+  await send("압축 실패 확인용 메시지");
+  api.state.failNextCompaction = true;
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await panel.getByText("사용량·컨텍스트", { exact: true }).click();
+  await panel.getByRole("button", { name: "지금 컨텍스트 압축", exact: true }).click();
+  await expect.poll(() => api.state.requests.some((r) => r.method === "POST" && r.path === `/api/session/${id}/compact`)).toBe(true);
+  const usage = panel.locator("dl.usage");
+  await expect(usage.locator("dt", { hasText: "압축" }).locator("xpath=following-sibling::dd[1]")).toHaveText("실패");
+  await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
+  await expect(panel.getByText("컨텍스트 압축 · 실패", { exact: true })).toBeVisible();
+  await expect(panel.getByText("컨텍스트 압축 중", { exact: true })).toHaveCount(0);
 });
 
 test("V2-04 reconnect restores missed v2 messages without leaking another session", async () => {

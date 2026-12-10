@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { computeUsage } from "../src/agents/opencode-v1/usage";
 import * as usageModule from "../src/agents/opencode-v1/usage";
 import { availableModels } from "../src/sidepanel/workbench-state";
+import { normalizeMessages } from "../src/agents/opencode-v2/normalize";
 import type { AssistantMessage, MessageRecord, Model, Part, ProviderCatalog, StepFinishPart, UserMessage } from "../src/agents/opencode-v1/types";
 const tokens = (input: number, output = 2) => ({ input, output, reasoning: 3, cache: { read: 4, write: 5 } });
 const user = (id: string, time: number): MessageRecord => ({ info: { id, sessionID: "ses_1", role: "user", time: { created: time }, agent: "build", model: { providerID: "test", modelID: "model" } } satisfies UserMessage, parts: [] });
@@ -43,6 +44,22 @@ describe("v1 usage accounting", () => {
     expect(result.compaction).toBe("completed"); expect(result.context.tokens).toBeNull();
     const fresh = assistant("msg_b", "msg_v", 6, [step("prt_fresh", "msg_b", 10)]);
     expect(computeUsage([compact, summary, user("msg_v", 5), fresh], model).context.tokens).toBe(24);
+  });
+  it("reports a failed compaction as failed, not as still in progress", () => {
+    // Real 2.4.5/2.5.1 message after the provider refused the compaction call (measured with a stopped provider).
+    const failed = normalizeMessages("ses_1", [
+      { id: "msg_u", type: "user", time: { created: 1 }, text: "질문" },
+      { type: "compaction", id: "msg_c", time: { created: 3 }, status: "failed", reason: "manual", error: { type: "provider.transport", message: "ECONNREFUSED: Unable to connect." } },
+      { id: "msg_i", type: "idle", time: { created: 4 }, outcome: "succeeded" },
+    ] as any);
+    expect(computeUsage(failed as MessageRecord[], model, "ses_1").compaction).toBe("failed");
+    // v1: the summary reply carries the error.
+    const compact = user("msg_c", 3);
+    compact.parts = [{ id: "prt_compact", messageID: "msg_c", sessionID: "ses_1", type: "compaction", auto: false }];
+    const summary = assistant("msg_summary", "msg_c", 4); (summary.info as AssistantMessage).summary = true;
+    (summary.info as AssistantMessage).error = { name: "APIError", data: { message: "connection refused", isRetryable: false } } as any;
+    (summary.info as AssistantMessage).tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+    expect(computeUsage([user("msg_u", 1), compact, summary], model).compaction).toBe("failed");
   });
   it("shows only connected non-deprecated server models, with no external catalogue fallback", () => {
     const catalog = { all: [

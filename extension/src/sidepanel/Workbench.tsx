@@ -4,9 +4,9 @@ import { selectAttachments } from "../background/uploads";
 import { computeUsage } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
-import { availableModels, activeMention, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { availableModels, activeMention, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { SessionTree } from "./SessionTree";
-import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText } from "./MessageCards";
+import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
 import type { Operation } from "./status-store";
@@ -90,6 +90,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState(""), [modelSearch, setModelSearch] = useState(""), [modelTools, setModelTools] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
+  // Commands this panel sent, per session: no server marks the user message a command produced.
+  const [sentCommands, setSentCommands] = useState<Record<string, SentCommand[]>>({});
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
   const [a2uiEnabled,setA2uiEnabled]=useState(true);
   useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});setA2uiEnabled(s.a2uiEnabled!==false);}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
@@ -403,7 +405,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           const system=await prepare();
           if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
           attempt.submitted=true;
+          const sent: SentCommand = { messageID, name: command[1]!, arguments: command[2] ?? "", before: commandBaseline(messages) };
           await selectedApi.sendCommand(activeSessionId, { messageID, name: command[1]!, arguments: command[2] ?? "", model: modelSel, ...(agent ? { agent } : {}), files: filesToSend, system });
+          setSentCommands(previous => ({ ...previous, [activeSessionId]: [...(previous[activeSessionId] ?? []).slice(-49), sent] }));
         }
       } else {
         const baseSystem=await prepare();
@@ -565,6 +569,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     }
     return result.filter(turn => turn.messages.length);
   }, [messages]);
+  const commandLabels = useMemo(() => commandMessageLabels(sentCommands[wb.sessionId] ?? [], messages), [sentCommands, wb.sessionId, messages]);
   const lastTurn = turns.at(-1), waiting = running && (!lastTurn || lastTurn.user);
   // "응답 중단" stops only the selected session. Close the browser gate only if this session owns the
   // operation, or if ownership is unproven and no other session could be the owner. The header Stop
@@ -744,14 +749,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 100);
       }} aria-label="대화 메시지">
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
-          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
+          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
       {waiting && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
         {stage === "ready" && <><div className="example-prompts" aria-label="요청 예시">{EXAMPLES.map(text => <button key={text} type="button" onClick={() => { setDraft(text); composer.current?.focus(); }}>{text}</button>)}</div>{!wb.sessionId && <button className="primary" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 대화 시작</button>}</>}</div>}
-      {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} onReplyForm={replyForm} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} />)}
+      {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} onReplyForm={replyForm} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} origin={permissionOrigin(request, messages)} />)}
       {artifact && <aside className="artifact-preview" aria-label="파일 결과"><div className="section-heading"><h3>{artifact.filename}</h3><button onClick={() => setArtifact(undefined)}>닫기</button></div>{artifact.text !== undefined && <pre>{artifact.text.slice(0, 20000)}</pre>}<a href={artifact.url} download={artifact.filename}>파일 내려받기</a>{artifact.text !== undefined && <CopyButton text={artifact.text} label="내용 복사" />}</aside>}
       </div>
       {showJumpToBottom && <button type="button" className="jump-to-bottom" onClick={() => { followMessages.current = true; setShowJumpToBottom(false); if (messageViewport.current) messageViewport.current.scrollTop = messageViewport.current.scrollHeight; }}>↓ 최신 메시지로</button>}
@@ -859,7 +864,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       </form>
     </section>;
   const liveSessionCost = typeof currentSession?.cost === "number" && (usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
-  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(usage.session)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료" } as Data)[usage.compaction]}</dd></dl>
+  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(usage.session)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료", failed: "실패" } as Data)[usage.compaction]}</dd></dl>
     {wb.usageLimits && (
       <div className="usage-limits" aria-label="워크스페이스 사용 한도">
         <h4>워크스페이스 사용 한도</h4>
