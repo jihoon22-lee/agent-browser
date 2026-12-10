@@ -351,6 +351,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             /** Edited input the user did not confirm refuses, once every frame has answered. */
             const settle = async (results: ('clean' | 'edited')[]) => {
                 if (confirmed || !results.includes('edited')) return;
+                // With no one to ask, edited input is the refusal, as it always was.
+                if (p.mayConfirm !== true) throw refusal();
                 await checkDocuments();
                 throw refusal(true);
             };
