@@ -1,0 +1,8 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>요소 선택 프레임</title></head>
+<body style="margin:8px;font:14px system-ui,sans-serif">
+<button id="frame-button" type="button">프레임 버튼</button>
+<script>
+const button = document.getElementById("frame-button");
+button.textContent = new URLSearchParams(location.search).get("side") === "cross" ? "교차 프레임 버튼" : "같은 프레임 버튼";
+button.addEventListener("click", () => { button.dataset.pressed = "yes"; });
+</script></body></html>

@@ -1,0 +1,11 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; frame-src 'none'; child-src 'none'">
+<title>요소 선택 CSP</title></head>
+<body style="font:14px/1.5 system-ui,sans-serif;margin:16px">
+<h1>프레임을 막는 합성 페이지</h1>
+<p><button id="csp-button" type="button">CSP 버튼</button></p>
+<p id="out"></p>
+<script>
+const button = document.getElementById("csp-button");
+button.addEventListener("click", () => { document.getElementById("out").textContent = "CSP 버튼 눌림"; });
+</script></body></html>

@@ -13,6 +13,7 @@ export default defineConfig({
         background: resolve(__dirname, "src/background/index.ts"),
         sidepanel: resolve(__dirname, "src/sidepanel/index.html"),
         options: resolve(__dirname, "src/options/index.html"),
+        "picker-sink": resolve(__dirname, "src/picker/sink.html"),
       },
       output: {
         entryFileNames: "[name].js",

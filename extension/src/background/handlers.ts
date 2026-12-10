@@ -5,6 +5,7 @@ import { ProtocolError, type Req, type RpcError } from '../protocol/envelope';
 import type { SessionStore, Outcome } from './dedupe';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { frameRouter } from './frames';
+import { elementPicker } from './element-picker';
 import { RefTable } from '../content/refs';
 import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
@@ -622,5 +623,5 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         return !!run && !run.controller.signal.aborted && run.req.method === method && Number(run.req.params.tabId) === tabId;
     };
     const frameAllowed=(sender:{tab?:{id?:number};frameId?:number;documentId?:string},id:string)=>{const run=running.get(id);return !!run&&!!run.frame&&!!sender.documentId&&!run.controller.signal.aborted&&run.frame.documentId===sender.documentId&&run.frame.frameId===sender.frameId&&Number(run.req.params.tabId)===sender.tab?.id;};
-    return Object.assign(handle, { disconnect, isRunning, frameAllowed });
+    return Object.assign(handle, { disconnect, isRunning, frameAllowed }, elementPicker(api, frames));
 }

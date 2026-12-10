@@ -17,8 +17,9 @@ export type RuntimeCapabilities = {
   vcs?: boolean;
   revertStage?: boolean;
   persistentPty?: boolean;
-  /** Not reported by the Bridge: the v2 adapter reads it from the server's OpenAPI document itself. */
+  /** Not reported by the Bridge: the v2 adapter reads these from the server's OpenAPI document itself. */
   automation?: boolean;
+  fsWrite?: boolean;
 };
 
 export type AgentConnection = {
@@ -77,6 +78,8 @@ export type SendCommandInput = {
 
 /** The checked-out branch of the panel's folder; `status` (changed files) comes from v2 only. */
 export type VcsInfo = { branch?: string; defaultBranch?: string; status?: Data[] };
+/** A project the server knows, with the folder the panel switches to (v1 `worktree`, v2 `canonical`). */
+export type ProjectInfo = { id: string; directory: string; name?: string; vcs?: string; updated?: number };
 
 /** When an OpenCode v2 automation runs (measured on 2.4.5/2.5.1): `every` is a duration such as "5 minutes", at least
  *  1 minute; `at` is a wall-clock time such as "2026-10-27T09:00" in `tz`. `event` triggers are made outside the panel. */
@@ -200,6 +203,8 @@ export interface AgentClient {
   deleteSavedPermission?(id: string): Promise<void>;
   /** Null outside a repository, while the server has not read it yet (v2 right after boot) or when the read fails. */
   getVcsInfo?(): Promise<VcsInfo | null>;
+  /** The projects the server knows; switching to one reconnects the panel in its folder. */
+  listProjects?(): Promise<ProjectInfo[]>;
   getUsageLimits?(): Promise<Data | null>;
   putInstruction?(sessionId: string, key: string, value: string): Promise<void>;
   deleteInstruction?(sessionId: string, key: string): Promise<void>;
@@ -210,4 +215,10 @@ export interface AgentClient {
   createAutomation?(input: AutomationInput): Promise<AutomationInfo>;
   controlAutomation?(id: string, action: "pause" | "resume" | "run"): Promise<AutomationInfo>;
   deleteAutomation?(id: string): Promise<void>;
+  /** v2 (capability `fsWrite`): whether a file exists in the panel's folder. A missing file is false; anything else,
+   * a missing folder included, throws. */
+  projectFileExists?(path: string): Promise<boolean>;
+  /** v2 `/api/experimental/fs/write` (capability `fsWrite`): writes a file in the panel's folder, creating its parent
+   * folders, and returns the path the server wrote. v1 has no file-write API. */
+  writeProjectFile?(path: string, content: string): Promise<{ path?: string }>;
 }

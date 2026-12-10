@@ -1,0 +1,12 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>요소 선택 격리</title></head>
+<body style="font:14px/1.5 system-ui,sans-serif;margin:16px">
+<h1>교차 출처 격리 합성 페이지</h1>
+<p><button id="coep-button" type="button">격리 페이지 버튼</button></p>
+<p id="isolated"></p>
+<script>
+// Served with Cross-Origin-Embedder-Policy and Cross-Origin-Opener-Policy (see server.mjs).
+const button = document.getElementById("coep-button");
+button.dataset.clicks = "0";
+button.addEventListener("click", () => { button.dataset.clicks = String(Number(button.dataset.clicks) + 1); });
+document.getElementById("isolated").textContent = String(window.crossOriginIsolated);
+</script></body></html>

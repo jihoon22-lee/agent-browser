@@ -16,7 +16,9 @@ import type {
   SessionListResult,
   UiMessage,
   VcsInfo,
+  ProjectInfo,
 } from "../types";
+import { normalizeProjects } from "../projects";
 import {
   normalizeForm,
   normalizeMcpList,
@@ -57,6 +59,14 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener("abort", finish, { once: true });
     if (signal.aborted) finish();
   });
+}
+
+/** A plain path inside the panel's folder. The server takes absolute paths and `..` too (it does not keep writes inside
+ * the location), so the panel never sends one. */
+function relativePath(path: string): string {
+  if (!path || path.startsWith("/") || path.includes("\\") || /^[A-Za-z]:/.test(path) || path.split("/").some(part => part === ".." || part === ""))
+    throw new Error("작업 폴더 안의 상대 경로만 쓸 수 있습니다.");
+  return path;
 }
 
 const NO_AUTOMATION_FOLDER = "작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다. 실행 설정에서 작업 디렉터리를 정하면 그 폴더의 자동화를 보여 줍니다.";
@@ -246,15 +256,16 @@ export class OpenCodeV2Adapter implements AgentClient {
 
   /** Capabilities the Bridge does not report; see detectPanelCapabilities. */
   private static panelCapabilities(has: (path: string) => boolean): RuntimeCapabilities {
-    return { automation: has("/api/experimental/automation") };
+    return { automation: has("/api/experimental/automation"), fsWrite: has("/api/experimental/fs/write") };
   }
 
   /**
-   * Adds the keys the Bridge does not report (`automation`), read from the server's spec once. With the Bridge's keys
-   * known, detectCapabilities still resolves at once, so the reads that depend on them never wait for this probe.
+   * Adds the keys the Bridge does not report (`automation`, `fsWrite`), read from the server's spec once. With the
+   * Bridge's keys known, detectCapabilities still resolves at once, so the reads that depend on them never wait for this probe.
    */
   async detectPanelCapabilities(): Promise<RuntimeCapabilities> {
-    if (this._capabilities.automation !== undefined) return this._capabilities;
+    const panelKeys = Object.keys(OpenCodeV2Adapter.panelCapabilities(() => false)) as (keyof RuntimeCapabilities)[];
+    if (panelKeys.every(key => this._capabilities[key] !== undefined)) return this._capabilities;
     if (!this.capabilitiesProbed) return this.detectCapabilities();
     this.panelProbe ??= (async () => {
       try {
@@ -651,6 +662,32 @@ export class OpenCodeV2Adapter implements AgentClient {
     return { content: bytesToBase64(buffer), encoding: "base64", mimeType };
   }
 
+  async projectFileExists(path: string): Promise<boolean> {
+    const url = this.buildUrl(`/api/fs/read/${relativePath(path).split("/").map(encodeURIComponent).join("/")}`, {}, true);
+    const response = await this.fetcher(url, { method: "GET", headers: this.headers(false, "*/*"), signal: AbortSignal.timeout(30_000), redirect: "error", cache: "no-store", credentials: "omit" });
+    // Only whether it is there matters: the content is not read.
+    if (response.ok) { await response.body?.cancel().catch(() => {}); return true; }
+    const text = await response.text().catch(() => "");
+    let details: unknown = text;
+    try { details = JSON.parse(text); } catch { /* not JSON */ }
+    // 404 is also LocationNotFoundError (measured spec): only a missing file means the path is free.
+    if (response.status === 404 && (details as { _tag?: unknown } | null)?._tag === "FileNotFoundError") return false;
+    throw new OpenCodeApiError(response.status, details);
+  }
+
+  async writeProjectFile(path: string, content: string): Promise<{ path?: string }> {
+    const url = this.buildUrl("/api/experimental/fs/write", { path: relativePath(path) }, true);
+    const headers = this.headers();
+    headers.set("Content-Type", "application/octet-stream");
+    const response = await this.fetcher(url, { method: "POST", headers, body: new TextEncoder().encode(content), signal: AbortSignal.timeout(60_000), redirect: "error", cache: "no-store", credentials: "omit" });
+    const text = await response.text();
+    let value: unknown = text;
+    try { value = text ? JSON.parse(text) : undefined; } catch { /* kept as text */ }
+    if (!response.ok) throw new OpenCodeApiError(response.status, value);
+    const written = (value as { data?: { path?: unknown } } | undefined)?.data?.path;
+    return typeof written === "string" ? { path: written } : {};
+  }
+
   async listPendingQuestions(): Promise<Data[]> {
     const res = await this.request<{ data: V2FormInfo[] }>("GET", "/api/form", { includeLocation: true });
     return (res?.data ?? []).map(normalizeForm);
@@ -776,6 +813,11 @@ export class OpenCodeV2Adapter implements AgentClient {
       query: sessionId ? { sessionID: sessionId } : undefined,
     });
     return res?.data ?? [];
+  }
+
+  /** `GET /api/project` (no location) → `[{id, canonical, vcs, time, sandboxes}]`, a bare array in the spec. */
+  async listProjects(): Promise<ProjectInfo[]> {
+    return normalizeProjects(await this.request("GET", "/api/project"), "canonical");
   }
 
   // Automations (2.4.5/2.5.1, measured): the endpoints take no location; the list is narrowed to the project of the
