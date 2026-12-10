@@ -90,8 +90,9 @@ it('keeps a ref a diff carried forward usable after the snapshot that issued it 
     await h(request({ since: second.snapshotId }));
     minutes(11);
     const ref = `s${first.snapshotId.toString(36)}f0e1`;
-    const clicked: any = await h(click(ref)).catch((e: unknown) => e);
-    expect(String(clicked?.message ?? '')).not.toMatch(/does not belong/);
+    // The click reaches the page: the frame answers for the ref.
+    await expect(h(click(ref))).resolves.toBeDefined();
+    expect(w.sent.at(-1)).toMatchObject({ frameId: 0, params: { ref } });
     // Once the last diff that carried it has expired too, the ref is stale.
     minutes(19);
     await expect(h(click(ref))).rejects.toMatchObject({ code: 'STALE_ELEMENT', message: expect.stringMatching(/does not belong/) });
