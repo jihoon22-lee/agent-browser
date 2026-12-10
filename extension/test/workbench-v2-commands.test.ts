@@ -7,7 +7,7 @@ import { App } from "../src/sidepanel/App";
 // command.updated, which a panel can miss). POST /command answers a name it does not know with 404
 // CommandNotFoundError.
 let host: HTMLDivElement, root: Root;
-let posts: Array<{ path: string; body: any }>, runtimeCalls: any[], storage: Record<string, any>, listed: string[], runnable: string[], listCalls: number;
+let posts: Array<{ path: string; body: any }>, runtimeCalls: any[], storage: Record<string, any>, listed: string[], runnable: string[], listCalls: number, stored: any[];
 const session = { id: "ses_v2", title: "v2 대화", projectID: "p", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, updated: 1 }, location: { directory: "/fixture" } };
 const model = { id: "fixture", modelID: "fixture", providerID: "fixture", name: "합성 모델", status: "active", enabled: true, capabilities: { tools: true, input: ["text"], output: ["text"] }, variants: [], time: { released: 1 }, cost: [], limit: { context: 1000, output: 100 } };
 const json = (body: unknown, status = 200) => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -27,6 +27,12 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
       if (runnable.includes(body.name)) return Promise.resolve(new Response(null, { status: 204 }));
       return Promise.resolve(json({ _tag: "CommandNotFoundError", command: body.name, message: `Command not found: ${body.name}` }, 404));
     }
+    if (path === `/api/session/${session.id}/prompt`) {
+      // The server stores the prompt as a user message and answers it at once.
+      stored.push({ id: body.messageID ?? `msg_${stored.length}`, type: "user", text: body.text, time: { created: stored.length + 2 } });
+      stored.push({ id: `msg_reply_${stored.length}`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: stored.length + 2, completed: stored.length + 2 }, content: [{ type: "text", text: "합성 응답" }] });
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
     return Promise.resolve(json({ data: session }));
   }
   const data: Record<string, unknown> = {
@@ -39,12 +45,12 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     [`/api/session/${session.id}`]: session,
   };
   if (path === "/api/command") { listCalls++; return Promise.resolve(json({ data: listed.map(name => ({ name })) })); }
-  if (path === `/api/session/${session.id}/message`) return Promise.resolve(json({ data: [], cursor: { previous: null, next: null } }));
+  if (path === `/api/session/${session.id}/message`) return Promise.resolve(json({ data: [...stored].reverse(), cursor: { previous: null, next: null } }));
   return Promise.resolve(json({ data: data[path] ?? [] }));
 }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  posts = []; runtimeCalls = []; listCalls = 0;
+  posts = []; runtimeCalls = []; listCalls = 0; stored = [];
   listed = ["init", "review", "goal"]; runnable = ["init", "review", "goal", "cfgcmd", "gone"];
   storage = { clientId: "local", lastProfileId: "v2", "recentSession:v2": session.id };
   vi.stubGlobal("fetch", vi.fn(fetchStub));
@@ -110,5 +116,17 @@ it("a listed command the server no longer knows (404) is refused, keeps the draf
   const prepared = runtimeCalls.find(m => m.kind === "request-prepare");
   expect(runtimeCalls).toContainEqual({ kind: "request-discard", requestId: prepared.lease.requestId });
   expect(storage.panelBrowserRequest).toBeUndefined();
+  expect(host.querySelector(".command-badge")).toBeNull();
+});
+
+it("a command whose send failed records no label, so the next prompt is not marked as that command", async () => {
+  listed = ["init", "review", "goal", "gone"];
+  runnable = runnable.filter(name => name !== "gone");
+  await render();
+  await submit("/gone 인수");
+  expect(host.textContent).toContain("서버에 등록되지 않은 커맨드입니다");
+  await submit("실패 뒤 일반 메시지");
+  expect(posts.filter(p => p.path === `/api/session/${session.id}/prompt`).map(p => p.body.text)).toEqual(["실패 뒤 일반 메시지"]);
+  await vi.waitFor(() => expect([...host.querySelectorAll("article.message.user")].some(el => el.textContent?.includes("실패 뒤 일반 메시지"))).toBe(true));
   expect(host.querySelector(".command-badge")).toBeNull();
 });
