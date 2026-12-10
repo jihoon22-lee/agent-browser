@@ -12,6 +12,7 @@ import { chromeStorage, realChromeApi } from "./chrome-api";
 import { isExtensionPage } from "./sender";
 import { panelRequests } from './panel-requests';
 import { watchPanelLifecycle } from './panel-lifecycle';
+import { servePicker } from './element-picker';
 import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input';
 import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
@@ -135,6 +136,8 @@ void chrome.alarms.create('panel-request-reconcile',{periodInMinutes:1});
 setInterval(reconcile,15_000);
 // Chrome 141+/142+: the same cleanup right when the side panel opens or closes; the polling above stays on.
 watchPanelLifecycle(reconcile);
+// The composer's element picker, in the tab "현재 탭" reads. Registered now: a port can wake the worker.
+servePicker(chrome.runtime, { pick: (tabId, signal) => handleBridgeRequest.pickElement(tabId, signal), tabFor: async (tabId, operationId) => contextTab(lastStatus.state === "connected" ? await conn.request("status.get", {}) as Parameters<typeof contextTab>[0] : undefined, (await chrome.storage.local.get("clientId")).clientId, tabId, { get: id => chrome.tabs.get(id), active: async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0] }, operationId) });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "bridge-keepalive") void ready.then(() => conn.ensure());
   if (a.name === 'panel-request-reconcile') reconcile();

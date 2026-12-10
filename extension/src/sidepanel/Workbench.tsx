@@ -21,6 +21,8 @@ import { McpServers } from "./McpServers";
 import { VcsBadge } from "./VcsBadge";
 import { AutomationPanel } from "./AutomationPanel";
 import { ProjectList } from "./ProjectList";
+import { ElementPicker, PickedChip } from "./ElementPicker";
+import { pickedChip } from "./element-pick";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
 import { ArtifactCard } from "./a2ui/catalog";
@@ -858,6 +860,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           void perform(() => addFiles(dropped));
         }}>
         {attachments.length > 0 && <div className="attachments">{attachments.map((part, index) => {
+          const picked = pickedChip(part);
+          if (picked) return <PickedChip key={index} part={part} pick={picked} onRemove={() => setAttachments(previous => previous.filter((_, i) => i !== index))} />;
           const isImg = part.type === "file" && typeof part.url === "string" && /^data:image\/(png|jpeg|webp|gif);/i.test(part.url);
           const bytes = part.type === "file" ? dataUrlBytes(part.url) : null;
           return <span className="chip" key={index}>{isImg && <img className="attachment-thumb" src={part.url} alt="" />}{part.type === "agent" ? "@" + part.name : part.filename}{bytes !== null && <small className="chip-size">{formatBytes(bytes)}</small>}<button type="button" aria-label={`${part.filename ?? part.name} 첨부 제거`} onClick={() => setAttachments(previous => previous.filter((_, i) => i !== index))}>×</button></span>;
@@ -873,7 +877,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         {commandSuggestions && <div id="composer-command-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="명령 자동완성">{commandSuggestions.map(item => <button type="button" role="option" key={item.name} onClick={() => { setDraft(`/${item.name} `); composer.current?.focus(); }}><span>/{item.name}</span>{item.description && <small className="suggestion-desc">{item.description}</small>}</button>)}</div>}
         {modelsPanel}
-        <div className="composer-actions"><div className="composer-tools"><label className="attach-button icon-text-btn"><AttachIcon size={11} />파일·이미지<input type="file" multiple onChange={event => { const selectedFiles = [...(event.target.files ?? [])]; event.target.value = ""; void perform(() => addFiles(selectedFiles)); }} /></label><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("current-tab"))}><TabIcon size={11} />현재 탭</button><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("selection"))}><SelectionIcon size={11} />선택 영역</button></div><div className="composer-send">{wb.apiVersion === "v2" && running && wb.capabilities.inbox !== false && (
+        <div className="composer-actions"><div className="composer-tools"><label className="attach-button icon-text-btn"><AttachIcon size={11} />파일·이미지<input type="file" multiple onChange={event => { const selectedFiles = [...(event.target.files ?? [])]; event.target.value = ""; void perform(() => addFiles(selectedFiles)); }} /></label><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("current-tab"))}><TabIcon size={11} />현재 탭</button><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("selection"))}><SelectionIcon size={11} />선택 영역</button><ElementPicker target={target} operationId={operation?.id} attachments={attachments} run={perform} captureScope={wb.captureScope} onPicked={part => { setAttachments(previous => [...previous, part]); composer.current?.focus(); }} onNotice={setNotice} /></div><div className="composer-send">{wb.apiVersion === "v2" && running && wb.capabilities.inbox !== false && (
           <div className="delivery-toggle" role="group" aria-label="전송 방식">
             <button type="button" className="quiet" aria-pressed={deliveryMode === "steer"} title="현재 실행 흐름에 즉시 반영" onClick={() => setDeliveryMode("steer")}>즉시</button>
             <button type="button" className="quiet" aria-pressed={deliveryMode === "queue"} title="현재 단계가 끝난 뒤 순서대로 실행" onClick={() => setDeliveryMode("queue")}>대기</button>

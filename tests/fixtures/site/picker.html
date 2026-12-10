@@ -1,0 +1,25 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>요소 선택</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;margin:16px} button,a{margin:4px 0} iframe{display:block;width:280px;height:64px;margin:10px 0;border:1px solid #888}</style></head>
+<body>
+<h1>요소 선택 합성 페이지</h1>
+<p id="lead">합성 안내 문단입니다. 이 문장은 관찰 데이터로만 쓰입니다.</p>
+<p><a id="next" href="detail.html">다음 합성 페이지</a></p>
+<p><button id="plain" type="button">일반 버튼</button> <button id="off" type="button" disabled>꺼진 버튼</button> <button id="labelled" type="button" aria-label="합성 장바구니 담기">담기</button></p>
+<div id="shadow-host"></div>
+<iframe id="same" src="picker-frame.html?side=same" title="같은 출처"></iframe>
+<iframe id="cross" title="교차 출처"></iframe>
+<p id="out"></p>
+<script>
+const out = document.getElementById("out");
+document.getElementById("plain").addEventListener("click", () => { out.textContent = "일반 버튼 눌림"; });
+const shadow = document.getElementById("shadow-host").attachShadow({ mode: "open" });
+const inner = document.createElement("button");
+inner.type = "button"; inner.textContent = "그림자 안 버튼";
+inner.addEventListener("click", () => { out.textContent = "그림자 버튼 눌림"; });
+shadow.append(inner);
+// Every press the page itself sees, counted before any of its own handlers.
+let presses = 0;
+for (const type of ["pointerdown", "mousedown", "click"]) document.addEventListener(type, () => { presses++; document.body.dataset.presses = String(presses); }, true);
+const alt = new URLSearchParams(location.search).get("alt");
+if (alt) document.getElementById("cross").src = `http://localhost:${alt}/picker-frame.html?side=cross`;
+</script></body></html>

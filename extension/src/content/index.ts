@@ -6,6 +6,7 @@ import { runAction } from "./actions";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, withCommandCancellation } from "./cancellation";
 import { observeUserInput } from "./user-input";
+import { startPicker, stopPicker } from "./picker";
 
 declare global { interface Window { __agentBrowserContent?: boolean } }
 
@@ -34,6 +35,16 @@ if (!window.__agentBrowserContent) {
     }
     if (msg?.kind === "cancel") {
       cancelCommands(msg);
+      sendResponse({ ok: true });
+      return;
+    }
+    // The side panel's element picker: the reply waits until the person picks, cancels, or it is stopped.
+    if (msg?.kind === "picker-start") {
+      startPicker({ id: String(msg.pickId), banner: msg.banner === true, ...(Number(msg.timeoutMs) > 0 ? { timeoutMs: Number(msg.timeoutMs) } : {}) }, sendResponse);
+      return true;
+    }
+    if (msg?.kind === "picker-stop") {
+      stopPicker(String(msg.pickId));
       sendResponse({ ok: true });
       return;
     }

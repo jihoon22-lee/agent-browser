@@ -33,3 +33,15 @@ it('pagehide invalidates references even if BFCache preserves the connected node
   expect(button.isConnected).toBe(true);
   expect(()=>resolveRef(ref)).toThrowError(expect.objectContaining({code:'STALE_ELEMENT'}));
 });
+
+it("keeps picker-start open until picker-stop answers it, and only for this extension", async () => {
+  const replies: unknown[] = [];
+  expect(listener({ kind: "picker-start", pickId: "other", banner: true }, { id: "other-extension" }, value => replies.push(value))).toBeUndefined();
+  expect(document.getElementById("agent-browser-picker")).toBeNull();
+  const started = new Promise(resolve => { expect(listener({ kind: "picker-start", pickId: "p1", banner: true, timeoutMs: 1_000 }, { id: "test-extension" }, resolve)).toBe(true); });
+  expect(document.getElementById("agent-browser-picker")).not.toBeNull();
+  listener({ kind: "picker-stop", pickId: "p1" }, { id: "test-extension" }, value => replies.push(value));
+  expect(await started).toEqual({ stopped: true });
+  expect(replies).toEqual([{ ok: true }]);
+  expect(document.getElementById("agent-browser-picker")).toBeNull();
+});

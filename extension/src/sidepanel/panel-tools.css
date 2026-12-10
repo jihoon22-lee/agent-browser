@@ -69,3 +69,11 @@
 .project-current { font-weight: 600; }
 .project-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
 .project-actions button { min-height: 26px; padding: 2px 9px; font-size: 11.5px; }
+
+/* Composer: the element picker and its chips. */
+.composer-tools > .pick-hint { flex-basis: 100%; font-size: 11px; color: var(--muted); }
+.chip.pick-chip { min-width: 0; overflow-wrap: normal; }
+.pick-chip-role { flex: none; font-size: 10px; color: var(--muted); }
+.pick-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--muted); }
+.pick-chip-ref { flex: none; font-size: 10px; }

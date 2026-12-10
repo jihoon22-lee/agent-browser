@@ -74,6 +74,15 @@ export function SelectionIcon(props: IconProps) {
   );
 }
 
+export function PickIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 9V4h5M15 4h5v5M4 15v5h5" />
+      <path d="M12 12l8 3-3.5 1.5L15 20z" />
+    </Icon>
+  );
+}
+
 export function SettingsIcon(props: IconProps) {
   return (
     <Icon {...props}>
