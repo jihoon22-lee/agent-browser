@@ -60,7 +60,7 @@ AB_METRICS_MODEL=opencode/<verified-free-model> \
 AB_MODEL_RUNS=3 AB_MODEL_TIMEOUT_MS=180000 pnpm eval:browser
 ```
 
-Windows의 격리 demo는 [testing.md](./testing.md)의 준비 절차 후 `run-agent.sh`/`run-agent.mjs`에 `--task-mode goal`을 추가한다. 검증한 설치본 OpenCode v1 버전은 1.18.29와 1.19.3이다. 전역 설정·다른 MCP·인증정보를 상속하지 않으며, 매 실행 전에 공식 무료 가격·현재 모델 목록·설치본 도구 호출 metadata를 확인한다. HTTP 403/한도/비무료 비용/불확실한 가격에서는 중단한다. 유료 모델로 대체하지 않는다.
+Windows의 격리 demo는 [testing.md](./testing.md)의 준비 절차 후 `run-agent.sh`/`run-agent.mjs`에 `--task-mode goal`을 추가한다. runner는 OpenCode v1(1.18.29·1.19.3·1.19.5·1.19.6)과 v2(2.4.x·2.5.x)를 `--version`으로 판별한다. v2의 Code Mode 전환과 허용된 공급자 실행은 [testing.md](./testing.md#실제-opencode-검증)에 있다. 전역 설정·다른 MCP·인증정보를 상속하지 않으며, 매 실행 전에 공식 무료 가격·현재 모델 목록·설치본 도구 호출 metadata를 확인한다. HTTP 403/한도/비무료 비용/불확실한 가격에서는 중단한다. 유료 모델로 대체하지 않는다.
 
 각 결과 폴더의 `metrics.json`과 `report.html`에서 업무 정답, CLI 시작~종료 시간, 모델 step, 고유 도구 호출, 명시/연속 snapshot, 오류, 도구 시간 합계, 출력 bytes, input/output/reasoning/cache 토큰을 본다. 공급자가 보고한 total만 합산하며, 토큰 항목을 임의로 더해 total을 만들지 않는다. 누락된 usage·시간은 `null`/미측정이다. 도구 시간 합계는 추론 시간 추정치가 아니다.
 

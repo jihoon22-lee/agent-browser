@@ -136,7 +136,41 @@ Windows Node가 실제 설치된 Google Chrome과 MSVC exe를 실행하며, Linu
 
 [run-agent.mjs](../tests/agent/run-agent.mjs)는 실행마다 설정·HOME 대체 경로·XDG 디렉터리를 격리하고,
 Zen의 명시적 무료 가격·현재 가용성·설치본 cost/toolcall metadata를 확인한 뒤 호출한다.
-모델 ID는 실행 인자로만 받는다. 소스 코드에 테스트 모델을 고정하지 않는다.
+모델 ID는 실행 인자 또는 환경 변수(`AB_MODEL`)로만 받는다. 소스 코드에 테스트 모델을 고정하지 않는다.
+
+OpenCode 계열은 `--version`으로 판별한다. v1은 검증한 1.18.29·1.19.3·1.19.5·1.19.6만, v2는 2.4.x·2.5.x를 받고 그 밖의 버전은 거부한다.
+OpenCode는 저장소 밖 중립 임시 폴더(`$TMPDIR/run-*`, 작업 폴더·HOME·TMPDIR·XDG 포함)에서 실행하며,
+그 폴더는 성공·실패·SIGINT/SIGTERM 모두에서 삭제한다. 시스템 프롬프트에 작업 폴더와 임시 폴더 경로가 들어가므로
+사용자·프로젝트 이름이 든 경로는 거부한다.
+
+v2 전용 옵션:
+
+- `--codemode on|off`: 브라우저 MCP 서버의 Code Mode(`mcp.servers.browser.codemode`). 생략하면 OpenCode 기본값(켜짐)이다.
+  실행이 실제로 쓴 도구 방식(`execute` 또는 `browser_browser_*`)이 요청과 다르면 해당 실행을 중단 사유로 기록한다.
+- `--permitted-provider <id>`(또는 `AB_PERMITTED_PROVIDER`): 사용자 전역 v2 설정의 `providers.<id>` 블록 하나만
+  읽기 전용으로 복사해 임시 폴더의 0600 설정 파일에 넣는다. 결과·로그·콘솔 출력은 공급자 ID·이름·모델 ID·이름·
+  base URL·호스트·API 키를 고정 문자열로 바꾸고, 모델은 `permitted/model`로만 적는다. 증거용 설정 사본에는 공급자 블록을 넣지 않는다.
+- `--global-config <path>`: 위 블록을 읽을 전역 설정(기본 `~/.config/opencode/opencode.json`).
+
+v2 격리 설정은 코드로 만든다. 권한은 `permissions: [{*,*,deny}, {browser_*,*,allow}]`(Code Mode면 `execute` 허용 추가),
+`policies`의 `provider.use`는 선택한 공급자만 허용한다. 실행 전에 `debug config --standalone`의 설정 출처가 격리 문서 하나뿐인지,
+`debug agents --standalone`의 `browser-test` 규칙이 위 규칙으로 끝나는지 확인해 `effective-permissions.json`에 남긴다.
+모든 v2 명령은 `--standalone`으로 실행한다(없으면 사용자 백그라운드 서비스에 붙는다). `--auto`는 쓰지 않는다.
+
+```bash
+# v2 + 허용된 공급자(값은 환경 변수로만 전달)
+AB_MODEL='<provider-id>/<model-id>' AB_PERMITTED_PROVIDER='<provider-id>' \
+bash tests/agent/run-agent.sh 1 --codemode off --opencode /path/to/opencode-v2 \
+  --exe <bridge> --bridge-home <isolated-home> --bridge-port <port> \
+  --fixture-url http://127.0.0.1:<fixture-port> --tab-id <fixture-tab-id>
+# Linux 하네스: AB_OPENCODE, AB_MODEL, AB_PERMITTED_PROVIDER, AB_CODEMODE=on|off, AB_TASK_MODE, AB_MODEL_RUNS
+AB_OPENCODE=/path/to/opencode-v2 AB_MODEL=opencode/<verified-free-model> AB_MODEL_RUNS=1 pnpm eval:browser
+```
+
+Code Mode의 브라우저 호출 수는 `execute` 도구 결과의 `state.metadata.metadata.toolCalls`(OpenCode가 기록한 도구·상태·입력)에서 센다.
+JavaScript 원문은 해석하지 않는다. 호출별 결과 데이터는 스크립트가 반환한 경우에만 붙으며, 반환하지 않은 호출은 실행으로는 세지만
+데이터 채점(표 읽기·탭 확인)의 근거가 되지 않는다(`unreturnedResults`). Linux 하네스는 각 실행 구간의 Bridge timeline 항목을
+`bridge-timeline.json`에 따로 센다. OpenCode가 인자 검증에서 거부한 호출은 Bridge에 닿지 않으므로 runner 수가 더 클 수 있다.
 
 ```bash
 bash tests/agent/run-agent.sh opencode/<verified-free-model> 5 \
