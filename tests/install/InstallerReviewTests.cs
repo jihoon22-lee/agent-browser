@@ -22,6 +22,9 @@ internal static class InstallerReviewTests {
   Thread.Sleep(300);int pid=ServePid(s);Assert(pid>0&&Alive(pid)&&!File.Exists(MarkerPath(s)),"no unmarked serve is running");return pid;
  }
  static void Apply(SetupOptions options){InstallerEngine.Apply(InstallerEngine.Prepare(options),CancellationToken.None,s=>{});}
+ static string[] KeptCopies(string directory,string pattern){return Directory.Exists(directory)?Directory.GetFiles(directory,pattern).Where(InstallerEngine.IsKeptName).OrderBy(x=>x).ToArray():new string[0];}
+ // After an update every recorded owned file matches its hash, and no kept copy is recorded.
+ static void AllOwnedMatch(string root){var s=InstallerEngine.State(root);foreach(var f in s.OwnedFiles){string p=NativeIO.SafePath(root,f.Path);Assert(!File.Exists(p)||InstallerEngine.Same(NativeIO.FileHash(p),f.Sha256),"a recorded owned file does not match its hash: "+f.Path);Assert(!InstallerEngine.IsKeptName(f.Path),"a kept copy is recorded as owned: "+f.Path);}}
  // A copy of the fixture package under another version, optionally shipping one extra file.
  static string VersionedPackage(string name,string version,string extra){
   string target=Path.Combine(root,name);Directory.CreateDirectory(target);var manifest=InstallerEngine.Read<PackageManifest>(Path.Combine(package,"package-manifest.json"));
@@ -110,7 +113,121 @@ internal static class InstallerReviewTests {
   Case("committed-cleanup-warning",o=>{string block=null;var result=InstallerEngine.Apply(InstallerEngine.Prepare(o),CancellationToken.None,s=>{if(block==null&&s.StartsWith("파일 적용")){string stage=Directory.GetDirectories(o.InstallDir,".transaction-*").Single();block=Path.Combine(stage,"fixture-block");Directory.CreateDirectory(block);}});Assert(InstallerEngine.State(o.InstallDir)!=null&&result.Contains("설치 완료")&&result.Contains("경고"),"committed operation was not a success with warning");Directory.Delete(block);Directory.Delete(Path.GetDirectoryName(block));});
   Case("cmd-profile-contract",o=>{Apply(o);string cmd=Path.Combine(o.InstallDir,"OpenCode & fixture.cmd");File.WriteAllText(cmd,"@echo off\r\necho 1.18.29\r\n",NativeIO.Utf8);bool rejected=false;try{ManagedProfile.Prepare(InstallerEngine.State(o.InstallDir),new OpenCodeCandidate{Kind="windows",Executable=cmd},"restricted-cmd","Restricted",o.InstallDir);}catch(IOException){rejected=true;}Assert(rejected,"GUI validation accepted a path rejected by Bridge save");});
   Case("current-exe-must-be-owned",o=>{Apply(o);var state=InstallerEngine.State(o.InstallDir);File.WriteAllText(Path.Combine(state.DataDir,".review-unowned-fixture"),"fixture");state.CurrentExe=Assembly.GetExecutingAssembly().Location;try{BridgeControl.Start(state);}catch(IOException){}Assert(!File.Exists(Path.Combine(state.DataDir,"unowned-ran.txt")),"marker-controlled unowned executable ran");});
-  foreach(bool deleteFile in new[]{false,true})Case("explicit-mcp-reregister-"+deleteFile,o=>{string path=Path.Combine(o.InstallDir,"settings.jsonc");Directory.CreateDirectory(o.InstallDir);File.WriteAllText(path,"{\"model\":\"test/keep\"}",NativeIO.Utf8);o.Registrations.Add(new McpRecord{Kind="windows",Path=path});Apply(o);if(deleteFile)File.Delete(path);else File.WriteAllText(path,"{\"model\":\"test/keep\"}",NativeIO.Utf8);bool rejected=false;var automatic=new SetupOptions{Operation="update",PackageDir=package,InstallDir=o.InstallDir,Start=false,Startup=false};try{InstallerEngine.Prepare(automatic);}catch(InvalidOperationException){rejected=true;}Assert(rejected,"missing registration was silently reclaimed without selection");Apply(o);Assert(File.ReadAllText(path).Contains("\"browser\""),"explicit registration did not restore ownership");if(!deleteFile)Assert(File.ReadAllText(path).Contains("test/keep"),"reregister lost user model");});
+  // A registration whose entry the user deleted is not recreated by an automatic update: the update completes and
+  // reports it as skipped. Selecting the file again registers it again.
+  foreach(bool deleteFile in new[]{false,true})Case("explicit-mcp-reregister-"+deleteFile,o=>{string path=Path.Combine(o.InstallDir,"settings.jsonc");Directory.CreateDirectory(o.InstallDir);File.WriteAllText(path,"{\"model\":\"test/keep\"}",NativeIO.Utf8);o.Registrations.Add(new McpRecord{Kind="windows",Path=path});Apply(o);if(deleteFile)File.Delete(path);else File.WriteAllText(path,"{\"model\":\"test/keep\"}",NativeIO.Utf8);byte[] before=deleteFile?null:File.ReadAllBytes(path);var automatic=new SetupOptions{Operation="update",PackageDir=package,InstallDir=o.InstallDir,Start=false,Startup=false};var plan=InstallerEngine.Prepare(automatic);string result=InstallerEngine.Apply(plan,CancellationToken.None,s=>{});Assert(deleteFile?!File.Exists(path):File.ReadAllBytes(path).SequenceEqual(before),"missing registration was silently reclaimed without selection");Assert(plan.Skipped.Count==1&&InstallerEngine.Same(plan.Skipped[0].Item,path)&&plan.Skipped[0].Reason.Contains("삭제")&&result.Contains("settings.jsonc"),"the removed entry was not reported as skipped: "+result);Assert(InstallerEngine.State(o.InstallDir).Mcps.Any(m=>InstallerEngine.Same(m.Path,path)),"the skipped registration was dropped from the record");Apply(o);Assert(File.ReadAllText(path).Contains("\"browser\""),"explicit registration did not restore ownership");if(!deleteFile)Assert(File.ReadAllText(path).Contains("test/keep"),"reregister lost user model");});
+  Case("modified-files-are-kept-on-update",o=>{
+   Apply(o);string readme=Path.Combine(o.InstallDir,"README-install.md");byte[] shipped=File.ReadAllBytes(readme);
+   File.WriteAllText(readme,"user edit 1",NativeIO.Utf8);
+   o.Operation="update";var plan=InstallerEngine.Prepare(o);
+   Assert(plan.Keep.Any(k=>InstallerEngine.Same(k.Path,readme))&&plan.Preview.Contains("보관"),"the modified file is not planned to be kept: "+plan.Preview);
+   string result=InstallerEngine.Apply(plan,CancellationToken.None,s=>{});
+   var first=KeptCopies(o.InstallDir,"README-install.user-modified-*.md");
+   Assert(first.Length==1&&File.ReadAllText(first[0])=="user edit 1","the user's bytes were not kept");
+   Assert(File.ReadAllBytes(readme).SequenceEqual(shipped),"the package file was not installed in its place");
+   Assert(plan.Kept.Count==1&&result.Contains(Path.GetFileName(first[0]))&&result.Contains("보관"),"the result does not list the kept copy: "+result);
+   AllOwnedMatch(o.InstallDir);
+   // A second update finds another edit. Names for the next half minute are already taken, as by a second update
+   // within the same second: the new copy gets a -N suffix and nothing existing is overwritten.
+   File.WriteAllText(readme,"user edit 2",NativeIO.Utf8);
+   var now=DateTime.UtcNow;var blockers=new List<string>();
+   for(int t=-1;t<=30;t++){string taken=InstallerEngine.KeptName(readme,o.InstallDir,now.AddSeconds(t),0);if(!File.Exists(taken)){File.WriteAllText(taken,"occupied",NativeIO.Utf8);blockers.Add(taken);}}
+   try{
+    Apply(o);
+    var second=KeptCopies(o.InstallDir,"README-install.user-modified-*.md").Where(x=>File.ReadAllText(x)=="user edit 2").ToArray();
+    Assert(File.ReadAllText(first[0])=="user edit 1","the first kept copy changed");
+    Assert(second.Length==1&&!InstallerEngine.Same(second[0],first[0])&&System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(second[0]),@"^README-install\.user-modified-\d{8}-\d{6}-\d+\.md$"),"the second kept copy is missing or did not move to a free name");
+    Assert(blockers.All(b=>File.ReadAllText(b)=="occupied"),"a file with a kept name was overwritten");
+    AllOwnedMatch(o.InstallDir);
+    // Neither uninstall nor a new installation touches kept copies.
+    InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=o.InstallDir}),CancellationToken.None,s=>{});
+    Assert(File.ReadAllText(first[0])=="user edit 1"&&File.ReadAllText(second[0])=="user edit 2","uninstall removed or changed a kept copy");
+    o.Operation="install";Apply(o);Apply(new SetupOptions{Operation="uninstall",InstallDir=o.InstallDir});
+    Assert(File.ReadAllText(first[0])=="user edit 1"&&File.ReadAllText(second[0])=="user edit 2","a later installation touched a kept copy");
+   }finally{foreach(var b in blockers)File.Delete(b);}
+  });
+  Case("rollback-renames-the-kept-file-back",o=>{
+   Apply(o);string readme=Path.Combine(o.InstallDir,"README-install.md");File.WriteAllText(readme,"user edit",NativeIO.Utf8);byte[] user=File.ReadAllBytes(readme);
+   o.Operation="update";var plan=InstallerEngine.Prepare(o);var cancel=new CancellationTokenSource();int writes=0;bool cancelled=false;
+   try{InstallerEngine.Apply(plan,cancel.Token,s=>{if(s.StartsWith("파일 적용")&&++writes==plan.Changes.Count)cancel.Cancel();});}catch(OperationCanceledException){cancelled=true;}
+   Assert(cancelled,"the fixture did not fail the update after the files were written");
+   Assert(File.ReadAllBytes(readme).SequenceEqual(user),"rollback did not restore the user's file under its own name");
+   Assert(KeptCopies(o.InstallDir,"README-install.user-modified-*.md").Length==0&&plan.Kept.Count==0,"rollback left a kept copy behind");
+   // The wizard reuses the plan after a failure.
+   InstallerEngine.Apply(plan,CancellationToken.None,s=>{});
+   var kept=KeptCopies(o.InstallDir,"README-install.user-modified-*.md");Assert(kept.Length==1&&File.ReadAllBytes(kept[0]).SequenceEqual(user),"the reused plan did not keep the user's file");
+  });
+  Case("uninstall-keeps-modified-files-and-the-folder",o=>{
+   Apply(o);string license=Path.Combine(o.InstallDir,"LICENSE");File.AppendAllText(license,"\nuser note",NativeIO.Utf8);byte[] user=File.ReadAllBytes(license);
+   var plan=InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=o.InstallDir});Assert(plan.Preview.Contains("보관"),"the uninstall preview does not mention the kept file");
+   string result=InstallerEngine.Apply(plan,CancellationToken.None,s=>{});
+   Assert(InstallerEngine.State(o.InstallDir)==null,"uninstall did not complete");
+   var kept=KeptCopies(o.InstallDir,"LICENSE.user-modified-*");
+   Assert(kept.Length==1&&File.ReadAllBytes(kept[0]).SequenceEqual(user),"the user's bytes were not kept");
+   Assert(!File.Exists(license)&&!File.Exists(Path.Combine(o.InstallDir,"README-install.md"))&&!Directory.Exists(Path.Combine(o.InstallDir,"extension")),"unmodified owned files remained");
+   Assert(Directory.Exists(Path.Combine(o.InstallDir,"data")),"default uninstall removed data");
+   Assert(result.Contains(Path.GetFileName(kept[0]))&&result.Contains("설치 폴더를 남겼습니다"),"the result does not list the kept copy: "+result);
+   var left=Directory.GetFileSystemEntries(o.InstallDir).Select(Path.GetFileName).OrderBy(x=>x).ToArray();
+   Assert(left.Length==2&&left.Contains("data")&&left.Contains(Path.GetFileName(kept[0])),"uninstall left more than data and the kept copy: "+String.Join(", ",left));
+  });
+  Case("modified-mcp-entry-is-skipped-while-others-update",o=>{
+   string a=Path.Combine(o.InstallDir,"profile-a.jsonc"),b=Path.Combine(o.InstallDir,"profile-b.jsonc");Directory.CreateDirectory(o.InstallDir);
+   File.WriteAllText(a,"{\"model\":\"test/a\"}",NativeIO.Utf8);File.WriteAllText(b,"{\"model\":\"test/b\"}",NativeIO.Utf8);
+   o.Registrations.Add(new McpRecord{Kind="windows",Path=a});o.Registrations.Add(new McpRecord{Kind="windows",Path=b});Apply(o);
+   string owned=File.ReadAllText(a);Assert(owned.Contains("browser-bridge.exe"),"fixture entry missing");File.WriteAllText(a,owned.Replace("browser-bridge.exe","user-edited.exe"),NativeIO.Utf8);byte[] edited=File.ReadAllBytes(a);
+   var update=new SetupOptions{Operation="update",PackageDir=VersionedPackage("mcp-skip-next","0.1.6-review-mcp",null),InstallDir=o.InstallDir,Start=false,Startup=false};
+   var plan=InstallerEngine.Prepare(update);string result=InstallerEngine.Apply(plan,CancellationToken.None,s=>{});var state=InstallerEngine.State(o.InstallDir);
+   Assert(state.Version=="0.1.6-review-mcp","the update did not complete");
+   Assert(File.ReadAllBytes(a).SequenceEqual(edited),"the modified entry or its file changed");
+   Assert(File.ReadAllText(b).Contains(state.CurrentExe.Replace("\\","\\\\")),"the other profile was not updated");
+   Assert(plan.Skipped.Count==1&&InstallerEngine.Same(plan.Skipped[0].Item,a)&&result.Contains("profile-a.jsonc")&&result.Contains("건너뛴"),"the modified entry was not reported as skipped: "+result);
+   Assert(state.Mcps.Length==2,"the skipped registration was dropped from the record");
+   var removal=InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=o.InstallDir});string removed=InstallerEngine.Apply(removal,CancellationToken.None,s=>{});
+   Assert(InstallerEngine.State(o.InstallDir)==null,"uninstall did not complete");
+   Assert(File.ReadAllBytes(a).SequenceEqual(edited),"uninstall changed the modified entry");
+   Assert(!File.ReadAllText(b).Contains("\"browser\"")&&File.ReadAllText(b).Contains("test/b"),"uninstall did not remove the owned entry");
+   Assert(removal.Skipped.Any(x=>InstallerEngine.Same(x.Item,a))&&removed.Contains("profile-a.jsonc"),"uninstall did not report the skipped entry: "+removed);
+  });
+  Case("modified-startup-shortcut",o=>{
+   string startup=o.InstallDir+"-startup";o.Startup=true;o.StartupDir=startup;Apply(o);string link=Path.Combine(startup,"AgentBrowser.lnk");
+   File.WriteAllBytes(link,File.ReadAllBytes(link).Concat(new byte[]{1,2,3}).ToArray());byte[] user=File.ReadAllBytes(link);string recorded=InstallerEngine.State(o.InstallDir).Startup.Sha256;
+   o.Operation="update";
+   for(int run=0;run<2;run++){
+    var plan=InstallerEngine.Prepare(o);string result=InstallerEngine.Apply(plan,CancellationToken.None,s=>{});var state=InstallerEngine.State(o.InstallDir);
+    Assert(File.ReadAllBytes(link).SequenceEqual(user),"update rewrote a modified Startup shortcut");
+    Assert(state.Startup!=null&&InstallerEngine.Same(state.Startup.Path,link)&&state.Startup.Sha256==recorded,"the Startup record changed, so the next run would not recognise the modified shortcut");
+    Assert(plan.Skipped.Any(x=>InstallerEngine.Same(x.Item,link))&&result.Contains(link),"the shortcut was not reported as skipped: "+result);
+   }
+   var removal=InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=o.InstallDir});string removed=InstallerEngine.Apply(removal,CancellationToken.None,s=>{});
+   Assert(Directory.GetFileSystemEntries(startup).Length==0,"a modified shortcut was left in the Startup folder");
+   var kept=KeptCopies(o.InstallDir,"AgentBrowser.user-modified-*.lnk");
+   Assert(kept.Length==1&&File.ReadAllBytes(kept[0]).SequenceEqual(user),"the modified shortcut was not kept in the installation folder");
+   Assert(removed.Contains(link)&&removed.Contains(Path.GetFileName(kept[0])),"uninstall did not report where the shortcut went: "+removed);
+   // An update that turns the Startup shortcut off moves a modified one out of the Startup folder as well.
+   File.Delete(kept[0]);o.Operation="install";o.Startup=true;Apply(o);File.WriteAllBytes(link,File.ReadAllBytes(link).Concat(new byte[]{4}).ToArray());user=File.ReadAllBytes(link);
+   o.Operation="update";o.Startup=false;var off=InstallerEngine.Prepare(o);string offResult=InstallerEngine.Apply(off,CancellationToken.None,s=>{});
+   Assert(!File.Exists(link)&&InstallerEngine.State(o.InstallDir).Startup==null,"turning the Startup shortcut off left the modified shortcut there");
+   kept=KeptCopies(o.InstallDir,"AgentBrowser.user-modified-*.lnk");Assert(kept.Length==1&&File.ReadAllBytes(kept[0]).SequenceEqual(user)&&offResult.Contains(Path.GetFileName(kept[0])),"the modified shortcut was not kept: "+offResult);
+  });
+  Case("a-directory-where-an-owned-file-belongs-still-stops",o=>{
+   Apply(o);string readme=Path.Combine(o.InstallDir,"README-install.md");File.Delete(readme);Directory.CreateDirectory(readme);
+   try{
+    foreach(var operation in new[]{"update","uninstall"}){bool rejected=false;try{InstallerEngine.Prepare(new SetupOptions{Operation=operation,PackageDir=package,InstallDir=o.InstallDir,Start=false,Startup=false});}catch(IOException){rejected=true;}Assert(rejected,operation+" accepted a directory in place of an owned file");}
+    bool refused=false;try{BridgeControl.Start(InstallerEngine.State(o.InstallDir));}catch(IOException){refused=true;}Assert(refused,"start accepted a directory in place of an owned file");
+   }finally{Directory.Delete(readme);}
+  });
+  Case("kept-names-are-reserved-in-packages",o=>{
+   string reserved=VersionedPackage("kept-name-package","0.1.7-review-kept","extension/notes.user-modified-20260101-000000.js");o.PackageDir=reserved;bool rejected=false;
+   try{InstallerEngine.Prepare(o);}catch(IOException){rejected=true;}Assert(rejected,"a package file with a kept-copy name was accepted");
+  });
+  Case("start-ignores-modified-files-but-not-a-modified-bridge",o=>{
+   o.Port=FreePort();Apply(o);var state=InstallerEngine.State(o.InstallDir);string readme=Path.Combine(o.InstallDir,"README-install.md");File.AppendAllText(readme,"\nuser note",NativeIO.Utf8);
+   Assert(InstallerEngine.Owned(state).Modified.Any(f=>f.Path=="README-install.md"),"the modified file was not reported");
+   BridgeControl.Start(state);Assert(File.Exists(MarkerPath(state))&&Alive(ServePid(state)),"a modified README blocked start");Assert(BridgeControl.Stop(state),"the started Bridge could not be stopped");
+   byte[] exe=File.ReadAllBytes(state.CurrentExe);File.WriteAllBytes(state.CurrentExe,exe.Concat(new byte[]{0}).ToArray());
+   try{bool refused=false;try{BridgeControl.Start(state);}catch(IOException){refused=true;}Assert(refused&&!File.Exists(MarkerPath(state)),"start launched a modified Bridge executable");}
+   finally{File.WriteAllBytes(state.CurrentExe,exe);}
+  });
   Case("automatic-path-filter-is-local",o=>{var filter=typeof(Discovery).GetMethod("IsLocalCandidatePath",BindingFlags.Public|BindingFlags.Static);Assert(filter!=null,"automatic discovery has no local path gate");foreach(string path in new[]{@"\\server.invalid\share\opencode.cmd","//server.invalid/share/opencode.exe","relative/opencode.exe",@"C:opencode.exe",@"\\?\UNC\server.invalid\share\opencode.exe"})Assert(!(bool)filter.Invoke(null,new object[]{path}),"remote or relative candidate accepted");Assert((bool)filter.Invoke(null,new object[]{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"opencode.exe")}),"local drive candidate rejected");});
   // A managed start may wait 60 s for OpenCode and up to 35 s more for its MCP; the caller must outlast it.
   Case("a-slow-profile-start-is-not-cut-off",o=>{Apply(o);string statePath=Path.Combine(o.InstallDir,InstallerEngine.StateName),original=File.ReadAllText(statePath),fake=Path.Combine(o.InstallDir,"review-bridge.exe");var state=InstallerEngine.State(o.InstallDir);File.Copy(Assembly.GetExecutingAssembly().Location,fake);state.CurrentExe=fake;state.OwnedFiles=state.OwnedFiles.Concat(new[]{new OwnedFile{Path="review-bridge.exe",Sha256=NativeIO.FileHash(fake)}}).ToArray();NativeIO.WriteText(statePath,NativeIO.Json.Serialize(state));string marker=Path.Combine(state.DataDir,".review-runtime-slow"),runtime=Path.Combine(state.DataDir,"runtime.json"),attempts=Path.Combine(state.DataDir,"restart-attempts.txt");File.WriteAllText(marker,"fixture");File.WriteAllText(runtime,"{\"runtimes\":{\"slow\":{}}}");try{IOException failure=null;try{InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=o.InstallDir}),CancellationToken.None,s=>{});}catch(IOException error){failure=error;}Assert(failure!=null,"the synthetic stop failure must stop the uninstall");Assert(!failure.Message.Contains("일부 복구가 필요합니다"),"a 70-second profile start was cut off during rollback: "+failure.Message);Assert(File.Exists(attempts)&&File.ReadAllLines(attempts).SequenceEqual(new[]{"slow"}),"the slow profile start did not finish");}finally{NativeIO.WriteText(statePath,original);File.Delete(marker);File.Delete(runtime);File.Delete(fake);if(File.Exists(attempts))File.Delete(attempts);}});

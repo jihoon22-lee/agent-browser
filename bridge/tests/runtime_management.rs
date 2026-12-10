@@ -251,7 +251,9 @@ async fn a_runtime_inside_the_bridge_is_ready_only_after_its_mcp_proxy_linked() 
     std::fs::write(&executable,format!("#!{}\n{}",node.trim(),include_str!("fixtures/opencode-server.cjs"))).unwrap(); std::fs::set_permissions(&executable,std::fs::Permissions::from_mode(0o700)).unwrap();
     let links = Arc::new(agent_browser_bridge::runtime::Links::default());
     let manager = Arc::new(Manager::new(home.path().into(),54361).with_links(links.clone()));
-    let profile: Profile = serde_json::from_value(json!({"id":"linked","name":"linked","kind":"windows","directory":home.path(),"executable":executable,"env":{"AGENT_BROWSER_FIXTURE_LOG":home.path().join("linked.jsonl")}})).unwrap();
+    // Its own port: left to choose, it races the default-port test running beside it for 4096.
+    let port = std::net::TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port();
+    let profile: Profile = serde_json::from_value(json!({"id":"linked","name":"linked","kind":"windows","directory":home.path(),"executable":executable,"port":port,"env":{"AGENT_BROWSER_FIXTURE_LOG":home.path().join("linked.jsonl")}})).unwrap();
     manager.save(profile,false).unwrap();
     let starting = manager.clone();
     let start = tokio::spawn(async move { starting.ensure("linked","chrome-extension://abcdefghijklmnopabcdefghijklmnop").await });

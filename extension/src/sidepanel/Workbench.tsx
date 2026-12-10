@@ -7,6 +7,7 @@ import { useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
+import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
 import type { Operation } from "./status-store";
@@ -629,7 +630,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return !Object.entries(wb.state.statuses).some(([id, status]) => id !== wb.sessionId && ["busy", "retry"].includes(status?.type));
   };
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
-  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
+  // request is live and its close or dialog call is the one waiting.
+  const confirming = requestHeld && awaitsConfirmation(messages);
+  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const tokenLine = (value: Data | null) => value ? `입력 ${value.input.toLocaleString()} · 출력 ${value.output.toLocaleString()} · 추론 ${value.reasoning.toLocaleString()} · 캐시 읽기 ${value.cache.read.toLocaleString()} / 쓰기 ${value.cache.write.toLocaleString()}` : "정보 없음";
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
   sessionHandlers.current = {

@@ -7,10 +7,12 @@ import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/A2uiCard";
 import { FormCard } from "./a2ui/FormCard";
+import { ConfirmationCard, isBrowserConfirmation } from "./BrowserConfirmation";
 
 export function QuestionCard({ request, onReply, onReplyForm }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void>; onReplyForm?: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {
   if (request.kind === "form" && Array.isArray(request.fields)) {
-    return <FormCard request={request} onReplyForm={(req, answer) => (onReplyForm ? onReplyForm(req, answer) : onReply(req, answer === null ? undefined : []))} />;
+    const reply = (req: Data, answer: Record<string, unknown> | null) => (onReplyForm ? onReplyForm(req, answer) : onReply(req, answer === null ? undefined : []));
+    return isBrowserConfirmation(request) ? <ConfirmationCard request={request} onReplyForm={reply} /> : <FormCard request={request} onReplyForm={reply} />;
   }
   const [answers, setAnswers] = useState<string[][]>(() => (request.questions ?? []).map(() => []));
   const [custom, setCustom] = useState<string[]>(() => (request.questions ?? []).map(() => "")), [busy, setBusy] = useState(false);

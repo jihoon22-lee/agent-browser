@@ -23,7 +23,14 @@ $packageFull = Get-FullPath $PackageDir
 if ($packageFull -eq $root -or $packageFull.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Extract the release to a separate directory, then install into the dedicated AgentBrowser directory.' }
 $old = Read-InstallState $root
 if ($old -and @($old.Mcps).Count -gt 1) { throw 'This installation has multiple MCP targets. Use AgentBrowser-Setup.exe to update or remove all owned registrations safely.' }
-Assert-OwnedFiles $root $old
+# A file the user modified is renamed beside the original and the update goes on; see Move-TransactionKeep.
+$check = Get-OwnedFileCheck $root $old
+$modifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($file in $check.Modified) { $null = $modifiedPaths.Add((Join-SafePath $root $file.Path)) }
+$writtenPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$keepPlan = New-Object 'System.Collections.Generic.List[object]'
+$skipped = New-Object 'System.Collections.Generic.List[object]'
+$kept = New-Object 'System.Collections.Generic.List[object]'
 if ($Port -eq 0) { if ($old) { $Port = [int]$old.Port } else { $Port = 4317 } }
 $dataDir = Join-Path $root 'data'
 $installId = [guid]::NewGuid().ToString('N')
@@ -46,6 +53,8 @@ foreach ($file in $manifest.Files) {
     elseif ($relative -eq 'AgentBrowser-Setup.exe') { $setupExeRelative = 'app/' + $tag + '/AgentBrowser-Setup.exe'; $relative = $setupExeRelative }
     $target = Join-SafePath $root $relative
     if ((Test-Path -LiteralPath $target) -and -not $owned.Contains($relative)) { throw "An unowned file blocks installation: $target" }
+    if ($modifiedPaths.Contains($target)) { $current = Get-FileSha256 $target; if ($current -ne $file.Sha256.ToLowerInvariant()) { $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=$current; Directory='' }) } }
+    $null = $writtenPaths.Add($target)
     $copies.Add([pscustomobject]@{ Source=(Join-SafePath $PackageDir $file.Path); Target=$target; Relative=$relative; Sha256=$file.Sha256.ToLowerInvariant() })
     $owned[$relative] = $file.Sha256.ToLowerInvariant()
 }
@@ -63,9 +72,13 @@ if (-not $NoStartup) {
     $startupPath = Join-Path (Get-FullPath $StartupDir) 'AgentBrowser.lnk'
     if ((Test-Path -LiteralPath $startupPath) -and (-not $old -or -not $old.Startup -or $old.Startup.Path -ne $startupPath)) { throw 'An unowned AgentBrowser Startup shortcut already exists. Retry with -NoStartup to preserve it, then use start-bridge.cmd for manual start.' }
 }
-if ($old -and $old.Startup -and (Test-Path -LiteralPath $old.Startup.Path)) {
-    Assert-PlainPath $old.Startup.Path
-    if ((Get-FileSha256 $old.Startup.Path) -ne $old.Startup.Sha256) { throw 'The existing Startup shortcut was modified; it was not replaced.' }
+# A modified owned shortcut is left exactly as it is when this update would rewrite it; the old record stays
+# so the next run still recognises it. When this update drops or moves the shortcut, the modified one is kept
+# in the installation folder instead (everything in the Startup folder runs at logon).
+$leaveStartup = $false
+if ($old -and $old.Startup -and $check.StartupModified) {
+    if ($startupPath -and $old.Startup.Path -eq $startupPath) { $leaveStartup = $true; $skipped.Add([pscustomobject]@{ Item=$startupPath; Reason='The Startup shortcut was modified; it was left unchanged.' }) }
+    else { $keepPlan.Add([pscustomobject]@{ Path=$old.Startup.Path; Sha256=(Get-FileSha256 $old.Startup.Path); Directory=$root }) }
 }
 if ($old -and $old.Mcp) {
     if ($OpenCodeConfig -and (Get-FullPath $OpenCodeConfig) -ne (Get-FullPath $old.Mcp.Path)) { throw 'A different OpenCode config is already registered. Uninstall its owned registration before changing targets.' }
@@ -82,6 +95,18 @@ foreach ($relative in $fragments.Keys) {
     $target = Join-SafePath $root $relative
     if ((Test-Path -LiteralPath $target) -and -not $owned.Contains($relative)) { throw "An unowned generated fragment already exists: $target" }
     $owned[$relative] = Get-TextHash $fragments[$relative]
+    if ($modifiedPaths.Contains($target)) { $current = Get-FileSha256 $target; if ($current -ne $owned[$relative]) { $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=$current; Directory='' }) } }
+    $null = $writtenPaths.Add($target)
+}
+# A modified owned file this package does not write again is kept too and is no longer owned: its name
+# stays free, and a later update or uninstall never touches the kept copy.
+if ($old) {
+    foreach ($file in $old.OwnedFiles) {
+        $target = Join-SafePath $root $file.Path
+        if (-not $modifiedPaths.Contains($target) -or $writtenPaths.Contains($target)) { continue }
+        $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=(Get-FileSha256 $target); Directory='' })
+        $owned.Remove([string]$file.Path)
+    }
 }
 $mcpPlan = $null
 if ($OpenCodeConfig) {
@@ -91,13 +116,26 @@ if ($OpenCodeConfig) {
     $original = '{}'; $originalHash = $null
     if ($existed) { $original = Read-Utf8Text $settingsPath; $originalHash = Get-FileSha256 $settingsPath }
     $expected = $null; if ($old -and $old.Mcp) { $expected = $old.Mcp.EntryHash }
-    $edit = Edit-BrowserMcp -Text $original -Entry $selectedEntry -ExpectedEntryHash $expected -RegisterMissing:$RegisterMissing
-    $backups = @(); if ($old -and $old.Mcp) { $backups = @($old.Mcp.Backups) }
-    $backupPath = $null
-    if ($edit.Changed -and $existed) { $backupPath = $settingsPath + '.agent-browser-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.bak'; $backups += $backupPath }
-    $retainCreation = ($old -and $old.Mcp -and -not $edit.ReRegistered)
-    $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
-    $mcpPlan = [pscustomobject]@{ Path=$settingsPath; Existed=$existed; OriginalHash=$originalHash; Edit=$edit; Backup=$backupPath }
+    $edit = $null
+    try { $edit = Edit-BrowserMcp -Text $original -Entry $selectedEntry -ExpectedEntryHash $expected -RegisterMissing:$RegisterMissing }
+    catch {
+        # An entry that was never this installation's is still refused. One it wrote and the user then changed
+        # or deleted is left as it is; the old record keeps it recognisable next time.
+        $conflict = Get-McpConflictKind $_
+        if (-not $conflict -or -not $expected) { throw }
+        $reason = 'The browser MCP entry was modified; it was left unchanged.'
+        if ($conflict -eq 'removed') { $reason = 'The registered browser MCP entry was removed; it was not recreated. Run setup with -RegisterMissing to register it again.' }
+        $skipped.Add([pscustomobject]@{ Item=$settingsPath; Reason=$reason })
+        $state.Mcp = $old.Mcp
+    }
+    if ($edit) {
+        $backups = @(); if ($old -and $old.Mcp) { $backups = @($old.Mcp.Backups) }
+        $backupPath = $null
+        if ($edit.Changed -and $existed) { $backupPath = $settingsPath + '.agent-browser-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.bak'; $backups += $backupPath }
+        $retainCreation = ($old -and $old.Mcp -and -not $edit.ReRegistered)
+        $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
+        $mcpPlan = [pscustomobject]@{ Path=$settingsPath; Existed=$existed; OriginalHash=$originalHash; Edit=$edit; Backup=$backupPath }
+    }
 }
 # Owned files the new package no longer ships are removed inside the transaction
 # when they still match their recorded hash. Outside app\ this covers data such as
@@ -121,7 +159,7 @@ if ($old) {
         $relative = ([string]$file.Path).Replace('\','/')
         if ($shipped.Contains($relative)) { continue }
         $target = Join-SafePath $root $file.Path
-        if ($previousExes.Contains($target)) { continue }
+        if ($previousExes.Contains($target) -or $modifiedPaths.Contains($target)) { continue }
         $isApp = $relative.StartsWith('app/', [StringComparison]::OrdinalIgnoreCase)
         if ($isApp) { if (-not $versionChanged -or $keptAppDirs.Contains([IO.Path]::GetDirectoryName($target))) { continue } }
         elseif ($relative.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -139,12 +177,26 @@ try {
     # Re-check after taking the installer lock.
     $lockedState = Read-InstallState $root
     if (($old -and -not $lockedState) -or ($old -and $lockedState.UpdatedAt -ne $old.UpdatedAt) -or (-not $old -and $lockedState)) { throw 'Installation changed while setup was preparing; run setup again.' }
-    Assert-OwnedFiles $root $old
+    # Under the lock: every modified file must be one this run plans to keep (or already equal to the new
+    # package file), so nothing edited meanwhile is overwritten.
+    $lockedCheck = Get-OwnedFileCheck $root $old
+    $keepSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($item in $keepPlan) {
+        $null = $keepSet.Add($item.Path)
+        if (-not (Test-Path -LiteralPath $item.Path -PathType Leaf) -or (Get-FileSha256 $item.Path) -ne $item.Sha256) { throw 'Installation changed while setup was preparing; run setup again.' }
+    }
+    foreach ($file in $lockedCheck.Modified) {
+        $path = Join-SafePath $root $file.Path
+        if (-not $keepSet.Contains($path) -and -not ($owned.Contains([string]$file.Path) -and (Get-FileSha256 $path) -eq $owned[[string]$file.Path])) { throw 'Installation changed while setup was preparing; run setup again.' }
+    }
+    if ($lockedCheck.StartupModified -ne $check.StartupModified) { throw 'Installation changed while setup was preparing; run setup again.' }
     $changesRuntime=$old -and ((Get-FullPath $old.CurrentExe) -ne (Get-FullPath $state.CurrentExe) -or [int]$old.Port -ne [int]$state.Port)
     if($changesRuntime){Assert-NoManagedRuntimeForScriptUpdate $old}
     Set-PrivateDataDirectory $dataDir $installId
     $transaction = New-FileTransaction $root
     $null = Save-TransactionFile $transaction (Join-Path $dataDir '.installer-bridge-process.json')
+    # Modified files are renamed first, inside the transaction: a rollback renames them back.
+    foreach ($item in $keepPlan) { $kept.Add([pscustomobject]@{ Path=$item.Path; KeptPath=(Move-TransactionKeep $transaction $item.Path $item.Sha256 $item.Directory) }) }
     foreach ($copy in $copies) {
         if (-not (Test-Path -LiteralPath $copy.Target) -or (Get-FileSha256 $copy.Target) -ne $copy.Sha256) { Copy-TransactionFile $transaction $copy.Source $copy.Target }
     }
@@ -153,7 +205,8 @@ try {
         if (-not (Test-Path -LiteralPath $target) -or (Get-FileSha256 $target) -ne $owned[$relative]) { Set-TransactionText $transaction $target $fragments[$relative] }
     }
     if ($old -and $old.Startup -and $old.Startup.Path -ne $startupPath -and (Test-Path -LiteralPath $old.Startup.Path)) { Remove-TransactionFile $transaction $old.Startup.Path }
-    if ($startupPath) {
+    if ($leaveStartup) { $state.Startup = [pscustomobject]@{ Path=$old.Startup.Path; Sha256=$old.Startup.Sha256 } }
+    elseif ($startupPath) {
         $shortcutSource = Join-Path $transaction.Stage 'startup.lnk'
         New-StartupShortcut $shortcutSource $root
         $shortcutHash = Get-FileSha256 $shortcutSource
@@ -226,8 +279,9 @@ try {
         Write-Host 'In Options, create a Windows or WSL profile for your existing OpenCode v1 installation and working directory.'
         Write-Host 'Existing model/provider/auth/session settings are preserved. No OpenCode installation or model request was performed.'
         if ($old) { Write-Host 'Reload AgentBrowser in chrome://extensions after this update.' }
+        Write-KeptSummary $kept $skipped
     }
-    [pscustomobject]@{ Installed=$true; Version=$state.Version; InstallDir=$root; ExtensionDir=(Join-Path $root 'extension'); Startup=$startupPath; Running=$running; McpFragment=(Join-Path $root 'examples\mcp-windows.json') }
+    [pscustomobject]@{ Installed=$true; Version=$state.Version; InstallDir=$root; ExtensionDir=(Join-Path $root 'extension'); Startup=$startupPath; Running=$running; McpFragment=(Join-Path $root 'examples\mcp-windows.json'); Kept=$kept.ToArray(); Skipped=$skipped.ToArray() }
 } catch {
     $failure = $_
     if ($transaction -and -not $committed) {

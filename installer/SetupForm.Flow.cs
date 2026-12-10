@@ -235,7 +235,10 @@ namespace AgentBrowser.Installer {
         /// Full verification of the selected installation; reads and hashes every owned file.
         static InstallState Verified(string selected){
             var state=InstallerEngine.State(selected);if(state==null)throw new IOException("아직 설치되지 않았습니다. [다음]을 눌러 설치를 완료하세요.");
-            InstallerEngine.Root(selected);InstallerEngine.Owned(state);
+            InstallerEngine.Root(selected);var check=InstallerEngine.Owned(state);
+            // A modified README or script does not stop the connection steps. A modified extension does: this page
+            // tells the user to load that folder into Chrome. An update keeps the user's copy and restores it.
+            foreach(var file in check.Modified)if(file.Path.Replace('\\','/').StartsWith("extension/",StringComparison.OrdinalIgnoreCase))throw new IOException("An installed file was modified: "+NativeIO.SafePath(state.InstallDir,file.Path));
             var extensionFiles=state.OwnedFiles.Where(file=>file.Path.Replace('\\','/').StartsWith("extension/",StringComparison.OrdinalIgnoreCase)).ToArray();
             if(!extensionFiles.Any(file=>InstallerEngine.Same(file.Path.Replace('\\','/'),"extension/manifest.json")))throw new IOException("설치 기록에 Chrome 확장이 없습니다. 설치 폴더를 확인하세요.");
             foreach(var file in extensionFiles){string path=NativeIO.SafePath(state.InstallDir,file.Path);if(!File.Exists(path))throw new IOException("Chrome 확장 파일이 없습니다. 업데이트로 복구한 뒤 연결하세요: "+path);}
@@ -347,21 +350,39 @@ namespace AgentBrowser.Installer {
             try{string result;
                 try{result=await Task.Run(()=>InstallerEngine.Apply(plan,cancellation.Token,message=>BeginInvoke((Action)(()=>{if(reporting)status.Text=message;}))));}
                 finally{reporting=false;}
-                if(plan.Next!=null){
-                    string failure=await OpenSetup();
-                    if(failure!=null){
-                        plan=null;loadedFolder=null;LoadState();SetPage(0);
-                        heading.Text="연결 준비 실패";steps.Text="설치 파일을 확인한 뒤 연결 설정을 다시 열어 주세요.";cancel.Text="닫기";
-                        int warningIndex=result.IndexOf("경고:",StringComparison.Ordinal);
-                        status.Fail("설치 파일은 저장됐지만 연결 준비에 실패했습니다.\r\n"+failure+(warningIndex>=0?"\r\n"+result.Substring(warningIndex):""));
-                        return;
-                    }
-                }else{manage.Enabled=false;SetPage(7);back.Visible=false;done.Visible=false;review.Visible=true;preview.Visible=true;preview.Text=result;}
-                status.Text=plan.Next==null?"제거 완료.":(operation.SelectedIndex==1?"업데이트 완료.":"설치 완료.")+(page>4?" 이미 끝난 연결 단계는 건너뛰었습니다.":"");
-                int warning=result.IndexOf("경고:",StringComparison.Ordinal);if(warning>=0)status.Fail(result.Substring(warning));
+                // Kept copies and skipped items are shown before the connection steps take over the window.
+                if(plan.Next!=null&&(plan.Kept.Count>0||plan.Skipped.Count>0)){
+                    ShowResult(result,false);pendingResult=result;
+                    status.Text=(plan.Old==null?"설치 완료.":"업데이트 완료.")+" [다음]을 누르면 연결 확인을 이어서 진행합니다.";
+                    int kept=result.IndexOf("경고:",StringComparison.Ordinal);if(kept>=0)status.Fail(result.Substring(kept));
+                    return;
+                }
+                await AfterApply(result);
             }catch(OperationCanceledException){SetPage(2);status.Text="취소됐습니다. 변경 사항을 복구했습니다.";}
             catch(Exception error){SetPage(2);status.Fail(Friendly.Message(error)+"\r\n[뒤로]를 눌러 확인하고 다시 시도하세요.");}
             finally{working=false;cancellation.Dispose();cancellation=null;}
+        }
+        /// After the files are committed: the connection steps for an installation, the result for a removal.
+        async Task AfterApply(string result){
+            if(plan.Next!=null){
+                string failure=await OpenSetup();
+                if(failure!=null){
+                    plan=null;loadedFolder=null;LoadState();SetPage(0);
+                    heading.Text="연결 준비 실패";steps.Text="설치 파일을 확인한 뒤 연결 설정을 다시 열어 주세요.";cancel.Text="닫기";
+                    int warningIndex=result.IndexOf("경고:",StringComparison.Ordinal);
+                    status.Fail("설치 파일은 저장됐지만 연결 준비에 실패했습니다.\r\n"+failure+(warningIndex>=0?"\r\n"+result.Substring(warningIndex):""));
+                    return;
+                }
+            }else ShowResult(result,true);
+            status.Text=plan.Next==null?"제거 완료.":(operation.SelectedIndex==1?"업데이트 완료.":"설치 완료.")+(page>4?" 이미 끝난 연결 단계는 건너뛰었습니다.":"");
+            int warning=result.IndexOf("경고:",StringComparison.Ordinal);if(warning>=0)status.Fail(result.Substring(warning));
+        }
+        /// The result of a committed operation in the change list's place: a removal ends here; an installation
+        /// with kept or skipped items waits for [다음] before the connection steps.
+        internal void ShowResult(string text,bool removal){
+            if(removal){manage.Enabled=false;SetPage(7);back.Visible=false;done.Visible=false;review.Visible=true;preview.Visible=true;preview.Text=text;return;}
+            SetPage(2);heading.Text=plan!=null&&plan.Old==null?"설치 완료":"업데이트 완료";steps.Text="보관하거나 건너뛴 항목을 확인한 뒤 [다음]을 누르세요.";
+            preview.Text=text;apply.Visible=false;back.Visible=false;prepare.Visible=true;AcceptButton=prepare;cancel.Text="닫기";
         }
     }
 }
