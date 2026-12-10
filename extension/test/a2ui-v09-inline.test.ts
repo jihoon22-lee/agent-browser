@@ -25,6 +25,55 @@ const render = async (source: string) => {
 };
 const V09_BASIC = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";
 
+describe("v0.9 stream with form inputs", () => {
+  const stream = [
+    { version: "v0.9", createSurface: { surfaceId: "frm", catalogId: V09_BASIC } },
+    { version: "v0.9", updateComponents: { surfaceId: "frm", components: [
+      { id: "root", component: "Column", children: ["name", "agree", "plan", "go", "go_txt"] },
+      { id: "name", component: "TextField", label: "이름", value: "김예약" },
+      { id: "agree", component: "CheckBox", label: "동의", value: true },
+      { id: "plan", component: "ChoicePicker", label: "요금제", options: [{ label: "기본", value: "basic" }], value: ["basic"] },
+      { id: "go", component: "Button", child: "go_txt", action: { event: { name: "reserve", context: {} } } },
+      { id: "go_txt", component: "Text", text: "예약" },
+    ] } },
+  ].map(m => JSON.stringify(m)).join("\n");
+
+  it("keeps the data model out of createSurface and binds with v0.9 {path}", () => {
+    const parsed = parseA2uiBlock(stream);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const msgs = parsed.messages as any[];
+    expect(msgs.every(m => m.version === "v0.9")).toBe(true);
+    expect(msgs[0].createSurface.dataModel).toBeUndefined();
+    const update = msgs.find(m => m.updateDataModel);
+    expect(update.updateDataModel).toMatchObject({ surfaceId: "frm", path: "/", value: { _form: { name: "김예약", agree: true, plan: ["basic"] } } });
+    const comps = msgs.find(m => m.updateComponents).updateComponents.components;
+    const byId = Object.fromEntries(comps.map((c: any) => [c.id, c]));
+    expect(byId.name.value).toEqual({ path: "/_form/name" });
+    expect(byId.agree.value).toEqual({ path: "/_form/agree" });
+    expect(byId.go.action.event.context).toEqual({ name: { path: "/_form/name" }, agree: { path: "/_form/agree" }, plan: { path: "/_form/plan" } });
+    expect(JSON.stringify(msgs)).not.toContain("@path");
+  });
+
+  it("renders the form with its inputs bound to the data model", async () => {
+    await render(stream);
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.textContent).toContain("동의");
+    expect(host.querySelector<HTMLInputElement>(".a2ui-field-input")!.value).toBe("김예약");
+  });
+
+  it("leaves the v1.0 form binding untouched", () => {
+    const parsed = parseA2uiBlock(JSON.stringify({ version: "1.0", createSurface: { surfaceId: "v1", components: [
+      { id: "root", component: "CheckBox", label: "동의", value: true },
+    ] } }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const cs = (parsed.messages[0] as any).createSurface;
+    expect(cs.dataModel).toEqual({ _form: { root: true } });
+    expect(cs.components[0].value).toEqual({ "@path": "/_form/root" });
+  });
+});
+
 describe("v0.9 envelope with inline components", () => {
   const components = [
     { id: "root", component: "Column", children: ["t", "b"] },
