@@ -107,6 +107,7 @@
 | 취소(`DELETE`) | `{"action":"cancel"}` |
 
 - `opencode run --standalone`(`--auto` 유무 무관)은 폼을 띄우지 않고 "Cancelled a request for input this run cannot answer"를 출력한 뒤 곧바로 `{"action":"cancel"}`로 다시 호출한다. 멈추거나 자동으로 수락하지 않는다.
+- 폼이 열린 채 세션을 중단하면(`POST /api/session/{id}/interrupt`, 200) `form.cancelled`가 오고 `GET /api/form`에서 사라진다. 도구는 다시 호출되지 않는다(2.4.5·2.5.1, 2026-12-11).
 
 ### HTTP API (두 버전 동일)
 
