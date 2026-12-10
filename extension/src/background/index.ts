@@ -11,6 +11,7 @@ import { ProtocolError } from "../protocol/errors";
 import { chromeStorage, realChromeApi } from "./chrome-api";
 import { isExtensionPage } from "./sender";
 import { panelRequests } from './panel-requests';
+import { watchPanelLifecycle } from './panel-lifecycle';
 import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input';
 import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
@@ -132,6 +133,8 @@ const reconcile=()=>{
 void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
 void chrome.alarms.create('panel-request-reconcile',{periodInMinutes:1});
 setInterval(reconcile,15_000);
+// Chrome 141+/142+: the same cleanup right when the side panel opens or closes; the polling above stays on.
+watchPanelLifecycle(reconcile);
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "bridge-keepalive") void ready.then(() => conn.ensure());
   if (a.name === 'panel-request-reconcile') reconcile();

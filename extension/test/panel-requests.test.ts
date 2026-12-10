@@ -155,6 +155,34 @@ it('F16 reconciles completed work without a panel and retains an incomplete requ
   expect(await manager.reconcile()).toBe(true);
   expect(storage.panelBrowserRequest).toBeUndefined();
 });
+it('runs one more pass when asked while a pass runs, so a panel closing mid-pass is not dropped',async()=>{
+  storage.panelBrowserRequest=lease('one');const manager=panelRequests(call);
+  const done=[{info:{role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{completed:1},finish:'stop'}}];
+  let finished=false,release:((value:any)=>void)|undefined,started!:()=>void;
+  const reading=new Promise<void>(resolve=>{started=resolve;});
+  api.get.mockImplementation(async(path:string)=>{
+    if(path==='/session/status'){
+      if(!release){started();return new Promise(resolve=>{release=resolve;});}
+      return finished?{}:{'session-one':{type:'busy'}};
+    }
+    return finished?done:[];
+  });
+  const first=manager.reconcile();
+  await reading;
+  // The run ends and the panel closes while this pass waits on a status it will read as busy.
+  finished=true;
+  expect(await manager.reconcile()).toBe(false);
+  release!({'session-one':{type:'busy'}});
+  expect(await first).toBe(true);
+  expect(storage.panelBrowserRequest).toBeUndefined();
+  expect(call.mock.calls.filter(([m])=>m==='request.end')).toEqual([['request.end',{requestId:'one',clientId:'browser'}]]);
+  // Without a call in between, a pass runs once: one message and one status read for the open request.
+  storage.panelBrowserRequest=lease('two');
+  const reads=api.get.mock.calls.length;
+  expect(await manager.reconcile()).toBe(false);
+  expect(api.get.mock.calls.length-reads).toBe(2);
+  expect(storage.panelBrowserRequest).toEqual(lease('two'));
+});
 it('F1 removes only the deleted profile lease',async()=>{
   storage.panelBrowserRequest=lease('one');const manager=panelRequests(call);
   await manager.removeProfile('other');expect(storage.panelBrowserRequest).toBeDefined();

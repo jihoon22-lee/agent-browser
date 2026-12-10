@@ -192,3 +192,57 @@ test("T04 v2 branch badge reads an empty first GET /api/vcs again, follows vcs.b
   }
   v2.state.vcs.branch = "feat/v2-preview";
 });
+
+test("T05 closing the real side panel keeps a running reply's browser reservation and ends a finished one at once", async () => {
+  const worker = world.context.serviceWorkers().find(candidate => new URL(candidate.url()).host === world.extensionId)!;
+  const events = await worker.evaluate(() => {
+    const sidePanel = (globalThis as any).chrome.sidePanel;
+    return { supported: typeof sidePanel.onClosed?.addListener === "function", opened: !!sidePanel.onOpened?.hasListeners(), closed: !!sidePanel.onClosed?.hasListeners() };
+  });
+  test.skip(!events.supported, `Chromium ${world.runtime.browserVersion} has no sidePanel.onClosed (Chrome 142+); the periodic cleanup covers it`);
+  expect(events).toEqual({ supported: true, opened: true, closed: true });
+
+  // The Bridge knows the v1 runtime once a panel has connected to it.
+  await openPanel("v1");
+  await panel.close();
+  const session = v1.session({ title: "패널 닫힘 정리 합성 세션" });
+  const page = await world.open("board.html");
+  const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const lease = { requestId: `panel-close-${run}`, messageId: `msg_panel_close_${run}`, sessionId: session.id, profileId: PROFILES.v1, directory: v1.directory };
+  // Stored as one lease, or a list when several conversations hold one.
+  const held = () => world.adminPage.evaluate(async id => [(await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? []].flat().some((saved: any) => saved?.requestId === id), lease.requestId);
+  // page.evaluate counts as a user gesture, which sidePanel.open() needs (measured on Chromium 151+).
+  const sidePanel = (action: "open" | "close") => world.adminPage.evaluate(async action => { const chrome = (globalThis as any).chrome; const { id } = await chrome.windows.getCurrent(); await chrome.sidePanel[action]({ windowId: id }); }, action);
+  const panels = () => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length);
+  const reads = (from: number) => v1.state.requests.slice(from).filter(request => request.path === `/session/${session.id}/message`).length;
+  v1.state.statuses[session.id] = { type: "busy" };
+  const prepared = await world.adminPage.evaluate(message => (globalThis as any).chrome.runtime.sendMessage(message), { kind: "request-prepare", lease, target: { tabId: await world.tabId(page), windowId: 1 } });
+  expect(prepared.ok, JSON.stringify(prepared)).toBe(true);
+  expect(await held()).toBe(true);
+
+  // A reply still running keeps its reservation through open and close; nothing is aborted.
+  await sidePanel("open");
+  await expect.poll(panels).toBe(1);
+  let from = v1.state.requests.length;
+  await sidePanel("close");
+  await expect.poll(panels).toBe(0);
+  await expect.poll(() => reads(from)).toBeGreaterThanOrEqual(1);
+  // Give that pass time to decide (it reads the status after the messages) before checking that it kept the lease.
+  await world.adminPage.waitForTimeout(500);
+  expect(await held()).toBe(true);
+  expect(v1.state.requests.some(request => request.path.endsWith("/abort"))).toBe(false);
+
+  // Finished while the panel was open: closing it lets the reservation go right away, not at the next poll.
+  await sidePanel("open");
+  await expect.poll(panels).toBe(1);
+  v1.saveMessage({ info: { id: `msg_panel_close_reply_${run}`, role: "assistant", parentID: lease.messageId, sessionID: session.id, time: { created: Date.now(), completed: Date.now() }, finish: "stop" }, parts: [] } as never);
+  v1.state.statuses[session.id] = { type: "idle" };
+  from = v1.state.requests.length;
+  const closedAt = Date.now();
+  await sidePanel("close");
+  await expect.poll(held, { timeout: 5_000 }).toBe(false);
+  expect(Date.now() - closedAt).toBeLessThan(5_000);
+  expect(reads(from)).toBeGreaterThanOrEqual(1);
+  expect(v1.state.requests.some(request => request.path.endsWith("/abort"))).toBe(false);
+  await page.close();
+});
