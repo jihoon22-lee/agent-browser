@@ -7,7 +7,7 @@ pub use validate::validate;
 use batch::run_batch;
 use tabs::{add_open_tabs, run_tabs};
 use validate::{check_url, invalid, summarize, timeout_for, validate_action, without_null_options};
-use super::{binding::Binding, conn::ServerState, now_ms, registry::{CommandClass, QueuedCommand}, timeline::TimelineEntry};
+use super::{binding::Binding, confirm, conn::ServerState, now_ms, registry::{CommandClass, QueuedCommand}, timeline::TimelineEntry};
 use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use serde::Serialize;
@@ -36,6 +36,10 @@ pub struct ToolOutcome {
     pub data: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<RpcError>,
+    /// An offer to ask the user to confirm this refusal (`handle`, `message`). The MCP proxy takes it
+    /// out before the result reaches the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<Value>,
     /// This call created an operation, by explicit or implicit attach/new.
     #[serde(skip)]
     pub created_operation: bool,
@@ -43,7 +47,7 @@ pub struct ToolOutcome {
 
 impl ToolOutcome {
     pub(super) fn success(tool: &str, operation_id: Option<&str>, delivered: bool, executed: Executed, verified: Value, data: Value) -> Self {
-        Self { ok: true, tool: tool.into(), operation_id: operation_id.map(str::to_string), delivered, executed, verified, data, error: None, created_operation: false }
+        Self { ok: true, tool: tool.into(), operation_id: operation_id.map(str::to_string), delivered, executed, verified, data, error: None, confirmation: None, created_operation: false }
     }
 
     pub(super) fn failure(tool: &str, operation_id: Option<&str>, delivered: bool, error: RpcError) -> Self {
@@ -63,6 +67,7 @@ impl ToolOutcome {
             verified: Value::Null,
             data: Value::Null,
             error: Some(error),
+            confirmation: None,
             created_operation: false,
         }
     }
@@ -83,7 +88,15 @@ impl ToolOutcome {
 #[derive(Clone, Debug, Default)]
 pub struct Caller { pub runtime_id: Option<String>, pub cwd: Option<String>, pub connection_id: Option<String>,
     /// The OpenCode session making this call, when its MCP client names it (v2 does on every call).
-    pub session: Option<String> }
+    pub session: Option<String>,
+    /// The MCP client can ask its user to confirm a refused action (2026-07-28 elicitation).
+    pub elicit: bool,
+    /// The user's answer to an offered confirmation, carried by the client's retry.
+    pub answer: Option<super::confirm::Answer>,
+    /// Set by serve: the browser may mark a refusal of this call as confirmable.
+    pub may_confirm: bool,
+    /// Set by serve: the user confirmed; the browser's marker goes back so it lifts only that check.
+    pub confirmed: Option<Value> }
 
 pub async fn call_tool(state: &ServerState, name: &str, args: Value) -> ToolOutcome {
     call_tool_as(state, &Caller::default(), name, args).await
@@ -92,7 +105,7 @@ pub async fn call_tool(state: &ServerState, name: &str, args: Value) -> ToolOutc
 pub async fn call_tool_as(state: &ServerState, caller: &Caller, name: &str, args: Value) -> ToolOutcome {
     let started = std::time::Instant::now();
     let args = without_null_options(name, args);
-    let outcome = run(state, caller, name, &args).await;
+    let outcome = run_confirmable(state, caller, name, &args).await;
     tracing::debug!(
         tool = name,
         ok = outcome.ok,
@@ -112,6 +125,62 @@ pub async fn call_tool_as(state: &ServerState, caller: &Caller, name: &str, args
     });
     state.broadcast_status();
     outcome
+}
+
+/// Runs a call, offering a confirmable refusal to the user when the client can ask, and honouring
+/// the user's answer when the client calls again (see `confirm`).
+async fn run_confirmable(state: &ServerState, caller: &Caller, name: &str, args: &Value) -> ToolOutcome {
+    // Serve decides these two; a caller never brings them in.
+    let mut caller = Caller { may_confirm: false, confirmed: None, ..caller.clone() };
+    if let Some(answer) = caller.answer.take() {
+        // The retry after the user answered. The handle is spent whatever the answer, and nothing is asked again.
+        caller.elicit = false;
+        let pending = state.confirmations.redeem(&answer.handle);
+        // Declined, cancelled, unanswerable, late, or about another call, page or conversation: nothing runs. The
+        // user was asked about one action only, so the answer never starts a different one.
+        let Some(pending) = pending else { return not_confirmed(name) };
+        if !answer.accepted || confirm_key(state, &caller, name, args).await.as_ref() != Some(&pending.key) {
+            // The model sees the refusal it would have seen.
+            return pending.refusal;
+        }
+        caller.confirmed = Some(pending.marker);
+        let mut outcome = run(state, &caller, name, args).await;
+        confirm::take_marker(&mut outcome);
+        return outcome;
+    }
+    caller.may_confirm = caller.elicit && confirm::confirmable_call(name, args) && confirm_key(state, &caller, name, args).await.is_some();
+    let mut outcome = run(state, &caller, name, args).await;
+    let marker = confirm::take_marker(&mut outcome);
+    if caller.may_confirm && let Some(marker) = marker.filter(|marker| confirm::kind_fits(marker, name))
+        && let Some(key) = confirm_key(state, &caller, name, args).await
+        && outcome.operation_id.as_deref() == Some(key.operation.as_str())
+    {
+        let handle = state.confirmations.mint(confirm::Pending { key, refusal: outcome.clone(), marker: marker.clone() });
+        outcome.confirmation = Some(confirm::offer(&handle, &marker));
+    }
+    outcome
+}
+
+/// What a confirmation of this call is bound to, or `None` when the call is not the open panel
+/// request's own: only that request's user is asked.
+async fn confirm_key(state: &ServerState, caller: &Caller, name: &str, args: &Value) -> Option<confirm::Key> {
+    let request = super::binding::find(state, caller).await.request()?;
+    let operation = request.operation?;
+    if args["operationId"].as_str().is_some_and(|explicit| explicit != operation) { return None; }
+    let op = state.ops.check_active(&operation).ok()?;
+    Some(confirm::Key { runtime: caller.runtime_id.clone(), session: caller.session.clone(), request: request.id, operation,
+        generation: op.generation, tab: op.current_tab, tool: name.to_string(), arguments: confirm::canonical(args) })
+}
+
+/// An answer whose offer is gone (already answered, expired, or from before a Bridge restart).
+fn not_confirmed(name: &str) -> ToolOutcome {
+    ToolOutcome::rejected(name, None, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "The user's confirmation for this action is no longer open, and it did not run."))
+}
+
+/// Serve's word to the browser on a confirmable refusal: it may mark one, or the user confirmed it.
+pub(super) fn confirm_params(caller: &Caller, params: &mut serde_json::Map<String, Value>) {
+    if let Some(marker) = caller.confirmed.as_ref() { params.insert("userConfirmed".into(), marker.clone()); }
+    else if caller.may_confirm { params.insert("mayConfirm".into(), json!(true)); }
 }
 
 /// Tools that act inside an operation; in a bound panel request their operationId may be omitted.
@@ -226,7 +295,7 @@ pub(super) async fn run_with_budget(state: &ServerState, caller: &Caller, name: 
             Err(error) => ToolOutcome::from_browser(name,None,error),
         }
     } else if name == "browser_tabs" {
-        run_tabs(state, args).await
+        run_tabs(state, caller, args).await
     } else if name == "browser_batch" {
         run_batch(state, caller, args).await
     } else {
@@ -282,6 +351,7 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     // The extension uploads only the attachments of the panel request that owns this operation; after a
     // Bridge restart or outside a panel request there is none, even if the extension still holds files.
     if matches!(name,"browser_upload"|"browser_pointer") && let Some(request) = state.ops.panel_request_of(op_id) { params.insert("panelRequestId".into(), json!(request)); }
+    if name == "browser_dialog" { confirm_params(caller, &mut params); }
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
     let timeout = match budget {
@@ -625,7 +695,7 @@ mod tests {
     async fn an_unbound_caller_still_needs_an_operation_id() {
         let home = tempfile::tempdir().unwrap();
         let state = ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap());
-        let outcome = call_tool_as(&state, &Caller { runtime_id: Some("rid".into()), cwd: Some("/w".into()), connection_id: None, session: None }, "browser_snapshot", json!({})).await;
+        let outcome = call_tool_as(&state, &Caller { runtime_id: Some("rid".into()), cwd: Some("/w".into()), ..Default::default() }, "browser_snapshot", json!({})).await;
         assert_eq!(outcome.error.as_ref().map(|e| e.code), Some(ErrorCode::OperationRequired));
         assert!(!outcome.created_operation);
     }

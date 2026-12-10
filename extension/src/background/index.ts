@@ -12,6 +12,8 @@ import { ProtocolError } from "../protocol/errors";
 import { chromeStorage, realChromeApi } from "./chrome-api";
 import { isExtensionPage } from "./sender";
 import { panelRequests } from './panel-requests';
+import { watchPanelLifecycle } from './panel-lifecycle';
+import { servePicker } from './element-picker';
 import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input';
 import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
@@ -139,6 +141,10 @@ const reconcile=()=>{
 void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
 void chrome.alarms.create('panel-request-reconcile',{periodInMinutes:1});
 setInterval(reconcile,15_000);
+// Chrome 141+/142+: the same cleanup right when the side panel opens or closes; the polling above stays on.
+watchPanelLifecycle(reconcile);
+// The composer's element picker, in the tab the person is looking at. Registered now: a port can wake the worker.
+servePicker(chrome.runtime, { pick: (tabId, windowId, signal) => handleBridgeRequest.pickElement(tabId, signal, undefined, windowId), message: (message, sender) => handleBridgeRequest.pickerMessage(message, sender, chrome.runtime.id), activeTab: async windowId => (await chrome.tabs.query(windowId === undefined ? { active: true, lastFocusedWindow: true } : { active: true, windowId }))[0] });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "bridge-keepalive") void ready.then(() => conn.ensure());
   if (a.name === 'panel-request-reconcile') reconcile();
@@ -161,6 +167,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const ok = acceptTrustedRequest(msg, sender, { runtimeId: chrome.runtime.id, running: handleBridgeRequest.isRunning, enabled: trustedEnabled, attached: tabId => trusted.isAttached(tabId), frameAllowed: (sender,id)=>advanced.enabled()&&handleBridgeRequest.frameAllowed(sender,id) });
       if (!ok) { sendResponse({ ok: false, reason: trusted.cancelledReason(sender.tab?.id ?? -1) ?? "not-allowed", dispatched: false, cancelled: !active() }); return; }
       const tabId = sender.tab!.id!;
+      // A pick in this tab ends, and its sink is gone, before the agent's own input is checked or sent.
+      const inputDone = await handleBridgeRequest.beginAgentInput(tabId);
       try {
         let from={x:msg.x,y:msg.y},to={x:msg.toX,y:msg.toY};
         try { if(advanced.enabled()&&sender.documentId){
@@ -193,7 +201,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ok:true,...result});
       } catch (error: any) {
         sendResponse({ok:false,reason:trusted.cancelledReason(tabId)??'debugger-error',dispatched:error?.dispatched!==false,cancelled:error?.cancelled===true,verificationFailed:error?.verificationFailed===true,inputRecoveryRequired:error?.inputRecoveryRequired===true});
-      }
+      } finally { inputDone(); }
     });
     return true;
   }

@@ -331,6 +331,22 @@ namespace AgentBrowser.Installer {
      using(var form=new SetupForm(new[]{"--no-discover","--install-dir",root})){Invoke(form,"OpenSetup");Assert(Field<TextBox>(form,"ExtensionFolder").Text.Length==0,"modified extension was exposed for Chrome loading");Assert(Field<TextBox>(form,"Status").Text.Contains("modified"),"ownership failure was not shown");}
     }finally{if(bytes!=null)File.WriteAllBytes(file,bytes);Uninstall(root);}
    });
+   Case("an update that kept a modified file shows the result before the connection steps",()=>{
+    string root=Path.Combine(fixture,"kept-result");
+    try{InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{PackageDir=package,InstallDir=root,Start=false,Startup=false,Port=Int32.Parse(FreePort())}),CancellationToken.None,m=>{});
+     File.WriteAllText(Path.Combine(root,"README-install.md"),"user edit",System.Text.Encoding.UTF8);
+     using(var form=new SetupForm(new[]{"--no-discover","--no-start","--no-startup","--install-dir",root,"--package-dir",package})){
+      form.Show();Field<ComboBox>(form,"Operation").SelectedIndex=1;Invoke(form,"Prepare");
+      Assert(Field<TextBox>(form,"ChangePreview").Text.Contains("보관"),"the preview does not say the modified file is kept: "+Field<TextBox>(form,"ChangePreview").Text);
+      Invoke(form,"Apply");
+      string text=Field<TextBox>(form,"ChangePreview").Text;
+      Assert(Field<TextBox>(form,"ChangePreview").Visible&&text.Contains("README-install.user-modified-")&&text.Contains("보관했습니다"),"the result page does not list the kept copy: "+text);
+      Assert(Field<Label>(form,"PageTitle").Text=="업데이트 완료"&&Field<Button>(form,"Preview").Visible&&!Field<Button>(form,"Apply").Visible&&!Field<Button>(form,"Back").Visible,"the result page is not a finished page with [다음]");
+      Assert(Field<Panel>(form,"PreviewPanel").Visible&&!Field<Panel>(form,"ConnectionPanel").Visible,"the connection steps replaced the result before [다음]");
+      form.Close();
+     }
+    }finally{Uninstall(root);}
+   });
    Case("confirmation includes advanced destinations and version",()=>{
     string root=Path.Combine(fixture,"advanced-preview"),startup=Path.Combine(fixture,"chosen-startup");
     using(var form=new SetupForm(new[]{"--no-discover","--no-start","--install-dir",root,"--package-dir",package,"--startup-dir",startup,"--port","49527"})){Invoke(form,"Prepare");string text=Field<TextBox>(form,"ChangePreview").Text;Assert(text.Contains("49527")&&text.Contains(Path.Combine(startup,"AgentBrowser.lnk"))&&text.Contains(InstallerEngine.Read<PackageManifest>(Path.Combine(package,"package-manifest.json")).Version),"advanced confirmation omitted version, port or Startup destination");}

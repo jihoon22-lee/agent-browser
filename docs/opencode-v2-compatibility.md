@@ -92,6 +92,23 @@
 | 사용자 확인(elicitation) | 폼·URL 모두 지원한다고 알린다. 폼은 `form.created` 이벤트로 오며 `data.form = {id, sessionID:"global", title, metadata:{kind:"mcp-elicitation", server, message}, fields}`다. `sessionID`가 실제 세션이 아니라 `"global"`이므로 `GET /api/form`에 보이고 `/api/session/{id}/form`에는 없다. 응답은 `POST /api/session/global/form/{fid}/reply {"answer":{…}}`(204), 취소는 `DELETE`다. 모르는 키는 400. 응답이 없으면 기본 150초 넘게 기다리고, 서버별 `timeout.execution`이 있으면 호출만 시간 초과되고 폼은 남는다. 2026-07-28 세대에서는 `inputResponses`와 `requestState`를 실어 `tools/call`을 다시 보낸다. |
 | 설정 키 | `mcp.servers.<name>.{codemode, protocol, timeout:{startup, catalog, execution}}`(ms), 권한은 `permissions:[{action, resource, effect}]`. |
 
+### 사용자 확인 후 다시 호출하는 형태 (2.4.5·2.5.1 실측, 2026-12-10)
+
+기록용 MCP 서버가 2026-07-28 세대 첫 호출에 `resultType:"input_required"`(폼 요청 `inputRequests.confirm`: 필수 boolean `confirm`, `requestState`)를 돌려준 결과다. 두 버전과 Code Mode 켬/끔이 같다.
+
+- 첫 호출의 `_meta`: `io.modelcontextprotocol/protocolVersion: "2026-07-28"`, `clientCapabilities.elicitation: {form:{}, url:{}}`, `ai.opencode/sessionID`.
+- 폼은 `form.created`로 오고, 응답하면 `form.replied {id, sessionID:"global", answer}`, 취소하면 `form.cancelled {id, sessionID:"global"}`가 온다. 세 이벤트 모두 MCP 서버를 실행한 인스턴스의 `location.directory`를 싣는다.
+- 다시 보내는 `tools/call`은 이름·`arguments`·세션 ID가 첫 호출과 같고, `requestState`를 그대로 돌려주며, `inputResponses.confirm`은 다음과 같다.
+
+| 사용자 동작 | `inputResponses.confirm` |
+|---|---|
+| `{"confirm":true}`로 응답 | `{"action":"accept","content":{"confirm":true}}` |
+| `{"confirm":false}`로 응답 | `{"action":"accept","content":{"confirm":false}}` |
+| 취소(`DELETE`) | `{"action":"cancel"}` |
+
+- `opencode run --standalone`(`--auto` 유무 무관)은 폼을 띄우지 않고 "Cancelled a request for input this run cannot answer"를 출력한 뒤 곧바로 `{"action":"cancel"}`로 다시 호출한다. 멈추거나 자동으로 수락하지 않는다.
+- 폼이 열린 채 세션을 중단하면(`POST /api/session/{id}/interrupt`, 200) `form.cancelled`가 오고 `GET /api/form`에서 사라진다. 도구는 다시 호출되지 않는다(2.4.5·2.5.1, 2026-12-11).
+
 ### HTTP API (두 버전 동일)
 
 - **메시지 페이지:** `GET /api/session/{id}/message?limit=&order=asc|desc&cursor=&type=`. 기본 `limit` 50·`order=desc`, `limit`은 1–200(201 이상 400). 응답 `{data, cursor:{previous, next}}`. `cursor`는 `order`와 함께 보낼 수 없다(400 `InvalidCursorError`). 최신부터 `cursor.next`를 따라가면 과거로 간다. 마지막 실제 페이지도 `next`가 null이 아니며, 그다음 빈 페이지에서 두 커서가 null이 된다. `previous`는 그 뒤에 생긴 메시지를 준다. 390건 세션을 8페이지로 빠짐없이 순회했다.

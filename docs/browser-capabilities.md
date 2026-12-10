@@ -15,7 +15,7 @@
 | 창별 대상 선택 | windows로 일반 창과 팝업형 창의 ID·focused·state·type 확인, list/new에 windowId 지정. 패널의 **대상**에서 팝업 창 탭을 요청 대상으로 지정 | 팝업형 창에는 탭을 만들 수 없어 Chrome이 일반 창에 만든다(작업 편입은 같음). | 창 생성·닫기·크기 변경 도구는 이번 범위 밖. 새 권한 없음 |
 | 기존 탭 연결 | attach에 tabId 지정. 제한 페이지도 메타데이터 연결 후 일반 URL로 이동 가능 | chrome:// 등의 DOM/스크린샷 접근은 허용하지 않음 |
 | 작업 탭 전환 | 같은 Chrome에서 조회·검증한 HTTP(S) tabId로 명시 switch | 기존 탭과 새 탭을 오가며 사용자 전경 포커스는 바꾸지 않음 |
-| 탭 닫기 | close로 현재 명시 선택한 웹 탭. 기존 탭도 선택 후 닫기 가능 | snapshot·폼 확인, beforeunload 유지. about:blank는 Chrome의 DOM 접근 거부로 검사할 수 없어 안전한 close 대상에서 제외한다. 전용 오류가 웹 페이지로 이동 후 검사하거나 그대로 열어 두도록 안내. 강제 닫기 없음 |
+| 탭 닫기 | close로 현재 명시 선택한 웹 탭. 기존 탭도 선택 후 닫기 가능 | snapshot·폼 확인, beforeunload 유지. 편집된 입력만 걸리면 OpenCode v2에서 사용자에게 묻고 허용 시 같은 문서일 때만 닫는다. about:blank는 Chrome의 DOM 접근 거부로 검사할 수 없어 안전한 close 대상에서 제외한다. 전용 오류가 웹 페이지로 이동 후 검사하거나 그대로 열어 두도록 안내. 강제 닫기 없음 |
 | 링크를 새 탭으로 | browser_click의 newTab=true + 최신 ref. 출발 페이지의 click handler를 실행하지 않고 href를 새 탭으로 엶 | 일반 HTTP(S) anchor만. download 속성, JavaScript 버튼·링크를 추측하지 않음 |
 | back/forward/reload/goto | browser_navigate. history는 정확히 한 항목 이동, 완료 관찰. 결과에 도착 페이지 snapshot 포함 | 이동 전 snapshot 불필요. 링크 클릭으로 인한 이동은 navigated:true로 성공 보고 |
 | 신뢰 입력(설정에서 켬) | 최상위 문서의 클릭·더블·오른쪽 클릭·마우스 올리기·끌어다 놓기·키 입력을 Chrome 디버거로 보냄. 고급 기능 off에서는 alert 확인·confirm 취소 후 결과 알림; on에서는 명시 응답 지원. 비활성 작업 탭 캡처 | 기본 꺼짐. 고급 기능 off의 하위 frame과 디버거를 쓸 수 없을 때는 일반 입력(`trusted:false`, 이유 포함). 작업이 끝나면 바로 분리. Control·Meta·Alt 조합은 전체 선택·실행 취소·다시 실행·굵게·기울임·Enter·Backspace·Home·End·화살표만 디버거로 보내고, 붙여넣기·탭 닫기 같은 그 밖의 조합은 일반 입력으로 보낸다. HTML5 끌어다 놓기 원본(draggable·이미지·링크)은 항상 일반 입력 |
@@ -73,7 +73,7 @@ Chrome 125 이상 + 설정의 고급 기능 사용이 필요하다. 디버거를
 - 텍스트/iframe: 문서 ID·실제 부모 WindowProxy 관계·포커스를 확인한 뒤 네이티브 입력한다. 접근 불가·가려짐·변형 frame 등 검증하지 못한 대상은 거부한다. 전송 뒤 응답 유실은 불확실한 실행이며 DOM 입력으로 반복하지 않는다.
 - 캡처: viewport/fullPage/region PNG와 이미지·CSS 좌표 메타데이터. 8백만 픽셀/9 MiB 한도, viewport/region의 30초·1회 captureId. 전체 페이지는 읽기 전용이다.
 - pointer: click/double/right/hover/drag/wheel. 원본 캡처 픽셀 좌표를 사용하며 화면·문서·탭·배율·대상 패치 변경을 검사한다. 현재 패널 요청의 실제 실행 모델과 root tool call을 v1 API에서 확인하고 이미지/도구 capability가 검증될 때만 실행한다. CLI/확인 불가 요청은 좌표 입력 불가다.
-- dialog: 고급 기능에서 confirm/prompt를 기다리고 ID로 응답한다. 소유한 alert은 자동 확인, 지연된 소유 불명확 대화상자는 수동 처리한다. 원래 입력은 dialogPending으로 반환하며 결과를 잊거나 재전송하지 않는다. beforeunload 보호는 유지한다.
+- dialog: 고급 기능에서 confirm/prompt를 기다리고 ID로 응답한다. 소유한 alert은 자동 확인, 지연된 소유 불명확 대화상자는 수동 처리한다. 원래 입력은 dialogPending으로 반환하며 결과를 잊거나 재전송하지 않는다. beforeunload 보호는 유지한다. 요청 자신의 신뢰 입력이 띄운 나가기 경고만 OpenCode v2에서 사용자 확인 후 수락할 수 있다.
 - downloads: savePdf는 작업 탭을 디버거로 인쇄해 PDF로 저장하고, 에이전트가 만든 파일이므로 바로 그 작업에 연결한다. 그 밖에는 선택 권한으로 현재 작업 관찰 창의 후보만 수집한다. Chrome DownloadItem에는 원본 tabId가 없으므로 자동 소유 확정은 하지 않는다. 패널에서 사용자가 연결한 ID만 status/wait가 가능하다. 워커 재시작 시 제한된 상태를 복구하며 절대 경로 대신 파일명만 반환한다.
 
 좌표와 DOM 검사는 검사 직후 변하는 페이지나 모델 판단 오류 전체를 방지한다는 보장이 아니다. 사용자 입력과 CDP 입력의 모든 팝업을 완벽히 구분하지 못하므로 불명확한 소유는 보수적으로 사용자 입력으로 처리한다. 실제 모델의 화면 판단 평가는 도구의 합성 검증과 별도다.

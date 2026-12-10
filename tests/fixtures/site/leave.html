@@ -1,0 +1,8 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>나가기 경고</title></head>
+<body>
+<label for="note">메모</label><input id="note">
+<a id="away" href="detail.html?id=left">상세로 이동</a>
+<script>
+// A synthetic editor that warns before the page is left, as editors with unsaved work do.
+addEventListener("beforeunload", (event) => { event.preventDefault(); event.returnValue = ""; });
+</script></body></html>

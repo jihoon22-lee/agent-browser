@@ -25,6 +25,12 @@
     "default_path": "src/sidepanel/index.html"
   },
   "options_page": "src/options/index.html",
+  "web_accessible_resources": [
+    {
+      "resources": ["src/picker/sink.html"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ],
   "action": {
     "default_title": "AgentBrowser"
   },

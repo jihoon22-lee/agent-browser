@@ -6,6 +6,7 @@ import { ProtocolError, type Req, type RpcError } from '../protocol/envelope';
 import type { SessionStore, Outcome } from './dedupe';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { frameRouter } from './frames';
+import { elementPicker } from './element-picker';
 import { RefTable } from '../content/refs';
 import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
@@ -94,6 +95,15 @@ function effective<T extends { verified?: Record<string, unknown> }>(result: T):
     return { ...result, verified };
 }
 const withEffect = (result: any) => result?.verified?.noEffect && (result.verified.navigated || result.verified.urlChanged || result.verified.domChanged || result.openedTabs?.length) ? effective(result) : result;
+
+/** The user's confirmation covers closing this tab only while it holds exactly the documents the
+ * confirmed refusal named: a reloaded page or a new frame is a different question. */
+function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
+    const answer = confirmed as { kind?: unknown; documents?: unknown } | null | undefined;
+    if (answer?.kind !== 'closeUnsaved' || !Array.isArray(answer.documents)) return false;
+    const named = new Set(answer.documents);
+    return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
+}
 
 export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
@@ -342,9 +352,26 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const top = documents.find(f => f.frameId === 0);
             if (!top) throw new ProtocolError('FRAME_UNAVAILABLE', 'Cannot check the document before closing.');
             await requireSnapshot(p, tabId, top.documentId);
-            const checkClean = async (frame: FrameInfo) => {
+            // Edited input refuses the close. The Bridge may ask the user (mayConfirm): the refusal
+            // then names the documents this check saw, and a re-run the user confirmed
+            // (userConfirmed) tolerates edited input in exactly those documents. A frame that
+            // could not be checked always refuses, and is never offered to the user.
+            const confirmed = confirmsClose(p.userConfirmed, documents);
+            const refusal = (offer = false) => new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'A frame has edited controls or cannot be checked; preserve the tab.', 'never',
+                offer && p.mayConfirm === true ? {confirm: {kind: 'closeUnsaved', url: tab.url, documents: documents.map(frame => frame.documentId)}} : undefined);
+            const checkClean = async (frame: FrameInfo): Promise<'clean' | 'edited'> => {
                 const response = await interruptible(onPage(run, () => api.sendToFrame(tabId, frame, {kind:'cmd', method:'close-check', params:{...p,requestId:req.id}})), signal);
-                if (!response?.ok) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'A frame has edited controls or cannot be checked; preserve the tab.');
+                if (response?.ok) return 'clean';
+                if (response?.error?.code === 'ELEMENT_NOT_INTERACTABLE' && response.error.details?.unsavedInput === true) return 'edited';
+                throw refusal();
+            };
+            /** Edited input the user did not confirm refuses, once every frame has answered. */
+            const settle = async (results: ('clean' | 'edited')[]) => {
+                if (confirmed || !results.includes('edited')) return;
+                // With no one to ask, edited input is the refusal, as it always was.
+                if (p.mayConfirm !== true) throw refusal();
+                await checkDocuments();
+                throw refusal(true);
             };
             const checkDocuments = async () => {
                 const liveDocuments = await frames.list(tabId);
@@ -354,13 +381,17 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // Chrome's error page in a subframe (unreachable host) cannot be injected and holds
             // nothing a person could have edited. Only that case is skipped: a failed navigation
             // that left the old document in place still injects and is checked like any frame.
-            const checkable: FrameInfo[] = [];
+            const checkable: FrameInfo[] = [], first: ('clean' | 'edited')[] = [];
             for (const frame of documents) {
                 try { await onPage(run, () => frames.inject(tabId, frame)); }
                 catch (error) { if (frame.frameId !== 0 && frame.errorOccurred) continue; throw error; }
                 checkable.push(frame);
-                await checkClean(frame);
+                const result = await checkClean(frame);
+                // With no one to ask, the first edited frame decides. Asking needs every frame checked.
+                if (result === 'edited' && !confirmed && p.mayConfirm !== true) throw refusal();
+                first.push(result);
             }
+            await settle(first);
             await checkDocuments();
             let resolve!: (value: unknown) => void;
             const removed = new Promise(r => { resolve = r; });
@@ -372,7 +403,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 // and checked without changing documentId. Re-read every form once
                 // after preflight, concurrently to avoid another sequential sweep.
                 // This is bounded validation, never a retry of the close action.
-                await Promise.all(checkable.map(checkClean));
+                await settle(await Promise.all(checkable.map(checkClean)));
                 await checkDocuments();
                 aborted(signal);
                 run.started = true;
@@ -608,5 +639,5 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         return !!run && !run.controller.signal.aborted && run.req.method === method && Number(run.req.params.tabId) === tabId;
     };
     const frameAllowed=(sender:{tab?:{id?:number};frameId?:number;documentId?:string},id:string)=>{const run=running.get(id);return !!run&&!!run.frame&&!!sender.documentId&&!run.controller.signal.aborted&&run.frame.documentId===sender.documentId&&run.frame.frameId===sender.frameId&&Number(run.req.params.tabId)===sender.tab?.id;};
-    return Object.assign(handle, { disconnect, isRunning, frameAllowed });
+    return Object.assign(handle, { disconnect, isRunning, frameAllowed }, elementPicker(api, frames));
 }

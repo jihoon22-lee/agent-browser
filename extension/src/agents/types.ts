@@ -17,6 +17,9 @@ export type RuntimeCapabilities = {
   vcs?: boolean;
   revertStage?: boolean;
   persistentPty?: boolean;
+  /** Not reported by the Bridge: the v2 adapter reads these from the server's OpenAPI document itself. */
+  automation?: boolean;
+  fsWrite?: boolean;
 };
 
 export type AgentConnection = {
@@ -73,6 +76,38 @@ export type SendCommandInput = {
   delivery?: "steer" | "queue";
 };
 
+/** The checked-out branch of the panel's folder; `status` (changed files) comes from v2 only. */
+export type VcsInfo = { branch?: string; defaultBranch?: string; status?: Data[] };
+/** A project the server knows, with the folder the panel switches to (v1 `worktree`, v2 `canonical`). */
+export type ProjectInfo = { id: string; directory: string; name?: string; vcs?: string; updated?: number };
+
+/** When an OpenCode v2 automation runs (measured on 2.4.5/2.5.1): `every` is a duration such as "5 minutes", at least
+ *  1 minute; `at` is a wall-clock time such as "2026-10-27T09:00" in `tz`. `event` triggers are made outside the panel. */
+export type AutomationTrigger =
+  | { type: "every"; every: string; tz?: string }
+  | { type: "cron"; cron: string; tz?: string }
+  | { type: "at"; at: string; tz?: string }
+  | { type: "event"; server: string; event: string; args?: Data };
+/** `Automation.Info`; `running` is reported from 2.5.1 on. Times are epoch milliseconds. */
+export type AutomationInfo = {
+  id: string;
+  name: string;
+  sessionID?: string;
+  directory?: string;
+  trigger: AutomationTrigger;
+  tz?: string;
+  action: { type: string; prompt?: string; command?: string; to?: Data };
+  status: string;
+  nextDueAt?: number;
+  runCount?: number;
+  lastRunAt?: number;
+  lastOutcome?: string;
+  lastOutput?: string;
+  running?: boolean;
+};
+/** The panel makes only prompt automations, sent to an existing session. */
+export type AutomationInput = { name: string; sessionID: string; trigger: Exclude<AutomationTrigger, { type: "event" }>; prompt: string };
+
 export type FileReadResult = {
   content: string;
   encoding?: "base64";
@@ -92,6 +127,8 @@ export interface AgentClient {
   readonly capabilities: RuntimeCapabilities;
 
   detectCapabilities(): Promise<RuntimeCapabilities>;
+  /** v2: adds the capabilities the Bridge does not report (`automation`) without delaying detectCapabilities. */
+  detectPanelCapabilities?(): Promise<RuntimeCapabilities>;
 
   // Metadata & discovery
   getProviderCatalog(opts?: { timeoutMs?: number }): Promise<ProviderCatalog>;
@@ -99,6 +136,8 @@ export interface AgentClient {
   getCommands(): Promise<Data[]>;
   getSkills(): Promise<Data[]>;
   getMcpStatus(): Promise<Data>;
+  /** Restarts an MCP server's connection. Measured on both versions: a connected server's process is started again. */
+  connectMcp(name: string): Promise<void>;
 
   // Sessions
   listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult>;
@@ -162,10 +201,24 @@ export interface AgentClient {
   cancelJob?(jobId: string): Promise<void>;
   listSavedPermissions?(projectId?: string): Promise<Data[]>;
   deleteSavedPermission?(id: string): Promise<void>;
-  getVcsInfo?(): Promise<{ branch?: string; status?: Data[] } | null>;
+  /** Null outside a repository, while the server has not read it yet (v2 right after boot) or when the read fails. */
+  getVcsInfo?(): Promise<VcsInfo | null>;
+  /** The projects the server knows; switching to one reconnects the panel in its folder. */
+  listProjects?(): Promise<ProjectInfo[]>;
   getUsageLimits?(): Promise<Data | null>;
   putInstruction?(sessionId: string, key: string, value: string): Promise<void>;
   deleteInstruction?(sessionId: string, key: string): Promise<void>;
   activateSkill?(sessionId: string, skillId: string, resume?: boolean): Promise<void>;
   listArtifacts?(sessionId?: string): Promise<Data[]>;
+  /** v2 `/api/experimental/automation` (capability `automation`). Automations run only while the OpenCode server is up. */
+  listAutomations?(): Promise<AutomationInfo[]>;
+  createAutomation?(input: AutomationInput): Promise<AutomationInfo>;
+  controlAutomation?(id: string, action: "pause" | "resume" | "run"): Promise<AutomationInfo>;
+  deleteAutomation?(id: string): Promise<void>;
+  /** v2 (capability `fsWrite`): whether a file exists in the panel's folder. A missing file is false; anything else,
+   * a missing folder included, throws. */
+  projectFileExists?(path: string): Promise<boolean>;
+  /** v2 `/api/experimental/fs/write` (capability `fsWrite`): writes a file in the panel's folder, creating its parent
+   * folders, and returns the path the server wrote. v1 has no file-write API. */
+  writeProjectFile?(path: string, content: string): Promise<{ path?: string }>;
 }

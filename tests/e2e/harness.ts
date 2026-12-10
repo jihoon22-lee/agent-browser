@@ -243,10 +243,12 @@ export class World {
       return this;
     } catch (error) { await this.stop(); throw error; }
   }
-  async newMcp() {
+  /** An MCP client of the Bridge. `initialize: false` is the 2026-07-28 generation (OpenCode v2): no handshake,
+   * every request carries its own `_meta`. */
+  async newMcp({ initialize = true } = {}) {
     const driver = new McpDriver(this.config.bridgeExe, this.bridge.home, this.bridge.port);
     this.drivers.push(driver);
-    return driver.initialize();
+    return initialize ? driver.initialize() : driver;
   }
   async startBridge() {
     this.bridgeProcess = spawn(this.config.bridgeExe, ["serve", "--port", String(this.bridge.port)], {

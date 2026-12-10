@@ -50,6 +50,28 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     // custom commands appear `delayMs` later and `command.updated` announces them (unless `announce` is false,
     // standing in for a panel that subscribed after the event). Set it to start a fresh "boot".
     commandLoad: null,
+    // Real 2.4.5/2.5.1 MCP (measured): GET /api/mcp data:[{name, status:{status, error?}}]; POST .../connect answers 204,
+    // restarts a connected server's process and announces each change with mcp.status.changed {server}. A server whose
+    // process died stays `failed` on its own. `mcpBroken` names servers whose process cannot start.
+    mcp: [{ name: 'browser', status: { status: 'connected' } }],
+    mcpBroken: new Set(),
+    mcpConnects: [],
+    // Opt-in, as real 2.4.5/2.5.1 boot a location (measured): the first GET /api/vcs is empty and the branch is there
+    // about 3 s later. This many upcoming reads answer {branch:{}}.
+    vcsEmptyReads: 0,
+    // Real 2.4.5/2.5.1 automations (measured): create {name, sessionID, trigger: every (1 minute or more) | cron | at,
+    // action: {type:"prompt", prompt, to?}}; without `to` the prompt goes to `sessionID`. No automation event exists, so
+    // a client re-reads. `automationRuns` logs run-now calls; the fixture never calls a model for them.
+    automations: [],
+    automationRuns: [],
+    // Project files written through /api/experimental/fs/write, by absolute path; read back through /api/fs/read.
+    files: new Map(),
+    fileListDelayMs: 100,
+    // GET /api/project (no location) answers a bare array of {id, canonical, vcs, time, sandboxes} (2.4.5/2.5.1 spec).
+    projects: [
+      { id: 'synthetic-v2', canonical: directory, vcs: 'git', time: { created: 1_765_000_000_000, updated: 1_765_100_000_000 }, sandboxes: [] },
+      { id: 'synthetic-v2-other', canonical: '/synthetic/other-v2', vcs: 'git', time: { created: 1_765_000_000_000, updated: 1_765_100_000_000 }, sandboxes: [] },
+    ],
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -299,6 +321,95 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     return job;
   };
 
+  // A project file's absolute path: the request's location[directory] (or the fixture's folder) joined with `rel`.
+  const projectFile = (url, rel) => rel.startsWith('/') ? rel : `${(url.searchParams.get('location[directory]') || directory).replace(/\/+$/, '')}/${rel}`;
+  // A written file's frontmatter value (the panel quotes values as JSON strings).
+  const frontValue = (text, key) => {
+    const front = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? '';
+    const value = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)?.[1]?.trim();
+    if (value === undefined) return undefined;
+    try { return JSON.parse(value); } catch { return value; }
+  };
+  // POST /api/experimental/fs/write?location[directory]=D&path=rel as measured on 2.4.5/2.5.1: raw bytes as
+  // application/octet-stream (anything else 415), parent folders created, {location, data:{path}} back. New
+  // .opencode/{command,commands}/<name>.md and .opencode/{skill,skills}/<name>/SKILL.md files reach the lists a moment later
+  // (`fileListDelayMs`; about 1 s on a real server), announced by command.updated / skill.updated.
+  function fsWrite(method, url, type, text, send) {
+    if (method !== 'POST') return send({ _tag: 'InvalidRequestError', message: 'Method not allowed' }, 405);
+    if (!String(type ?? '').toLowerCase().startsWith('application/octet-stream')) return send({ _tag: 'InvalidRequestError', message: 'Unsupported Media Type' }, 415);
+    const rel = url.searchParams.get('path');
+    if (!rel) return send({ _tag: 'InvalidRequestError', message: 'Missing path', kind: 'Query', field: 'path' }, 400);
+    const absolute = projectFile(url, rel);
+    state.files.set(absolute, text);
+    const command = /^\.opencode\/commands?\/([^/]+)\.md$/.exec(rel), skill = /^\.opencode\/skills?\/([^/]+)\/SKILL\.md$/.exec(rel);
+    const body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (command && !commands.some((item) => item.name === command[1])) {
+        commands.push({ name: command[1], source: 'command', description: frontValue(text, 'description') ?? '', template: body });
+        emit('command.updated', {});
+      }
+      if (skill && !skills.some((item) => item.name === skill[1])) {
+        skills.push({ id: `skill-${skill[1]}`, name: frontValue(text, 'name') ?? skill[1], description: frontValue(text, 'description') ?? '', path: absolute, content: body });
+        emit('skill.updated', {});
+      }
+    }, state.fileListDelayMs);
+    timers.add(timer);
+    return send({ location: { directory: url.searchParams.get('location[directory]') || directory }, data: { path: absolute } });
+  }
+
+  // /api/experimental/automation in the measured 2.4.5/2.5.1 shapes: {data: Automation.Info} answers, DELETE 204, and
+  // InvalidRequestError/SessionNotFoundError/AutomationNotFoundError bodies. Error messages are synthetic.
+  const DURATION = /^(\d+)\s*(second|minute|hour|day)s?$/;
+  const durationMs = (text) => { const match = DURATION.exec(String(text ?? '').trim()); return match ? Number(match[1]) * { second: 1e3, minute: 6e4, hour: 36e5, day: 864e5 }[match[2]] : NaN; };
+  const dueAt = (trigger, now = Date.now()) => trigger.type === 'every' ? now + durationMs(trigger.every) : trigger.type === 'at' ? (Number.isNaN(Date.parse(trigger.at)) ? now + 600_000 : Date.parse(trigger.at)) : now + 60_000;
+  function automationRoute(method, path, url, body, send, res) {
+    const invalid = (message, field) => send({ _tag: 'InvalidRequestError', message, kind: 'Body', ...(field ? { field } : {}) }, 400);
+    if (path === '/api/experimental/automation' && method === 'GET') {
+      const sessionID = url.searchParams.get('sessionID'), dir = url.searchParams.get('directory');
+      return send({ data: state.automations.filter((item) => (!sessionID || item.sessionID === sessionID) && (!dir || item.directory === dir)) });
+    }
+    if (path === '/api/experimental/automation' && method === 'POST') {
+      const allowed = ['sessionID', 'directory', 'name', 'trigger', 'action', 'expires'];
+      const extra = Object.keys(body).find((key) => !allowed.includes(key));
+      if (extra) return invalid('Unexpected key\n  at ["' + extra + '"]', extra);
+      if (typeof body.name !== 'string' || !body.name) return invalid('Expected a non-empty string\n  at ["name"]', 'name');
+      const trigger = body.trigger ?? {};
+      if (trigger.type === 'every') { if (!(durationMs(trigger.every) >= 60_000)) return invalid('every must be at least 1 minute', 'trigger'); }
+      else if (trigger.type === 'cron') { if (typeof trigger.cron !== 'string' || trigger.cron.trim().split(/\s+/).length < 5) return invalid('Invalid cron expression', 'trigger'); }
+      else if (trigger.type === 'at') { if (typeof trigger.at !== 'string' || !trigger.at) return invalid('Expected a time\n  at ["trigger"]["at"]', 'trigger'); }
+      else return invalid('Expected an at, every or cron trigger', 'trigger');
+      const action = body.action ?? {};
+      if (action.type !== 'prompt' || typeof action.prompt !== 'string' || !action.prompt) return invalid('Expected a prompt action', 'action');
+      const session = body.sessionID === undefined ? undefined : state.sessions.find((item) => item.id === body.sessionID);
+      if (body.sessionID !== undefined && !session) return send({ _tag: 'SessionNotFoundError', sessionID: body.sessionID, message: 'Session not found: ' + body.sessionID }, 404);
+      const now = Date.now();
+      const info = {
+        id: next('aut'), name: body.name, projectID: 'synthetic', ...(session ? { sessionID: session.id } : {}),
+        directory: session?.location?.directory ?? body.directory ?? '/synthetic/home', trigger, tz: trigger.tz ?? 'UTC',
+        action: { type: 'prompt', prompt: action.prompt, to: action.to ?? (session ? { session: session.id } : undefined) },
+        status: 'active', nextDueAt: dueAt(trigger, now), runCount: 0, time: { created: now, updated: now },
+      };
+      state.automations.push(info);
+      return send({ data: info });
+    }
+    const match = /^\/api\/experimental\/automation\/([^/]+)(?:\/(pause|resume|run))?$/.exec(path);
+    const info = match && state.automations.find((item) => item.id === match[1]);
+    if (!info) return send({ _tag: 'AutomationNotFoundError', automationID: match?.[1], message: 'Automation not found: ' + (match?.[1] ?? path) }, 404);
+    const now = Date.now(), action = match[2];
+    if (!action && method === 'GET') return send({ data: info });
+    if (!action && method === 'DELETE') { state.automations = state.automations.filter((item) => item !== info); res.writeHead(204); res.end(); return; }
+    if (method !== 'POST' || !action) return send({ _tag: 'InvalidRequestError', message: 'Method not allowed' }, 405);
+    if (action === 'pause') { info.status = 'paused'; delete info.nextDueAt; }
+    if (action === 'resume') { info.status = 'active'; info.nextDueAt = dueAt(info.trigger, now); }
+    if (action === 'run') {
+      state.automationRuns.push(info.id);
+      Object.assign(info, { runCount: info.runCount + 1, lastRunAt: now, lastOutcome: 'fired', lastOutput: '합성 자동화 실행 결과: 예약된 지시를 대상 세션에 보냈습니다.' });
+    }
+    info.time = { ...info.time, updated: now };
+    return send({ data: info });
+  }
+
   const server = createServer(async (req, res) => {
     const origin = req.headers.origin;
     if (origin?.startsWith('chrome-extension://')) {
@@ -322,13 +433,21 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
 
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = decodeURIComponent(url.pathname);
-    let raw = '';
+    const chunks = [];
+    let size = 0;
     for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 25 * 1024 * 1024) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > 25 * 1024 * 1024) {
         send({ error: { message: 'Too large' } }, 413);
         return;
       }
+    }
+    const raw = Buffer.concat(chunks).toString('utf8');
+    // Raw bytes, not JSON: answered before the JSON body is parsed.
+    if (path === '/api/experimental/fs/write') {
+      state.requests.push({ method: req.method, path, query: Object.fromEntries(url.searchParams), body: raw, contentType: req.headers['content-type'] });
+      return fsWrite(req.method, url, req.headers['content-type'], raw, send);
     }
     let body = {};
     try {
@@ -359,14 +478,33 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
       if (path === '/api/skill') return send({ data: skills });
       // Real 2.4.5: data:[{name, status:{status:"connected"|"pending"|"disabled"|"failed"|"needs_auth", error?}}].
-      if (path === '/api/mcp') return send({ location: { directory }, data: [{ name: 'browser', status: { status: 'connected' } }] });
-      if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
+      if (path === '/api/mcp') return send({ location: { directory }, data: state.mcp });
+      const mcpConnect = /^\/api\/experimental\/mcp\/([^/]+)\/connect$/.exec(path);
+      if (mcpConnect && req.method === 'POST') {
+        const server = state.mcp.find((item) => item.name === mcpConnect[1]);
+        if (!server) return send({ _tag: 'McpServerNotFoundError', name: mcpConnect[1], message: 'MCP server not found: ' + mcpConnect[1] }, 404);
+        state.mcpConnects.push(server.name);
+        server.status = { status: 'pending' };
+        emit('mcp.status.changed', { server: server.name });
+        schedule(() => {
+          server.status = state.mcpBroken.has(server.name) ? { status: 'failed', error: 'MCP error -32000: Connection closed' } : { status: 'connected' };
+          emit('mcp.status.changed', { server: server.name });
+        });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (path === '/api/vcs') {
+        if (state.vcsEmptyReads > 0) { state.vcsEmptyReads--; return send({ location: { directory }, data: { branch: {} } }); }
+        return send({ location: { directory }, data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
+      }
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
       if (path === '/api/experimental/artifacts') {
         const sid = url.searchParams.get('sessionID');
         return send({ data: sid ? (state.artifacts.get(sid) || []) : [] });
       }
+      if (path === '/api/experimental/automation' || path.startsWith('/api/experimental/automation/')) return automationRoute(req.method, path, url, body, send, res);
 
       if (path === '/api/event') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
@@ -414,6 +552,15 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         return send({ data: [{ name: '합성 v2 파일.txt', path: '합성 v2 파일.txt', type: 'file', ignored: false }] });
       }
       if (path.startsWith('/api/fs/read/')) {
+        // Project command and skill files are real fixture files: a missing one is the measured 404 FileNotFoundError.
+        const rel = path.slice('/api/fs/read/'.length);
+        if (rel.startsWith('.opencode/')) {
+          const absolute = projectFile(url, rel);
+          if (!state.files.has(absolute)) return send({ _tag: 'FileNotFoundError', path: absolute, message: `File not found: ${absolute}` }, 404);
+          res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' });
+          res.end(state.files.get(absolute));
+          return;
+        }
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('v2 서버 파일 합성 내용');
         return;
@@ -423,16 +570,17 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const activeMap = Object.fromEntries([...state.active].map((sid) => [sid, { type: 'running' }]));
         return send({ data: activeMap });
       }
+      if (path === '/api/project' && req.method === 'GET') return send(state.projects);
       if (path === '/api/session') {
-        if (req.method === 'POST') {
-          const dir = url.searchParams.get('location[directory]') || directory;
-          return send({ data: session(body, dir) });
-        }
+        // Measured: only the body's {location:{directory}} places a new session; a query or header location is ignored.
+        if (req.method === 'POST') return send({ data: session(body, directory) });
         const search = url.searchParams.get('search') || '';
         const parentID = url.searchParams.get('parentID');
         const limit = Number(url.searchParams.get('limit') || 100);
+        // ?directory= lists one folder's sessions, matched exactly (measured).
+        const folder = url.searchParams.get('directory');
         const list = state.sessions
-          .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true))
+          .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true) && (!folder || s.location.directory === folder))
           .sort((a, b) => b.time.updated - a.time.updated)
           .slice(0, limit);
         return send({ data: list });

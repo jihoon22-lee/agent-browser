@@ -7,6 +7,7 @@ import { useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
+import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
 import type { Operation } from "./status-store";
@@ -17,6 +18,14 @@ import type { ConnStatus } from "../background/bridge-connection";
 import { ErrorNotice } from "./ErrorNotice";
 import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
+import { McpServers } from "./McpServers";
+import { VcsBadge } from "./VcsBadge";
+import { AutomationPanel } from "./AutomationPanel";
+import { ProjectList } from "./ProjectList";
+import { ElementPicker, PickedChip } from "./ElementPicker";
+import { pickedChip } from "./element-pick";
+import { SaveAsPanel } from "./SaveAsPanel";
+import { latestUserText } from "./save-as";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
 import { ArtifactCard } from "./a2ui/catalog";
@@ -621,7 +630,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return !Object.entries(wb.state.statuses).some(([id, status]) => id !== wb.sessionId && ["busy", "retry"].includes(status?.type));
   };
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
-  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
+  // request is live and its close or dialog call is the one waiting.
+  const confirming = requestHeld && awaitsConfirmation(messages);
+  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const tokenLine = (value: Data | null) => value ? `입력 ${value.input.toLocaleString()} · 출력 ${value.output.toLocaleString()} · 추론 ${value.reasoning.toLocaleString()} · 캐시 읽기 ${value.cache.read.toLocaleString()} / 쓰기 ${value.cache.write.toLocaleString()}` : "정보 없음";
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
   sessionHandlers.current = {
@@ -670,6 +682,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const environmentPanel = <section className="workspace-bar"><h3>OpenCode 연결</h3>
       <label>실행 환경<select value={wb.profileId} disabled={wb.loading} onChange={event => void wb.connect(event.target.value)}><option value="">환경 선택</option>{wb.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {profile.kind}</option>)}</select></label>
       {wb.profilesLoaded && !wb.profiles.length && <p className="muted">OpenCode 실행 환경이 없습니다. <button onClick={() => void chrome.runtime.openOptionsPage()}>실행 환경 추가</button></p>}
+      {wb.profileId && <ProjectList api={wb.runtime ? wb.client.current : undefined} revision={wb.connectionRevision} currentDirectory={wb.directory} busy={wb.loading} onSwitch={folder => void wb.connect(wb.profileId, folder)} />}
       {wb.runtime && <details><summary>프로젝트·실행 정보</summary><label>작업 디렉터리<input value={directory} onChange={event => setDirectory(event.target.value)} /></label><button disabled={wb.loading || !directory.trim()} onClick={() => void wb.connect(wb.profileId, directory)}>디렉터리 적용</button><p>{wb.runtime.owned ? "Bridge가 관리하는 실행 서버" : "기존 서버에 연결"} · {wb.runtime.baseUrl}</p>{wb.runtime.attachCommand && <p>대화형 터미널·외부 편집기: <code>{wb.runtime.attachCommand}</code></p>}</details>}
     </section>;
   const sessionsPanel = <section className="sessions-panel"><div className="view-heading"><div><span className="eyebrow">CONVERSATIONS</span><h2>세션</h2></div><span className="muted">{wb.sessions.length}개</span></div><form className="toolbar" onSubmit={event => { event.preventDefault(); if (wb.connected) void perform(() => wb.refreshSessions(sessionSearch)); }}><input aria-label="세션 검색" value={sessionSearch} onChange={event => setSessionSearch(event.target.value)} placeholder="세션 검색" /><button type="submit" disabled={!wb.connected}>검색</button><button type="button" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 세션</button></form>
@@ -853,6 +866,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           void perform(() => addFiles(dropped));
         }}>
         {attachments.length > 0 && <div className="attachments">{attachments.map((part, index) => {
+          const picked = pickedChip(part);
+          if (picked) return <PickedChip key={index} part={part} pick={picked} onRemove={() => setAttachments(previous => previous.filter((_, i) => i !== index))} />;
           const isImg = part.type === "file" && typeof part.url === "string" && /^data:image\/(png|jpeg|webp|gif);/i.test(part.url);
           const bytes = part.type === "file" ? dataUrlBytes(part.url) : null;
           return <span className="chip" key={index}>{isImg && <img className="attachment-thumb" src={part.url} alt="" />}{part.type === "agent" ? "@" + part.name : part.filename}{bytes !== null && <small className="chip-size">{formatBytes(bytes)}</small>}<button type="button" aria-label={`${part.filename ?? part.name} 첨부 제거`} onClick={() => setAttachments(previous => previous.filter((_, i) => i !== index))}>×</button></span>;
@@ -868,7 +883,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         {commandSuggestions && <div id="composer-command-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="명령 자동완성">{commandSuggestions.map(item => <button type="button" role="option" key={item.name} onClick={() => { setDraft(`/${item.name} `); composer.current?.focus(); }}><span>/{item.name}</span>{item.description && <small className="suggestion-desc">{item.description}</small>}</button>)}</div>}
         {modelsPanel}
-        <div className="composer-actions"><div className="composer-tools"><label className="attach-button icon-text-btn"><AttachIcon size={11} />파일·이미지<input type="file" multiple onChange={event => { const selectedFiles = [...(event.target.files ?? [])]; event.target.value = ""; void perform(() => addFiles(selectedFiles)); }} /></label><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("current-tab"))}><TabIcon size={11} />현재 탭</button><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("selection"))}><SelectionIcon size={11} />선택 영역</button></div><div className="composer-send">{wb.apiVersion === "v2" && running && wb.capabilities.inbox !== false && (
+        <div className="composer-actions"><div className="composer-tools"><label className="attach-button icon-text-btn"><AttachIcon size={11} />파일·이미지<input type="file" multiple onChange={event => { const selectedFiles = [...(event.target.files ?? [])]; event.target.value = ""; void perform(() => addFiles(selectedFiles)); }} /></label><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("current-tab"))}><TabIcon size={11} />현재 탭</button><button type="button" className="icon-text-btn" onClick={() => void perform(() => addBrowserReference("selection"))}><SelectionIcon size={11} />선택 영역</button><ElementPicker attachments={attachments} run={perform} captureScope={wb.captureScope} onPicked={part => { setAttachments(previous => [...previous, part]); composer.current?.focus(); }} onNotice={setNotice} /></div><div className="composer-send">{wb.apiVersion === "v2" && running && wb.capabilities.inbox !== false && (
           <div className="delivery-toggle" role="group" aria-label="전송 방식">
             <button type="button" className="quiet" aria-pressed={deliveryMode === "steer"} title="현재 실행 흐름에 즉시 반영" onClick={() => setDeliveryMode("steer")}>즉시</button>
             <button type="button" className="quiet" aria-pressed={deliveryMode === "queue"} title="현재 단계가 끝난 뒤 순서대로 실행" onClick={() => setDeliveryMode("queue")}>대기</button>
@@ -1032,7 +1047,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`);
     setDrawer(null);
     composer.current?.focus();
-  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><pre>{JSON.stringify(wb.mcp, null, 2)}</pre></details>;
+  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><McpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} revision={wb.connectionRevision} /></details>;
+  // v2 only, and only when the server's spec has /api/experimental/automation. The current session leads the targets.
+  const automationPanel = wb.apiVersion === "v2" && wb.capabilities.automation
+    ? <AutomationPanel api={wb.client.current} revision={wb.connectionRevision} currentSessionId={wb.sessionId} sessions={wb.session && !wb.sessions.some(item => item.id === wb.session!.id) ? [wb.session, ...wb.sessions] : wb.sessions} />
+    : null;
+  // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
+  // mounted across a reconnect (another project folder), which drops only its preview.
+  const saveAsPanel = wb.profileId ? <SaveAsPanel api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
@@ -1043,7 +1065,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && typeof wb.vcs?.branch === "string" && wb.vcs.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div></div>
+    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span></div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
@@ -1051,7 +1073,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}</div>
+        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><p className="muted">화면 밝기와 취향에 맞는 색을 선택하세요.</p><label>테마<select aria-label="테마" value={theme} onChange={event => chooseTheme(event.target.value)}>{(["system", ...THEMES] as const).map(name => <option key={name} value={name}>{themeNames[name]}</option>)}</select></label><div className="theme-grid">{THEMES.map(name => { const colors = themeTokens(name); return <button key={name} className="theme-card" aria-pressed={theme === name} onClick={() => chooseTheme(name)}><span className="theme-preview" style={{ background: colors["--canvas"] }} aria-hidden="true"><span style={{ background: colors["--surface"], borderColor: colors["--control-border"] }}><i style={{ background: colors["--accent"] }} /><i style={{ background: colors["--text"] }} /><i style={{ background: colors["--muted"] }} /></span></span><strong>{themeNames[name].split(" · ")[0]}</strong><small>{themeNames[name].split(" · ")[1]}</small></button>; })}</div><p className="theme-credit">Catppuccin 색상 · MIT License</p></div>
       </aside>
     </div>

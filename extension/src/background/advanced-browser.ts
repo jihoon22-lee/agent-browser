@@ -17,6 +17,8 @@ export function validateCapture(c:CaptureGeometry,now:Pick<CaptureGeometry,'oper
 }
 export const advancedMethod=(method:string,p:Record<string,unknown>,enabled:boolean)=>['browser.pointer','browser.dialog','browser.downloads'].includes(method)||(method==='browser.screenshot'&&(enabled||(p.scope!==undefined&&p.scope!=='viewport')||p.region!==undefined));
 type Dialog={dialogId:string;type:string;message:string;requestId?:string;operationId:string;generation:number;tabId:number;owned:boolean;state:"open"|"responding"|"uncertain";detached?:boolean};
+/** The user confirmed leaving through this very dialog; any other leave-page dialog is a new question. */
+const confirmsLeave=(confirmed:unknown,d:Dialog)=>{const answer=confirmed as {kind?:unknown;dialogId?:unknown}|null|undefined;return answer?.kind==='leavePage'&&answer.dialogId===d.dialogId;};
 type StoredCapture={geometry:CaptureGeometry;bitmap:ImageBitmap};
 export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedInput,enabled:()=>boolean,ensure:(tabId:number)=>Promise<boolean>,vision:(requestId:unknown,args:Record<string,unknown>)=>Promise<boolean>,current:(tabId:number)=>{id?:string;generation?:number;tabs?:number[]}|null=()=>null,inputStatus?:(tabId:number)=>Promise<{required:boolean;pending?:boolean}>) {
  const works=new Map<string,{tabId:number;method:string;promise:Promise<any>}>();
@@ -154,7 +156,14 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
    if(req.params.action==='list')return {dialogs:d&&d.operationId===req.params.operationId?[d]:[]};
    if(!d||d.dialogId!==req.params.dialogId||d.operationId!==req.params.operationId||d.generation!==req.params.generation)throw new ProtocolError('STALE_ELEMENT','The dialog has already closed or belongs to another request.');
    if(d.detached)throw new ProtocolError('FORBIDDEN_METHOD','The debugger detached while this dialog was open, so it cannot be answered here. Respond in Chrome, then take a snapshot.');
-   if(!d.owned||d.type==='beforeunload')throw new ProtocolError('FORBIDDEN_METHOD','This dialog belongs to the user. Handle it in Chrome.');
+   if(!d.owned)throw new ProtocolError('FORBIDDEN_METHOD','This dialog belongs to the user. Handle it in Chrome.');
+   if(d.type==='beforeunload'&&!(req.params.accept===true&&confirmsLeave(req.params.userConfirmed,d))){
+     // Leaving loses what the page warns about. This request's own action raised the warning, so
+     // the Bridge may ask the user (mayConfirm); a re-run they confirmed answers this very dialog.
+     const offer=req.params.accept===true&&req.params.mayConfirm===true&&req.params.text===undefined&&d.state==='open';
+     const url=offer?(await api.tabsGet(tabId).catch(()=>undefined))?.url:undefined;
+     throw new ProtocolError('FORBIDDEN_METHOD','This dialog belongs to the user. Handle it in Chrome.','never',offer?{confirm:{kind:'leavePage',...(url?{url}:{}),dialogId:d.dialogId}}:undefined);
+   }
    if(d.state!=='open')throw new ProtocolError('BROWSER_BUSY','A reply is already in progress or uncertain. Inspect the dialog in Chrome.');
    if(typeof req.params.accept!=='boolean'||(req.params.text!==undefined&&(typeof req.params.text!=='string'||req.params.text.length>4000)))throw new ProtocolError('INVALID_PARAMS','Invalid dialog answer.');
    if(req.params.text!==undefined&&d.type!=='prompt')throw new ProtocolError('INVALID_PARAMS','Text is only valid for a prompt.');

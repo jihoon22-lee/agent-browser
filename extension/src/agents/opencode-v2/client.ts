@@ -3,6 +3,8 @@ import type { ProviderCatalog } from "../opencode-v1/types";
 import type {
   AgentClient,
   AgentConnection,
+  AutomationInfo,
+  AutomationInput,
   Data,
   FileReadResult,
   MessagePage,
@@ -13,7 +15,10 @@ import type {
   SendPromptInput,
   SessionListResult,
   UiMessage,
+  VcsInfo,
+  ProjectInfo,
 } from "../types";
+import { normalizeProjects } from "../projects";
 import {
   normalizeForm,
   normalizeMcpList,
@@ -55,6 +60,16 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) finish();
   });
 }
+
+/** A plain path inside the panel's folder. The server takes absolute paths and `..` too (it does not keep writes inside
+ * the location), so the panel never sends one. */
+function relativePath(path: string): string {
+  if (!path || path.startsWith("/") || path.includes("\\") || /^[A-Za-z]:/.test(path) || path.split("/").some(part => part === ".." || part === ""))
+    throw new Error("작업 폴더 안의 상대 경로만 쓸 수 있습니다.");
+  return path;
+}
+
+const NO_AUTOMATION_FOLDER = "작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다. 실행 설정에서 작업 디렉터리를 정하면 그 폴더의 자동화를 보여 줍니다.";
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -167,6 +182,7 @@ export class OpenCodeV2Adapter implements AgentClient {
   private _capabilities: RuntimeCapabilities;
   private capabilitiesProbed: boolean;
   private capabilitiesPromise: Promise<RuntimeCapabilities> | null = null;
+  private panelProbe: Promise<RuntimeCapabilities> | null = null;
   private readonly authorization?: string;
   private readonly sessionModels = new Map<string, string>();
   private readonly sessionAgents = new Map<string, string>();
@@ -238,6 +254,31 @@ export class OpenCodeV2Adapter implements AgentClient {
     return value as T;
   }
 
+  /** Capabilities the Bridge does not report; see detectPanelCapabilities. */
+  private static panelCapabilities(has: (path: string) => boolean): RuntimeCapabilities {
+    return { automation: has("/api/experimental/automation"), fsWrite: has("/api/experimental/fs/write") };
+  }
+
+  /**
+   * Adds the keys the Bridge does not report (`automation`, `fsWrite`), read from the server's spec once. With the
+   * Bridge's keys known, detectCapabilities still resolves at once, so the reads that depend on them never wait for this probe.
+   */
+  async detectPanelCapabilities(): Promise<RuntimeCapabilities> {
+    const panelKeys = Object.keys(OpenCodeV2Adapter.panelCapabilities(() => false)) as (keyof RuntimeCapabilities)[];
+    if (panelKeys.every(key => this._capabilities[key] !== undefined)) return this._capabilities;
+    if (!this.capabilitiesProbed) return this.detectCapabilities();
+    this.panelProbe ??= (async () => {
+      try {
+        const doc = await this.request<{ paths?: Record<string, unknown> }>("GET", "/openapi.json", { timeoutMs: 10_000 });
+        const paths = doc?.paths ?? {};
+        this._capabilities = { ...this._capabilities, ...OpenCodeV2Adapter.panelCapabilities(p => Object.prototype.hasOwnProperty.call(paths, p)) };
+      } catch { /* unknown for now: the next call reads again */ }
+      finally { this.panelProbe = null; }
+      return this._capabilities;
+    })();
+    return this.panelProbe;
+  }
+
   async detectCapabilities(): Promise<RuntimeCapabilities> {
     if (this.capabilitiesProbed) return this._capabilities;
     if (this.capabilitiesPromise) return this.capabilitiesPromise;
@@ -248,6 +289,7 @@ export class OpenCodeV2Adapter implements AgentClient {
         const has = (p: string) => Object.prototype.hasOwnProperty.call(paths, p);
         this._capabilities = {
           ...this._capabilities,
+          ...OpenCodeV2Adapter.panelCapabilities(has),
           durableLog: has("/api/experimental/session/{sessionID}/log"),
           instructions: has("/api/experimental/session/{sessionID}/instructions/entries/{key}"),
           jobs: has("/api/experimental/job"),
@@ -316,6 +358,10 @@ export class OpenCodeV2Adapter implements AgentClient {
   async getMcpStatus(): Promise<Data> {
     const res = await this.request<{ data: V2McpServer[] }>("GET", "/api/mcp", { includeLocation: true });
     return normalizeMcpList(res?.data ?? []);
+  }
+
+  async connectMcp(name: string): Promise<void> {
+    await this.request("POST", `/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { includeLocation: true });
   }
 
   async listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult> {
@@ -616,6 +662,32 @@ export class OpenCodeV2Adapter implements AgentClient {
     return { content: bytesToBase64(buffer), encoding: "base64", mimeType };
   }
 
+  async projectFileExists(path: string): Promise<boolean> {
+    const url = this.buildUrl(`/api/fs/read/${relativePath(path).split("/").map(encodeURIComponent).join("/")}`, {}, true);
+    const response = await this.fetcher(url, { method: "GET", headers: this.headers(false, "*/*"), signal: AbortSignal.timeout(30_000), redirect: "error", cache: "no-store", credentials: "omit" });
+    // Only whether it is there matters: the content is not read.
+    if (response.ok) { await response.body?.cancel().catch(() => {}); return true; }
+    const text = await response.text().catch(() => "");
+    let details: unknown = text;
+    try { details = JSON.parse(text); } catch { /* not JSON */ }
+    // 404 is also LocationNotFoundError (measured spec): only a missing file means the path is free.
+    if (response.status === 404 && (details as { _tag?: unknown } | null)?._tag === "FileNotFoundError") return false;
+    throw new OpenCodeApiError(response.status, details);
+  }
+
+  async writeProjectFile(path: string, content: string): Promise<{ path?: string }> {
+    const url = this.buildUrl("/api/experimental/fs/write", { path: relativePath(path) }, true);
+    const headers = this.headers();
+    headers.set("Content-Type", "application/octet-stream");
+    const response = await this.fetcher(url, { method: "POST", headers, body: new TextEncoder().encode(content), signal: AbortSignal.timeout(60_000), redirect: "error", cache: "no-store", credentials: "omit" });
+    const text = await response.text();
+    let value: unknown = text;
+    try { value = text ? JSON.parse(text) : undefined; } catch { /* kept as text */ }
+    if (!response.ok) throw new OpenCodeApiError(response.status, value);
+    const written = (value as { data?: { path?: unknown } } | undefined)?.data?.path;
+    return typeof written === "string" ? { path: written } : {};
+  }
+
   async listPendingQuestions(): Promise<Data[]> {
     const res = await this.request<{ data: V2FormInfo[] }>("GET", "/api/form", { includeLocation: true });
     return (res?.data ?? []).map(normalizeForm);
@@ -693,7 +765,11 @@ export class OpenCodeV2Adapter implements AgentClient {
   async deleteSavedPermission(id: string): Promise<void> {
     await this.request("DELETE", `/api/permission/saved/${encodeURIComponent(id)}`);
   }
-  async getVcsInfo(): Promise<{ branch?: string; status?: Data[] } | null> {
+  /**
+   * `GET /api/vcs` → `{provider, branch:{current, default}}`. Measured: the first call after a location boots is empty
+   * and the branch is there about 3 s later. Only `current` names the checked-out branch; `default` is never shown in its place.
+   */
+  async getVcsInfo(): Promise<VcsInfo | null> {
     try {
       const [vcs, status] = await Promise.all([
         this.request<{
@@ -703,17 +779,13 @@ export class OpenCodeV2Adapter implements AgentClient {
         this.request<{ data?: Data[] }>("GET", "/api/vcs/status", { includeLocation: true }).catch(() => ({ data: [] })),
       ]);
       const rawBranch = vcs?.data?.branch ?? vcs?.branch;
-      const branch =
-        typeof rawBranch === "string"
-          ? rawBranch || undefined
-          : typeof rawBranch?.current === "string" && rawBranch.current
-            ? rawBranch.current
-            : typeof rawBranch?.default === "string" && rawBranch.default
-              ? rawBranch.default
-              : undefined;
+      const branch = typeof rawBranch === "string"
+        ? rawBranch || undefined
+        : typeof rawBranch?.current === "string" && rawBranch.current ? rawBranch.current : undefined;
+      const defaultBranch = typeof rawBranch === "object" && typeof rawBranch?.default === "string" && rawBranch.default ? rawBranch.default : undefined;
       const statusList = Array.isArray(status?.data) ? status.data : [];
-      if (!branch && !statusList.length) return null;
-      return { branch, status: statusList };
+      if (!branch) return null;
+      return { branch, ...(defaultBranch ? { defaultBranch } : {}), status: statusList };
     } catch { return null; }
   }
   async getUsageLimits(): Promise<Data | null> {
@@ -741,6 +813,36 @@ export class OpenCodeV2Adapter implements AgentClient {
       query: sessionId ? { sessionID: sessionId } : undefined,
     });
     return res?.data ?? [];
+  }
+
+  /** `GET /api/project` (no location) → `[{id, canonical, vcs, time, sandboxes}]`, a bare array in the spec. */
+  async listProjects(): Promise<ProjectInfo[]> {
+    return normalizeProjects(await this.request("GET", "/api/project"), "canonical");
+  }
+
+  // Automations (2.4.5/2.5.1, measured): the endpoints take no location; the list is narrowed to the project of the
+  // panel's folder. A prompt automation without `to` continues `sessionID`. No automation event exists.
+  async listAutomations(): Promise<AutomationInfo[]> {
+    // Without `directory` the server lists every project's automations, not this folder's.
+    if (!this.directory) throw new Error(NO_AUTOMATION_FOLDER);
+    const res = await this.request<{ data?: unknown }>("GET", "/api/experimental/automation", { query: { directory: this.directory } });
+    return Array.isArray(res?.data) ? res.data.filter((item): item is AutomationInfo => typeof item?.id === "string" && typeof item?.name === "string") : [];
+  }
+
+  async createAutomation(input: AutomationInput): Promise<AutomationInfo> {
+    const res = await this.request<{ data: AutomationInfo }>("POST", "/api/experimental/automation", {
+      body: { name: input.name, sessionID: input.sessionID, trigger: input.trigger, action: { type: "prompt", prompt: input.prompt } },
+    });
+    return res.data;
+  }
+
+  async controlAutomation(id: string, action: "pause" | "resume" | "run"): Promise<AutomationInfo> {
+    const res = await this.request<{ data: AutomationInfo }>("POST", `/api/experimental/automation/${encodeURIComponent(id)}/${action}`);
+    return res.data;
+  }
+
+  async deleteAutomation(id: string): Promise<void> {
+    await this.request("DELETE", `/api/experimental/automation/${encodeURIComponent(id)}`);
   }
 
   async events(onEvent: (event: NormalizedEvent) => void, onConnection: (connected: boolean) => void, signal: AbortSignal): Promise<void> {

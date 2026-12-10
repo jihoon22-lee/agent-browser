@@ -9,8 +9,20 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
   const streams = new Set(), timers = new Set();
   let sequence = 0;
   const next = prefix => prefix + '_' + String(++sequence).padStart(6, '0');
-  const state = { sessions: [], messages: new Map(), questions: [], permissions: [], statuses: {}, requests: [], replies: [], modelsCalled: 0 };
+  // Real 1.19.6 MCP (measured): GET /mcp is {name: {status, error?}}; POST /mcp/{name}/connect restarts a connected server's
+  // process and revives a dead one; a server whose process died stays `failed` until then; no event on connect.
+  // `mcpBroken` names servers whose process cannot start, so a connect leaves them `failed`.
+  // GET /vcs is {branch, default_branch} (measured on 1.19.6, which sends no branch event); {} outside a repository.
+  // GET /project items are {id, worktree, vcs, time, sandboxes}; a folder outside git is {id:"global", worktree:"/"}.
+  // GET /session?directory= lists only that folder's sessions (measured).
   const directory = '/synthetic/workspace';
+  const projectTime = { created: 1_765_000_000_000, updated: 1_765_100_000_000 };
+  const state = { sessions: [], messages: new Map(), questions: [], permissions: [], statuses: {}, requests: [], replies: [], modelsCalled: 0, mcp: { browser: { status: 'connected' } }, mcpBroken: new Set(), mcpConnects: [], vcs: { branch: 'main', default_branch: 'main' },
+    projects: [
+      { id: 'synthetic', worktree: directory, vcs: 'git', time: projectTime, sandboxes: [] },
+      { id: 'synthetic-other', worktree: '/synthetic/other-project', vcs: 'git', time: projectTime, sandboxes: [] },
+      { id: 'global', worktree: '/', time: projectTime, sandboxes: [] },
+    ] };
   const tokens = { input: 20, output: 8, reasoning: 2, cache: { read: 10, write: 0 } };
   const model = { id: 'fixture', providerID: 'fixture', name: '합성 모델', api: { id: 'fixture', url: 'http://127.0.0.1', npm: '@ai-sdk/openai-compatible' }, family: 'fixture', capabilities: { temperature: true, reasoning: true, attachment: true, toolcall: true, input: { text: true, image: true, audio: false, video: false, pdf: true }, output: { text: true, image: false, audio: false, video: false, pdf: false }, interleaved: false }, cost: { input: 0, output: 0, cache: { read: 0, write: 0 } }, limit: { context: 8192, input: 7000, output: 1024 }, status: 'active', options: {}, headers: {}, release_date: '2026-01-01', variants: { brief: {}, deep: {} } };
   const provider = { id: 'fixture', name: '합성 제공자', source: 'config', env: [], options: {}, models: { fixture: model, alternate: { ...model, id: 'alternate', name: '대체 합성 모델' } } };
@@ -74,7 +86,17 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
       if (path === '/agent') return send([{ name: 'build', mode: 'primary', native: true, permission: [], options: {} }, { name: 'custom-fixture', description: '사용자 에이전트', mode: 'all', permission: [], options: {} }]);
       if (path === '/command') return send(commands);
       if (path === '/skill') return send([{ name: 'attached-skill', description: '정의를 첨부하는 스킬', location: '/synthetic/skills/SKILL.md', content: '# 합성 스킬\n현재 문서의 요약을 작성한다.' }]);
-      if (path === '/mcp') return send({ browser: { status: 'connected' } });
+      if (path === '/mcp') return send(state.mcp);
+      if (path === '/vcs') return send(state.vcs);
+      if (path === '/project') return send(state.projects);
+      const mcpConnect = /^\/mcp\/([^/]+)\/connect$/.exec(path);
+      if (mcpConnect && req.method === 'POST') {
+        const name = mcpConnect[1];
+        if (!state.mcp[name]) return send({ _tag: 'McpServerNotFoundError', name, message: 'MCP server not found: ' + name }, 404);
+        state.mcpConnects.push(name);
+        state.mcp[name] = state.mcpBroken.has(name) ? { status: 'failed', error: 'MCP error -32000: Connection closed' } : { status: 'connected' };
+        return send(true);
+      }
       if (path === '/event') { res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }); streams.add(res); res.write('data: ' + JSON.stringify({ id: next('evt'), type: 'server.connected', properties: {} }) + '\n\n'); req.on('close', () => streams.delete(res)); return; }
       if (path === '/question' && req.method === 'GET') return send(state.questions);
       if (path === '/permission' && req.method === 'GET') return send(state.permissions);
@@ -88,7 +110,7 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
       if (path === '/session/status') return send(state.statuses);
       if (path === '/session') {
         if (req.method === 'POST') return send(session(body, url.searchParams.get('directory') || directory));
-        const search = url.searchParams.get('search') || '', roots = url.searchParams.get('roots') === 'true', limit = Number(url.searchParams.get('limit') || 100); return send(state.sessions.filter(value => value.title.includes(search) && (!roots || !value.parentID)).sort((a, b) => b.time.updated - a.time.updated).slice(0, limit));
+        const search = url.searchParams.get('search') || '', roots = url.searchParams.get('roots') === 'true', limit = Number(url.searchParams.get('limit') || 100), folder = url.searchParams.get('directory'); return send(state.sessions.filter(value => value.title.includes(search) && (!roots || !value.parentID) && (!folder || value.directory === folder)).sort((a, b) => b.time.updated - a.time.updated).slice(0, limit));
       }
       if (path === '/find/file') return send(['합성 파일.txt', 'README.md'].filter(value => value.includes(url.searchParams.get('query') || '')));
       if (path === '/file/content') return send({ type: 'text', content: '서버 파일 합성 내용', mimeType: 'text/plain' });

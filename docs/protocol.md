@@ -221,6 +221,21 @@ background는 활성 worker에서 15초 주기, suspended worker에서는 1분 a
 
 독립 검토 보완: top document가 열거되지 않으면 history 이동은 dispatch 전에 거부하며 새 문서로 fallback하지 않는다. 닫기 사전 검사 후 frame/document 집합을 다시 확인하여 교체·추가·제거된 iframe이 있으면 닫지 않는다. 첫 사전 검사 뒤 모든 frame의 폼을 병렬로 한 번 재검사하고 문서 집합도 재확인한다. 앞서 검사한 frame이 뒤 frame의 검사 중 편집되면 닫기를 보내지 않는다. 재검사는 한 번으로 제한하며 dirty/검사 불가/문서 변경은 안전하게 중단한다. 여러 frame의 검사는 원자적 트랜잭션이 아니므로 각 frame의 최종 응답 이후에 발생한 편집까지 저장 여부를 보장하지 않는다. 포인터 이벤트 처리 중 href/DOM identity가 바뀌면 실제 click 직전에 다시 검사하여 STALE_ELEMENT로 중단한다.
 
+### 사용자 확인 후 다시 실행 (OpenCode v2)
+
+두 거절은 사용자가 확인하면 진행할 수 있다. 편집된 입력 때문에 거절한 탭 닫기와, 이 요청의 신뢰 입력이 띄운 나가기 경고(beforeunload)를 수락하려는 `browser_dialog respond accept:true`다. 다른 거절은 그대로다.
+
+- 조건: MCP 클라이언트가 2026-07-28 세대이고 폼 질문을 알린다(`clientCapabilities.elicitation`에 `form`이 있거나, `url` 없이 elicitation만 알림). 호출은 패널 요청과 그 작업에 묶여 있어야 하며, 명시한 `operationId`는 그 작업과 같아야 한다. v1·`initialize` 세대·폼을 못 묻는 클라이언트·패널 요청 밖 호출은 이전과 같은 거절을 받는다.
+- 프록시는 `tool.call`에 `elicit:true`를 싣고, serve는 그 호출을 확장에 `mayConfirm:true`로 보낸다. 확장은 확인할 수 있는 거절에만 `details.confirm` 표지를 붙인다. 닫기는 `{kind:"closeUnsaved", url, documents}`(검사한 모든 문서 ID), 나가기 경고는 `{kind:"leavePage", url, dialogId}`다. 검사할 수 없는 frame이 하나라도 있으면 표지를 붙이지 않는다. 콘텐츠의 닫기 검사는 편집된 입력을 `details.unsavedInput`으로 구분해 알린다.
+- serve는 표지를 모델 결과에서 지우고, 일회용 처리 번호(`cfm_…`, 10분, 최대 64개)에 거절 결과·표지·호출 키(runtime·세션·요청·작업·generation·현재 탭·도구·정규화한 인수)를 묶는다. 프록시는 `resultType:"input_required"`와 필수 boolean `confirm` 하나뿐인 폼 질문을 돌려준다. 질문 문장은 Bridge가 만들며 사이트의 호스트(ASCII HTTP(S))만 넣는다. 페이지 제목·대화상자 문구는 넣지 않는다. 사용자가 답하기 전에는 모델에게 아무것도 전달하지 않는다.
+- 다시 온 호출의 `inputResponses.confirm`이 `{action:"accept", content:{confirm:true}}`이고 처리 번호의 키가 지금 호출과 같을 때만, serve는 저장한 표지를 `userConfirmed`로 확장에 보낸다. 확장은 그 검사 하나만 넘긴다. 닫기는 같은 문서 집합에서만 편집된 입력을 허용하며 검사할 수 없는 frame과 문서 변경은 그대로 거절한다. 나가기 경고는 같은 `dialogId`의 대화상자만 수락한다. 그 밖의 답(false, cancel, decline, 답 없음)이나 만료·재사용된 번호는 처음 거절을 그대로 돌려주고 아무것도 실행하지 않는다.
+- 모델이 인수에 넣은 `userConfirmed`·`mayConfirm`·`confirmation`은 스키마 밖 키라 버려지며 브라우저에 닿지 않는다. 처리 번호는 MCP `requestState`로만 오간다.
+- 패널: OpenCode v2는 이 질문을 대화에 묶이지 않은 전역 폼(`sessionID:"global"`, `metadata.server:"browser"`)으로 띄운다. 패널은 폼이 생긴 프로젝트(`location.directory`)를 기록하고, 같은 프로젝트에서 패널 요청이 진행 중이며 **탭 닫기 또는 대화상자 수락 호출이 아직 실행 중인 대화**에만 "브라우저 작업 확인" 카드(진행 허용·거부)로 보인다. 다른 전역 폼은 이전처럼 표시하지 않는다. 사이드 패널이 닫혀 있어도 확장 아이콘의 대기 표시가 켜진다.
+- 폼에는 어느 대화의 질문인지가 실리지 않는다. 같은 프로젝트의 두 대화가 동시에 닫기·수락 확인을 기다리는 드문 경우에는 두 대화 모두에 두 카드가 보이며, 문장이 사이트를 밝히고 각 카드는 한 번만 적용된다.
+- 제품이 등록하는 `mcp.servers.browser`에는 실행 시간 제한이 없어, 호출은 사용자가 답할 때까지 기다린다. 처리 번호가 만료된 뒤(10분)나 Bridge가 다시 시작된 뒤에 온 답은 아무것도 실행하지 않고 "확인이 더 이상 열려 있지 않다"는 거절로 끝난다. 답이 온 사이 호출 키가 달라졌으면(현재 탭 변경 등) 허용이어도 실행하지 않고 처음 거절을 돌려준다. **응답 중단**으로 세션을 중단하면 OpenCode가 폼을 취소해 카드가 사라진다(2.4.5·2.5.1 실측).
+- `browser_dialog` 설명은 "나가기 경고 수락에는 사용자 확인이 필요하다"고 알린다. 확인을 물을 수 없는 클라이언트에서는 같은 시도가 이전과 같은 거절로 끝난다.
+- Chrome 자체의 beforeunload 경고는 계속 사용자 몫이다. 확인 후 닫기에서 페이지가 경고를 띄우면 Chrome에서 사용자가 답한다.
+
 
 ## 새 탭 시작·즐겨찾기 읽기 후속 계약
 

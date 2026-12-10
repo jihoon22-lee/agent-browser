@@ -1,7 +1,8 @@
 /** Test-only synthetic OpenCode v2.4.5 API surface. */
 type V2FixtureSession = { id: string; title: string; revert?: { messageID: string; staged?: boolean; files?: Array<{ path: string; additions?: number; deletions?: number }> }; [key: string]: unknown };
 type V2FixtureMessage = { id: string; type: string; [key: string]: unknown };
-type V2FixtureRequest = { method: string; path: string; query: Record<string, string>; body: Record<string, any> };
+/** `body` is the parsed JSON body; for /api/experimental/fs/write it is the raw text, with its `contentType`. */
+type V2FixtureRequest = { method: string; path: string; query: Record<string, string>; body: Record<string, any>; contentType?: string };
 export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number }): Promise<{
   origin: string;
   username: string;
@@ -26,6 +27,16 @@ export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number }): 
     failNextCompaction: boolean;
     logReplayDelayMs: number;
     commandLoad: { delayMs: number; announce?: boolean; readyAt?: number } | null;
+    mcp: Array<{ name: string; status: { status: string; error?: string } }>;
+    mcpBroken: Set<string>;
+    mcpConnects: string[];
+    vcsEmptyReads: number;
+    automations: Array<Record<string, any> & { id: string; name: string; status: string }>;
+    automationRuns: string[];
+    projects: Array<{ id: string; canonical: string; vcs?: string; time: { created: number; updated: number }; sandboxes: string[] }>;
+    /** Project files by absolute path (written through fs/write, or set up by a test). */
+    files: Map<string, string>;
+    fileListDelayMs: number;
   };
   session(body?: { title?: string; parentID?: string; model?: unknown; agent?: string }): V2FixtureSession;
   emit(type: string, data: Record<string, unknown>, sessionID?: string): unknown;
