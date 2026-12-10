@@ -48,9 +48,9 @@ async fn initialize_and_list_tools_over_stdio() {
     m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
     let r = m.recv().await;
     let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 13, "no browser has reported its settings, so the gated tools are left out");
     assert!(names.contains(&"browser_upload"));
-    assert!(names.contains(&"browser_bookmarks"));
+    assert!(!names.contains(&"browser_bookmarks"));
     assert!(names.contains(&"browser_snapshot"));
 }
 
@@ -66,7 +66,7 @@ async fn every_initialize_revision_is_served_as_requested() {
         assert!(r["result"]["capabilities"]["tools"].is_object(), "{version}: {r}");
         m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
         m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-        assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17, "{version}");
+        assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 13, "{version}");
         m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"}}})).await;
         assert!(m.recv().await["result"]["content"][0]["text"].as_str().unwrap().contains("BROWSER_DISCONNECTED"), "{version}");
     }
@@ -93,7 +93,7 @@ async fn the_2026_revision_is_served_without_initialize() {
     assert!(r["result"]["supportedVersions"].as_array().unwrap().contains(&json!("2026-07-28")), "{r}");
     assert!(r["result"]["capabilities"]["tools"].is_object(), "{r}");
     m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":meta}})).await;
-    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 13);
     m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"},"_meta":meta}})).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true, "{r}");
@@ -102,7 +102,7 @@ async fn the_2026_revision_is_served_without_initialize() {
     m.send(json!({"jsonrpc":"2.0","id":4,"method":"tools/list"})).await;
     assert!(m.recv().await["error"].is_object());
     m.send(json!({"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"_meta":meta}})).await;
-    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 13);
 }
 
 #[tokio::test]
@@ -198,7 +198,7 @@ async fn tools_list_works_without_any_serve_and_calls_report_disconnected() {
     let started = std::time::Instant::now();
     m.init().await;
     m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(m.recv().await["result"]["tools"].as_array().unwrap().len(), 13);
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "initialize and tools/list waited for the Bridge: {:?}", started.elapsed());
     // The call waits for the start attempt that began with the process, then reports its failure.
     m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"}}})).await;
@@ -234,6 +234,91 @@ async fn the_session_a_client_names_reaches_the_bridge_in_both_protocol_generati
         assert_eq!(named["ok"], true, "{generation}: {named}");
         assert!(named["operationId"].is_string(), "{generation}: {named}");
     }
+}
+
+/// A synthetic browser that only reports which setting-gated tools it would run now.
+async fn reporting_browser(port: u16, token: &str) -> common::Ws {
+    let mut ws = common::ws_connect(port, "/extension", Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")).await.unwrap();
+    common::hello(&mut ws, "extension", token, "settings-fixture").await;
+    ws
+}
+async fn report_tools(ws: &mut common::Ws, tools: Value) {
+    use futures_util::SinkExt;
+    let event = agent_browser_bridge::rpc::Envelope::evt("browser.tools", json!({ "tools": tools }));
+    ws.send(tokio_tungstenite::tungstenite::Message::text(event.to_text())).await.unwrap();
+}
+impl McpChild {
+    /// Reads messages until one matches, failing after `seconds`.
+    async fn recv_until(&mut self, seconds: u64, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs().max(1);
+            let message = self.recv_within(left).await;
+            if matches(&message) { return message; }
+        }
+    }
+    async fn tool_names(&mut self, id: u32, meta: &Value) -> Vec<String> {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{"_meta":meta}})).await;
+        let reply = self.recv_until(15, |m| m["id"] == json!(id)).await;
+        reply["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    }
+}
+const GATED: [&str; 4] = ["browser_bookmarks", "browser_pointer", "browser_dialog", "browser_downloads"];
+
+/// Tools a browser would refuse for a settings reason are left out until the selected browser says it
+/// would run them, and the client hears of each change: through the peer after `initialize`, through
+/// its `subscriptions/listen` stream in the 2026-07-28 generation (as OpenCode v2 subscribes).
+#[tokio::test]
+async fn the_tool_list_follows_the_selected_browsers_settings_in_both_generations() {
+    let modern = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"0"}});
+    for generation in ["initialize", "discover"] {
+        let (home, serve, cfg) = common::start_test_serve().await;
+        let mut m = spawn_mcp(home.path(), serve.port).await;
+        let meta = if generation == "initialize" { m.init().await; json!({}) } else {
+            m.send(json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":modern}})).await;
+            assert_eq!(m.recv().await["result"]["capabilities"]["tools"]["listChanged"], true, "{generation}");
+            m.send(json!({"jsonrpc":"2.0","id":"listen:0","method":"subscriptions/listen","params":{"_meta":modern,"notifications":{"toolsListChanged":true}}})).await;
+            let acknowledged = m.recv_until(15, |msg| msg["method"] == "notifications/subscriptions/acknowledged").await;
+            assert_eq!(acknowledged["params"]["notifications"]["toolsListChanged"], true, "{acknowledged}");
+            modern.clone()
+        };
+        let before = m.tool_names(2, &meta).await;
+        assert_eq!(before.len(), 13, "{generation}: settings are unknown, so the gated tools are left out: {before:?}");
+        assert!(GATED.iter().all(|name| !before.iter().any(|listed| listed == name)), "{generation}: {before:?}");
+
+        let mut browser = reporting_browser(serve.port, &cfg.token).await;
+        report_tools(&mut browser, json!({"browser_bookmarks":true,"browser_dialog":true,"browser_downloads":true,"browser_pointer":false})).await;
+        let changed = m.recv_until(15, |msg| msg["method"] == "notifications/tools/list_changed").await;
+        if generation == "discover" { assert_eq!(changed["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], "listen:0", "{changed}"); }
+        let after = m.tool_names(3, &meta).await;
+        assert_eq!(after.len(), 16, "{generation}: {after:?}");
+        assert!(!after.iter().any(|name| name == "browser_pointer") && after.iter().any(|name| name == "browser_bookmarks"), "{generation}: {after:?}");
+
+        // A tool left out of the list still reaches the Bridge when called, and is refused there as before.
+        let call = |id: u32| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"browser_pointer","arguments":{"captureId":"c","x":1,"y":1},"_meta":meta}});
+        m.send(call(4)).await;
+        let refused = m.recv_until(25, |msg| msg["id"] == json!(4)).await;
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("OPERATION_REQUIRED"), "{generation}: routed like any tool, not unknown: {text}");
+
+        // The browser goes away: the list it decided stays.
+        drop(browser);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(m.tool_names(5, &meta).await, after, "{generation}");
+    }
+}
+
+#[tokio::test]
+async fn listed_tools_carry_a_title_and_reads_say_they_only_read() {
+    let (home, serve, _cfg) = common::start_test_serve().await;
+    let mut m = spawn_mcp(home.path(), serve.port).await;
+    m.init().await;
+    m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
+    let tools = m.recv().await["result"]["tools"].as_array().unwrap().clone();
+    let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap().clone();
+    assert_eq!(find("browser_snapshot")["title"], "Page snapshot");
+    assert_eq!(find("browser_snapshot")["annotations"]["readOnlyHint"], true);
+    assert!(find("browser_click")["annotations"].is_null(), "a write has no hint, so clients assume it changes the page");
 }
 
 fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }

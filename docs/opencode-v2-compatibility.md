@@ -21,6 +21,20 @@
 | 이벤트 스트림 | `GET /api/event?types=...` (`text/event-stream`), `: heartbeat`, 연결 시 `server.connected` | 봉투: `{ id, created?, type, location?, durable?: { aggregateID, seq, version }, metadata?, data }` |
 | 내구성 세션 로그 | `GET /api/experimental/session/{id}/log?after=<seq>&follow=true` | `durable.seq` 기반 무손실 재생·구독(기능 감지 후 사용, 미지원 시 `/api/event`+재조회 폴백) |
 
+## CLI 실행·Code Mode·권한 (2.4.5·2.5.1 실측, 2026-12-10)
+
+격리 `XDG_*`·HOME과 로컬 가짜 OpenAI 호환 서버로 확인했다. 모델에 보낸 요청 본문을 직접 읽어 도구 목록과 시스템 프롬프트를 비교했다.
+
+| 항목 | 확인 결과 |
+|---|---|
+| `run`·`debug`·`api` | `--help`에 따르면 기본은 백그라운드 서비스 연결이다(플래그 없이 실행해 확인하지는 않았다). 격리 실행은 전역 플래그 `--standalone`(내부 `serve --stdio` 자식)을 써야 한다. `models`에는 `--verbose`가 없고, `api GET /api/model`은 카탈로그가 비동기로 채워져 단발 호출에서 `[]`다. 가격은 `serve` 후 `/api/model`을 폴링해 읽는다(`cost`는 tier 배열, 도구 능력은 `capabilities.tools`). |
+| 모델 지정 | 설정의 `model`을 그대로 쓴다(`-m` 생략 가능). `agents.<id>.system`은 기본 하네스 프롬프트를 대체하지만 `<env>`(작업 폴더·작업 루트·TMPDIR 경로)와 `# Your Model`(공급자 ID·모델 ID·이름)은 항상 붙는다. |
+| Code Mode | `mcp.servers.<name>.codemode` 기본값은 켜짐. 켜지면 모델에 `execute` 하나만 노출되고 MCP 도구는 `tools.<server>.<tool>`로 호출한다. `execute`가 권한으로 막히면 경고 없이 네이티브 도구(`<server>_<tool>`)로 되돌아간다. Code Mode가 켜진 서버의 도구를 모델이 직접 부르면 `<tool-repair>` 안내를 앞에 붙여 `execute`로 실행한다. 꺼진 서버의 네이티브 호출은 그대로 실행된다. |
+| Code Mode 이벤트 | `tool_use`의 `part.tool`은 `execute`, 입력은 `{code}`, 중첩 호출은 `state.metadata.metadata.toolCalls[]`(`tool: "browser.browser_tabs"`, `status: completed\|error\|interrupted`, `input`)에 남는다. 호출별 결과는 없고 출력은 스크립트 반환값뿐이다. MCP `isError`는 `error`가 된다. v2 `part.id`는 공급자 호출 ID, `part.partID`가 파트 ID다. |
+| 권한 | `permissions`는 `{action, resource, effect}` 목록이고 마지막 일치 규칙이 이긴다. `[{*,*,deny}, {browser_*,*,allow}]`이면 요청의 도구 목록이 브라우저 MCP 도구뿐이다(`shell`·`read`·`write`는 "No tool named"). Code Mode에서는 `execute` 허용이 추가로 필요하며 `execute` 안의 `fetch`는 `webfetch` 권한으로 거부된다. 기본 에이전트 규칙 뒤에 내장 `browser:*:deny`·`skill:browser:deny`가 붙는다. 명시적 허용 규칙만으로 비대화형 실행이 되므로 `--auto`는 필요 없다. |
+| 정책 | `policies`의 `provider.use` resource는 공급자 ID다(`provider/*` 형식은 라우팅 실패). `mcp.use`는 서버 이름. `integration.use` 거부는 사용자 정의 공급자까지 막는다. `tool.use`의 resource 형식은 확인하지 못했다. |
+| 이름 충돌 | MCP 서버 이름이 `browser`이면 Code Mode 카탈로그가 그 네임스페이스를 OpenCode 데스크톱 앱 내장 브라우저 설명(`browser.tabs.open({ url })` 등)으로 소개한다. 도구 수(17)와 MCP instructions는 AgentBrowser 것이다. |
+
 ## 기능별 v2 경로 매핑
 
 | 기능 | v2 경로 | 비고 |
@@ -54,3 +68,42 @@
 - **MCP 초기화 지연:** location 최초 요청 직후 `/api/mcp`가 빈 배열 `[]` 또는 `pending`을 반환할 수 있으므로 Bridge 준비 루프에서 `connected`까지 대기한다.
 - **카탈로그 비동기 초기화:** 새 location 최초 요청 직후 `/api/provider`·`/api/model`이 빈 배열 `[]`을 반환한 뒤 약 1초 후 `provider.updated`·`model.updated`·`agent.updated`·`command.updated` 이벤트와 함께 채워진다. Extension은 해당 이벤트를 수신해 카탈로그를 자동 갱신한다.
 - **MCP `notifications/progress` 실측 결과:** `opencode v2.4.5` MCP 클라이언트는 아직 MCP `notifications/progress`를 `session.tool.progress`로 전달하지 않으며, `session.tool.progress`는 OpenCode 내장 도구(셸·코드모드·하위 작업 등)가 `metadata`를 담아 방출한다. 따라서 Bridge MCP에 미사용 진행 알림을 추가하지 않고, Extension `LiveActivityDock`·`ToolCard`는 `session.tool.progress`를 범용 렌더링한다.
+
+## 2.5.1 비교와 추가 실측 (2026-12-10)
+
+격리한 임시 `XDG_*`·`OPENCODE_CONFIG` 환경에서 실제 **2.4.5**와 **2.5.1** 바이너리를 띄워 확인했다. 모델 요청은 받아 적기만 하는 가짜 공급자로 보냈고(도구 호출 스모크 1회만 사용자 허용 모델), 사용자 전역 설정은 읽기만 했다. 2.5.1 명세는 [reference/opencode-2.5.1-openapi.json](./reference/opencode-2.5.1-openapi.json)에 있다.
+
+### 명세 차이 (2.4.5 → 2.5.1)
+
+- 제거된 경로는 없다. 추가 7개: `GET /api/session/{id}/context/usage`·`context/raw`, `POST /api/experimental/mcp/{server}/app/resource`·`app/call`, `GET|PUT|DELETE /api/experimental/secret`.
+- 스키마: `Automation.Info`에 `running`, `Automation.Target` 하위 에이전트 형식에 `model`, `Mcp.RemoteConfigEncoded`에 `identity`, `Provider.Info`에 `experimental.identity`, `/api/event`에 `env_secret.updated`.
+- 세션·메시지 목록(`limit`/`order`/`cursor`/`type`)·권한·폼·프로젝트·VCS·커맨드·스킬·파일 경로는 그대로다.
+
+### MCP 클라이언트로서의 동작 (기록용 stdio MCP 서버로 확인, 두 버전 동일)
+
+| 항목 | 결과 |
+|---|---|
+| 호출 세션 | 모든 `tools/call`의 `_meta["ai.opencode/sessionID"]`에 호출한 세션 ID가 온다. Code Mode 켬/끔, 두 프로토콜 세대 모두. 하위 에이전트 호출은 하위 세션 ID이고, 상위는 `GET /api/session/{id}`의 `parentID`다. |
+| 프로토콜 세대 | 서버별 `protocol: "auto"`(기본)는 `server/discover`를 먼저 보내고, 응답하면 `initialize` 없이 2026-07-28 방식으로 계속한다(`subscriptions/listen`, 요청마다 `_meta`의 `io.modelcontextprotocol/protocolVersion`·`clientCapabilities`). `-32601`이면 `initialize 2025-11-25`로 내려간다. `"legacy"`·`"2026-07-28"`로 고정할 수 있다. |
+| Code Mode | 서버별 `codemode` 기본은 켬이다. 모델에는 도구 정의 대신 `- <server> (N tools, none shown)`만 가고, 모델이 `search`로 찾아 `execute` 안의 JS에서 `tools.<server>.<tool>(…)`로 부른다. `codemode: false`면 도구가 `<server>_<tool>` 이름으로 그대로 노출된다. |
+| 도구 메타데이터 | `title`·annotations는 모델에 가지 않는다. `outputSchema`는 Code Mode `search` 결과의 TS 반환 타입으로만 쓰인다. |
+| 결과 | 텍스트는 텍스트로, 이미지는 모든 모드에서 사용자 메시지 첨부로 전달된다. `structuredContent`는 일반 모드에서 버려지고 Code Mode에서는 텍스트 대신 JS 값이 된다(없으면 값은 JSON 문자열). `outputSchema` 대조 검증은 하지 않는다. |
+| `tools/list_changed` | 받으면 3–200ms 안에 목록을 다시 읽고 다음 모델 요청에 반영한다. Code Mode에서는 `<system-update>` 사용자 메시지가 추가된다. |
+| 사용자 확인(elicitation) | 폼·URL 모두 지원한다고 알린다. 폼은 `form.created` 이벤트로 오며 `data.form = {id, sessionID:"global", title, metadata:{kind:"mcp-elicitation", server, message}, fields}`다. `sessionID`가 실제 세션이 아니라 `"global"`이므로 `GET /api/form`에 보이고 `/api/session/{id}/form`에는 없다. 응답은 `POST /api/session/global/form/{fid}/reply {"answer":{…}}`(204), 취소는 `DELETE`다. 모르는 키는 400. 응답이 없으면 기본 150초 넘게 기다리고, 서버별 `timeout.execution`이 있으면 호출만 시간 초과되고 폼은 남는다. 2026-07-28 세대에서는 `inputResponses`와 `requestState`를 실어 `tools/call`을 다시 보낸다. |
+| 설정 키 | `mcp.servers.<name>.{codemode, protocol, timeout:{startup, catalog, execution}}`(ms), 권한은 `permissions:[{action, resource, effect}]`. |
+
+### HTTP API (두 버전 동일)
+
+- **메시지 페이지:** `GET /api/session/{id}/message?limit=&order=asc|desc&cursor=&type=`. 기본 `limit` 50·`order=desc`, `limit`은 1–200(201 이상 400). 응답 `{data, cursor:{previous, next}}`. `cursor`는 `order`와 함께 보낼 수 없다(400 `InvalidCursorError`). 최신부터 `cursor.next`를 따라가면 과거로 간다. 마지막 실제 페이지도 `next`가 null이 아니며, 그다음 빈 페이지에서 두 커서가 null이 된다. `previous`는 그 뒤에 생긴 메시지를 준다. 390건 세션을 8페이지로 빠짐없이 순회했다.
+- **세션 집계:** `Session.Info`의 `cost`, `tokens:{input, output, reasoning, cache:{read, write}}`는 턴 전체 합계다.
+- **커맨드·스킬 파일:** 프로젝트 `.opencode/{command,commands}/*.md`, `.opencode/{skill,skills}/<name>/SKILL.md`를 읽는다. 새 파일은 약 1초 안에 `command.updated`·`skill.updated`(`data:{}`)와 함께 목록에 나타난다. `~/.opencode/`는 읽지 않는다. `POST /api/location/reload`(204)는 대기 중인 권한·폼을 취소한다.
+- **파일 쓰기:** `POST /api/experimental/fs/write?location[directory]=D&path=rel/x`, 본문은 `Content-Type: application/octet-stream`(다른 형식은 415). 상위 폴더를 만들고 `{data:{path}}`를 준다. 명세상 위치 밖 경로를 막지 않는다.
+- **셸:** `POST /api/session/{id}/shell {"command"}`(204)은 모델 호출 없이 세션 폴더에서 실행하고 `type:"shell"` 메시지를 남긴다. `shell: ask` 권한의 영향을 받지 않는다.
+- **프로젝트:** 프로젝트 ID는 저장소의 최초 커밋 해시다. `GET /api/project` 항목은 `{id, canonical, vcs, time, sandboxes}`. 세션 생성 위치는 본문 `{"location":{"directory":D}}`만 유효하고(쿼리·헤더는 조용히 무시), 목록은 `?directory=`(정확히 일치)·`?project=`로 거른다.
+- **MCP 상태:** `GET /api/mcp` → `data:[{name, status:{status, error?}}]`, 값은 `connected`·`pending`·`disabled`·`failed`·`needs_auth`. `POST /api/experimental/mcp/{name}/connect|disconnect`(204, 모르는 이름 404). 연결된 서버에 `connect`를 부르면 프로세스를 다시 띄운다. 프로세스가 죽으면 `failed`로 남고 스스로 다시 띄우지 않는다. 이벤트는 `mcp.status.changed {server}`.
+- **VCS:** `GET /api/vcs` → `{provider, branch:{current, default}}`(첫 호출은 비어 있고 약 3초 안에 채워짐). 브랜치 전환 뒤 약 10ms 안에 `vcs.branch.updated {branch}`가 온다.
+- **자동화(`/api/experimental/automation`):** 만들기 본문은 `{name, sessionID, trigger:{type:"every", every:"1 minute"} | {type:"cron", cron, tz} | {type:"at", at, tz?}, action:{type:"prompt", prompt, to?:{session} | {subagent}}}`. `every`는 1분 이상이어야 한다. `to`가 없으면 `sessionID` 세션에 이어 붙이고, `to.subagent`는 실행마다 `ses_aut_<자동화 ID>_<횟수>` 하위 세션을 만든다. 클라이언트가 붙어 있지 않아도 실행되며 서버를 다시 시작해도 유지된다. 실행 중 생긴 권한 요청은 20분 넘게 대기 상태로 남았고 자동화 기록에는 드러나지 않는다. 자동화 전용 이벤트는 없다. `pause`·`resume`·`run`·`DELETE`, 목록 `?sessionID=`.
+- **지연 채움:** `/api/mcp`·`/api/skill`·`/api/command`·`/api/vcs`는 시작 직후 첫 호출에 빈 값을 줄 수 있다.
+
+미확인: 자동화의 `event` 트리거와 `code` 동작, `PATCH /api/experimental/config`, 비용 집계(가짜 모델은 가격이 없다).
+
