@@ -60,9 +60,9 @@ fn build() -> Vec<ToolDef> {
                 "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},
                 "additionalProperties":false}) },
         ToolDef { name: "browser_snapshot", title: "Page snapshot", read_only: true, description:
-            "Read page text and refs (DOM-based). Navigation, press and page-changing clicks already include one. query keeps matching lines, rows and elements. Continue with offset/elementOffset/frameOffset.",
+            "Read page text and refs (DOM-based). Navigation, press and page-changing clicks already include one. query keeps matching lines, rows and elements. since=an earlier snapshotId returns only changes. Continue with offset/elementOffset/frameOffset.",
             schema: json!({"type":"object","properties":{"operationId":op(),
-                "query":{"type":"string","maxLength":80},
+                "query":{"type":"string","maxLength":80},"since":{"type":"integer"},
                 "maxChars":{"type":"integer","minimum":200,"maximum":20000},
                 "offset":{"type":"integer","minimum":0},
                 "elementOffset":{"type":"integer","minimum":0},

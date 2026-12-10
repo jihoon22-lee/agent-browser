@@ -33,9 +33,19 @@ export async function readSnapshot(
     snapshotDeadline: number,
 ): Promise<unknown> {
     const p = req.params;
+    const since = typeof p.since === 'number' ? p.since : undefined;
+    if (since !== undefined && typeof p.query === 'string' && p.query.trim())
+        throw new ProtocolError('INVALID_PARAMS', 'since reads what changed in the whole page; omit query.');
     // A slow subresource must not prevent reading an already available DOM.
     const snapshotId = await deps.store.nextSnapshotId(), results: unknown[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [];
     const allFrames = (await deps.frames.list(tabId)).map(f => ({ ...f })).sort((a, b) => a.frameId - b.frameId);
+    /** Why a frame is read in full although `since` was given, or undefined when it can be compared:
+     * only the same document of this operation's tab, as the earlier snapshot read it, is. */
+    const fullReason = async (f: FrameInfo): Promise<SinceReason | undefined> => {
+        const earlier = await deps.store.binding(since!, f.frameId);
+        if (!earlier || earlier.operationId !== String(p.operationId) || earlier.tabId !== tabId) return f.frameId === 0 ? 'unknown-snapshot' : 'not-in-snapshot';
+        return earlier.documentId === f.documentId ? undefined : 'document-changed';
+    };
     const frameOffset = Math.max(0, Number(p.frameOffset ?? 0));
     let used = 0, framesNextOffset: number | null = null;
     for (let index = frameOffset; index < allFrames.length; index++) {
@@ -47,11 +57,16 @@ export async function readSnapshot(
         try {
             // Injection into a page blocked by a dialog never returns either.
             await deps.onPage(() => deps.frames.inject(tabId, f));
+            const reason = since === undefined ? undefined : await fullReason(f);
+            const { since: _since, ...rest } = p;
             const result = await deps.sendFrameSnapshot(tabId, f, {
-                ...p, snapshotId, frameId: f.frameId, maxChars: p.maxChars ?? (f.frameId === 0 ? 4000 : 1000),
+                ...rest, snapshotId, frameId: f.frameId, maxChars: p.maxChars ?? (f.frameId === 0 ? 4000 : 1000),
                 offset: p.offset ?? 0, elementOffset: p.elementOffset ?? 0,
+                ...(since !== undefined && !reason ? { since } : {}),
             });
-            const withDocument = { ...result, documentId: f.documentId, frameRef: `s${snapshotToken(snapshotId)}f${f.frameId}` };
+            // The page itself may no longer hold that snapshot (restored from the back/forward cache, or five newer ones).
+            const frameSince = since === undefined || result?.diff ? undefined : { diff: false, reason: reason ?? 'expired' };
+            const withDocument = { ...result, documentId: f.documentId, frameRef: `s${snapshotToken(snapshotId)}f${f.frameId}`, ...(frameSince ? { since: frameSince } : {}) };
             const length = jsonBytes(withDocument);
             if (length > SNAPSHOT_RESPONSE_BYTES) throw new ProtocolError('FRAME_UNAVAILABLE', 'The frame exceeded the snapshot response budget.');
             if (used + length > SNAPSHOT_RESPONSE_BYTES) { framesNextOffset = index; break; }
@@ -87,12 +102,19 @@ export async function readSnapshot(
         // Totals count every match, not just the page returned (elementOffset/offset).
         ? results.some((f: any) => (f.elementsTotal ?? f.elements?.length ?? 0) > 0 || (f.text?.totalChars ?? (f.text?.content ? 1 : 0)) > 0) : undefined;
     if (queryMatched) for (const f of results as any[]) if (Array.isArray(f.limits)) f.limits = f.limits.filter((l: string) => l !== 'query-no-match');
+    // The answer follows the top document (or the first frame of a later page of frames): compared with
+    // the earlier snapshot, or read in full and saying why.
+    const lead = (results as any[]).find(f => f.frameId === 0) ?? (results as any[])[0];
+    const sinceInfo = since === undefined ? undefined : lead?.diff ? { snapshotId: since, diff: true } : { snapshotId: since, diff: false, reason: lead?.since?.reason ?? 'expired' };
     return {
-        snapshotId, ...(queryMatched === undefined ? {} : { queryMatched }), loading: current.status === 'loading',
+        snapshotId, ...(queryMatched === undefined ? {} : { queryMatched }), ...(sinceInfo ? { since: sinceInfo } : {}), loading: current.status === 'loading',
         url: tab.url === undefined ? undefined : clipText(tab.url, 2048), title: tab.title === undefined ? undefined : clipText(tab.title, 256),
         tabId, frames: results, frameErrors: errors,
         framesOffset: frameOffset, framesTotal: allFrames.length, framesNextOffset, framesTruncated: framesNextOffset !== null,
         limits: [...(Number(tab.url?.length) > 2048 ? ['url-truncated'] : []), ...(Number(tab.title?.length) > 256 ? ['title-truncated'] : [])],
-        note: 'DOM element list, not the accessibility tree. After navigation, sorting, pagination, or rerender, wait for expected text then snapshot again and identify the target by name/href; never reuse an element index. Use frameOffset, elementOffset, or text offset to continue truncated results. Pass query to read only matching lines, rows and elements.',
+        note: sinceInfo?.diff ? DIFF_NOTE(since!) : (sinceInfo ? `since was ignored (${sinceInfo.reason}): this is a full snapshot. ` : '') + FULL_NOTE,
     };
 }
+type SinceReason = 'unknown-snapshot' | 'not-in-snapshot' | 'document-changed' | 'expired';
+const FULL_NOTE = 'DOM element list, not the accessibility tree. After navigation, sorting, pagination, or rerender, wait for expected text then snapshot again and identify the target by name/href; never reuse an element index. Use frameOffset, elementOffset, or text offset to continue truncated results. Pass query to read only matching lines, rows and elements.';
+const DIFF_NOTE = (since: number) => `Only changes since snapshot ${since} of this document: elements added or changed (marked change, with new refs), removed elements by their old ref, and text lines added (+) or removed (-). Refs you hold for unchanged elements still work. Continue with elementOffset or offset and the same since; a frame marked since.diff=false is read in full.`;

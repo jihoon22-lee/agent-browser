@@ -115,6 +115,7 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
     if name=="browser_dialog" && args["action"]=="respond" && (!args["dialogId"].is_string() || !args["accept"].is_boolean()) {return Err(invalid("respond requires dialogId and accept"));}
     if name=="browser_downloads" && args["action"]!="list" && !args["downloadId"].is_i64() {return Err(invalid("status/wait requires downloadId"));}
     if name=="browser_screenshot" && ((args["scope"]=="region") != args["region"].is_object()) {return Err(invalid("region is required only for scope=region"));}
+    if name=="browser_snapshot" && !args["since"].is_null() && !args["query"].is_null() {return Err(invalid("since reads what changed in the whole page; omit query"));}
     if let Some(wait) = args.get("waitFor").filter(|v| !v.is_null()) {
         if !matches!(name,"browser_click"|"browser_press") || args["newTab"]==true {
             return Err(invalid("waitFor is only for click/press in the same tab, without newTab"));

@@ -83,7 +83,7 @@
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Read page text and refs (DOM-based). Navigation, press and page-changing clicks already include one. query keeps matching lines, rows and elements. Continue with offset/elementOffset/frameOffset.",
+    "description": "Read page text and refs (DOM-based). Navigation, press and page-changing clicks already include one. query keeps matching lines, rows and elements. since=an earlier snapshotId returns only changes. Continue with offset/elementOffset/frameOffset.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -110,6 +110,9 @@
         "query": {
           "maxLength": 80,
           "type": "string"
+        },
+        "since": {
+          "type": "integer"
         }
       },
       "type": "object"

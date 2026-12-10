@@ -463,6 +463,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_snapshot_reads_changes_since_an_earlier_snapshot_id_but_not_with_a_query() {
+        let snapshot = &tools::find("browser_snapshot").unwrap().schema;
+        assert!(validate(snapshot, &json!({"since": 301_234_567})).is_ok());
+        assert!(validate(snapshot, &json!({"since": "s4h2kxf"})).is_err(), "since is the snapshotId number a result returned");
+        assert!(validate_action("browser_snapshot", &json!({"since": 7})).is_ok());
+        assert!(validate_action("browser_snapshot", &json!({"since": 7, "query": "Total"})).is_err(), "a diff is of the whole page");
+    }
+
+    #[test]
     fn drag_needs_a_target_and_only_drag_takes_one() {
         assert!(validate_action("browser_click", &json!({"ref":"a","mode":"drag"})).is_err());
         assert!(validate_action("browser_click", &json!({"ref":"a","mode":"drag","toRef":"b"})).is_ok());
