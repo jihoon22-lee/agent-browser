@@ -1,4 +1,4 @@
-import type { ProcessableMessage } from "@a2ui/web_core";
+import { MAX_GLOBAL_DEPTH, type ProcessableMessage } from "@a2ui/web_core";
 
 export const AGENT_BROWSER_CATALOG_ID = "https://agent-browser.local/catalogs/v1";
 const STANDARD_V1_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -11,7 +11,15 @@ const MAX_TABLE_COLUMNS = 30;
 const MAX_TABLE_ROWS = 200;
 const MAX_KV_ITEMS = 50;
 const MAX_CHILDREN = 100;
-const MAX_INLINE_DEPTH = 20;
+/**
+ * The library's own limit (`MAX_GLOBAL_DEPTH`, 50): the deepest component level below `root`, and the deepest
+ * JSON nesting inside one message. `MessageProcessor` only enforces it under a `validationConfig`, which the card
+ * does not use, so the parser enforces it here.
+ */
+export const A2UI_MAX_NESTING_DEPTH = MAX_GLOBAL_DEPTH;
+const MAX_INLINE_DEPTH = A2UI_MAX_NESTING_DEPTH;
+const DEPTH_TRUNCATED_WARNING = `컴포넌트 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 깊은 부분을 생략했습니다.`;
+const DEPTH_REJECTED_ERROR = `A2UI 데이터의 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 카드를 표시하지 않습니다.`;
 
 const UAX31_ID_RE = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
 const UAX31_START_RE = /^[\p{XID_Start}_]/u;
@@ -428,10 +436,17 @@ function sanitizeComponents(
     collected.push(comp);
   };
 
+  /** Whether an inline child below the depth limit can be flattened; notes the ones that cannot. */
+  const withinInlineDepth = (depth: number): boolean => {
+    if (depth < MAX_INLINE_DEPTH) return true;
+    warnings.push(DEPTH_TRUNCATED_WARNING);
+    return false;
+  };
+
   /** Flattens a child slot that may be a string ID or an inline component object; returns its raw ID. */
   const resolveChildSlot = (slot: unknown, depth: number): string | null => {
     if (typeof slot === "string" && slot.trim()) return slot.trim();
-    if (isInlineComponent(slot) && depth < MAX_INLINE_DEPTH) {
+    if (isInlineComponent(slot) && withinInlineDepth(depth)) {
       return ingestComponent(slot, depth + 1);
     }
     return null;
@@ -442,7 +457,7 @@ function sanitizeComponents(
     if (typeof rawList === "string" && rawList.trim()) {
       return [rawList.trim()];
     }
-    if (isInlineComponent(rawList) && depth < MAX_INLINE_DEPTH) {
+    if (isInlineComponent(rawList) && withinInlineDepth(depth)) {
       const id = ingestComponent(rawList, depth + 1);
       return id ? [id] : [];
     }
@@ -1637,6 +1652,132 @@ function normalizeMessage(
   return null;
 }
 
+/** Child component IDs a component references: the same slots the root detection in `sanitizeComponents` reads. */
+function childRefs(comp: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  for (const key of ["child", "content", "trigger"] as const) {
+    const ref = comp[key];
+    if (typeof ref === "string") ids.push(ref);
+  }
+  if (Array.isArray(comp.children)) {
+    for (const child of comp.children) if (typeof child === "string") ids.push(child);
+  } else if (isRecord(comp.children) && typeof comp.children.componentId === "string") {
+    ids.push(comp.children.componentId);
+  }
+  if (Array.isArray(comp.tabs)) {
+    for (const tab of comp.tabs) if (isRecord(tab) && typeof tab.child === "string") ids.push(tab.child);
+  }
+  return ids;
+}
+
+/**
+ * Bounds the rendered component tree of one surface to `A2UI_MAX_NESTING_DEPTH` levels below `root`.
+ * A component's depth is its longest path from `root`; a reference back to an ancestor is left alone, because the
+ * renderer draws a cycle once. A component that sits at the limit and still has children becomes a short Text leaf.
+ * Iterative, so a pathological tree cannot overflow the stack. Returns whether anything was cut.
+ */
+function limitComponentDepth(components: Array<Record<string, unknown>>): boolean {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const comp of components) if (typeof comp.id === "string") byId.set(comp.id, comp);
+  if (!byId.has("root")) return false;
+
+  // Depth-first walk: record finish order and keep only the references that do not close a cycle.
+  const onStack = 1, done = 2;
+  const state = new Map<string, number>();
+  const forward = new Map<string, string[]>();
+  const finished: string[] = [];
+  const stack: Array<{ id: string; next: number; refs: string[] }> = [];
+  const enter = (id: string) => {
+    state.set(id, onStack);
+    forward.set(id, []);
+    stack.push({ id, next: 0, refs: childRefs(byId.get(id)!).filter(ref => byId.has(ref)) });
+  };
+  enter("root");
+  while (stack.length) {
+    const top = stack[stack.length - 1]!;
+    if (top.next < top.refs.length) {
+      const child = top.refs[top.next++]!;
+      const seen = state.get(child);
+      if (seen === onStack) continue;
+      forward.get(top.id)!.push(child);
+      if (seen !== done) enter(child);
+    } else {
+      state.set(top.id, done);
+      finished.push(top.id);
+      stack.pop();
+    }
+  }
+
+  // Reverse finish order is a topological order of the remaining references: relax to the longest path.
+  const depth = new Map<string, number>([["root", 0]]);
+  for (let i = finished.length - 1; i >= 0; i--) {
+    const id = finished[i]!;
+    const own = depth.get(id) ?? 0;
+    for (const child of forward.get(id)!) {
+      if ((depth.get(child) ?? -1) < own + 1) depth.set(child, own + 1);
+    }
+  }
+
+  let cut = false;
+  for (const [id, level] of depth) {
+    const comp = byId.get(id)!;
+    if (level < A2UI_MAX_NESTING_DEPTH || childRefs(comp).length === 0) continue;
+    for (const key of Object.keys(comp)) if (key !== "id") delete comp[key];
+    comp.component = "Text";
+    comp.text = "…";
+    cut = true;
+  }
+  return cut;
+}
+
+/** Whether any value nests deeper than the limit, counted from the message as the library does. Iterative. */
+function exceedsNestingDepth(message: unknown): boolean {
+  const stack: Array<[unknown, number]> = [[message, 0]];
+  while (stack.length) {
+    const [value, level] = stack.pop()!;
+    if (level > A2UI_MAX_NESTING_DEPTH) return true;
+    if (Array.isArray(value)) {
+      for (const item of value) stack.push([item, level + 1]);
+    } else if (isRecord(value)) {
+      for (const item of Object.values(value)) stack.push([item, level + 1]);
+    }
+  }
+  return false;
+}
+
+const V09_CALL_KEYS = new Set(["call", "args", "returnType", "catalogId"]);
+/** Keys whose value is a name -> value map (an action context, function arguments): never a binding itself. */
+const VALUE_MAP_KEYS = new Set(["context", "args"]);
+
+/**
+ * Rewrites v0.9 binding forms inside v1.0 component properties: `{ "path": p }` -> `{ "@path": p }` and
+ * `{ "call": f, "args": a }` -> `{ "@call": f, "args": a }`. v1.0 reads neither old form as a binding, so the renderer
+ * showed them as "[object Object]". A List template `{ componentId, path }` keeps its `path`, and a context or args
+ * map that happens to have a single `path` key stays a map. Run only after `exceedsNestingDepth`, which bounds this
+ * recursion.
+ */
+function toV1Bindings(value: unknown, isValueMap = false): unknown {
+  if (Array.isArray(value)) return value.map(item => toV1Bindings(item));
+  if (!isRecord(value)) return value;
+  const keys = Object.keys(value);
+  if (isValueMap) {
+    const map: Record<string, unknown> = {};
+    for (const key of keys) map[key] = toV1Bindings(value[key]);
+    return map;
+  }
+  if (keys.length === 1 && typeof value.path === "string") return { "@path": value.path };
+  if (typeof value.call === "string" && !("@call" in value) && keys.every(key => V09_CALL_KEYS.has(key))) {
+    return {
+      "@call": value.call,
+      ...(value.args !== undefined ? { args: toV1Bindings(value.args, true) } : {}),
+      ...(typeof value.catalogId === "string" ? { catalogId: value.catalogId } : {}),
+    };
+  }
+  const out: Record<string, unknown> = {};
+  for (const key of keys) out[key] = toV1Bindings(value[key], VALUE_MAP_KEYS.has(key));
+  return out;
+}
+
 /**
  * Parses an A2UI code block payload. Accepts:
  * 1. A single JSON message object (`{"version":"1.0","createSurface":{...}}`)
@@ -1800,6 +1941,29 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
 
   if (!messages.length) {
     return { ok: false, error: "유효한 A2UI 메시지(createSurface / updateComponents / updateDataModel)가 없습니다." };
+  }
+
+  // A surface's tree can span createSurface and later updateComponents messages: bound it as a whole.
+  const componentsBySurface = new Map<string, Array<Record<string, unknown>>>();
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    const body = isRecord(msg.createSurface) ? msg.createSurface : isRecord(msg.updateComponents) ? msg.updateComponents : undefined;
+    if (!body || !Array.isArray(body.components)) continue;
+    const sid = String(body.surfaceId);
+    const list = componentsBySurface.get(sid) ?? [];
+    list.push(...body.components.filter(isRecord));
+    componentsBySurface.set(sid, list);
+  }
+  for (const list of componentsBySurface.values()) {
+    if (limitComponentDepth(list)) warnings.push(DEPTH_TRUNCATED_WARNING);
+  }
+  // Deep data (dataModel, action context) cannot be cut meaningfully; refuse it rather than overflow the renderer.
+  if (messages.some(exceedsNestingDepth)) {
+    return { ok: false, error: DEPTH_REJECTED_ERROR };
+  }
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (msg.version !== "1.0") continue;
+    const body = isRecord(msg.createSurface) ? msg.createSurface : isRecord(msg.updateComponents) ? msg.updateComponents : undefined;
+    if (body && Array.isArray(body.components)) body.components = body.components.map(comp => toV1Bindings(comp));
   }
 
   return { ok: true, messages, warnings: [...new Set(warnings)] };
