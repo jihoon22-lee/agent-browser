@@ -36,7 +36,7 @@
 | keyboard | Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/화살표와, modifiers(Control·Shift·Alt·Meta)와 함께 영문·숫자 한 글자. 텍스트 칸에서 Control+A 전체 선택, Delete 삭제, Home/End·좌우 화살표 커서 이동(Shift면 선택 확장), Shift+Tab 이전 칸 | 그 밖의 조합은 수정키가 표시된 키 이벤트만 보내고 사이트가 처리한다(`defaultAction:"event-only"`). 글자 입력은 browser_fill. 브라우저 단축키·IME 미지원 |
 | screenshot | 작업 탭이 활성일 때 visible PNG | 필요하면 사용자가 작업 탭을 활성화. 신뢰 입력 사용 시 비활성 작업 탭 캡처 가능. 고급 기능에서 전체/영역 지원. OS UI 미지원 |
 | 즐겨찾기 | browser_bookmarks list, folderId로 폴더 진입, search query, offset/limit | 아래 선택 bookmarks 권한. 읽기만 제공. URL은 조회만 하고 방문하지 않음 |
-| 다운로드 | 일반 링크 클릭으로 Chrome 자체 다운로드가 발생할 수 있음 | 고급 browser_downloads로 후보/연결한 ID의 상태 조회. 선택 downloads 권한 필요. 파일 내용 읽기·실행·삭제 없음 |
+| 다운로드 | 일반 링크 클릭으로 Chrome 자체 다운로드가 발생할 수 있음. 고급 browser_downloads savePdf로 작업 탭 페이지를 PDF로 저장(파일 이름·크기 반환) | 고급 browser_downloads로 후보/연결한 ID의 상태 조회. 선택 downloads 권한 필요. savePdf는 신뢰 입력도 필요하고(디버거 인쇄) 12 MiB까지, 인쇄 중 페이지가 바뀌면 저장하지 않는다. 파일 내용 읽기·실행·삭제 없음 |
 | 업로드 | browser_upload {ref, file}: 사용자가 이번 패널 요청에 첨부한 파일을 파일 입력(그 입력, label, 또는 파일 입력이 하나인 form의 버튼)에 넣고 input·change를 보낸다. accept와 맞지 않으면 거부 | 그 요청에 첨부한 파일만, 요청이 끝나면 쓸 수 없다. 파일당 10 MiB, 요청당 5개·합계 25 MiB. 다른 사이트의 iframe에는 넣지 않는다. 로컬 경로·OS 파일 선택창은 다루지 않는다 |
 
 새 탭은 background 생성이 기본이며 작업의 currentTab이 새 탭으로 바뀐다. 사용자 전경 탭을 임의로 바꾸지 않는다. 패널 요청 중 단독 new는 현재 requestId를 요구한다. 안전한 기본 탭이 없어도 명시적인 새 탭 생성은 가능하고, 새 operation은 해당 요청에 속한다.
@@ -73,6 +73,6 @@ Chrome 125 이상 + 설정의 고급 기능 사용이 필요하다. 디버거를
 - 캡처: viewport/fullPage/region PNG와 이미지·CSS 좌표 메타데이터. 8백만 픽셀/9 MiB 한도, viewport/region의 30초·1회 captureId. 전체 페이지는 읽기 전용이다.
 - pointer: click/double/right/hover/drag/wheel. 원본 캡처 픽셀 좌표를 사용하며 화면·문서·탭·배율·대상 패치 변경을 검사한다. 현재 패널 요청의 실제 실행 모델과 root tool call을 v1 API에서 확인하고 이미지/도구 capability가 검증될 때만 실행한다. CLI/확인 불가 요청은 좌표 입력 불가다.
 - dialog: 고급 기능에서 confirm/prompt를 기다리고 ID로 응답한다. 소유한 alert은 자동 확인, 지연된 소유 불명확 대화상자는 수동 처리한다. 원래 입력은 dialogPending으로 반환하며 결과를 잊거나 재전송하지 않는다. beforeunload 보호는 유지한다.
-- downloads: 선택 권한으로 현재 작업 관찰 창의 후보만 수집한다. Chrome DownloadItem에는 원본 tabId가 없으므로 자동 소유 확정은 하지 않는다. 패널에서 사용자가 연결한 ID만 status/wait가 가능하다. 워커 재시작 시 제한된 상태를 복구하며 절대 경로 대신 파일명만 반환한다.
+- downloads: savePdf는 작업 탭을 디버거로 인쇄해 PDF로 저장하고, 에이전트가 만든 파일이므로 바로 그 작업에 연결한다. 그 밖에는 선택 권한으로 현재 작업 관찰 창의 후보만 수집한다. Chrome DownloadItem에는 원본 tabId가 없으므로 자동 소유 확정은 하지 않는다. 패널에서 사용자가 연결한 ID만 status/wait가 가능하다. 워커 재시작 시 제한된 상태를 복구하며 절대 경로 대신 파일명만 반환한다.
 
 좌표와 DOM 검사는 검사 직후 변하는 페이지나 모델 판단 오류 전체를 방지한다는 보장이 아니다. 사용자 입력과 CDP 입력의 모든 팝업을 완벽히 구분하지 못하므로 불명확한 소유는 보수적으로 사용자 입력으로 처리한다. 실제 모델의 화면 판단 평가는 도구의 합성 검증과 별도다.

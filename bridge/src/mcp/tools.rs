@@ -105,8 +105,8 @@ fn build() -> Vec<ToolDef> {
             schema: json!({"type":"object","properties":{"operationId":op(),"captureId":{"type":"string"},"mode":{"enum":["click","double","right","hover","drag","wheel"]},"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0},"toX":{"type":"number","minimum":0},"toY":{"type":"number","minimum":0},"deltaX":{"type":"number","minimum":-2000,"maximum":2000},"deltaY":{"type":"number","minimum":-2000,"maximum":2000}},"required":["captureId","x","y"],"additionalProperties":false}) },
         ToolDef { name: "browser_dialog", title: "Page dialog", read_only: false, description: "List or answer page dialogs by dialogId (accept, prompt text). Never repeat the click that opened one; accepting a leave-page prompt needs the user's OK.",
             schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","respond"]},"dialogId":{"type":"string"},"accept":{"type":"boolean"},"text":{"type":"string","maxLength":4000}},"required":["action"],"additionalProperties":false}) },
-        ToolDef { name: "browser_downloads", title: "Downloads", read_only: false, description: "list shows candidates; status/wait take a downloadId the user bound in the browser panel; never claim an unbound one finished this task. Does not read files or start downloads.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","status","wait"]},"downloadId":{"type":"integer","minimum":0},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},"required":["action"],"additionalProperties":false}) },
+        ToolDef { name: "browser_downloads", title: "Downloads", read_only: false, description: "list shows candidates; status/wait take a downloadId the user bound in the browser panel; never claim an unbound one finished this task. savePdf (trusted input) saves the page as PDF. Never reads files.",
+            schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","status","wait","savePdf"]},"downloadId":{"type":"integer","minimum":0},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},"required":["action"],"additionalProperties":false}) },
         ToolDef { name: "browser_upload", title: "Upload a file", read_only: false, description: "Put a file the user attached to this request into a file input (its ref, label or button). file: the attachment name.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"file":{"type":"string"}},"required":["ref","file"],"additionalProperties":false}) },
     ]
@@ -115,6 +115,7 @@ fn build() -> Vec<ToolDef> {
 pub fn class_of(name: &str, args: &Value) -> CommandClass {
     match name {
         "browser_dialog" if args["action"] == "respond" => CommandClass::Write,
+        "browser_downloads" if args["action"] == "savePdf" => CommandClass::Write,
         "browser_batch" | "browser_pointer" | "browser_navigate" | "browser_click" | "browser_fill" | "browser_select" | "browser_press" | "browser_scroll" | "browser_upload" => CommandClass::Write,
         "browser_tabs" if args["action"] == "new" || args["action"] == "close" => CommandClass::Write,
         _ => CommandClass::Read,
@@ -255,5 +256,14 @@ mod advanced_tests {
         assert_eq!(class_of("browser_pointer",&json!({})),CommandClass::Write);
         assert_eq!(class_of("browser_dialog",&json!({"action":"respond"})),CommandClass::Write);
         assert_eq!(class_of("browser_dialog",&json!({"action":"list"})),CommandClass::Read);
+    }
+    #[test]
+    fn save_pdf_is_a_downloads_action_that_writes_a_file() {
+        let downloads=find("browser_downloads").unwrap();
+        assert_eq!(downloads.schema["properties"]["action"]["enum"],json!(["list","status","wait","savePdf"]));
+        assert!(downloads.description.contains("savePdf")&&downloads.description.contains("trusted input"),"{}",downloads.description);
+        assert!(downloads.description.contains("never claim an unbound one finished this task")&&downloads.description.contains("Never reads files"));
+        assert_eq!(class_of("browser_downloads",&json!({"action":"savePdf"})),CommandClass::Write,"a saved file is not undone by a retry");
+        for action in ["list","status","wait"] {assert_eq!(class_of("browser_downloads",&json!({"action":action})),CommandClass::Read,"{action}");}
     }
 }

@@ -63,7 +63,9 @@ chrome.permissions.onAdded.addListener(() => reportTools());
 chrome.permissions.onRemoved.addListener(() => reportTools());
 const advanced=advancedBrowser(realChromeApi,debuggerApi,trusted,()=>advancedEnabled,tabId=>trusted.ensure(tabId,trustedState()),(requestId,args)=>requests.vision(requestId,args),tabId=>ownOperations().find(op=>op.tabs?.includes(tabId))??null,tabId=>recovery.status(tabId));
 // Chrome does not say which tab started a download: new downloads are kept only while one operation runs.
-const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},()=>advanced.enabled(),id=>ownOperations().some(op=>op.id===id));
+// savePdf prints through the debugger that trusted input attaches to operation tabs.
+const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},()=>advanced.enabled(),id=>ownOperations().some(op=>op.id===id),
+  {ensure:tabId=>trusted.ensure(tabId,trustedState()),print:async tabId=>(await debuggerApi.send<{data?:string}>(tabId,'Page.printToPDF',{printBackground:true})).data??''});
 const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), {
   ensure: tabId => trusted.ensure(tabId, trustedState()),
   screenshot: tabId => trusted.screenshot(tabId),

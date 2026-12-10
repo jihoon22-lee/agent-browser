@@ -346,3 +346,11 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 - `network`: `{method, url, status, type}`만. status는 숫자, `"failed"`, `"pending"` 중 하나이고 리디렉트된 요청은 리디렉트 코드다. 헤더 값·본문·쿠키·타이밍은 저장하지 않는다(`Network.enable {maxPostDataSize:0}`, 본문 요청 없음).
 - console·network 결과: `{kind, records, offset, nextOffset, total, dropped, recordingSince, note}`. 탭마다 종류별 최근 500개이고 넘쳐 버린 수가 `dropped`다. 한 페이지는 `maxChars`(200~50,000, 기본 8,000)와 28,000바이트 안에서 최소 1개다.
 - `accessibility`: 최상위 프레임에 `Accessibility.getFullAXTree`를 지금 보내 `- role "name" value="…" 상태` 들여쓰기 줄로 만든다. ignored 노드, 이름 없는 묶음 역할(generic·none 등), 부모 이름과 같은 StaticText는 뺀다. 결과는 `{kind, source:"chrome-accessibility-tree", text:{content, totalNodes, offset, returnedNodes, truncated, nextOffset}, note}`이며 note가 DOM snapshot이 아니고 ref가 없음을 알린다. 동작에는 browser_snapshot의 ref를 쓴다.
+
+### PDF로 저장 (`browser_downloads savePdf`)
+
+- Bridge는 `savePdf`를 `browser.downloads.savePdf` 메서드로 보낸다(다른 동작은 `browser.downloads`). 파일을 만드는 쓰기(`Write`)라 실행 결과는 `executed:"yes"`이고, 응답을 잃어도 자동으로 다시 저장하지 않는다. 확장은 같은 요청 ID를 한 번만 실행한다. Bridge 대기 시간은 35초다.
+- 조건: 다른 다운로드 동작과 같은 고급 기능(Chrome 125 이상)과 다운로드 접근(선택 downloads 권한), 그리고 신뢰 입력이다(Chrome 디버거로 인쇄). 없으면 `FORBIDDEN_METHOD`로 무엇을 켤지 알린다. 쓰기와 같은 탭 검사(입력 복구 필요, 이전 입력 정리 중, 열린 대화상자, Memory Saver로 내린 탭)를 거친다.
+- 동작: 작업의 현재 탭 최상위 문서를 `Page.printToPDF {printBackground:true}`로 인쇄한다. 인쇄 전후 최상위 문서 ID가 다르면 저장하지 않고 `STALE_ELEMENT`(safe)다. 결과가 PDF(`%PDF-`)가 아니면 `INTERNAL`, 12 MiB를 넘으면 `UNSUPPORTED_PAGE`이며 둘 다 저장하지 않는다.
+- 저장: `chrome.downloads.download`에 `data:application/pdf;base64,…` URL, 페이지 제목에서 만든 파일 이름(Windows가 거부하는 문자 제거, 예약 이름·빈 제목은 `page`, 80자, 항상 `.pdf`), `conflictAction:"uniquify"`, `saveAs:false`를 준다. Chrome이 그 이름을 거부하면 거부된 호출은 아무것도 시작하지 않으므로 `page.pdf`로 한 번 더 시도하고, 그것도 거부되면 `UNSUPPORTED_PAGE`(저장 안 됨)다. Chrome 다운로드 기록에는 이 URL의 앞 8 KB만 남는다(Chromium 156 실측). 이 작업이 만든 파일이므로 바로 이 operation에 연결(`bound:true`)되어 status/wait로 확인할 수 있다.
+- 결과: status와 같은 다운로드 요약(`id`, 파일 이름만인 `filename`, `state`, `complete`, `bytesReceived`, `totalBytes`, `error`, `paused`, `danger`)과 `bound`, PDF 바이트 수 `size`. Chrome이 10초 안에 끝내지 않으면(저장 위치를 묻는 경우 등) 그 상태와 `downloadId`, 다시 저장하지 않았다는 `note`를 돌려준다.

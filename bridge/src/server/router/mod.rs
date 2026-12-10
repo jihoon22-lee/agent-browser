@@ -283,7 +283,7 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     // Bridge restart or outside a panel request there is none, even if the extension still holds files.
     if matches!(name,"browser_upload"|"browser_pointer") && let Some(request) = state.ops.panel_request_of(op_id) { params.insert("panelRequestId".into(), json!(request)); }
     let class = tools::class_of(name, args);
-    let method = format!("browser.{}", name.trim_start_matches("browser_"));
+    let method = operation_method(name, args);
     let timeout = match budget {
         Some(limit) => timeout_for(name, args).min(limit.saturating_sub(started.elapsed()).max(Duration::from_millis(500))),
         None => timeout_for(name, args),
@@ -294,6 +294,15 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     };
     let origin = queued.origin.clone();
     finish(state, name, op_id, class, &origin, queued.wait().await)
+}
+
+/// `browser.<tool>`; an action the extension runs on its own path (and classifies differently) gets
+/// its own method, as `browser.tabs.create` does.
+fn operation_method(name: &str, args: &Value) -> String {
+    match (name, args["action"].as_str()) {
+        ("browser_downloads", Some("savePdf")) => "browser.downloads.savePdf".into(),
+        _ => format!("browser.{}", name.trim_start_matches("browser_")),
+    }
 }
 
 struct OperationCommand<'a> { queued: QueuedCommand<'a>, origin: super::operation::Operation, timeout: Duration }
@@ -469,6 +478,39 @@ mod tests {
         assert!(validate(snapshot, &json!({"since": "s4h2kxf"})).is_err(), "since is the snapshotId number a result returned");
         assert!(validate_action("browser_snapshot", &json!({"since": 7})).is_ok());
         assert!(validate_action("browser_snapshot", &json!({"since": 7, "query": "Total"})).is_err(), "a diff is of the whole page");
+    }
+
+    #[test]
+    fn save_pdf_needs_no_download_id_and_has_time_to_print() {
+        assert!(validate_action("browser_downloads", &json!({"action":"savePdf"})).is_ok());
+        assert!(validate_action("browser_downloads", &json!({"action":"list"})).is_ok());
+        for action in ["status", "wait"] { assert!(validate_action("browser_downloads", &json!({"action":action})).is_err(), "{action}"); }
+        assert!(timeout_for("browser_downloads", &json!({"action":"savePdf"})) >= Duration::from_secs(30));
+        assert_eq!(timeout_for("browser_downloads", &json!({"action":"wait","downloadId":1})), Duration::from_secs(8));
+    }
+
+    /// Actions that the extension runs differently get their own method, as browser_tabs' do.
+    #[tokio::test]
+    async fn save_pdf_is_sent_as_its_own_method() {
+        use crate::rpc::{Envelope, parse_envelope};
+        let home = tempfile::tempdir().unwrap();
+        let state = ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.registry.register("A", tx);
+        let op = state.ops.attach(1, "A").unwrap();
+        let next = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| loop {
+            let env = parse_envelope(&rx.try_recv().unwrap()).unwrap();
+            if !matches!(&env, Envelope::Req { method, .. } if method == "browser.cancel") { return env; }
+        };
+        for (args, expected) in [
+            (json!({"operationId":op.id,"action":"savePdf"}), "browser.downloads.savePdf"),
+            (json!({"operationId":op.id,"action":"list"}), "browser.downloads"),
+        ] {
+            let mut pending = Box::pin(call_tool(&state, "browser_downloads", args));
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+            let Envelope::Req { method, .. } = next(&mut rx) else { panic!() };
+            assert_eq!(method, expected);
+        }
     }
 
     #[test]

@@ -634,7 +634,7 @@
     "title": "Page dialog"
   },
   {
-    "description": "list shows candidates; status/wait take a downloadId the user bound in the browser panel; never claim an unbound one finished this task. Does not read files or start downloads.",
+    "description": "list shows candidates; status/wait take a downloadId the user bound in the browser panel; never claim an unbound one finished this task. savePdf (trusted input) saves the page as PDF. Never reads files.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -642,7 +642,8 @@
           "enum": [
             "list",
             "status",
-            "wait"
+            "wait",
+            "savePdf"
           ]
         },
         "downloadId": {

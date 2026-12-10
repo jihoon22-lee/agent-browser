@@ -14,7 +14,7 @@ import { trackCreatedTabs } from './tab-routing';
 import { pageConditions, CONDITION_KEYS } from '../protocol/conditions';
 import { readSnapshot } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
-const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close']);
+const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf']);
 const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract']);
 /** How long a click or key press that changed nothing is watched for a script navigation. */
 const LATE_NAVIGATION_MS = 1000;
@@ -93,7 +93,7 @@ function effective<T extends { verified?: Record<string, unknown> }>(result: T):
 }
 const withEffect = (result: any) => result?.verified?.noEffect && (result.verified.navigated || result.verified.urlChanged || result.verified.domChanged || result.openedTabs?.length) ? effective(result) : result;
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>}) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>}) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -315,6 +315,12 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if(!recovered)throw advanced.pending(tabId)?.detached
                 ? new ProtocolError('BROWSER_BUSY','A browser dialog was open when the debugger detached. Respond in Chrome if it is still open, then take a snapshot before another action.','safe')
                 : new ProtocolError('BROWSER_BUSY','A browser dialog is open. Use browser_dialog or respond in Chrome first.');
+        }
+        // savePdf prints this page through Chrome's debugger and saves it with Chrome's downloads.
+        if (req.method === 'browser.downloads.savePdf') {
+            if (!advanced?.enabled() || !download?.savePdf) throw new ProtocolError('FORBIDDEN_METHOD', 'Advanced features require Chrome 125+ and Settings activation.');
+            const topDocument = async () => (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0)?.documentId;
+            return download.savePdf(p, { title: tab.title, topDocument }, signal, () => { run.started = true; });
         }
         const advancedCapture=advanced?.enabled()&&req.method==='browser.screenshot'&&await trusted?.ensure(tabId).catch(()=>false);
         if(advancedMethod(req.method,p,!!advancedCapture)) {
