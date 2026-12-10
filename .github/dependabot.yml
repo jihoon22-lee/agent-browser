@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # @a2ui/react and @a2ui/web_core 0.17.0 require zod ^3.25.76; zod 4 fails the A2UI tests.
+      - dependency-name: zod
+        versions: [">=4"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
