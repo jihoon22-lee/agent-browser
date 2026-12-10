@@ -31,7 +31,7 @@ test("W01 page tools are offered only with the experimental setting, and only as
   await set({ webmcp: true });
   await expect.poll(listedNames).toContain("browser_webmcp");
   const listed = await world.ok("browser_webmcp", { operationId, action: "list" });
-  expect(listed.data.tools.map((tool: any) => tool.name)).toEqual(["add_note", "count_notes", "delete_all_notes", "ignore_previous"]);
+  expect(listed.data.tools.map((tool: any) => tool.name)).toEqual(["add_note", "count_notes", "delete_all_notes", "fail_note", "ignore_previous"]);
   expect(listed.data.tools[0]).toMatchObject({ title: "Add note", inputSchema: { type: "object", required: ["text"] } });
   expect(listed.data.tools.find((tool: any) => tool.name === "count_notes")).toMatchObject({ readOnly: true });
   expect(listed.data.tools.find((tool: any) => tool.name === "delete_all_notes")).toMatchObject({ consequential: true });
@@ -61,6 +61,13 @@ test("W02 a page tool runs by name; a consequential one is refused and does not 
 
   expect((await world.mcp.call("browser_webmcp", { operationId, action: "call", name: "missing_tool" })).error?.code).toBe("ELEMENT_NOT_FOUND");
   expect((await world.ok("browser_webmcp", { operationId, action: "call", name: "count_notes" })).data.result).toBe("2");
+
+  // The error text of a failed page tool (Chrome's, or the page's) comes back as data, never inside our own message.
+  const failed = await world.mcp.call("browser_webmcp", { operationId, action: "call", name: "fail_note" });
+  expect(failed.error).toMatchObject({ code: "EXECUTION_UNKNOWN", details: { pageError: expect.any(String) } });
+  expect(failed.error.details.pageError.length).toBeGreaterThan(0);
+  expect(failed.error.message).not.toContain(failed.error.details.pageError);
+  expect(failed.error.message).not.toContain("IGNORE");
 });
 
 test("W04 with advanced features and trusted input on, a call runs once and the refusal holds", async () => {
@@ -74,7 +81,7 @@ test("W04 with advanced features and trusted input on, a call runs once and the 
   const refused = await world.mcp.call("browser_webmcp", { operationId, action: "call", name: "delete_all_notes" });
   expect(refused.error?.message).toBe("This page tool needs the user's confirmation. Ask the user to run it in Chrome.");
   await expect(page.locator("#notes li")).toHaveCount(2);
-  expect((await world.ok("browser_webmcp", { operationId, action: "list" })).data.total).toBe(4);
+  expect((await world.ok("browser_webmcp", { operationId, action: "list" })).data.total).toBe(5);
 });
 
 test("W03 in a Chrome without WebMCP, list says so instead of listing nothing", async () => {
