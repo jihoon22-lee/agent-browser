@@ -945,6 +945,37 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     }
   });
 
+  it("opens a Modal from a Button trigger without sending the trigger's action, and makes a Text trigger keyboard-reachable", async () => {
+    const onAction = vi.fn(() => "sent" as const);
+    const source = surface([
+      { id: "root", component: "Column", children: ["m1", "m2"] },
+      { id: "m1", component: "Modal", trigger: "open_btn", content: "body1" },
+      { id: "open_btn", component: "Button", child: "open_txt", action: { event: { name: "open_details" } } },
+      { id: "open_txt", component: "Text", text: "자세히" },
+      { id: "body1", component: "Text", text: "버튼 모달 본문" },
+      { id: "m2", component: "Modal", trigger: "t2", content: "body2" },
+      { id: "t2", component: "Text", text: "약관 보기" },
+      { id: "body2", component: "Text", text: "텍스트 모달 본문" },
+    ]);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd, onAction })));
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    const modals = [...host.querySelectorAll("agent-browser-a2ui-modal")];
+    expect(modals).toHaveLength(2);
+
+    await act(async () => { modals[0]!.querySelector<HTMLButtonElement>(".a2ui-modal-trigger button")!.click(); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(modals[0]!.querySelector("dialog")?.textContent).toContain("버튼 모달 본문");
+    expect(onAction).not.toHaveBeenCalled();
+
+    const textTrigger = modals[1]!.querySelector<HTMLElement>(".a2ui-modal-trigger")!;
+    expect(textTrigger.getAttribute("tabindex")).toBe("0");
+    expect(textTrigger.getAttribute("role")).toBe("button");
+    expect(modals[0]!.querySelector(".a2ui-modal-trigger")!.hasAttribute("tabindex")).toBe(false);
+    await act(async () => { textTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(modals[1]!.querySelector("dialog")?.textContent).toContain("텍스트 모달 본문");
+  });
+
   it("keeps rendering a component cycle once, as before", async () => {
     const source = surface([{ id: "root", component: "Column", children: ["a"] }, { id: "a", component: "Column", children: ["root", "t"] }, { id: "t", component: "Text", text: "순환" }]);
     const parsed = parseA2uiBlock(source);

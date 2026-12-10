@@ -638,3 +638,137 @@ test("W21 @a2ui/react streams skeleton, renders custom & basic catalog, enforces
   const plainReq = api.state.requests.findLast(r => r.path === `/session/${id}/prompt_async`)!;
   expect(plainReq.body.system).not.toContain("Interactive A2UI cards are enabled");
 });
+
+test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px panels", async ({}, info) => {
+  test.setTimeout(120_000);
+  // W21 ends with A2UI switched off, and the switch persists.
+  await panel.evaluate(() => (globalThis as any).chrome.storage.local.set({ a2uiEnabled: true }));
+  const id = await createSession();
+  const shotDir = process.env.AB_A2UI_SHOTS;
+  const shoot = async (name: string, target: Page | ReturnType<Page["locator"]>) => {
+    const path = shotDir ? `${shotDir}/${name}.png` : info.outputPath(`${name}.png`);
+    await target.screenshot({ path });
+    await info.attach(name, { path, contentType: "image/png" });
+  };
+  const say = (key: string, payload: unknown) => {
+    const messageID = `msg_${key}_${id}`;
+    api.saveMessage({
+      info: { id: messageID, sessionID: id, role: "assistant", time: { created: Date.now(), completed: Date.now() } },
+      parts: [{ id: `prt_${key}_${id}`, sessionID: id, messageID, type: "text", text: `카드입니다.\n\n\`\`\`a2ui\n${JSON.stringify(payload)}\n\`\`\`` }],
+    });
+  };
+  const catalogId = "https://agent-browser.local/catalogs/v1";
+  say("form", { version: "1.0", createSurface: { surfaceId: "form", catalogId, components: [
+    { id: "root", component: "Column", children: ["title", "name", "memo", "agree", "plan", "budget", "when", "details", "help", "submit"] },
+    { id: "help", component: "Modal", trigger: "help_btn", content: "help_body" },
+    { id: "help_btn", component: "Button", child: "help_txt", action: { event: { name: "open_help" } } },
+    { id: "help_txt", component: "Text", text: "도움말" },
+    { id: "help_body", component: "Text", text: "버튼으로 연 모달입니다." },
+    { id: "title", component: "Text", text: "### 예약 정보 입력" },
+    { id: "name", component: "TextField", label: "이름", value: { path: "/name" }, placeholder: "홍길동" },
+    { id: "memo", component: "TextField", label: "요청 사항", variant: "longText", value: "창가 좌석 부탁드립니다. 긴 문장이 좁은 패널에서도 줄바꿈되는지 확인합니다." },
+    { id: "agree", component: "CheckBox", label: "개인정보 수집에 동의합니다", value: true },
+    { id: "plan", component: "ChoicePicker", label: "요금제", variant: "mutuallyExclusive", options: [{ label: "기본", value: "basic" }, { label: "프리미엄 (조식 포함)", value: "premium" }], value: ["basic"] },
+    { id: "budget", component: "Slider", label: "예산(만원)", min: 0, max: 100, value: 40 },
+    { id: "when", component: "DateTimeInput", label: "체크인", value: "2026-12-24", enableDate: true },
+    { id: "details", component: "Modal", trigger: "details_open", content: "details_body" },
+    { id: "details_open", component: "Text", text: "**약관 자세히 보기**" },
+    { id: "details_body", component: "Column", children: ["details_head", "details_text", "details_note"] },
+    { id: "details_head", component: "Text", text: "### 예약 약관" },
+    { id: "details_text", component: "Text", text: "체크인 3일 전까지 무료로 취소할 수 있습니다. 이후 취소 시 첫날 숙박 요금이 부과됩니다. 좁은 패널에서도 본문이 잘리지 않아야 합니다." },
+    { id: "details_note", component: "TextField", label: "추가 메모", value: "" },
+    { id: "submit", component: "Button", child: "submit_txt", variant: "primary", action: { event: { name: "reserve", context: { name: { "@path": "/name" } } } } },
+    { id: "submit_txt", component: "Text", text: "예약 요청" },
+  ], dataModel: { name: "김예약" } } });
+  const variants = ["h1", "h2", "h3", "h4", "h5", "body", "caption", "subtitle"];
+  say("text", { version: "1.0", createSurface: { surfaceId: "variants", catalogId, components: [
+    { id: "root", component: "Column", children: variants.map(v => `v_${v}`) },
+    ...variants.map(v => ({ id: `v_${v}`, component: "Text", variant: v, text: `${v} — 가나다라 텍스트 변형 확인용 문장입니다` })),
+  ] } });
+
+  const form = panel.locator(".a2ui-shell").filter({ hasText: "예약 정보 입력" });
+  const text = panel.locator(".a2ui-shell").filter({ hasText: "텍스트 변형" });
+  await expect(form.locator(".a2ui-field-input").first()).toHaveValue("김예약");
+  await expect(text.locator(".a2ui-text-caption")).toHaveCount(2);
+  await expect(text.locator(".a2ui-text .md-h1")).toHaveText(/h1 —/);
+  const sizes = await text.locator(".md-h1, .md-h2, .md-h3, .md-h4").evaluateAll(els => els.map(el => parseFloat(getComputedStyle(el).fontSize)));
+  const body = await text.locator(".a2ui-text-body").first().evaluate(el => parseFloat(getComputedStyle(el.querySelector("p") ?? el).fontSize));
+  expect(sizes.slice(0, 3), "heading sizes shrink from h1 to h3 and stay above body").toEqual([...sizes.slice(0, 3)].sort((a, b) => b - a));
+  expect(sizes[2]!).toBeGreaterThan(body);
+  const prompts = () => api.state.requests.filter(r => r.path === `/session/${id}/prompt_async`).length;
+
+  for (const width of [320, 400]) {
+    await panel.setViewportSize({ width, height: 760 });
+    expect(await panel.evaluate(() => document.documentElement.scrollWidth - innerWidth), `overflow ${width}`).toBeLessThanOrEqual(1);
+    const contrast = await text.locator(".a2ui-text-caption").first().evaluate(el => {
+      const rgb = (v: string) => v.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(c => { c /= 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; });
+      const lum = (v: string) => rgb(v).reduce((s, c, i) => s + c * [.2126, .7152, .0722][i]!, 0);
+      let bg = "rgb(255, 255, 255)";
+      for (let n: Element | null = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== "transparent") { bg = b; break; } }
+      const [a, b] = [lum(getComputedStyle(el).color), lum(bg)];
+      return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    });
+    expect(contrast, `caption contrast ${width}`).toBeGreaterThanOrEqual(4.5);
+    const spill = await form.locator(".a2ui-surface-host").evaluate(host => {
+      const edge = host.getBoundingClientRect().right - parseFloat(getComputedStyle(host).paddingRight);
+      return [...host.querySelectorAll("*")].filter(el => el.getClientRects().length && el.getBoundingClientRect().right > edge + 1).map(el => `${el.tagName}.${el.className}`);
+    });
+    expect(spill, `elements past the card edge at ${width}`).toEqual([]);
+    // A tall viewport so each whole card fits in its screenshot; the modal is checked at a realistic height.
+    await panel.setViewportSize({ width, height: 1800 });
+    await form.scrollIntoViewIfNeeded();
+    await shoot(`form-${width}`, form);
+    await text.scrollIntoViewIfNeeded();
+    await shoot(`text-variants-${width}`, text);
+    await panel.setViewportSize({ width, height: 760 });
+    await form.locator(".a2ui-modal-trigger").first().scrollIntoViewIfNeeded();
+
+    // Open: native modal dialog in the top layer, focus moves inside, the box fits the panel.
+    const before = prompts();
+    const trigger = form.locator("agent-browser-a2ui-modal").filter({ hasText: "약관 자세히 보기" }).locator(".a2ui-modal-trigger");
+    await expect(trigger).toHaveAttribute("role", "button");
+    await trigger.click();
+    const dialog = panel.locator("dialog.a2ui-modal-dialog");
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate(d => d.matches(":modal"))).toBe(true);
+    expect(await dialog.evaluate(d => d.contains(document.activeElement))).toBe(true);
+    const box = await dialog.locator(".a2ui-modal-content").boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    expect(await dialog.locator(".a2ui-modal-content").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    // The rest of the panel is inert: Tab cycles through the dialog and the browser UI (activeElement = body), never the composer.
+    for (let i = 0; i < 4; i++) {
+      await panel.keyboard.press("Tab");
+      expect(await dialog.evaluate(d => d.contains(document.activeElement) || document.activeElement === document.body), `focus after Tab ${i + 1}`).toBe(true);
+    }
+    await shoot(`modal-open-${width}`, panel);
+
+    // Escape closes it, returns focus to the trigger and reaches no panel handler.
+    const focusAt = () => panel.evaluate(() => { const a = document.activeElement; return a?.closest(".a2ui-modal-trigger") ? "trigger" : a === document.body ? "body" : `${a?.tagName}.${a?.className}`; });
+    await panel.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    expect(await focusAt(), "focus after Escape").toBe("trigger");
+    await expect(form).toBeVisible();
+
+    // The close button and a backdrop click close it too, and so does the keyboard from the Text trigger.
+    await trigger.click();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await focusAt(), "focus after the close button").toBe("trigger");
+    await panel.keyboard.press("Enter");
+    await expect(dialog).toBeVisible();
+    await panel.mouse.click(4, 4);
+    await expect(dialog).toHaveCount(0);
+    expect(await focusAt(), "focus after a backdrop click").toBe("trigger");
+
+    // A Button used as the trigger opens the modal; its required action must not start an agent turn.
+    const helpTrigger = form.locator("agent-browser-a2ui-modal").filter({ hasText: "도움말" }).locator(".a2ui-modal-trigger");
+    await expect(helpTrigger).not.toHaveAttribute("tabindex", "0");
+    await helpTrigger.getByRole("button", { name: "도움말" }).click();
+    await expect(dialog).toContainText("버튼으로 연 모달입니다.");
+    await panel.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    expect(await focusAt(), "focus after Escape from a Button trigger").toBe("trigger");
+    expect(prompts(), "opening and closing the modal sends nothing to the agent").toBe(before);
+  }
+});
