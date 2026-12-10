@@ -1576,8 +1576,11 @@ function normalizeMessage(
       return CUSTOM_COMPONENT_NAMES.has(type);
     });
 
+    // v0.9 createSurface has no `components` key: a model that labels its single-message envelope v0.9 but carries the
+    // components inline is using the v1.0 shape, so it takes the v1.0 path below instead of failing v0.9 validation.
+    const carriesInline = (Array.isArray(rawCs.components) && rawCs.components.length > 0) || isInlineComponent(rawCs.root);
     let catalogId = AGENT_BROWSER_CATALOG_ID;
-    if ((rawCatalogId === V09_BASIC_CATALOG_ID || rawCatalogId === V09_LEGACY_CATALOG_ID) && version === "v0.9" && !usesCustom) {
+    if ((rawCatalogId === V09_BASIC_CATALOG_ID || rawCatalogId === V09_LEGACY_CATALOG_ID) && version === "v0.9" && !usesCustom && !carriesInline) {
       catalogId = V09_BASIC_CATALOG_ID;
     } else if (rawCatalogId === STANDARD_V1_CATALOG_ID) {
       catalogId = STANDARD_V1_CATALOG_ID;
@@ -1941,6 +1944,20 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
 
   if (!messages.length) {
     return { ok: false, error: "유효한 A2UI 메시지(createSurface / updateComponents / updateDataModel)가 없습니다." };
+  }
+
+  // A v0.9 label on a surface that was created as v1.0 (inline components) would mismatch its later messages: follow the surface.
+  const surfaceVersion = new Map<string, unknown>();
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (isRecord(msg.createSurface)) surfaceVersion.set(String(msg.createSurface.surfaceId), msg.version);
+  }
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (isRecord(msg.createSurface) || msg.version !== "v0.9") continue;
+    const body = isRecord(msg.updateComponents) ? msg.updateComponents
+      : isRecord(msg.updateDataModel) ? msg.updateDataModel
+      : isRecord(msg.deleteSurface) ? msg.deleteSurface
+      : undefined;
+    if (body && surfaceVersion.get(String(body.surfaceId)) === "1.0") msg.version = "1.0";
   }
 
   // A surface's tree can span createSurface and later updateComponents messages: bound it as a whole.
