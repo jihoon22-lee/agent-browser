@@ -44,12 +44,12 @@ pub fn find(name: &str) -> Option<&'static ToolDef> { TOOLS.iter().find(|tool| t
 fn build() -> Vec<ToolDef> {
     vec![
         ToolDef { name: "browser_tabs", title: "Browser tabs", read_only: false, description:
-            "list/windows read tabs. In a panel request attach/new and page tools may omit requestId and operationId; otherwise attach (no tabId = request's tab) or new (url) with the Browser context requestId, then reuse operationId. Results include a snapshot and openTabs. about:blank tabs cannot be closed.",
+            "list/windows read tabs. attach (no tabId: the request's tab) or new (url) with the Browser context requestId, then reuse operationId; a panel request may omit both. Results include a snapshot and openTabs. about:blank tabs cannot be closed.",
             schema: json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["list","windows","attach","new","switch","close","release"]},
                 "tabId":{"type":"integer"},
-                "requestId":{"type":"string","description":"From Browser context; first attach/new"},
-                "url":{"type":"string","description":"new: http(s) URL or about:blank"},
+                "requestId":{"type":"string","description":"From Browser context"},
+                "url":{"type":"string","description":"new: http(s) or about:blank"},
                 "windowId":{"type":"integer","minimum":1},
                 "operationId": op()},
                 "required":["action"],"additionalProperties":false}) },
@@ -72,14 +72,14 @@ fn build() -> Vec<ToolDef> {
             schema: json!({"type":"object","properties":{"operationId":op(),
                 "action":{"type":"string","enum":["goto","back","forward","reload"]},
                 "url":{"type":"string"}},"additionalProperties":false}) },
-        ToolDef { name: "browser_click", title: "Click", read_only: false, description: "Click a ref; double/right/hover/drag (toRef). For a known outcome, use waitFor text/textGone/urlIncludes (text is read in the clicked frame; default all, 5s): waits then returns a snapshot, without replaying the click. newTab opens a link; cannot use waitFor.",
+        ToolDef { name: "browser_click", title: "Click", read_only: false, description: "Click a ref from the latest snapshot; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s) waits, then returns a snapshot; the click is not replayed. newTab opens a link (no waitFor).",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"newTab":{"type":"boolean"},
                 "mode":{"type":"string","enum":["click","double","right","hover","drag"]},"toRef":{"type":"string"},"waitFor":wait_for()},"required":["ref"],"additionalProperties":false}) },
         ToolDef { name: "browser_fill", title: "Fill text", read_only: false, description: "Replace the text of an input, textarea or editable area.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"text":{"type":"string"}},"required":["ref","text"],"additionalProperties":false}) },
         ToolDef { name: "browser_select", title: "Select option", read_only: false, description: "Choose a select option by value or label, or set checked on a checkbox/radio.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"option":{"type":"string"},"checked":{"type":"boolean"}},"required":["ref"],"additionalProperties":false}) },
-        ToolDef { name: "browser_press", title: "Press key", read_only: false, description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows, or a modified letter/digit, on ref or focus; returns a snapshot. Optional waitFor works like click (default all, 5s).",
+        ToolDef { name: "browser_press", title: "Press key", read_only: false, description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref or focus; returns a snapshot. waitFor as in click.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),
                 "key":{"type":"string","maxLength":10},
                 "modifiers":{"type":"array","items":{"enum":["Control","Shift","Alt","Meta"]},"maxItems":4},"waitFor":wait_for()},
@@ -101,11 +101,11 @@ fn build() -> Vec<ToolDef> {
                 "required":["kind"],"additionalProperties":false}) },
         ToolDef { name: "browser_screenshot", title: "Screenshot", read_only: true, description: "PNG. Advanced mode (Chrome 125+, debugger) supports fullPage/region and returns a 30s captureId for visual actions. Region is viewport CSS pixels; fullPage cannot authorize input.",
             schema: json!({"type":"object","properties":{"operationId":op(),"scope":{"enum":["viewport","fullPage","region"]},"region":{"type":"object","properties":{"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0},"width":{"type":"number","exclusiveMinimum":0},"height":{"type":"number","exclusiveMinimum":0}},"required":["x","y","width","height"],"additionalProperties":false}},"additionalProperties":false}) },
-        ToolDef { name: "browser_pointer", title: "Pointer input", read_only: false, description: "Advanced visual input. Requires Chrome 125+, debugger, image-capable panel model and fresh viewport/region captureId. Use returned image pixel coordinates. Each input consumes the capture; observe again. Never guess coordinates.",
+        ToolDef { name: "browser_pointer", title: "Pointer input", read_only: false, description: "Visual input at image pixels x/y of a fresh viewport/region captureId (image-capable panel model). Each input uses up the capture: screenshot again. Never guess coordinates.",
             schema: json!({"type":"object","properties":{"operationId":op(),"captureId":{"type":"string"},"mode":{"enum":["click","double","right","hover","drag","wheel"]},"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0},"toX":{"type":"number","minimum":0},"toY":{"type":"number","minimum":0},"deltaX":{"type":"number","minimum":-2000,"maximum":2000},"deltaY":{"type":"number","minimum":-2000,"maximum":2000}},"required":["captureId","x","y"],"additionalProperties":false}) },
-        ToolDef { name: "browser_dialog", title: "Page dialog", read_only: false, description: "Advanced page dialog list/respond. Respond using the returned dialogId, accept and optional prompt text. Never repeat the click that opened it. Leave-page confirmation belongs to the user.",
+        ToolDef { name: "browser_dialog", title: "Page dialog", read_only: false, description: "List or answer page dialogs by dialogId (accept, prompt text). Never repeat the click that opened one; leave-page prompts are the user's.",
             schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","respond"]},"dialogId":{"type":"string"},"accept":{"type":"boolean"},"text":{"type":"string","maxLength":4000}},"required":["action"],"additionalProperties":false}) },
-        ToolDef { name: "browser_downloads", title: "Downloads", read_only: false, description: "Advanced download candidates/status/wait; requires optional downloads permission. User binds the matching candidate in the browser panel. Never claim an unbound candidate completed this task. Does not read files or start downloads.",
+        ToolDef { name: "browser_downloads", title: "Downloads", read_only: false, description: "list shows candidates; status/wait take a downloadId the user bound in the browser panel; never claim an unbound one finished this task. Does not read files or start downloads.",
             schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","status","wait"]},"downloadId":{"type":"integer","minimum":0},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},"required":["action"],"additionalProperties":false}) },
         ToolDef { name: "browser_upload", title: "Upload a file", read_only: false, description: "Put a file the user attached to this request into a file input (its ref, label or button). file: the attachment name.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"file":{"type":"string"}},"required":["ref","file"],"additionalProperties":false}) },
@@ -150,8 +150,10 @@ mod tests {
     #[test]
     fn total_schema_size_stays_small_for_free_models() {
         let everything = size_without(&[]);
-        assert!(everything < 8500, "with every setting on, tool definitions grew to {everything} chars");
         let default = size_without(&super::default_hidden());
+        // Visible with --nocapture: the numbers a wording change is weighed by.
+        eprintln!("tool definitions: every setting on {everything} chars, settings off {default} chars");
+        assert!(everything < 8500, "with every setting on, tool definitions grew to {everything} chars");
         assert!(default < everything && default < 8500, "with settings off, tool definitions grew to {default} chars");
     }
 
