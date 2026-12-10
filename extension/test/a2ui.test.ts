@@ -85,6 +85,25 @@ describe("parseA2uiBlock", () => {
     expect(parseA2uiBlock(wrap('"text":"x" /* 열린 주석')).ok).toBe(false);
   });
 
+  it("ignores updateDataModel messages without a value and keeps the surface renderable", async () => {
+    const source = [
+      JSON.stringify({ version: "1.0", createSurface: { surfaceId: "dm", components: [{ id: "root", component: "Text", text: { "@path": "/msg" } }], dataModel: { msg: "초기 값" } } }),
+      JSON.stringify({ version: "1.0", updateDataModel: { surfaceId: "dm", path: "/msg" } }),
+      JSON.stringify({ version: "1.0", updateDataModel: { surfaceId: "dm" } }),
+      JSON.stringify({ dataModelUpdate: { surfaceId: "dm", path: "/msg" } }),
+    ].join("\n");
+    const parsed = parseA2uiBlock(source);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const updates = parsed.messages.filter((m: any) => m.updateDataModel);
+      expect(updates.every((m: any) => m.updateDataModel.value !== undefined)).toBe(true);
+      expect(parsed.warnings.some(w => w.includes("updateDataModel"))).toBe(true);
+    }
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.textContent).toContain("초기 값");
+  });
+
   it("rejects empty, malformed, and oversized payloads cleanly", () => {
     expect(parseA2uiBlock("").ok).toBe(false);
     expect(parseA2uiBlock("{broken json").ok).toBe(false);

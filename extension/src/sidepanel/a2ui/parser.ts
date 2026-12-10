@@ -1608,9 +1608,15 @@ function normalizeMessage(
 
   if (isRecord(msg.updateDataModel)) {
     const rawUd = msg.updateDataModel;
+    const value = "value" in rawUd ? rawUd.value : rawUd.data;
+    // `value` is required in A2UI v1.0; applying an update without one would clear the bound data.
+    if (value === undefined) {
+      warnings.push("값이 없는 데이터 모델 갱신(updateDataModel)을 무시했습니다.");
+      return null;
+    }
     const ud: Record<string, unknown> = {
       surfaceId: typeof rawUd.surfaceId === "string" && rawUd.surfaceId.trim() ? rawUd.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
-      value: "value" in rawUd ? rawUd.value : rawUd.data,
+      value,
     };
     if (typeof rawUd.path === "string" && rawUd.path.trim()) {
       ud.path = rawUd.path.startsWith("/") ? rawUd.path : `/${rawUd.path}`;
