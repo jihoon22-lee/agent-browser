@@ -8,7 +8,8 @@ export type TextSlice = { content: string; totalChars: number; offset: number; r
 /** What changed since an earlier snapshot of this document. Counts cover the whole frame; `removed`
  * names up to 20 removed elements that snapshot listed, by the ref the model holds. */
 export type FrameDiff = { since: number; added: number; changed: number; unchanged: number; removed: Array<{ ref: string; role: string; name: string }>; removedTotal: number };
-export type FrameSnapshot = { frameId: number; url: string; title: string; text: TextSlice; elements: SnapElement[]; elementsTruncated: boolean; elementsTotal: number; elementsOffset: number; elementsNextOffset: number | null; limits: string[]; query?: string; diff?: FrameDiff };
+/** `carried` (for the extension, not the model) names the earlier snapshots whose refs a diff reported as still valid. */
+export type FrameSnapshot = { frameId: number; url: string; title: string; text: TextSlice; elements: SnapElement[]; elementsTruncated: boolean; elementsTotal: number; elementsOffset: number; elementsNextOffset: number | null; limits: string[]; query?: string; diff?: FrameDiff; carried?: number[] };
 
 /** Lines added or removed between two page texts, as "+ line" and "- line". Lines both texts share
  * are left out, even if they moved: the result is bounded by what changed, not by the page. */
@@ -300,6 +301,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref!, role: entry.role ?? "", name: entry.name ?? "" })) };
     // Refs reported as still valid stay resolvable while this snapshot is kept.
     for (const ref of carried) { const owner = tableOfRef(ref); if (owner) table.carried.add(owner); }
+    if (table.carried.size) result.carried = [...table.carried].map(owner => owner.snapshotId);
   }
   // Repeated controls ("취소" per row) are indistinguishable without their row or card.
   const key = (e: SnapElement) => `${e.role}\u0000${e.name}`;

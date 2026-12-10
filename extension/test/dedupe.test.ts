@@ -60,3 +60,48 @@ it('read-only transactions skip writes unless something was pruned',async()=>{
   expect(state.requests).toEqual({});expect(state.cancelled).toEqual({});
  }finally{vi.useRealTimers();}
 });
+const frame=(o:Partial<{operationId:string;tabId:number;frameId:number;documentId:string}>={})=>({operationId:'op',tabId:1,frameId:0,documentId:'doc',...o});
+it('a snapshot whose refs a later diff carried lives as long as that diff',async()=>{
+ vi.useFakeTimers({toFake:['Date']});try {
+  const s=memorySessionStore();
+  const t0=Date.now(),minutes=(n:number)=>vi.setSystemTime(t0+n*60_000);
+  await s.bind(1,[frame()]);
+  minutes(4);await s.bind(2,[frame()],[1]);
+  minutes(8);await s.bind(3,[frame()],[1]);
+  minutes(17);
+  expect(await s.binding(1,0)).toMatchObject({operationId:'op'});
+  expect(await s.binding(2,0)).toBeUndefined();
+  minutes(18.01);
+  expect(await s.binding(1,0)).toBeUndefined();
+ }finally{vi.useRealTimers();}
+});
+it('the snapshot cap keeps what its surviving diffs carry, down to the oldest survivor',async()=>{
+ vi.useFakeTimers({toFake:['Date']});try {
+  const s=memorySessionStore();
+  const t0=Date.now();let tick=0;const next=()=>vi.setSystemTime(t0+(++tick));
+  next();await s.bind(1,[frame()]);
+  next();await s.bind(2,[frame()],[1]);
+  for(let id=3;id<=201;id++){next();await s.bind(id,[frame({tabId:2})]);}
+  // 201 snapshots: the cap keeps 2..201; 2 is the oldest survivor and still carries 1.
+  expect(await s.binding(2,0)).toBeDefined();
+  expect(await s.binding(1,0)).toBeDefined();
+  next();await s.bind(202,[frame({tabId:2})]);
+  expect(await s.binding(2,0)).toBeUndefined();
+  expect(await s.binding(1,0)).toBeUndefined();
+ }finally{vi.useRealTimers();}
+});
+it('a diff keeps alive only snapshots of the same operation, tab, frame and document',async()=>{
+ vi.useFakeTimers({toFake:['Date']});try {
+  const s=memorySessionStore();
+  const t0=Date.now();
+  await s.bind(1,[frame({operationId:'other'})]);
+  await s.bind(2,[frame({documentId:'old'})]);
+  await s.bind(3,[frame({tabId:9})]);
+  await s.bind(4,[frame()],[1,2,3,99]);
+  vi.setSystemTime(t0+9*60_000);
+  await s.bind(5,[frame()],[4]);
+  vi.setSystemTime(t0+12*60_000);
+  for(const id of [1,2,3])expect(await s.binding(id,0)).toBeUndefined();
+  expect(await s.binding(4,0)).toBeDefined();
+ }finally{vi.useRealTimers();}
+});

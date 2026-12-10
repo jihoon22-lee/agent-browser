@@ -74,6 +74,8 @@ it("keeps refs of unchanged elements usable through a chain of diffs", () => {
     const diff = snap({ since: base });
     expect(diff.diff, `diff ${i}`).toBeDefined();
     expect(diff.elements).toEqual([]);
+    // Every diff names the snapshot whose ref it still vouches for, so the extension keeps that snapshot too.
+    expect(diff.carried, `diff ${i}`).toEqual([first.snapshotId]);
     base = diff.snapshotId;
   }
   expect(resolveRef(stay).textContent).toBe("Stay");

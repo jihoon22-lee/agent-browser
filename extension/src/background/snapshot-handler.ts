@@ -37,7 +37,7 @@ export async function readSnapshot(
     if (since !== undefined && typeof p.query === 'string' && p.query.trim())
         throw new ProtocolError('INVALID_PARAMS', 'since reads what changed in the whole page; omit query.');
     // A slow subresource must not prevent reading an already available DOM.
-    const snapshotId = await deps.store.nextSnapshotId(), results: unknown[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [];
+    const snapshotId = await deps.store.nextSnapshotId(), results: unknown[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
     const allFrames = (await deps.frames.list(tabId)).map(f => ({ ...f })).sort((a, b) => a.frameId - b.frameId);
     /** Why a frame is read in full although `since` was given, or undefined when it can be compared:
      * only the same document of this operation's tab, as the earlier snapshot read it, is. */
@@ -59,11 +59,11 @@ export async function readSnapshot(
             await deps.onPage(() => deps.frames.inject(tabId, f));
             const reason = since === undefined ? undefined : await fullReason(f);
             const { since: _since, ...rest } = p;
-            const result = await deps.sendFrameSnapshot(tabId, f, {
+            const { carried: frameCarried, ...result } = (await deps.sendFrameSnapshot(tabId, f, {
                 ...rest, snapshotId, frameId: f.frameId, maxChars: p.maxChars ?? (f.frameId === 0 ? 4000 : 1000),
                 offset: p.offset ?? 0, elementOffset: p.elementOffset ?? 0,
                 ...(since !== undefined && !reason ? { since } : {}),
-            });
+            })) ?? {};
             // The page itself may no longer hold that snapshot (restored from the back/forward cache, or five newer ones).
             const frameSince = since === undefined || result?.diff ? undefined : { diff: false, reason: reason ?? 'expired' };
             const withDocument = { ...result, documentId: f.documentId, frameRef: `s${snapshotToken(snapshotId)}f${f.frameId}`, ...(frameSince ? { since: frameSince } : {}) };
@@ -71,6 +71,8 @@ export async function readSnapshot(
             if (length > SNAPSHOT_RESPONSE_BYTES) throw new ProtocolError('FRAME_UNAVAILABLE', 'The frame exceeded the snapshot response budget.');
             if (used + length > SNAPSHOT_RESPONSE_BYTES) { framesNextOffset = index; break; }
             results.push(withDocument); bindings.push(f); used += length;
+            // Earlier snapshots whose refs this diff reported as still valid: the store keeps them as long as this one.
+            if (Array.isArray(frameCarried)) carried.push(...frameCarried.filter((id: unknown): id is number => Number.isSafeInteger(id)));
         } catch (e) {
             if (signal.aborted || deps.asError(e).code === 'CANCELLED') throw e;
             if (f.frameId === 0 && f.errorOccurred) throw deps.errorPage(tab.url, false);
@@ -96,7 +98,7 @@ export async function readSnapshot(
         if (snapshotAttempt < 2) return deps.retry(snapshotAttempt + 1, snapshotDeadline);
         throw new ProtocolError('FRAME_UNAVAILABLE', 'Navigation changed the snapshot repeatedly. Wait for the expected page state and take a fresh snapshot.', 'safe');
     }
-    await deps.store.bind(snapshotId, bindings.map(f => ({ ...f, tabId, operationId: String(p.operationId) })));
+    await deps.store.bind(snapshotId, bindings.map(f => ({ ...f, tabId, operationId: String(p.operationId) })), carried);
     // A query answers for the whole page: a match in any frame clears every frame's "no match".
     const queryMatched = typeof p.query === 'string' && p.query.trim()
         // Totals count every match, not just the page returned (elementOffset/offset).

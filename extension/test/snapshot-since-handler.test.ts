@@ -65,3 +65,35 @@ it('reports a frame the page no longer knows the earlier snapshot for', async ()
   const full: any = await h(request({ since: first.snapshotId }));
   expect(full.since).toEqual({ snapshotId: first.snapshotId, diff: false, reason: 'expired' });
 });
+
+const click = (ref: string): Req => ({ v: 1, type: 'req', id: crypto.randomUUID(), method: 'browser.click', params: { operationId: 'op-1', generation: 1, tabId: 1, ref } });
+
+it('keeps a ref a diff carried forward usable after the snapshot that issued it would have expired', async () => {
+  // Only Date is faked: the handler's own timers keep running.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    const t0 = Date.now(), minutes = (n: number) => vi.setSystemTime(t0 + n * 60_000);
+    const first: any = await h(request());
+    // Each diff reports the snapshots whose refs it carried forward as still valid.
+    const base = w.api.sendToFrame;
+    w.api.sendToFrame = async (tabId, frame, msg: any) => {
+      const reply: any = await base(tabId, frame, msg);
+      if (typeof msg.params?.since === 'number') reply.result.carried = [first.snapshotId];
+      return reply;
+    };
+    minutes(4);
+    const second: any = await h(request({ since: first.snapshotId }));
+    // What the page reports for the store is not part of the answer.
+    expect(second.frames[0].carried).toBeUndefined();
+    minutes(8);
+    await h(request({ since: second.snapshotId }));
+    minutes(11);
+    const ref = `s${first.snapshotId.toString(36)}f0e1`;
+    const clicked: any = await h(click(ref)).catch((e: unknown) => e);
+    expect(String(clicked?.message ?? '')).not.toMatch(/does not belong/);
+    // Once the last diff that carried it has expired too, the ref is stale.
+    minutes(19);
+    await expect(h(click(ref))).rejects.toMatchObject({ code: 'STALE_ELEMENT', message: expect.stringMatching(/does not belong/) });
+  } finally { vi.useRealTimers(); }
+});
