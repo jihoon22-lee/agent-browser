@@ -15,46 +15,88 @@ function boundedSlice(full: string, offset: number, maxChars: number) {
  * A cell without child elements has nothing to separate or hide. */
 const cellText = (c: Element) => c.firstElementChild ? renderedText(c, { limit: Infinity, skipUndisplayed: true }) : (c.textContent ?? "").replace(/\s+/g, " ").trim();
 
-function tableGrid(table: HTMLTableElement) {
-  const source = [...table.rows], grid: string[][] = [];
-  const groupEnds: number[] = [];
-  for (let start = 0; start < source.length;) {
-    let end = start + 1;
-    while (end < source.length && source[end]!.parentElement === source[start]!.parentElement) end++;
-    for (let row = start; row < end; row++) groupEnds[row] = end;
-    start = end;
-  }
-  let cells = 0;
+/** Hard bound on the structural work of one pass over a table (rows, cells and grid slots visited), so a hostile
+ * page cannot hang the content script. One extraction call makes at most two passes. */
+const TABLE_WORK_LIMIT = 2_000_000;
+type Budget = { left: number };
+/** Which cell covers each column of one logical row. Only references; text is read for returned rows only. */
+type RowSlots = Array<Element | undefined>;
+const tableTooLarge = () => new ProtocolError("INVALID_PARAMS", "This table is too large for structured extraction. Extract page text instead.");
+function spend(budget: Budget, work: number) {
+  budget.left -= work;
+  if (budget.left < 0) throw tableTooLarge();
+}
+
+/** Streams the logical rows of an HTML table, expanding rowspan/colspan with only the spans still open from rows
+ * above. A rowspan never crosses its row group (rowspan=0 lasts to the group's end). */
+function* htmlTableRows(table: HTMLTableElement, budget: Budget): Generator<RowSlots> {
+  const source = table.rows;
+  let open: Array<{ cell: Element; rows: number } | undefined> = [];
+  let group: Element | null | undefined;
   for (let r = 0; r < source.length; r++) {
-    const tr = source[r]!, row = grid[r] ?? (grid[r] = []);
+    const tr = source[r]!;
+    if (tr.parentElement !== group) { group = tr.parentElement; open = []; }
+    spend(budget, 1 + open.length);
+    const slots: RowSlots = [], next: typeof open = [];
+    open.forEach((span, column) => {
+      if (!span) return;
+      slots[column] = span.cell;
+      if (span.rows > 1) next[column] = { cell: span.cell, rows: span.rows - 1 };
+    });
     let column = 0;
-    const groupEnd = groupEnds[r]!;
-    for (const cell of [...tr.cells]) {
+    for (const cell of tr.cells) {
       const width = Math.max(1, cell.colSpan);
-      const height = cell.rowSpan === 0 ? groupEnd - r : Math.min(Math.max(1, cell.rowSpan), groupEnd - r);
-      while (Array.from({ length: width }, (_, dx) => row[column + dx]).some(value => value !== undefined)) column++;
-      if (cells + width * height > 100000) throw new ProtocolError("INVALID_PARAMS", "This table is too large for structured extraction. Extract page text instead.");
-      const text = cellText(cell);
-      for (let dy = 0; dy < height; dy++) {
-        const target = grid[r + dy] ?? (grid[r + dy] = []);
-        for (let dx = 0; dx < width; dx++) { target[column + dx] = text; cells++; }
+      const height = cell.rowSpan === 0 ? Infinity : Math.max(1, cell.rowSpan);
+      for (;;) {
+        spend(budget, width);
+        let free = true;
+        for (let dx = 0; dx < width && free; dx++) free = slots[column + dx] === undefined;
+        if (free) break;
+        column++;
+      }
+      for (let dx = 0; dx < width; dx++) {
+        slots[column + dx] = cell;
+        if (height > 1) next[column + dx] = { cell, rows: height - 1 };
       }
       column += width;
     }
+    open = next;
+    yield slots;
   }
-  const colCount = grid.reduce((max, row) => Math.max(max, row.length), 0);
+}
+
+function htmlTableHasHeader(table: HTMLTableElement) {
+  const first = table.rows[0];
+  return !!first?.cells.length && ([...first.cells].every(cell => cell.tagName === "TH") || first.parentElement?.tagName === "THEAD");
+}
+
+function tableGrid(table: HTMLTableElement) {
+  const grid: RowSlots[] = [];
+  let colCount = 0;
+  for (const slots of htmlTableRows(table, { left: TABLE_WORK_LIMIT })) { grid.push(slots); colCount = Math.max(colCount, slots.length); }
   if (grid.length * colCount > 100000) throw new ProtocolError("INVALID_PARAMS", "This sparse table is too large for structured extraction. Extract page text instead.");
-  const normalized = grid.map(row => Array.from({ length: colCount }, (_, col) => row[col] ?? ""));
-  const first = source[0];
-  const hasHeader = !!first?.cells.length && ([...first.cells].every(cell => cell.tagName === "TH") || first.parentElement?.tagName === "THEAD");
-  const header = hasHeader ? normalized.shift()! : null;
+  const texts = new Map<Element, string>();
+  const normalized = grid.map(slots => rowTexts(slots, colCount, texts));
+  const header = htmlTableHasHeader(table) ? normalized.shift()! : null;
   return { header, rows: normalized, rowCount: normalized.length, colCount };
 }
 
-function queryDeepAll(root: Element, selector: string): Element[] {
+/** Text of the first `columns` slots; a spanning cell's text is read once per call. */
+function rowTexts(slots: RowSlots, columns: number, texts: Map<Element, string>) {
+  return Array.from({ length: columns }, (_, column) => {
+    const cell = slots[column];
+    if (!cell) return "";
+    let text = texts.get(cell);
+    if (text === undefined) texts.set(cell, text = cellText(cell));
+    return text;
+  });
+}
+
+function queryDeepAll(root: Element, selector: string, budget: Budget): Element[] {
   const out: Element[] = [];
   const visit = (scope: Element | ShadowRoot) => {
     for (const child of Array.from(scope.children)) {
+      spend(budget, 1);
       if (child.matches(selector)) out.push(child);
       if (child.shadowRoot) visit(child.shadowRoot);
       visit(child);
@@ -65,21 +107,22 @@ function queryDeepAll(root: Element, selector: string): Element[] {
   return out;
 }
 
-function ariaTableGrid(container: Element) {
-  const rowEls = queryDeepAll(container, '[role="row"]').filter(r => composedClosest(composedParent(r), '[role="table"],[role="grid"],table') === container);
-  const grid: string[][] = [];
-  let hasHeader = false;
-  for (let r = 0; r < rowEls.length; r++) {
-    const cells = queryDeepAll(rowEls[r]!, '[role="columnheader"],[role="rowheader"],[role="cell"],[role="gridcell"]').filter(c => composedClosest(composedParent(c), '[role="row"]') === rowEls[r]);
-    if (!cells.length) continue;
-    if (grid.length === 0 && cells.every(c => c.getAttribute("role") === "columnheader")) hasHeader = true;
-    grid.push(cells.map(cellText));
+/** Streams the non-empty rows of an ARIA table or grid as their cell elements. */
+function* ariaTableRows(container: Element, budget: Budget): Generator<RowSlots> {
+  // Every element visited while looking for rows and cells counts against the budget.
+  const closest = (el: Element, selector: string) => {
+    for (let node = composedParent(el); node; node = composedParent(node)) {
+      spend(budget, 1);
+      if (node.matches(selector)) return node;
+    }
+    return null;
+  };
+  const rowEls = queryDeepAll(container, '[role="row"]', budget).filter(r => closest(r, '[role="table"],[role="grid"],table') === container);
+  for (const rowEl of rowEls) {
+    const cells = queryDeepAll(rowEl, '[role="columnheader"],[role="rowheader"],[role="cell"],[role="gridcell"]', budget).filter(c => closest(c, '[role="row"]') === rowEl);
+    spend(budget, 1);
+    if (cells.length) yield cells;
   }
-  const colCount = grid.reduce((max, row) => Math.max(max, row.length), 0);
-  if (grid.length * colCount > 100000) throw new ProtocolError("INVALID_PARAMS", "This sparse table is too large for structured extraction. Extract page text instead.");
-  const normalized = grid.map(row => Array.from({ length: colCount }, (_, col) => row[col] ?? ""));
-  const header = hasHeader ? normalized.shift()! : null;
-  return { header, rows: normalized, rowCount: normalized.length, colCount };
 }
 
 function markdownTable(header: string[] | null, rows: string[][], columns: number) {
@@ -94,11 +137,21 @@ export function tableToRows(table: HTMLTableElement) {
   return { ...result, markdown: markdownTable(result.header, result.rows, result.colCount) };
 }
 
+/** Returns one bounded page of rows. A structural pass measures the table; a second pass reads text only for the
+ * header and the returned rows. Neither pass keeps more than the open spans and the page. */
 function tablePage(table: Element, maxChars: number, offset: number) {
-  const full = table instanceof HTMLTableElement ? tableGrid(table) : ariaTableGrid(table), limits = new Set<string>();
+  const walk = (budget: Budget) => table instanceof HTMLTableElement ? htmlTableRows(table, budget) : ariaTableRows(table, budget);
+  let total = 0, colCount = 0, headerSlots: RowSlots | undefined;
+  for (const slots of walk({ left: TABLE_WORK_LIMIT })) {
+    if (total === 0) headerSlots = slots;
+    total++;
+    colCount = Math.max(colCount, slots.length);
+  }
+  const hasHeader = table instanceof HTMLTableElement ? htmlTableHasHeader(table) : !!headerSlots?.every(cell => cell?.getAttribute("role") === "columnheader");
+  const full = { rowCount: hasHeader ? total - 1 : total, colCount }, limits = new Set<string>(), texts = new Map<Element, string>();
   const columns = Math.min(full.colCount, Math.max(1, Math.floor((maxChars - 80) / 24)));
   if (columns < full.colCount) limits.add("table-columns-truncated");
-  const header = full.header?.slice(0, columns) ?? null;
+  const header = hasHeader && headerSlots ? rowTexts(headerSlots, columns, texts) : null;
   const rows: string[][] = [];
   const payload = (candidate: string[][]) => ({ header, rows: candidate, markdown: markdownTable(header, candidate, columns) });
   const fits = (candidate: string[][]) => { const text = JSON.stringify(payload(candidate)); return text.length <= maxChars && utf8Bytes(text) <= EXTRACT_BYTES; };
@@ -113,8 +166,10 @@ function tablePage(table: Element, maxChars: number, offset: number) {
   };
   // Reserve room for at least one data row even when the heading is enormous.
   while (JSON.stringify(payload([])).length > maxChars / 2 && shorten([])) { /* bounded header */ }
-  for (let index = offset; index < full.rows.length; index++) {
-    const row = full.rows[index]!.slice(0, columns), candidate = [...rows, row];
+  let index = hasHeader ? -1 : 0;
+  for (const slots of walk({ left: TABLE_WORK_LIMIT })) {
+    if (index++ < offset) continue;
+    const row = rowTexts(slots, columns, texts), candidate = [...rows, row];
     if (fits(candidate)) { rows.push(row); continue; }
     if (rows.length) break;
     while (!fits(candidate) && shorten(candidate)) { /* a giant first row still advances the cursor */ }
