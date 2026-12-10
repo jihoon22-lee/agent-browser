@@ -451,7 +451,7 @@
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Extract text, selection or a table (ref, else the first table); continue with nextOffset.",
+    "description": "Extract text, selection or a table (ref, else the first table); continue with nextOffset. Advanced+trusted input: console/network (only since the debugger attached; detach or extension restart clears them), accessibility (Chrome's AX tree, not the snapshot).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -459,7 +459,10 @@
           "enum": [
             "text",
             "selection",
-            "table"
+            "table",
+            "console",
+            "network",
+            "accessibility"
           ],
           "type": "string"
         },

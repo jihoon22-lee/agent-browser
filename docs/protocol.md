@@ -337,3 +337,12 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 - 결과와 출력 예산은 일반 snapshot과 같다. `elementOffset`·`offset`은 같은 `since`에 대한 변경 요소·변경 줄 목록을 넘긴다.
 - 전체 snapshot으로 대신하는 경우: 다른 문서(이동·새로고침·다른 documentId), 다른 operation·탭의 snapshot, 바인딩이 없거나 만료된 ID, 페이지가 그 표를 더 이상 갖지 않음(BFCache 복원, 5개 초과). 결과 최상위 `since {snapshotId, diff:false, reason}`(`document-changed`·`unknown-snapshot`·`expired`)과 노트가 이를 알린다. 비교된 결과는 `since {snapshotId, diff:true}`이고, 하위 프레임 중 전체로 읽은 것은 그 프레임에 `since {diff:false, reason}`이 붙는다(`not-in-snapshot` 포함).
 - 한계: 다른 요소에 있는 이름표(`aria-labelledby`, `<label for>`)의 글자만 바뀐 경우는 지문으로 알 수 없다. 목록에 나왔던 요소는 ref 검사로 변경이 드러나고, 나머지는 본문 줄 변화로만 보인다.
+
+### 디버거 읽기 (`browser_extract` `console`·`network`·`accessibility`)
+
+- 조건: 설정의 고급 기능(Chrome 125 이상)과 신뢰 입력. Chrome 디버거로 읽기 때문이다. 고급 기능이 꺼져 있으면 `FORBIDDEN_METHOD`(고급 기능 안내), 신뢰 입력이 꺼져 있거나 그 탭에 디버거를 붙일 수 없으면 `FORBIDDEN_METHOD`(신뢰 입력 안내)다. `kind` 스키마는 설정과 관계없이 하나이고, 도구 설명이 조건을 말한다. 읽기(`Read`) 분류이며 페이지를 바꾸지 않는다.
+- 기록 수명: 디버거가 그 탭에 붙은 시점부터 기록한다(고급 기능이 켜진 뒤 처음 붙거나 처음 읽을 때, 결과 `recordingSince`). Runtime·Log를 켤 때 Chrome이 다시 보내는 이전 메시지는 시각으로 걸러 버린다. 디버거 분리(신뢰 입력 끔, 작업 종료, Chrome의 분리)·서비스 워커 재시작·고급 기능 끄기에 기록이 지워진다. 기록은 워커 메모리에만 있고 저장소·Bridge에 남기지 않는다. 이 수명은 도구 설명과 모든 console/network 결과의 `note`에 있다.
+- `console`: `{level, text, at, url?, line?}`. `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`(level `error`), `Log.entryAdded`(리소스 로드 실패 같은 브라우저 로그). text·url은 각각 1,000자까지.
+- `network`: `{method, url, status, type}`만. status는 숫자, `"failed"`, `"pending"` 중 하나이고 리디렉트된 요청은 리디렉트 코드다. 헤더 값·본문·쿠키·타이밍은 저장하지 않는다(`Network.enable {maxPostDataSize:0}`, 본문 요청 없음).
+- console·network 결과: `{kind, records, offset, nextOffset, total, dropped, recordingSince, note}`. 탭마다 종류별 최근 500개이고 넘쳐 버린 수가 `dropped`다. 한 페이지는 `maxChars`(200~50,000, 기본 8,000)와 28,000바이트 안에서 최소 1개다.
+- `accessibility`: 최상위 프레임에 `Accessibility.getFullAXTree`를 지금 보내 `- role "name" value="…" 상태` 들여쓰기 줄로 만든다. ignored 노드, 이름 없는 묶음 역할(generic·none 등), 부모 이름과 같은 StaticText는 뺀다. 결과는 `{kind, source:"chrome-accessibility-tree", text:{content, totalNodes, offset, returnedNodes, truncated, nextOffset}, note}`이며 note가 DOM snapshot이 아니고 ref가 없음을 알린다. 동작에는 browser_snapshot의 ref를 쓴다.

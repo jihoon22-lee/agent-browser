@@ -1,5 +1,6 @@
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
+import { isDebugKind } from './debug-reads';
 import { watchesLateNavigation } from './late-navigation';
 import { ProtocolError, type Req, type RpcError } from '../protocol/envelope';
 import type { SessionStore, Outcome } from './dedupe';
@@ -92,7 +93,7 @@ function effective<T extends { verified?: Record<string, unknown> }>(result: T):
 }
 const withEffect = (result: any) => result?.verified?.noEffect && (result.verified.navigated || result.verified.urlChanged || result.verified.domChanged || result.openedTabs?.length) ? effective(result) : result;
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>},recovery?:InputRecovery) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>}) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -319,6 +320,11 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if(advancedMethod(req.method,p,!!advancedCapture)) {
           if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced browser features require Chrome 125+ and Settings activation.');
           return advanced.handle(req,signal,()=>{run.started=true;});
+        }
+        // Console, network and accessibility come from Chrome's debugger, not from the page.
+        if (req.method === 'browser.extract' && isDebugKind(p.kind)) {
+            if (!debugReads) throw new ProtocolError('FORBIDDEN_METHOD', 'console, network and accessibility are not available here.');
+            return debugReads.handle(req, signal);
         }
 
         if (req.method === 'browser.tabs.close') {

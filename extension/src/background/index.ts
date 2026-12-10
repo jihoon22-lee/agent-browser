@@ -1,6 +1,7 @@
 import {inputRecovery} from './input-recovery';
 import { advancedAvailable } from '../agents/opencode-v1/capabilities';
 import { advancedBrowser } from './advanced-browser';
+import { debugReads } from './debug-reads';
 import { frameInputTarget } from './frame-input';
 import { downloads } from './downloads';
 import { BridgeConnection, type ConnStatus } from "./bridge-connection";
@@ -23,8 +24,10 @@ import { applyBadge, badgeFor } from './badge';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
 
 // Trusted input (off by default): the debugger is attached only to this browser's operation tabs.
-const debuggerApi=chromeDebugger();
+// Console and network records follow each attachment (advanced features only) and end with it.
 let advancedEnabled=false;
+const debugRecords=debugReads(chromeDebugger(),()=>advancedEnabled,tabId=>trusted.ensure(tabId,trustedState()));
+const debuggerApi=debugRecords.api;
 const recovery=inputRecovery(chrome.storage.session,realChromeApi.listFrames);
 chrome.tabs.onRemoved.addListener(tabId=>{void recovery.removeTab(tabId).catch(()=>{});});
 const trusted = trustedInput(debuggerApi,()=>advancedEnabled&&advancedAvailable(),recovery);
@@ -69,7 +72,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
   // Only the panel request that holds the browser now; its files are forgotten when it ends.
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
   return attachmentFor(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
-},advanced,downloadTracker,recovery);
+},advanced,downloadTracker,recovery,debugRecords);
 let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
 let liveOperations: LiveOperation[] = [], waiting = false;
@@ -138,7 +141,7 @@ chrome.alarms.onAlarm.addListener((a) => {
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.trustedInput || changes.advancedBrowser || changes.clientId)) {
-    if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;advanced.clear();}
+    if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;advanced.clear();if(!advancedEnabled)debugRecords.reset();}
     if (changes.trustedInput) trustedEnabled = changes.trustedInput.newValue === true;
     if (typeof changes.clientId?.newValue === "string") ownClientId = changes.clientId.newValue;
     syncTrusted(); syncGroups(); refreshMarkers(); reportTools();

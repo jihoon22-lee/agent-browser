@@ -95,8 +95,8 @@ fn build() -> Vec<ToolDef> {
                 "match":{"type":"string","enum":["any","all"]},
                 "timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},
                 "additionalProperties":false}) },
-        ToolDef { name: "browser_extract", title: "Extract content", read_only: true, description: "Extract text, selection or a table (ref, else the first table); continue with nextOffset.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"kind":{"type":"string","enum":["text","selection","table"]},
+        ToolDef { name: "browser_extract", title: "Extract content", read_only: true, description: "Extract text, selection or a table (ref, else the first table); continue with nextOffset. Advanced+trusted input: console/network (only since the debugger attached; detach or extension restart clears them), accessibility (Chrome's AX tree, not the snapshot).",
+            schema: json!({"type":"object","properties":{"operationId":op(),"kind":{"type":"string","enum":["text","selection","table","console","network","accessibility"]},
                 "ref":r#ref(),"maxChars":{"type":"integer","minimum":200,"maximum":50000},"offset":{"type":"integer","minimum":0}},
                 "required":["kind"],"additionalProperties":false}) },
         ToolDef { name: "browser_screenshot", title: "Screenshot", read_only: true, description: "PNG. Advanced mode (Chrome 125+, debugger) supports fullPage/region and returns a 30s captureId for visual actions. Region is viewport CSS pixels; fullPage cannot authorize input.",
@@ -201,6 +201,19 @@ mod tests {
         let snapshot = super::all().iter().find(|t| t.name == "browser_snapshot").unwrap();
         assert_eq!(snapshot.schema["properties"]["query"]["type"], "string");
         assert!(snapshot.description.contains("query"));
+    }
+
+    #[test]
+    fn extract_reads_console_network_and_accessibility_through_the_debugger() {
+        let extract = super::find("browser_extract").unwrap();
+        assert_eq!(extract.schema["properties"]["kind"]["enum"], serde_json::json!(["text","selection","table","console","network","accessibility"]));
+        // The record lifetime and the source must be in what the model reads, not only in results.
+        for phrase in ["console/network", "since the debugger attached", "detach", "restart", "accessibility", "not the snapshot", "trusted input"] {
+            assert!(extract.description.contains(phrase), "{phrase}");
+        }
+        for kind in ["console", "network", "accessibility"] {
+            assert_eq!(super::class_of("browser_extract", &serde_json::json!({"kind": kind})), crate::server::registry::CommandClass::Read);
+        }
     }
 
     #[test]
