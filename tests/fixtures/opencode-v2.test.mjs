@@ -11,6 +11,45 @@ const client = (fixture) => {
   };
 };
 
+test('v2 fixture pages messages by cursor as real 2.4.5/2.5.1 do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  const session = fixture.session({ title: 'paging' });
+  for (let n = 1; n <= 400; n++) fixture.saveMessage(session.id, { id: 'msg_' + String(n).padStart(4, '0'), type: 'user', text: 'n' + n, time: { created: n } });
+  const path = (query) => `/api/session/${session.id}/message?${query}`;
+  // Limits outside 1-200 and a cursor with order are refused.
+  assert.equal((await request(path('limit=201'))).status, 400);
+  assert.equal((await request(path('limit=0'))).status, 400);
+  assert.equal((await request(path('limit=50'))).body.data.length, 50);
+  assert.equal((await request(path(''))).body.data.length, 50);
+  const newest = (await request(path('order=desc&limit=200'))).body;
+  assert.equal(newest.data[0].id, 'msg_0400');
+  const withOrder = await request(path('order=desc&cursor=' + newest.cursor.next));
+  assert.equal(withOrder.status, 400);
+  assert.equal(withOrder.body._tag, 'InvalidCursorError');
+  // Back from the newest: the last real page still carries next; the page after it is empty with both cursors null.
+  const second = (await request(path('limit=200&cursor=' + newest.cursor.next))).body;
+  assert.deepEqual([second.data[0].id, second.data.at(-1).id], ['msg_0200', 'msg_0001']);
+  assert.ok(second.cursor.next);
+  const end = (await request(path('limit=200&cursor=' + second.cursor.next))).body;
+  assert.deepEqual(end, { data: [], cursor: { previous: null, next: null } });
+  // previous from the newest page brings messages added later.
+  fixture.saveMessage(session.id, { id: 'msg_0401', type: 'user', text: 'later', time: { created: 401 } });
+  const later = (await request(path('limit=200&cursor=' + newest.cursor.previous))).body;
+  assert.deepEqual(later.data.map((m) => m.id), ['msg_0401']);
+  // The cursor is opaque base64url.
+  assert.match(newest.cursor.next, /^[A-Za-z0-9_-]+$/);
+});
+
+test('v2 fixture sums session tokens and cost on the session, as real usage events do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const session = fixture.session({ title: 'usage' });
+  fixture.answer(session.id); fixture.answer(session.id);
+  const { body } = await client(fixture)(`/api/session/${session.id}`);
+  assert.deepEqual(body.data.tokens, { input: 48, output: 22, reasoning: 6, cache: { read: 16, write: 0 } });
+  assert.equal(body.data.cost, 0.004);
+});
+
 test('v2 fixture reports MCP status in the real 2.4.5 shape', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const { body } = await client(fixture)('/api/mcp');

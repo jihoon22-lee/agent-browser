@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeUsage } from "../src/agents/opencode-v1/usage";
 import * as usageModule from "../src/agents/opencode-v1/usage";
+import { sessionTokenTotals } from "../src/agents/opencode-v1/usage";
 import { availableModels } from "../src/sidepanel/workbench-state";
 import { normalizeMessages } from "../src/agents/opencode-v2/normalize";
 import type { AssistantMessage, MessageRecord, Model, Part, ProviderCatalog, StepFinishPart, UserMessage } from "../src/agents/opencode-v1/types";
@@ -60,6 +61,12 @@ describe("v1 usage accounting", () => {
     (summary.info as AssistantMessage).error = { name: "APIError", data: { message: "connection refused", isRetryable: false } } as any;
     (summary.info as AssistantMessage).tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
     expect(computeUsage([user("msg_u", 1), compact, summary], model).compaction).toBe("failed");
+  });
+  it("reads a server-summed v2 session total in the panel's shape and rejects a malformed one", () => {
+    // Real 2.4.5 Session.Info after two 12/3 turns.
+    expect(sessionTokenTotals({ input: 24, output: 6, reasoning: 0, cache: { read: 0, write: 0 } })).toEqual({ input: 24, output: 6, reasoning: 0, cache: { read: 0, write: 0 }, total: 30 });
+    expect(sessionTokenTotals(undefined)).toBeNull();
+    expect(sessionTokenTotals({ input: 1 })).toBeNull();
   });
   it("shows only connected non-deprecated server models, with no external catalogue fallback", () => {
     const catalog = { all: [

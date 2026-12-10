@@ -267,9 +267,13 @@ export function useWorkbench() {
             }
           }
         }
-        const messages = snapshot ?? await api.listMessages(id);
+        // A paging server (v2) answers with its newest page and the cursor of the page before it.
+        let messages: UiMessage[], older: string | null | undefined;
+        if (snapshot) messages = snapshot;
+        else if (api.listMessagesPage) ({ messages, older } = await api.listMessagesPage(id));
+        else messages = await api.listMessages(id);
         if (revision !== epoch.current || id !== selected.current) return;
-        dispatch({ type: "messages", sessionID: id, messages }); remember(messages, api);
+        dispatch({ type: "messages", sessionID: id, messages, ...(older !== undefined ? { older } : {}) }); remember(messages, api);
         replacedMessages = true;
       }
     } catch (value) { if (revision === epoch.current) fail(value); }
@@ -686,6 +690,24 @@ export function useWorkbench() {
     if (revision === epoch.current) setUsageLimits(next);
   }, []);
 
+  // Older messages of a paged (v2) session, one page per request, in front of what is held.
+  const [olderLoad, setOlderLoad] = useState({ sessionID: "", loading: false, error: "" });
+  const loadOlderMessages = useCallback(async () => {
+    const api = client.current, revision = epoch.current, id = selected.current;
+    const cursor = latestState.current.history[id]?.cursor;
+    if (!api?.listMessagesPage || !id || !cursor) return;
+    setOlderLoad({ sessionID: id, loading: true, error: "" });
+    try {
+      const page = await api.listMessagesPage(id, { cursor });
+      if (revision !== epoch.current || id !== selected.current) return;
+      dispatch({ type: "older-messages", sessionID: id, messages: page.messages, cursor: page.older, from: cursor });
+      remember(page.messages, api);
+      setOlderLoad({ sessionID: id, loading: false, error: "" });
+    } catch (value) {
+      if (revision !== epoch.current || id !== selected.current) return;
+      setOlderLoad({ sessionID: id, loading: false, error: value instanceof Error ? value.message : String(value) });
+    }
+  }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }

@@ -201,6 +201,64 @@ for (const [label, delay] of [["", 0], [" when the log replay lands after the sn
   api.state.logReplayDelayMs = 0;
 });
 
+test("V2-11 a session longer than one page loads older history on demand and shows the server's session totals", async () => {
+  const long = api.session({ title: "긴 기록 세션" });
+  // 400 stored messages: the newest page (200) holds turns 101-200, the next page turns 1-100, then an empty page.
+  for (let n = 1; n <= 200; n++) {
+    const id4 = String(n).padStart(4, "0");
+    api.saveMessage(long.id, { id: `msg_${id4}a`, type: "user", text: `기록 ${n}번 질문`, time: { created: 1_000 + n * 2 } });
+    api.saveMessage(long.id, { id: `msg_${id4}b`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: 1_001 + n * 2, completed: 1_001 + n * 2 }, finish: "stop", tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0, content: [{ type: "text", text: `기록 ${n}번 답` }] });
+  }
+  // The server's own sum over the whole session, far beyond what the newest page adds up to.
+  Object.assign(api.state.sessions.find((s) => s.id === long.id)!, { tokens: { input: 99_999, output: 4_321, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 1.25 });
+  await panel.getByRole("tab", { name: "세션", exact: true }).click();
+  await panel.getByRole("button", { name: /긴 기록 세션/ }).first().click();
+  await expect(panel.getByText("기록 200번 답", { exact: true })).toBeVisible();
+  await expect(panel.getByText("기록 101번 질문", { exact: true })).toBeAttached();
+  await expect(panel.getByText("기록 100번 질문", { exact: true })).toHaveCount(0);
+
+  const messageRequests = () => api.state.requests.filter((r) => r.method === "GET" && r.path === `/api/session/${long.id}/message`).map((r) => r.query);
+  const more = panel.getByRole("button", { name: "이전 기록 불러오기", exact: true });
+  const viewport = panel.getByLabel("대화 메시지", { exact: true });
+  await viewport.evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+  await more.click();
+  await expect(panel.getByText("기록 1번 질문", { exact: true })).toBeAttached();
+  // The reader's place is kept: the first message they saw is still where it was, not pushed off by the page.
+  expect(await viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  const older = messageRequests().filter((q) => q.cursor);
+  expect(older).toHaveLength(1);
+  expect(Object.keys(older[0]!).sort()).toEqual(["cursor", "limit"]);
+  expect(older[0]!.limit).toBe("200");
+  expect(messageRequests().some((q) => !q.cursor && q.order === "desc" && q.limit === "200")).toBe(true);
+
+  // A failed page says so and the control stays for another try.
+  const store = api.state.messages.get(long.id)!;
+  const oldest = store.shift()!;
+  await more.click();
+  await expect(panel.getByRole("alert").filter({ hasText: "이전 기록을 불러오지 못했습니다." })).toBeVisible();
+  store.unshift(oldest);
+  await more.click();
+  // That full page still had a next cursor; the page after it is empty: the end, without asking again.
+  await expect(panel.getByText("대화의 처음입니다.", { exact: true })).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await expect(panel.getByRole("alert").filter({ hasText: "이전 기록을 불러오지 못했습니다." })).toHaveCount(0);
+  const asked = messageRequests().filter((q) => q.cursor).length;
+  await panel.waitForTimeout(500);
+  expect(messageRequests().filter((q) => q.cursor).length).toBe(asked);
+
+  // A new turn refreshes the newest page; the older history stays.
+  await send("긴 기록 이어서");
+  await expect(panel.getByText("기록 1번 질문", { exact: true })).toBeAttached();
+
+  // The usage panel shows the server's session totals, not a sum of the loaded messages.
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await panel.getByText("사용량·컨텍스트", { exact: true }).click();
+  const total = panel.locator("dl.usage dt", { hasText: "세션 누적" }).locator("xpath=following-sibling::dd[1]");
+  // 99,999 stored on the session plus the 24 of the turn just sent (the usage event carries the running sum).
+  await expect(total).toContainText("입력 100,023 · 출력 4,332");
+  await expect(total).toContainText("비용 $1.25");
+});
+
 test("V2-09 a failed compaction reads as failed in the message list and the usage panel", async () => {
   const id = await createSession();
   await send("압축 실패 확인용 메시지");

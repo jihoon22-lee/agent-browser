@@ -113,6 +113,10 @@ button.context-mini-pill:hover:not(:disabled) { background: var(--hover); border
 .viewport-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 .message-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 12px; scrollbar-width: thin; scrollbar-color: var(--control-border) transparent; }
 .jump-to-bottom { position: absolute; right: 14px; bottom: 10px; z-index: 2; padding: 5px 11px; min-height: 28px; border-radius: 99px; background: var(--raised); border-color: var(--control-border); box-shadow: var(--shadow-md); font-size: 11px; font-weight: 600; }
+.history-more { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 2px 0 12px; }
+.history-more button { padding: 4px 12px; min-height: 28px; border-radius: 99px; background: var(--raised); border-color: var(--control-border); font-size: 11px; font-weight: 600; }
+.history-more p { margin: 0; font-size: 11px; text-align: center; }
+.history-error { color: var(--danger); }
 .turn { margin: 16px 0; min-width: 0; }
 .turn:first-child { margin-top: 10px; }
 .turn.user:not(:first-child) { padding-top: 16px; border-top: 1px solid var(--line); }

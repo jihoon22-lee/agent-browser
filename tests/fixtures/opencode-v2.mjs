@@ -132,13 +132,16 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       time: { created: now, updated: now },
       model: body.model || { providerID: 'fixture', id: 'fixture' },
       agent: body.agent || 'build',
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       ...(body.parentID ? { parentID: body.parentID } : {}),
     };
     state.sessions.push(value);
     state.messages.set(value.id, []);
     state.inbox.set(value.id, []);
     state.artifacts.set(value.id, []);
-    emit('session.created', { session: value }, value.id);
+    // Real 2.4.5 data: the session's fields flat, under sessionID (not a nested session object).
+    emit('session.created', { sessionID: value.id, projectID: 'synthetic', location: value.location, slug: value.slug, title: value.title, agent: value.agent, model: value.model, version: '2.4.5', ...(value.parentID ? { parentID: value.parentID } : {}) }, value.id);
     return value;
   }
 
@@ -211,7 +214,13 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     saveMessage(sessionID, assistantMsg);
     emit('session.step.streamed', { sessionID, assistantMessageID: messageID }, sessionID);
     emit('session.step.ended', { sessionID, assistantMessageID: messageID, finish: 'stop', tokens, cost: 0.002 }, sessionID);
-    emit('session.usage.updated', { sessionID, assistantMessageID: messageID, tokens, cost: 0.002 }, sessionID);
+    // Real 2.4.5: the event carries the session's running totals (Session.Info cost/tokens), not this step's.
+    if (current) {
+      const sum = current.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      current.tokens = { input: sum.input + tokens.input, output: sum.output + tokens.output, reasoning: sum.reasoning + tokens.reasoning, cache: { read: sum.cache.read + tokens.cache.read, write: sum.cache.write + tokens.cache.write } };
+      current.cost = Math.round(((current.cost ?? 0) + 0.002) * 1e6) / 1e6;
+    }
+    emit('session.usage.updated', { sessionID, cost: current?.cost ?? 0.002, tokens: current?.tokens ?? tokens }, sessionID);
     state.active.delete(sessionID);
     emit('session.execution.succeeded', { sessionID, reason: 'stop' }, sessionID);
     return assistantMsg;
@@ -401,7 +410,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const parentID = url.searchParams.get('parentID');
         const limit = Number(url.searchParams.get('limit') || 100);
         const list = state.sessions
-          .filter((s) => s.title.includes(search) && (parentID ? s.parentID === parentID : true))
+          .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true))
           .sort((a, b) => b.time.updated - a.time.updated)
           .slice(0, limit);
         return send({ data: list });
@@ -482,12 +491,33 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
 
       if (action === 'message' && req.method === 'GET') {
+        // Real 2.4.5/2.5.1 paging (measured on both): limit 1-200, default 50; `order` asc|desc, default desc;
+        // an opaque base64url cursor {id, order, direction} that must not come with `order`. Each page carries
+        // cursors for its first and last item; an empty page has both null.
         const list = state.messages.get(id) || [];
-        const order = url.searchParams.get('order') || 'desc';
-        const limit = Number(url.searchParams.get('limit') || 0);
-        let out = order === 'desc' ? [...list].reverse() : list;
-        if (limit > 0) out = out.slice(0, limit);
-        return send({ data: out });
+        const rawLimit = url.searchParams.get('limit');
+        const limit = rawLimit === null ? 50 : Number(rawLimit);
+        if (!Number.isInteger(limit)) return send({ _tag: 'InvalidRequestError', message: 'Expected an integer\n  at ["limit"]', kind: 'Query' }, 400);
+        if (limit < 1) return send({ _tag: 'InvalidRequestError', message: 'Expected a value greater than or equal to 1\n  at ["limit"]', kind: 'Query' }, 400);
+        if (limit > 200) return send({ _tag: 'InvalidRequestError', message: 'Expected a value less than or equal to 200\n  at ["limit"]', kind: 'Query' }, 400);
+        const rawCursor = url.searchParams.get('cursor');
+        if (rawCursor !== null && url.searchParams.has('order')) return send({ _tag: 'InvalidCursorError', message: 'Cursor cannot be combined with order' }, 400);
+        let order = url.searchParams.get('order') || 'desc', out;
+        if (rawCursor !== null) {
+          let cursor;
+          try { cursor = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8')); } catch { cursor = null; }
+          const at = cursor ? list.findIndex((item) => item.id === cursor.id) : -1;
+          if (at < 0 || !['asc', 'desc'].includes(cursor.order) || !['next', 'previous'].includes(cursor.direction)) return send({ _tag: 'InvalidCursorError', message: 'Invalid cursor' }, 400);
+          order = cursor.order;
+          // "next" continues in the page's order; "previous" goes back toward the page before it.
+          const later = (order === 'asc') === (cursor.direction === 'next');
+          out = later ? list.slice(at + 1, at + 1 + limit) : list.slice(Math.max(0, at - limit), at);
+          if (order === 'desc') out = [...out].reverse();
+        } else {
+          out = (order === 'desc' ? [...list].reverse() : list).slice(0, limit);
+        }
+        const encode = (item, direction) => Buffer.from(JSON.stringify({ id: item.id, order, direction })).toString('base64url');
+        return send({ data: out, cursor: out.length ? { previous: encode(out[0], 'previous'), next: encode(out.at(-1), 'next') } : { previous: null, next: null } });
       }
       if (action === 'diff' && req.method === 'GET') {
         return send({ data: [{ file: 'fixture-v2.txt', before: '이전 v2', after: '변경 v2', additions: 1, deletions: 1 }] });

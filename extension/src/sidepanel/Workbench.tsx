@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/opencode-v1/capabilities";
 import { selectAttachments } from "../background/uploads";
-import { computeUsage } from "../agents/opencode-v1/usage";
+import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
@@ -240,6 +240,26 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     ro.observe(el);
     return () => ro.disconnect();
   }, [view, drawer]);
+  // Older pages go in front: keep the reader's place by holding the distance from the bottom.
+  const history = wb.state.history[wb.sessionId];
+  const restoreFromBottom = useRef<{ fromBottom: number; firstId: unknown } | undefined>(undefined);
+  const loadOlder = () => {
+    const el = messageViewport.current;
+    followMessages.current = false;
+    restoreFromBottom.current = el ? { fromBottom: el.scrollHeight - el.scrollTop, firstId: messages[0]?.info.id } : undefined;
+    void wb.loadOlderMessages();
+  };
+  // A load that put nothing in front (an empty last page, or an error) leaves no place to keep.
+  useEffect(() => { if (!wb.olderLoad.loading) restoreFromBottom.current = undefined; }, [wb.olderLoad.loading]);
+  useLayoutEffect(() => {
+    const el = messageViewport.current, restore = restoreFromBottom.current;
+    // Only the page put in front moves the first message; other refreshes keep the scroll as it is.
+    if (!el || !restore || messages[0]?.info.id === restore.firstId) return;
+    restoreFromBottom.current = undefined;
+    el.scrollTop = Math.max(0, el.scrollHeight - restore.fromBottom);
+    lastScrollTop.current = el.scrollTop;
+  }, [messages]);
+  useEffect(() => { restoreFromBottom.current = undefined; }, [wb.sessionId]);
   useEffect(() => { followMessages.current = true; lastScrollTop.current = 0; setShowJumpToBottom(false); setRenaming(null); setSelectionPending(false); }, [wb.sessionId, wb.profileId]);
   useEffect(() => {
     const key = `${wb.profileId}:${wb.sessionId}`;
@@ -760,6 +780,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         followMessages.current = atBottom;
         setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 100);
       }} aria-label="대화 메시지">
+      {history && (history.cursor || history.ended || wb.olderLoad.error) && <div className="history-more" role="group" aria-label="이전 기록">
+        {history.cursor && <button type="button" disabled={wb.olderLoad.loading} aria-busy={wb.olderLoad.loading} onClick={loadOlder}>{wb.olderLoad.loading ? "이전 기록 불러오는 중…" : "이전 기록 불러오기"}</button>}
+        {wb.olderLoad.error && !wb.olderLoad.loading && <p className="history-error" role="alert">이전 기록을 불러오지 못했습니다. 다시 시도하세요.</p>}
+        {!history.cursor && history.ended && <p className="muted history-end">대화의 처음입니다.</p>}
+      </div>}
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
           {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
@@ -875,8 +900,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           })}>{heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
       </form>
     </section>;
-  const liveSessionCost = typeof currentSession?.cost === "number" && (usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
-  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(usage.session)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료", failed: "실패" } as Data)[usage.compaction]}</dd></dl>
+  // v2 sums the whole session on the server (Session.Info and session.usage.updated); the loaded messages
+  // may be only its newest page. v1 sends no such sum, and its message list is the whole session.
+  const serverTokens = sessionTokenTotals(currentSession?.tokens);
+  const sessionTokens = serverTokens ?? usage.session;
+  const liveSessionCost = typeof currentSession?.cost === "number" && Number.isFinite(currentSession.cost) && (serverTokens || usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
+  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(sessionTokens)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료", failed: "실패" } as Data)[usage.compaction]}</dd></dl>
     {wb.usageLimits && (
       <div className="usage-limits" aria-label="워크스페이스 사용 한도">
         <h4>워크스페이스 사용 한도</h4>

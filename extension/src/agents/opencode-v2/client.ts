@@ -5,6 +5,7 @@ import type {
   AgentConnection,
   Data,
   FileReadResult,
+  MessagePage,
   ModelSelection,
   NormalizedEvent,
   RuntimeCapabilities,
@@ -425,6 +426,23 @@ export class OpenCodeV2Adapter implements AgentClient {
     const items = [...(res?.data ?? [])].reverse();
     const normalized = normalizeMessages(sessionId, items);
     return opts?.limit !== undefined ? normalized.slice(-opts.limit) : normalized;
+  }
+
+  /**
+   * Real 2.4.5/2.5.1 paging: the newest page is `order=desc&limit=N`; an older page follows `cursor.next`
+   * with `cursor` and `limit` only (a cursor with `order` is refused). A page shorter than the limit is the
+   * oldest. The last full page still carries `next`; the page after it is empty with both cursors null.
+   */
+  async listMessagesPage(sessionId: string, opts?: { cursor?: string; limit?: number; timeoutMs?: number }): Promise<MessagePage> {
+    const limit = Math.min(200, Math.max(1, Math.floor(opts?.limit ?? 200)));
+    const res = await this.request<{ data: V2SessionMessage[]; cursor?: { previous?: string | null; next?: string | null } }>("GET", `/api/session/${encodeURIComponent(sessionId)}/message`, {
+      query: opts?.cursor ? { cursor: opts.cursor, limit } : { order: "desc", limit },
+      timeoutMs: opts?.timeoutMs,
+    });
+    const raw = Array.isArray(res?.data) ? res.data : [];
+    const next = typeof res?.cursor?.next === "string" && res.cursor.next ? res.cursor.next : null;
+    // Judged on the raw count: a page of idle or selection markers normalizes to nothing but is not the end.
+    return { messages: normalizeMessages(sessionId, [...raw].reverse()), older: raw.length < limit ? null : next };
   }
 
   private async deliverInstructions(sessionId: string, entries: Array<{ key: string; value: string }>): Promise<void> {

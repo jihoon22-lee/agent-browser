@@ -494,4 +494,64 @@ describe("OpenCodeV2Adapter & normalization", () => {
     state = workbenchReducer(state, { type: "event", event: { type: "session.error", properties: { sessionID: "s2", error: { data: { message: "boom", isRetryable: false } } } } });
     expect(state.statuses.s2?.type).toBe("idle");
   });
+
+  it("pages older messages back from the newest by following cursor.next, sending only cursor and limit", async () => {
+    // Real 2.4.5/2.5.1: newest page with order=desc; then cursor (never with order); the last real page
+    // still carries next; the page after it is empty with both cursors null.
+    const user = (n: number) => ({ id: `msg_${String(n).padStart(4, "0")}`, type: "user", time: { created: n }, text: `질문 ${n}` });
+    const pages: Record<string, { data: any[]; cursor: { previous: string | null; next: string | null } }> = {
+      first: { data: [user(4), user(3)], cursor: { previous: "p1", next: "c1" } },
+      c1: { data: [user(2), user(1)], cursor: { previous: "p2", next: "c2" } },
+      c2: { data: [], cursor: { previous: null, next: null } },
+    };
+    const queries: Array<Record<string, string>> = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const query = Object.fromEntries(new URL(String(input)).searchParams);
+      queries.push(query);
+      return jsonResponse(pages[query.cursor ?? "first"]);
+    });
+    const client = createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/work", apiVersion: "v2" }, fetcher);
+    const newest = await client.listMessagesPage!("ses_1", { limit: 2 });
+    expect(newest.messages.map(m => m.info.id)).toEqual(["msg_0003", "msg_0004"]);
+    expect(newest.older).toBe("c1");
+    const older = await client.listMessagesPage!("ses_1", { cursor: "c1", limit: 2 });
+    expect(older.messages.map(m => m.info.id)).toEqual(["msg_0001", "msg_0002"]);
+    expect(older.older).toBe("c2");
+    const end = await client.listMessagesPage!("ses_1", { cursor: "c2", limit: 2 });
+    expect(end).toEqual({ messages: [], older: null });
+    expect(queries).toEqual([{ order: "desc", limit: "2" }, { cursor: "c1", limit: "2" }, { cursor: "c2", limit: "2" }]);
+    // A short page is the oldest one: no further request is offered.
+    pages.first = { data: [user(1)], cursor: { previous: "p1", next: "c9" } };
+    expect((await client.listMessagesPage!("ses_1", { limit: 2 })).older).toBeNull();
+    // The server takes 1-200 per page; the default page is the largest.
+    queries.length = 0;
+    await client.listMessagesPage!("ses_1", { limit: 500 });
+    await client.listMessagesPage!("ses_1");
+    expect(queries.map(q => q.limit)).toEqual(["200", "200"]);
+  });
+
+  it("keeps loaded older pages across the newest-page refresh, and resets them when the window moved past", () => {
+    const msg = (id: string) => ({ info: { id, sessionID: "s", role: "user", time: { created: 1 } }, parts: [] });
+    let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "s", messages: [msg("m3"), msg("m4")], older: "c1" });
+    expect(state.history.s).toMatchObject({ cursor: "c1", paged: false });
+    state = workbenchReducer(state, { type: "older-messages", sessionID: "s", messages: [msg("m1"), msg("m2"), msg("m3")], cursor: "c2" });
+    expect(state.messages.s!.map(m => m.info.id)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(state.history.s).toMatchObject({ cursor: "c2", paged: true });
+    // The newest window moved forward by one message: the held older part stays, the deeper cursor too.
+    state = workbenchReducer(state, { type: "messages", sessionID: "s", messages: [msg("m4"), msg("m5")], older: "c-new" });
+    expect(state.messages.s!.map(m => m.info.id)).toEqual(["m1", "m2", "m3", "m4", "m5"]);
+    expect(state.history.s).toMatchObject({ cursor: "c2", paged: true });
+    // An empty older page ends the history.
+    state = workbenchReducer(state, { type: "older-messages", sessionID: "s", messages: [], cursor: null });
+    expect(state.history.s).toMatchObject({ cursor: null, paged: true, ended: true });
+    // The window no longer meets what is held (e.g. a long gap): start over from the snapshot.
+    state = workbenchReducer(state, { type: "messages", sessionID: "s", messages: [msg("m9")], older: "c9" });
+    expect(state.messages.s!.map(m => m.info.id)).toEqual(["m9"]);
+    expect(state.history.s).toMatchObject({ cursor: "c9", paged: false });
+    // v1 (no paging): a snapshot is the whole list, as before.
+    state = workbenchReducer(state, { type: "messages", sessionID: "v1", messages: [msg("a"), msg("b")] });
+    state = workbenchReducer(state, { type: "messages", sessionID: "v1", messages: [msg("b")] });
+    expect(state.messages.v1!.map(m => m.info.id)).toEqual(["b"]);
+    expect(state.history.v1).toBeUndefined();
+  });
 });

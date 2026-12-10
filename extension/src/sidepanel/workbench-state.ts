@@ -13,8 +13,12 @@ export type WorkbenchState = {
   compactions: Record<string, CompactionState>;
   inbox: Record<string, Data[]>;
   jobs: Record<string, Data[]>;
+  /** Paged sessions only (v2): the cursor of the next older page, null at the start; `paged` once older pages are held. */
+  history: Record<string, MessageHistory>;
 };
+export type MessageHistory = { cursor: string | null; paged: boolean; ended?: boolean };
 export const initialWorkbench: WorkbenchState = {
+  history: {},
   messages: {},
   questions: [],
   permissions: [],
@@ -127,10 +131,31 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       const message = { ...m, parts: byId(m.parts) }, old = previous.get(m.info?.id);
       return old && sameMessage(old, message) ? old : message;
     });
-    return { ...state, messages: { ...state.messages, [action.sessionID]: next } };
+    // A paged session's snapshot is only its newest page. Older pages the user loaded stay in front of it
+    // while the page still meets what is held; otherwise paging starts over from this snapshot.
+    if (action.older === undefined) return { ...state, messages: { ...state.messages, [action.sessionID]: next } };
+    const held = state.messages[action.sessionID] ?? [], history = state.history[action.sessionID];
+    const meet = next.length ? held.findIndex(message => message.info.id === next[0]!.info.id) : -1;
+    const fresh = new Set(next.map((message: UiMessage) => message.info.id));
+    const keep = history?.paged && meet >= 0 ? held.slice(0, meet).filter(message => !fresh.has(message.info.id)) : [];
+    const nextHistory: MessageHistory = keep.length ? history! : { cursor: action.older ?? null, paged: false };
+    return { ...state, messages: { ...state.messages, [action.sessionID]: [...keep, ...next] }, history: { ...state.history, [action.sessionID]: nextHistory } };
+  }
+  if (action.type === "older-messages") {
+    // A page asked for from a cursor the newest snapshot has since replaced belongs to a history no longer shown.
+    if (typeof action.from === "string" && state.history[action.sessionID]?.cursor !== action.from) return state;
+    const held = state.messages[action.sessionID] ?? [], have = new Set(held.map(message => message.info.id));
+    const older = (action.messages as UiMessage[]).filter(message => !have.has(message.info.id)).map(message => ({ ...message, parts: byId(message.parts) }));
+    const cursor = typeof action.cursor === "string" && action.cursor ? action.cursor : null;
+    return {
+      ...state,
+      messages: { ...state.messages, [action.sessionID]: [...older, ...held] },
+      history: { ...state.history, [action.sessionID]: { cursor, paged: true, ...(cursor ? {} : { ended: true }) } },
+    };
   }
   if (action.type === "forget") {
-    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions }, inbox = { ...state.inbox }, jobs = { ...state.jobs };
+    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions }, inbox = { ...state.inbox }, jobs = { ...state.jobs }, history = { ...state.history };
+    delete history[action.sessionID];
     delete messages[action.sessionID];
     delete statuses[action.sessionID];
     delete errors[action.sessionID];
@@ -145,6 +170,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       compactions,
       inbox,
       jobs,
+      history,
       questions: state.questions.filter(q => q.sessionID !== action.sessionID),
       permissions: state.permissions.filter(p => p.sessionID !== action.sessionID),
     };

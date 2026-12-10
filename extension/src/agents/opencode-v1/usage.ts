@@ -63,3 +63,8 @@ export function computeUsage(records: MessageRecord[], model?: Model, sessionID 
     compaction,
   };
 }
+
+/** A server-summed session total (v2 Session.Info `tokens`) in the usage panel's shape; null when absent or malformed. */
+export function sessionTokenTotals(tokens: unknown): TokenUsage | null {
+  return usage(tokens as AssistantMessage["tokens"] | undefined);
+}
