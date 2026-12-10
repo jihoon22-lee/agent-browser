@@ -56,3 +56,16 @@ test('v2 fixture reports MCP status in the real 2.4.5 shape', async t => {
   // Measured on a real 2.4.5 server: data:[{name, status:{status}}].
   assert.deepEqual(body.data, [{ name: 'browser', status: { status: 'connected' } }]);
 });
+
+test('v2 fixture lists only built-in commands yet runs config and file commands, as real 2.4.5/2.5.1 do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  assert.deepEqual((await request('/api/command')).body.data.map((c) => c.name), ['init', 'review', 'goal']);
+  const session = fixture.session({ title: 'commands' });
+  for (const name of ['command-v2', 'file-v2', 'review']) {
+    assert.equal((await request(`/api/session/${session.id}/command`, 'POST', { name, text: '' })).status, 204, name);
+  }
+  const unknown = await request(`/api/session/${session.id}/command`, 'POST', { name: 'nosuchcmd', text: '' });
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(unknown.body, { _tag: 'CommandNotFoundError', command: 'nosuchcmd', message: 'Command not found: nosuchcmd' });
+});

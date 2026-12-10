@@ -31,6 +31,8 @@ const EXAMPLES = [
   "이 페이지에서 입력해야 할 항목을 알려줘",
   "현재 페이지의 핵심 정보를 A2UI 대시보드와 비교 표로 정리해줘",
 ];
+const UNKNOWN_COMMAND = "서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.";
+const commandNotFound = (error: unknown) => error instanceof OpenCodeApiError && error.status === 404 && (error.details as { _tag?: unknown } | null)?._tag === "CommandNotFoundError";
 const BUILTIN_COMMANDS: Record<string, string> = {
   new: "새 대화 시작",
   sessions: "세션 목록 보기",
@@ -431,7 +433,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       if (command) {
         if (command[1] === "compact") await compact();
         else {
-          if (!wb.commands.some(item => item.name === command[1])) throw new Error("서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.");
+          // Real v2 (2.4.5, 2.5.1) lists only its built-ins yet runs config and file commands, so v2 lets the server decide.
+          if (wb.apiVersion !== "v2" && !wb.commands.some(item => item.name === command[1])) throw new Error(UNKNOWN_COMMAND);
           if (filesToSend.some(part => part.type !== "file")) throw new Error("사용자 커맨드에는 파일 첨부만 전달할 수 있습니다. 에이전트 참조는 일반 메시지로 보내세요.");
           const system=await prepare();
           if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
@@ -483,7 +486,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           }
         }catch{/* Keep the uncertain identity when storage itself is unavailable. */}
       }
-      if (current()&&!attempt.cancelled) wb.fail(error);
+      // A v2 server answers a name it does not know with 404 CommandNotFoundError; the lease was released above.
+      if (current()&&!attempt.cancelled) wb.fail(commandNotFound(error) ? new Error(UNKNOWN_COMMAND) : error);
     }
     // A reselected session changes the scope but not the draft key; this attempt still releases the lock it took, never a later attempt's.
     finally { if (sendLock.current === lock) { sendLock.current = undefined; setSending(false); } }
@@ -1007,7 +1011,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       )}
     </details>;
   const paletteTerm = (["commands", "skills"].includes(palette) ? "" : palette).toLowerCase();
-  const commandsPanel = <details className="workspace-section" open={paletteOpen} onToggle={event => setPaletteOpen(event.currentTarget.open)}><summary>커맨드·스킬·MCP</summary><input aria-label="커맨드·스킬 검색" placeholder="검색" value={palette === "commands" || palette === "skills" ? "" : palette} onChange={event => setPalette(event.target.value)} /><ul className="command-list">{wb.commands.filter(command => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(command => <li key={command.name}><button onClick={() => { setDraft(`/${command.name} `); setDrawer(null); composer.current?.focus(); }}>/{command.name}</button><span>{command.source === "mcp" ? "MCP 프롬프트" : command.source === "skill" ? "스킬" : "사용자 커맨드"}</span><p>{command.description}</p>{command.hints?.length > 0 && <small>인수: {command.hints.join(" · ")}</small>}</li>)}{wb.skills.filter(skill => !wb.commands.some(command => command.name === skill.name) && `${skill.name} ${skill.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(skill => <li key={skill.id ?? skill.name}><button onClick={() => void perform(async () => {
+  const commandsPanel = <details className="workspace-section" open={paletteOpen} onToggle={event => setPaletteOpen(event.currentTarget.open)}><summary>커맨드·스킬·MCP</summary>{wb.apiVersion === "v2" && <p className="muted commands-v2-note">OpenCode v2는 기본 제공 커맨드만 목록에 보여줍니다. 이름을 아는 커맨드는 /이름으로 입력하세요.</p>}<input aria-label="커맨드·스킬 검색" placeholder="검색" value={palette === "commands" || palette === "skills" ? "" : palette} onChange={event => setPalette(event.target.value)} /><ul className="command-list">{wb.commands.filter(command => `${command.name} ${command.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(command => <li key={command.name}><button onClick={() => { setDraft(`/${command.name} `); setDrawer(null); composer.current?.focus(); }}>/{command.name}</button><span>{command.source === "mcp" ? "MCP 프롬프트" : command.source === "skill" ? "스킬" : "사용자 커맨드"}</span><p>{command.description}</p>{command.hints?.length > 0 && <small>인수: {command.hints.join(" · ")}</small>}</li>)}{wb.skills.filter(skill => !wb.commands.some(command => command.name === skill.name) && `${skill.name} ${skill.description ?? ""}`.toLowerCase().includes(paletteTerm)).map(skill => <li key={skill.id ?? skill.name}><button onClick={() => void perform(async () => {
     const current = wb.captureScope();
     if (wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId) {
       await api().activateSkill?.(requireSessionId(), skill.id);
