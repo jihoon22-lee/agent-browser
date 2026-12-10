@@ -10,7 +10,7 @@ Windows용 Browser Bridge(`browser-bridge.exe`) 두 가지다.
 - 요구사항 원장: [docs/handoff.md](./docs/handoff.md). 이미 정한 내용을 다시 일반론으로 되돌리거나 사용자에게 재질문하지 않는다.
 - 현재 상태·검증 기록: [docs/status.md](./docs/status.md). 실제 실행한 것과 미검증을 구분해 갱신한다.
 - 실행 계획: `docs/plans/`의 미완료 계획. 완료된 계획을 새 작업의 원장으로 쓰지 않는다.
-- OpenCode API 근거: [docs/opencode-v1-compatibility.md](./docs/opencode-v1-compatibility.md)·[v1 OpenAPI 명세](./docs/reference/opencode-1.18.29-openapi.json) 및 [docs/opencode-v2-compatibility.md](./docs/opencode-v2-compatibility.md)·[v2 OpenAPI 명세](./docs/reference/opencode-2.4.5-openapi.json). 공개 문서보다 설치본 실측 명세가 우선이다.
+- OpenCode API 근거: [docs/opencode-v1-compatibility.md](./docs/opencode-v1-compatibility.md)·[v1 OpenAPI 명세](./docs/reference/opencode-1.18.29-openapi.json) 및 [docs/opencode-v2-compatibility.md](./docs/opencode-v2-compatibility.md)·v2 OpenAPI 명세([2.4.5](./docs/reference/opencode-2.4.5-openapi.json), [2.5.1](./docs/reference/opencode-2.5.1-openapi.json)). 공개 문서보다 설치본 실측 명세가 우선이다.
 
 ## 범위 규칙
 
