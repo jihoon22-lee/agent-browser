@@ -88,6 +88,28 @@ test("L04 a page restored from the back/forward cache drops the marker of an ope
   expect(await marker(page)).toBe(0);
 });
 
+test("L04b the back navigation that wakes a stopped worker also drops the stale marker", async () => {
+  test.skip(process.env.AB_TEST_BFCACHE !== "1", "Opt in to actual BFCache (Playwright disables it by default)");
+  const { page, operationId, ref } = await attach("board-cache.html");
+  await world.ok("browser_click", { operationId, ref: ref("Cache post") });
+  await expect(page.getByRole("heading", { name: "Cache article" })).toBeVisible();
+  await world.ok("browser_tabs", { action: "release", operationId });
+  await expect.poll(() => marker(page)).toBe(0);
+  const cdp = await world.context.newCDPSession(world.adminPage);
+  let stopped = false;
+  cdp.on("ServiceWorker.workerVersionUpdated", event => { if (event.versions.some(v => v.scriptURL.includes(world.extensionId) && v.runningStatus === "stopped")) stopped = true; });
+  try {
+    await cdp.send("ServiceWorker.enable");
+    await cdp.send("ServiceWorker.stopAllWorkers");
+    await expect.poll(() => stopped).toBe(true);
+    await page.evaluate(() => history.back());
+    await expect(page.getByRole("heading", { name: "Cache list" })).toBeVisible();
+    expect(await page.evaluate(() => (window as any).restored)).toBe(true);
+    await expect.poll(() => marker(page)).toBe(0);
+  } finally { await cdp.detach(); }
+  await world.waitConnected();
+});
+
 test("L05 a page restored from the back/forward cache into a running operation shows the marker", async () => {
   test.skip(process.env.AB_TEST_BFCACHE !== "1", "Opt in to actual BFCache (Playwright disables it by default)");
   const page = await world.open("board-cache.html");
@@ -105,7 +127,8 @@ test("L06 after the extension is updated in place, tools work on a tab that was 
   // chrome.runtime.reload() leaves this test's unpacked extension disabled in this Chromium (with --load-extension and
   // with Extensions.loadUnpacked alike), so the reload is an in-place update: Extensions.loadUnpacked on the same folder.
   const shared = world, previous = process.env.AB_BROWSER_EXECUTABLE;
-  process.env.AB_BROWSER_EXECUTABLE ||= chromium.executablePath();
+  // Branded Chrome (Windows) already loads the extension through CDP; Playwright's Chromium is switched to that path.
+  if (!shared.config.browserExecutable) process.env.AB_BROWSER_EXECUTABLE = chromium.executablePath();
   const guard = (tabId: number) => world.adminPage.evaluate(async tabId => (await (globalThis as any).chrome.scripting.executeScript({ target: { tabId }, func: () => (window as any).__agentBrowserContent ?? null }))[0].result, tabId);
   try {
     world = await startWorld();
@@ -156,6 +179,7 @@ test("L07 Chrome names an undelivered message the way the background recognizes 
 });
 
 test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
+  test.skip(process.platform === "win32", "Raw tabs.discard closes the Windows test browser connection (see D17)");
   const { page, operationId } = await attach("trusted.html");
   await world.adminPage.bringToFront();
   // This Chromium gives the discarded tab a new id (D17 covers the old id); the operation takes it with switch.
