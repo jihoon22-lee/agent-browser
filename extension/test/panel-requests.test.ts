@@ -368,6 +368,18 @@ describe('when the Bridge link reopens',()=>{
     await panelRequests(call).resume();
     expect(call).not.toHaveBeenCalled();
   });
+  it('does not begin a request again while its profile is being stopped or changed',async()=>{
+    storage.panelBrowserRequest=lease('one');
+    call.mockImplementation(async(method:string)=>{if(method==='runtime.status')throw Error('offline');return {};});
+    const manager=panelRequests(call);
+    let finish!:()=>void;
+    const managing=manager.manageProfile('native',()=>new Promise<void>(resolve=>{finish=resolve;}));
+    await manager.resume();
+    expect(begins()).toEqual([]);
+    finish();await managing;
+    await manager.resume();
+    expect(begins().map(([,params])=>params.requestId)).toEqual(['one']);
+  });
 });
 
 describe('OpenCode v2 runtime support', () => {

@@ -212,9 +212,13 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       const {clientId}=await chrome.storage.local.get('clientId');
       if(typeof clientId!=='string')return;
       for(const saved of await leases()){
+        // A profile being stopped, restarted or removed settles its own requests: never begin one again under it.
+        const generation=state(saved.profileId).generation;
+        if(state(saved.profileId).active)continue;
         // Network probes stay outside the queue Stop needs; a state that cannot be read counts as still running.
         const result=await completion(saved,true).catch(()=>null);
         await serial(async()=>{
+          if(state(saved.profileId).active||state(saved.profileId).generation!==generation)return;
           if(!(await leases()).some(lease=>lease.requestId===saved.requestId))return;
           if(result){await end(saved,clientId,result.abort);return;}
           try { await call('request.begin',beginParams(saved,clientId,(await pinnedTabs())[saved.requestId]??null)); }
