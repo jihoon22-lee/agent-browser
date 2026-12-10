@@ -146,7 +146,8 @@ it('close preflight accepts a clean implicit select but rejects edited shadow co
   document.body.innerHTML='<select><option>One</option><option>Two</option></select><div id="host"></div>';
   await expect(runAction('close-check',{})).resolves.toEqual({executed:false});
   document.querySelector('select')!.selectedIndex=1;
-  await expect(runAction('close-check',{})).rejects.toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  // Marked as edited input, so the background can tell it from a frame that could not be checked.
+  await expect(runAction('close-check',{})).rejects.toMatchObject({code:'ELEMENT_NOT_INTERACTABLE',details:{unsavedInput:true}});
   document.querySelector('select')!.selectedIndex=0;
   const shadow=document.querySelector('#host')!.attachShadow({mode:'open'});
   shadow.innerHTML='<input value="before">';shadow.querySelector('input')!.value='unsaved';
