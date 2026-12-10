@@ -98,8 +98,8 @@ namespace AgentBrowser.Installer {
             var browser=useV2?v2Browser:legacyBrowser;string oldHash=null;
             if(browser!=null) {
                 oldHash=NativeIO.TextHash(Minify(text.Substring(t[browser.First].Start,t[browser.Last].End-t[browser.First].Start)));
-                if(String.IsNullOrEmpty(expected)||oldHash!=expected) throw new InvalidOperationException("mcp.browser belongs to another installation or was changed. No settings were overwritten.");
-            } else if(!remove&&!String.IsNullOrEmpty(expected)&&!registerMissing) throw new InvalidOperationException("The owned mcp.browser entry was removed. Explicitly register it again.");
+                if(String.IsNullOrEmpty(expected)||oldHash!=expected) throw new McpConflictException(false,"mcp.browser belongs to another installation or was changed. No settings were overwritten.");
+            } else if(!remove&&!String.IsNullOrEmpty(expected)&&!registerMissing) throw new McpConflictException(true,"The owned mcp.browser entry was removed. Explicitly register it again.");
             string edited=text;string hash=null;bool created=false;
             if(remove) {
                 if(browser!=null) {

@@ -58,11 +58,30 @@ namespace AgentBrowser.Installer {
         public readonly List<McpRecord> Registrations=new List<McpRecord>();
     }
     internal sealed class Change { public string Path,Expected,User;public byte[] Bytes; }
+    /// A file the user changed. Apply renames it to a kept copy before the installer writes or removes that path.
+    internal sealed class KeepItem { public string Path,Sha256,Directory; }
+    internal sealed class KeptCopy { public string Path,KeptPath; }
+    internal sealed class SkippedItem { public string Item,Reason; }
+    /// The result of checking an installation's owned files. Only damage the installer cannot work around throws.
+    internal sealed class OwnedCheck { public readonly List<OwnedFile> Modified=new List<OwnedFile>();public bool StartupModified; }
+    /// Raised by Jsonc.Edit when the browser entry is not the one this installation wrote.
+    internal sealed class McpConflictException : InvalidOperationException {
+        public readonly bool Removed;
+        public McpConflictException(bool removed,string message):base(message){Removed=removed;}
+    }
     internal sealed class InstallPlan {
         public SetupOptions Options;public InstallState Old,Next;public string StateHash,OldStartupHash,NextStartupHash;
         public readonly List<Change> Changes=new List<Change>();
         /// Owned files the new package no longer ships; removed during Apply when unchanged and unused.
         public readonly List<OwnedFile> Prune=new List<OwnedFile>();
+        /// Files the user modified: renamed beside the original (or into the installation folder for the
+        /// Startup shortcut) during Apply. Never overwritten or deleted.
+        public readonly List<KeepItem> Keep=new List<KeepItem>();
+        /// A modified Startup shortcut that update leaves exactly as it is.
+        public bool LeaveStartup;
+        public readonly List<SkippedItem> Skipped=new List<SkippedItem>();
+        /// Filled by Apply: where each kept file went. Reset at the start of every Apply.
+        public readonly List<KeptCopy> Kept=new List<KeptCopy>();
         public readonly List<string> Summary=new List<string>();
         public string Preview {get{return String.Join(Environment.NewLine,Summary);}}
     }
@@ -96,17 +115,49 @@ namespace AgentBrowser.Installer {
         }
         /// Counts full ownership verifications (every owned file is read and hashed); tests watch it.
         internal static int OwnedVerifications;
-        public static void Owned(InstallState state) {
-            if(state==null) return;Interlocked.Increment(ref OwnedVerifications);var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// Reads and hashes every owned file. A file the user modified is reported, not refused: update and
+        /// uninstall keep it under another name, start and diagnose only report it. An invalid record, an
+        /// unsafe path or a folder where an owned file belongs still stops everything.
+        public static OwnedCheck Owned(InstallState state) {
+            var result=new OwnedCheck();
+            if(state==null) return result;Interlocked.Increment(ref OwnedVerifications);var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var f in state.OwnedFiles) {
                 if(!seen.Add(f.Path)||!Regex.IsMatch(f.Sha256??"","^[a-fA-F0-9]{64}$")) throw new IOException("Invalid installed file ownership record.");
                 string path=NativeIO.SafePath(state.InstallDir,f.Path);
-                if(Directory.Exists(path)||(File.Exists(path)&&!Same(NativeIO.FileHash(path),f.Sha256))) throw new IOException("An installed file was modified; it was preserved: "+path);
+                if(Directory.Exists(path)) throw new IOException("A directory blocks an installed file: "+path);
+                if(File.Exists(path)&&!Same(NativeIO.FileHash(path),f.Sha256)) result.Modified.Add(f);
             }
             if(state.Startup!=null) {
                 NativeIO.PlainPath(state.Startup.Path);
-                if(File.Exists(state.Startup.Path)&&!Same(NativeIO.FileHash(state.Startup.Path),state.Startup.Sha256)) throw new IOException("The Startup shortcut changed; it was preserved.");
+                if(Directory.Exists(state.Startup.Path)) throw new IOException("A directory blocks the Startup shortcut: "+state.Startup.Path);
+                result.StartupModified=File.Exists(state.Startup.Path)&&!Same(NativeIO.FileHash(state.Startup.Path),state.Startup.Sha256);
             }
+            return result;
+        }
+        /// Kept copies are named <name>.user-modified-<UTC yyyyMMdd-HHmmss>[-N]<ext>. A package may not ship
+        /// such a name, so a kept copy never collides with a package file.
+        public const string KeptTag=".user-modified-";
+        static readonly Regex KeptPattern=new Regex(@"\.user-modified-\d{8}-\d{6}(?:-\d+)?(?:\.|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        public static bool IsKeptName(string path) {return KeptPattern.IsMatch(Path.GetFileName(path.Replace('/','\\')));}
+        public static string KeptName(string path,string directory,DateTime utc,int n) {
+            string name=Path.GetFileName(path),ext=Path.GetExtension(name),stem=name.Substring(0,name.Length-ext.Length);
+            return Path.Combine(directory,stem+KeptTag+utc.ToString("yyyyMMdd-HHmmss",System.Globalization.CultureInfo.InvariantCulture)+(n>0?"-"+n:"")+ext);
+        }
+        /// The report at the end of update and uninstall: kept copies and skipped items, one per line.
+        internal static string Report(InstallPlan p,string root) {
+            if(p.Kept.Count==0&&p.Skipped.Count==0) return "";
+            Func<string,string> show=path=>{string full=Full(path);return full.StartsWith(root+"\\",StringComparison.OrdinalIgnoreCase)?full.Substring(root.Length+1):full;};
+            var lines=new List<string>();
+            if(p.Kept.Count>0) {
+                lines.Add("직접 수정한 파일은 이름을 바꿔 보관했습니다:");
+                foreach(var k in p.Kept) lines.Add("  "+show(k.Path)+" → "+show(k.KeptPath));
+            }
+            if(p.Skipped.Count>0) {
+                lines.Add("건너뛴 항목:");
+                foreach(var s in p.Skipped) lines.Add("  "+show(s.Item)+": "+s.Reason);
+            }
+            if(p.Next==null&&p.Kept.Count>0) lines.Add("보관한 파일이 있어 설치 폴더를 남겼습니다: "+root);
+            return "\r\n\r\n"+String.Join("\r\n",lines);
         }
         internal static void RequireLocalInstallDrive(DriveType type) {if(type!=DriveType.Fixed&&type!=DriveType.Removable&&type!=DriveType.Ram)throw new IOException("Bridge installation requires a writable Windows local disk; mapped network drives are not supported.");}
         internal static byte[] CapturePackageFile(string root,OwnedFile file) {var bytes=File.ReadAllBytes(NativeIO.SafePath(root,file.Path));if(!Same(NativeIO.Hash(bytes),file.Sha256))throw new IOException("Package changed while preparing: "+file.Path);return bytes;}
@@ -117,7 +168,7 @@ namespace AgentBrowser.Installer {
             foreach(var f in m.Files) {
                 if(!seen.Add(f.Path)||!Regex.IsMatch(f.Sha256??"","^[a-fA-F0-9]{64}$")) throw new IOException("Invalid package file entry.");
                 string relative=f.Path.Replace('\\','/');
-                if(relative.StartsWith("data/",StringComparison.OrdinalIgnoreCase)||relative.StartsWith(".",StringComparison.Ordinal)||Same(relative,StateName)||relative.StartsWith("app/",StringComparison.OrdinalIgnoreCase)) throw new IOException("Reserved install path in package.");
+                if(relative.StartsWith("data/",StringComparison.OrdinalIgnoreCase)||relative.StartsWith(".",StringComparison.Ordinal)||Same(relative,StateName)||relative.StartsWith("app/",StringComparison.OrdinalIgnoreCase)||IsKeptName(relative)) throw new IOException("Reserved install path in package.");
                 string path=NativeIO.SafePath(root,f.Path);if(!File.Exists(path)||!Same(NativeIO.FileHash(path),f.Sha256)) throw new IOException("Package checksum mismatch: "+f.Path);
             }
             foreach(var required in new [] {"browser-bridge.exe","extension/manifest.json","AgentBrowser-Setup.exe","README-install.md","LICENSE"}) if(!seen.Contains(required)) throw new IOException("Extract the complete GUI package; missing "+required+".");
@@ -158,17 +209,23 @@ namespace AgentBrowser.Installer {
             if(registration.Schema=="v2") return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"disabled",false},{"environment",environment}};
             return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"enabled",true},{"environment",environment}};
         }
+        static void Keep(InstallPlan p,string path,string directory) {p.Keep.Add(new KeepItem{Path=path,Sha256=NativeIO.FileHash(path),Directory=directory});}
+        const string McpModified="직접 수정한 browser MCP 항목이라 그대로 두었습니다.",McpRemoved="등록했던 browser MCP 항목이 삭제되어 다시 만들지 않았습니다. 다시 등록하려면 고급 설정에서 이 파일을 추가하세요.",StartupModified="직접 수정한 자동 실행 바로 가기라 그대로 두었습니다.";
         public static InstallPlan Prepare(SetupOptions options) {
             string root=Root(options.InstallDir);options.InstallDir=root;
-            var p=new InstallPlan{Options=options,Old=State(root),StateHash=HashOrMissing(Path.Combine(root,StateName))};Owned(p.Old);
+            var p=new InstallPlan{Options=options,Old=State(root),StateHash=HashOrMissing(Path.Combine(root,StateName))};var check=Owned(p.Old);
             if(p.Old!=null&&p.Old.Startup!=null)p.OldStartupHash=HashOrMissing(p.Old.Startup.Path);
+            var modified=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var f in check.Modified) modified.Add(NativeIO.SafePath(root,f.Path));
             bool uninstall=options.Operation=="uninstall";
             if((options.Operation=="update"||uninstall)&&p.Old==null) throw new IOException("No owned installation was found in the selected folder.");
             if(uninstall) {
                 p.Summary.Add("제거 대상: "+root+"\r\n버전: "+p.Old.Version+"\r\n페어링·프로필·사용자 데이터는 보존합니다.");
                 foreach(var record in Registrations(p.Old)) {
                     if(!File.Exists(record.Path)) {if(NativeIO.MapWsl(record.Path)==null) Add(p,record.Path,null,record.User,true);continue;}
-                    byte[] original=File.ReadAllBytes(record.Path);var edit=Jsonc.Edit(NativeIO.Utf8.GetString(original),null,record.EntryHash,true,record.CreatedMcp,v2:record.Schema=="v2");
+                    byte[] original=File.ReadAllBytes(record.Path);JsonEdit edit;
+                    try {edit=Jsonc.Edit(NativeIO.Utf8.GetString(original),null,record.EntryHash,true,record.CreatedMcp,v2:record.Schema=="v2");}
+                    catch(McpConflictException) {p.Skipped.Add(new SkippedItem{Item=record.Path,Reason=McpModified});p.Summary.Add("건너뜀: "+record.Path+" (직접 수정한 browser MCP 항목)");continue;}
                     // Comments are user content too: only remove a whitespace-only empty object.
                     if(edit.Changed) {
                         BackupSettings(p,p.Old.DataDir,record.Path,original);
@@ -177,8 +234,10 @@ namespace AgentBrowser.Installer {
                     }
                     p.Summary.Add("소유한 browser MCP 등록 제거: "+record.Path);
                 }
-                foreach(var file in p.Old.OwnedFiles) Add(p,NativeIO.SafePath(root,file.Path),null);
-                if(p.Old.Startup!=null) Add(p,p.Old.Startup.Path,null);
+                foreach(var file in p.Old.OwnedFiles) {string path=NativeIO.SafePath(root,file.Path);if(modified.Contains(path))Keep(p,path,null);else Add(p,path,null);}
+                // Everything in the Startup folder runs at logon: a modified shortcut is kept in the installation folder instead.
+                if(p.Old.Startup!=null) {if(check.StartupModified)Keep(p,p.Old.Startup.Path,root);else Add(p,p.Old.Startup.Path,null);}
+                if(p.Keep.Count>0) p.Summary.Add("직접 수정한 파일 "+p.Keep.Count+"개는 지우지 않고 이름을 바꿔 보관합니다."+(check.StartupModified?" 수정한 자동 실행 바로 가기는 설치 폴더로 옮깁니다.":""));
                 Add(p,Path.Combine(root,StateName),null);return p;
             }
             if(options.Operation!="install"&&options.Operation!="update") throw new IOException("Unknown operation.");
@@ -192,12 +251,25 @@ namespace AgentBrowser.Installer {
             string tag=manifest.Version+"-"+manifest.Files.First(f=>f.Path=="browser-bridge.exe").Sha256.Substring(0,12);
             var next=new InstallState{Product=Product,SchemaVersion=1,InstallId=id,InstallDir=root,DataDir=data,Version=manifest.Version,CurrentExe=NativeIO.SafePath(root,"app/"+tag+"/browser-bridge.exe"),SetupExe=NativeIO.SafePath(root,"app/"+tag+"/AgentBrowser-Setup.exe"),Port=options.Port,InstalledAt=p.Old==null?DateTime.UtcNow.ToString("o"):p.Old.InstalledAt,UpdatedAt=DateTime.UtcNow.ToString("o")};p.Next=next;
             var owned=p.Old==null?new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase):p.Old.OwnedFiles.ToDictionary(x=>x.Path,x=>x.Sha256,StringComparer.OrdinalIgnoreCase);
-            var shipped=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var shipped=new HashSet<string>(StringComparer.OrdinalIgnoreCase);var written=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var file in manifest.Files) {
                 string relative=file.Path;if(relative=="browser-bridge.exe"||relative=="AgentBrowser-Setup.exe") relative="app/"+tag+"/"+relative;
                 string dest=NativeIO.SafePath(root,relative);
                 if(File.Exists(dest)&&!owned.ContainsKey(relative)) throw new IOException("An unowned file blocks installation: "+dest);
-                Add(p,dest,CapturePackageFile(package,file));owned[relative]=file.Sha256.ToLowerInvariant();shipped.Add(relative.Replace('\\','/'));
+                var bytes=CapturePackageFile(package,file);
+                // The user's version moves aside; the package version takes its place.
+                if(modified.Contains(dest)&&NativeIO.Hash(bytes)!=HashOrMissing(dest)) Keep(p,dest,null);
+                Add(p,dest,bytes);owned[relative]=file.Sha256.ToLowerInvariant();shipped.Add(relative.Replace('\\','/'));written.Add(dest);
+            }
+            if(p.Old!=null) {
+                // A modified owned file the package does not write again is kept too and is no longer owned:
+                // its name stays free, and a later update or uninstall never touches the kept copy.
+                foreach(var file in p.Old.OwnedFiles) {
+                    string path=NativeIO.SafePath(root,file.Path);
+                    if(!modified.Contains(path)||written.Contains(path)) continue;
+                    Keep(p,path,null);owned.Remove(file.Path);
+                }
+                if(p.Keep.Count>0) p.Summary.Add("직접 수정한 파일 "+p.Keep.Count+"개는 이름을 바꿔 옆에 보관합니다.");
             }
             if(p.Old!=null) {
                 // Outside app\ only data such as old hashed extension assets is cleaned up; executables and the
@@ -210,7 +282,7 @@ namespace AgentBrowser.Installer {
                 foreach(var file in p.Old.OwnedFiles) {
                     string relative=file.Path.Replace('\\','/');
                     if(shipped.Contains(relative)||Same(relative,"examples/mcp-windows.json")||Same(relative,"examples/mcp-wsl.json")) continue;
-                    string path=NativeIO.SafePath(root,file.Path);if(previous.Contains(path)) continue;
+                    string path=NativeIO.SafePath(root,file.Path);if(previous.Contains(path)||modified.Contains(path)) continue;
                     if(relative.StartsWith("app/",StringComparison.OrdinalIgnoreCase)) {if(!versionChanged||kept.Contains(Path.GetDirectoryName(path))) continue;}
                     else if(relative.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)) continue;
                     p.Prune.Add(file);
@@ -228,7 +300,17 @@ namespace AgentBrowser.Installer {
                 bool existed=File.Exists(record.Path);byte[] originalBytes=existed?File.ReadAllBytes(record.Path):NativeIO.Utf8.GetBytes("{}");string original=NativeIO.Utf8.GetString(originalBytes);
                 bool useV2=record.Schema=="v2"||(previous!=null&&previous.Schema=="v2")||(previous==null&&Jsonc.UsesV2Schema(original));
                 var effective=new McpRecord{Path=record.Path,Kind=record.Kind,Distribution=record.Distribution,User=record.User,Schema=useV2?"v2":null};
-                var edit=Jsonc.Edit(original,Entry(next,effective),previous==null?null:previous.EntryHash,registerMissing:explicitPaths.Contains(record.Path),v2:useV2);
+                JsonEdit edit;
+                try {edit=Jsonc.Edit(original,Entry(next,effective),previous==null?null:previous.EntryHash,registerMissing:explicitPaths.Contains(record.Path),v2:useV2);}
+                catch(McpConflictException conflict) {
+                    // An entry that was never this installation's is still refused. One it wrote and the user then
+                    // changed or deleted is left as it is; the old record keeps it recognisable next time.
+                    if(previous==null||String.IsNullOrEmpty(previous.EntryHash)) throw;
+                    records.Add(previous);
+                    p.Skipped.Add(new SkippedItem{Item=record.Path,Reason=conflict.Removed?McpRemoved:McpModified});
+                    p.Summary.Add("건너뜀: "+record.Path+(conflict.Removed?" (삭제된 browser MCP 항목)":" (직접 수정한 browser MCP 항목)"));
+                    continue;
+                }
                 bool retainCreation=previous!=null&&!edit.ReRegistered;
                 var updated=new McpRecord{Path=record.Path,Kind=record.Kind,Distribution=record.Distribution,User=record.User,Schema=effective.Schema,EntryHash=edit.EntryHash,CreatedMcp=edit.CreatedMcp||(retainCreation&&previous.CreatedMcp),CreatedFile=!existed||(retainCreation&&previous.CreatedFile),Backups=previous==null?new string[0]:previous.Backups};
                 records.Add(updated);if(edit.Changed) {
@@ -248,7 +330,16 @@ namespace AgentBrowser.Installer {
                 if(String.IsNullOrEmpty(options.StartupDir)) throw new IOException("Select a Startup folder.");
                 string shortcut=Path.Combine(Full(options.StartupDir),"AgentBrowser.lnk");NativeIO.PlainPath(shortcut);
                 if(File.Exists(shortcut)&&(p.Old==null||p.Old.Startup==null||!Same(p.Old.Startup.Path,shortcut))) throw new IOException("이 설치가 소유하지 않은 Startup 바로가기가 있습니다. 기존 바로가기를 유지하려면 [Windows 로그인 시 자동 실행]을 해제한 뒤 다시 진행하세요.");
-                next.Startup=new StartupRecord{Path=shortcut};p.NextStartupHash=HashOrMissing(shortcut);p.Summary.Add("로그인 시 Bridge 시작: "+shortcut);
+                if(p.Old!=null&&p.Old.Startup!=null&&Same(p.Old.Startup.Path,shortcut)&&check.StartupModified) {
+                    // Left exactly as it is. The old record stays, so the next run still sees "modified, leave alone".
+                    p.LeaveStartup=true;next.Startup=new StartupRecord{Path=p.Old.Startup.Path,Sha256=p.Old.Startup.Sha256};
+                    p.Skipped.Add(new SkippedItem{Item=shortcut,Reason=StartupModified});p.Summary.Add("건너뜀: "+shortcut+" (직접 수정한 자동 실행 바로 가기)");
+                } else {next.Startup=new StartupRecord{Path=shortcut};p.NextStartupHash=HashOrMissing(shortcut);p.Summary.Add("로그인 시 Bridge 시작: "+shortcut);}
+            }
+            // An owned shortcut this update no longer writes is removed; one the user changed is kept in the
+            // installation folder instead, never in the Startup folder (everything there runs at logon).
+            if(p.Old!=null&&p.Old.Startup!=null&&check.StartupModified&&(next.Startup==null||!Same(p.Old.Startup.Path,next.Startup.Path))) {
+                Keep(p,p.Old.Startup.Path,root);p.Summary.Add("직접 수정한 자동 실행 바로 가기는 설치 폴더로 옮겨 보관합니다: "+p.Old.Startup.Path);
             }
             p.Summary.Insert(0,(p.Old==null?"설치: ":"업데이트: ")+manifest.Version+"\r\n대상: "+root+"\r\n데이터: "+data+"\r\nBridge 포트: "+next.Port);
             p.Summary.Add(options.Start?"적용 후 Bridge를 시작합니다.":"파일 설치 후 Bridge 시작은 보류합니다.");
@@ -321,11 +412,13 @@ namespace AgentBrowser.Installer {
                 catch(IOException) { throw new IOException("Another installer is using this folder. Wait for it to finish."); }
                 var originalOwned=p.Next!=null?p.Next.OwnedFiles:null;
                 var originalStartupSha=p.Next!=null&&p.Next.Startup!=null?p.Next.Startup.Sha256:null;
+                p.Kept.Clear();var keptPaths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 try {
                     if(HashOrMissing(Path.Combine(root,StateName))!=p.StateHash) throw new IOException("Installation changed after preview. Preview it again.");
                     Owned(p.Old);
                     if(p.Old!=null) {var ownerRecord=Read<Dictionary<string,string>>(Path.Combine(p.Old.DataDir,".agent-browser-data-owner.json"));if(ownerRecord["Product"]!=Product||ownerRecord["InstallId"]!=p.Old.InstallId)throw new IOException("Existing data ownership changed. No process or data was changed.");}
                     foreach(var change in p.Changes) if(HashOrMissing(change.Path)!=change.Expected) throw new IOException("A file changed after preview: "+change.Path);
+                    foreach(var keep in p.Keep) if(HashOrMissing(keep.Path)!=keep.Sha256) throw new IOException("A file changed after preview: "+keep.Path);
                     cancel.ThrowIfCancellationRequested();transaction=new FileTransaction(root);
                     if(p.Old!=null) {
                         if(p.Next==null||!Same(p.Old.CurrentExe,p.Next.CurrentExe)||p.Old.Port!=p.Next.Port) {
@@ -344,13 +437,19 @@ namespace AgentBrowser.Installer {
                         // its ownership marker so a retry can reuse that data.
                         if(!File.Exists(owner)) NativeIO.WriteText(owner,NativeIO.Json.Serialize(new {Product=Product,InstallId=p.Next.InstallId}),"missing");
                     }
-                    int n=0;foreach(var change in p.Changes) {cancel.ThrowIfCancellationRequested();progress("파일 적용 "+(++n)+" / "+p.Changes.Count);transaction.Write(change);}
+                    // Modified files are renamed first, inside the transaction: a rollback renames them back.
+                    foreach(var keep in p.Keep) {cancel.ThrowIfCancellationRequested();string target=transaction.Keep(keep.Path,keep.Sha256,keep.Directory);keptPaths.Add(keep.Path);p.Kept.Add(new KeptCopy{Path=keep.Path,KeptPath=target});}
+                    int n=0;foreach(var change in p.Changes) {
+                        cancel.ThrowIfCancellationRequested();progress("파일 적용 "+(++n)+" / "+p.Changes.Count);
+                        // The plan is reused after a failure, so it is not changed: the path is empty now that its file was kept.
+                        transaction.Write(keptPaths.Contains(change.Path)?new Change{Path=change.Path,Expected="missing",Bytes=change.Bytes,User=change.User}:change);
+                    }
                     if(p.Next!=null) {
                         OwnedFile[] nextOwned=p.Next.OwnedFiles;
                         if(p.Old!=null&&p.Prune.Count>0) pruned=PruneObsolete(p,transaction,root,out nextOwned);
                         p.Next.OwnedFiles=nextOwned;
-                        if(p.Old!=null&&p.Old.Startup!=null&&(p.Next.Startup==null||!Same(p.Old.Startup.Path,p.Next.Startup.Path))) transaction.Write(new Change{Path=p.Old.Startup.Path,Expected=p.OldStartupHash});
-                        if(p.Next.Startup!=null) {var bytes=Shortcut(transaction.Stage,p.Next.SetupExe,root);transaction.Write(new Change{Path=p.Next.Startup.Path,Expected=p.NextStartupHash,Bytes=bytes});p.Next.Startup.Sha256=NativeIO.Hash(bytes);}
+                        if(p.Old!=null&&p.Old.Startup!=null&&(p.Next.Startup==null||!Same(p.Old.Startup.Path,p.Next.Startup.Path))&&!keptPaths.Contains(p.Old.Startup.Path)) transaction.Write(new Change{Path=p.Old.Startup.Path,Expected=p.OldStartupHash});
+                        if(p.Next.Startup!=null&&!p.LeaveStartup) {var bytes=Shortcut(transaction.Stage,p.Next.SetupExe,root);transaction.Write(new Change{Path=p.Next.Startup.Path,Expected=p.NextStartupHash,Bytes=bytes});p.Next.Startup.Sha256=NativeIO.Hash(bytes);}
                         cancel.ThrowIfCancellationRequested();
                         transaction.Write(new Change{Path=Path.Combine(root,StateName),Expected=p.StateHash,Bytes=NativeIO.Utf8.GetBytes(NativeIO.Json.Serialize(p.Next))});
                         if(p.Options.Start) {progress("Bridge 시작 확인 중");BridgeControl.Start(p.Next);newStarted=true;}
@@ -364,8 +463,9 @@ namespace AgentBrowser.Installer {
                     catch(Exception) {warning="\r\n경고: 업데이트는 완료됐지만 일부 OpenCode 프로필을 다시 시작하지 못했습니다. 진단에서 확인하고 프로필을 다시 시작하세요.";progress(warning);}
                     try {transaction.Cleanup();}catch(Exception) {warning+="\r\n경고: 설치 변경은 완료됐지만 임시 복구 파일 정리는 실패했습니다. 보존된 경로: "+transaction.Stage;progress(warning);}
                     try {using(var registry=Registry.CurrentUser.CreateSubKey(@"Software\AgentBrowser\Installations")) {if(p.Next==null) registry.DeleteSubKey(p.Old.InstallId,false);else using(var item=registry.CreateSubKey(p.Next.InstallId)) item.SetValue("Path",root);}} catch(Exception) {string registryWarning="\r\n경고: 파일 변경은 완료됐지만 설치 위치 등록 또는 제거가 실패했습니다. 다음 실행에서 폴더를 직접 선택할 수 있습니다.";warning+=registryWarning;progress(registryWarning);}
-                    return (p.Next==null?"제거 완료. 페어링·프로필 데이터와 OpenCode 설정의 다른 항목을 보존했습니다.":"설치 완료: "+p.Next.Version+"\r\nChrome 확장 폴더: "+Path.Combine(root,"extension")+"\r\nChrome에서 확장을 로드 또는 새로고침하고 페어링하세요.")+warning;
+                    return (p.Next==null?"제거 완료. 페어링·프로필 데이터와 OpenCode 설정의 다른 항목을 보존했습니다.":"설치 완료: "+p.Next.Version+"\r\nChrome 확장 폴더: "+Path.Combine(root,"extension")+"\r\nChrome에서 확장을 로드 또는 새로고침하고 페어링하세요.")+Report(p,root)+warning;
                 } catch(Exception error) {
+                    if(!complete) p.Kept.Clear();
                     if(p.Next!=null&&!complete) {p.Next.OwnedFiles=originalOwned;if(p.Next.Startup!=null)p.Next.Startup.Sha256=originalStartupSha;}
                     if(transaction!=null&&!complete) {
                         try {if(newStarted) BridgeControl.Stop(p.Next);transaction.Rollback();if(restartOld) BridgeControl.Start(p.Old);RestartProfiles(p.Old,stoppedProfiles);transaction.Cleanup();}
@@ -386,7 +486,7 @@ namespace AgentBrowser.Installer {
         }
     }
     internal sealed class FileTransaction {
-        internal sealed class Saved { public string Path,Backup,Written,User;public bool Existed; }
+        internal sealed class Saved { public string Path,Backup,Written,User,Moved,MovedHash;public bool Existed; }
         public readonly string Stage;readonly List<Saved> saved=new List<Saved>();
         public FileTransaction(string root) {Stage=Path.Combine(root,".transaction-"+Guid.NewGuid().ToString("N"));InstallerEngine.PrivateDirectory(Stage);}
         public void Write(Change change) {
@@ -398,10 +498,35 @@ namespace AgentBrowser.Installer {
             entry.Written=change.Bytes==null?"missing":NativeIO.Hash(change.Bytes);saved.Add(entry);
             File.WriteAllText(Path.Combine(Stage,"journal.json"),NativeIO.Json.Serialize(saved),NativeIO.Utf8);
         }
+        /// Renames a modified file to a kept copy in the same folder (or in `directory`) and returns its path.
+        /// File.Move never replaces a file, so an earlier kept copy is never overwritten: a taken name moves on to -1, -2, ...
+        public string Keep(string path,string expected,string directory=null) {
+            NativeIO.PlainPath(path);if(InstallerEngine.HashOrMissing(path)!=expected) throw new IOException("A file changed before applying: "+path);
+            string folder=directory??Path.GetDirectoryName(path);var now=DateTime.UtcNow;
+            for(int n=0;n<1000;n++) {
+                string target=InstallerEngine.KeptName(path,folder,now,n);NativeIO.PlainPath(target);
+                if(File.Exists(target)||Directory.Exists(target)) continue;
+                try {File.Move(path,target);}
+                catch(IOException) {if(File.Exists(target)||Directory.Exists(target)) continue;throw;}
+                // Whatever was moved is what a rollback moves back.
+                string actual=InstallerEngine.HashOrMissing(target);
+                saved.Add(new Saved{Path=path,Existed=true,Written="missing",Moved=target,MovedHash=actual});
+                File.WriteAllText(Path.Combine(Stage,"journal.json"),NativeIO.Json.Serialize(saved),NativeIO.Utf8);
+                if(actual!=expected) throw new IOException("A file changed before applying: "+path);
+                return target;
+            }
+            throw new IOException("No free name was found to keep a modified file: "+path);
+        }
         public void Rollback() {
             var errors=new List<string>();
             for(int i=saved.Count-1;i>=0;i--) {
                 var e=saved[i];try {NativeIO.PlainPath(e.Path);
+                if(e.Moved!=null) {
+                    NativeIO.PlainPath(e.Moved);
+                    if(File.Exists(e.Path)||Directory.Exists(e.Path)) throw new IOException("A file appeared where a kept file belongs; both were preserved: "+e.Moved);
+                    if(InstallerEngine.HashOrMissing(e.Moved)!=e.MovedHash) throw new IOException("A kept file changed; it was preserved: "+e.Moved);
+                    File.Move(e.Moved,e.Path);continue;
+                }
                 if(InstallerEngine.HashOrMissing(e.Path)!=e.Written) throw new IOException("A concurrently changed file was preserved: "+e.Path);
                 if(e.Existed) NativeIO.WriteAtomic(e.Path,File.ReadAllBytes(e.Backup),e.Written,e.User);else NativeIO.DeleteExpected(e.Path,e.Written,e.User);
                 }catch(Exception error){errors.Add(e.Path+": "+error.Message);}

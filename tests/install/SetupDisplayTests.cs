@@ -85,6 +85,32 @@ namespace AgentBrowser.Installer {
                             }
                             Capture(form, Path.Combine(args[0], "font-" + size + "-page-" + page + ".png"));
                         }
+                        // The result of an update and of a removal that kept a modified file and skipped an item.
+                        string install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentBrowser");
+                        // As the window's Shown handler does for a user: a window taller than the screen is fitted to it,
+                        // and the page scrolls. Parts of a window outside the screen are not repainted for the picture.
+                        var area = Screen.FromControl(form).WorkingArea; var fullSize = form.Size;
+                        form.Size = new Size(Math.Min(form.Width, area.Width), Math.Min(form.Height, area.Height)); form.Location = area.Location; Application.DoEvents();
+                        foreach (bool removal in new [] {false, true}) {
+                            var plan = new InstallPlan {Next = removal ? null : new InstallState()};
+                            plan.Kept.Add(new KeptCopy {Path = Path.Combine(install, "README-install.md"), KeptPath = Path.Combine(install, "README-install.user-modified-20261210-093015.md")});
+                            plan.Kept.Add(new KeptCopy {Path = Path.Combine(install, "extension", "assets", "index.js"), KeptPath = Path.Combine(install, "extension", "assets", "index.user-modified-20261210-093015-1.js")});
+                            if (removal) plan.Kept.Add(new KeptCopy {Path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "AgentBrowser.lnk"), KeptPath = Path.Combine(install, "AgentBrowser.user-modified-20261210-093015.lnk")});
+                            plan.Skipped.Add(new SkippedItem {Item = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "opencode", "opencode.json"), Reason = "직접 수정한 browser MCP 항목이라 그대로 두었습니다."});
+                            if (!removal) plan.Skipped.Add(new SkippedItem {Item = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "AgentBrowser.lnk"), Reason = "직접 수정한 자동 실행 바로 가기라 그대로 두었습니다."});
+                            string text = (removal ? "제거 완료. 페어링·프로필 데이터와 OpenCode 설정의 다른 항목을 보존했습니다." : "설치 완료: 0.8.0\r\nChrome 확장 폴더: " + Path.Combine(install, "extension") + "\r\nChrome에서 확장을 로드 또는 새로고침하고 페어링하세요.") + InstallerEngine.Report(plan, install);
+                            ((ComboBox)form.Controls.Find("Operation", true)[0]).SelectedIndex = removal ? 2 : 1;
+                            typeof(SetupForm).GetMethod("ShowResult", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {text, removal});
+                            ((Notice)form.Controls.Find("Status", true)[0]).Text = removal ? "제거 완료." : "업데이트 완료. [다음]을 누르면 연결 확인을 이어서 진행합니다.";
+                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt " + (removal ? "removal" : "update") + " result");
+                            var shown = (TextBox)form.Controls.Find("ChangePreview", true)[0];
+                            if (!shown.Visible || !shown.Text.Contains("보관했습니다") || !shown.Text.Contains("건너뛴 항목")) throw new Exception("Result page does not show kept and skipped items");
+                            Capture(form, Path.Combine(args[0], "font-" + size + "-" + (removal ? "removal" : "update") + "-result.png"));
+                        }
+                        ((ComboBox)form.Controls.Find("Operation", true)[0]).SelectedIndex = 0;
+                        form.Size = fullSize;
+                        typeof(SetupForm).GetMethod("SetPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {7});
+                        Application.DoEvents();
                         // The final page with both repair actions and an error in the status line: nothing may be clipped.
                         foreach (string name in new [] {"FixChrome", "FixRuntime"}) form.Controls.Find(name, true)[0].Visible = true;
                         var checks = (ListBox)form.Controls.Find("DoneChecks", true)[0];
@@ -93,7 +119,7 @@ namespace AgentBrowser.Installer {
                         checks.Items.Add("✗ Chrome 확장이 연결되지 않았습니다. [Chrome 연결 단계로]를 누르세요.");
                         checks.Items.Add("✗ 저장된 실행 환경이 없습니다. [OpenCode 설정으로]를 누르세요.");
                         typeof(SetupForm).GetMethod("MarkDone", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {false});
-                        ((Notice)form.Controls.Find("Status", true)[0]).Fail("설치된 파일이 수정되어 그대로 보존했습니다. 파일을 원래대로 되돌리거나 새 폴더에 설치하세요.\r\n(원문: An installed file was modified)");
+                        ((Notice)form.Controls.Find("Status", true)[0]).Fail(Friendly.Message(new IOException("An installed file was modified: " + Path.Combine(args[0], "synthetic-install", "extension", "manifest.json"))));
                         Application.DoEvents();Check(form);
                         foreach (string name in new [] {"FixChrome", "FixRuntime", "Recheck"}) CheckButton(form, name);
                         Capture(form, Path.Combine(args[0], "font-" + size + "-final-actions.png"));
