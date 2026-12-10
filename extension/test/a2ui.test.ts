@@ -525,6 +525,36 @@ describe("A2uiCard & SafeMarkdown integration", () => {
     expect(host.querySelectorAll(".a2ui-step")).toHaveLength(2);
   });
 
+  it("shows an inline raster image of an ArtifactEmbed and still drops an inline SVG", async () => {
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const payload = JSON.stringify({
+      version: "1.0",
+      createSurface: {
+        surfaceId: "artifact_images",
+        catalogId: AGENT_BROWSER_CATALOG_ID,
+        components: [
+          { id: "root", component: "Column", children: ["art_png", "art_svg"] },
+          { id: "art_png", component: "ArtifactEmbed", title: "캡처", filename: "capture.png", url: png },
+          { id: "art_svg", component: "ArtifactEmbed", title: "벡터", url: "data:image/svg+xml;base64,PHN2Zy8+", text: "벡터 설명" },
+        ],
+        dataModel: {},
+      },
+    });
+    const parsed = parseA2uiBlock(payload);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const components = (parsed.messages[0] as any).createSurface.components as any[];
+      expect(components.find(component => component.id === "art_png").url).toBe(png);
+      expect(components.find(component => component.id === "art_svg").url).toBeUndefined();
+    }
+
+    await act(async () => root.render(createElement(A2uiCard, { source: payload, markdownRenderer: plainMd })));
+    const images = [...host.querySelectorAll<HTMLImageElement>(".a2ui-artifact-card img")];
+    expect(images).toHaveLength(1);
+    expect(images[0]!.src).toBe(png);
+    expect(host.textContent).toContain("벡터 설명");
+  });
+
   it("parses multi-line concatenated JSON, trailing commas, v0.8 envelopes, DataTable label/key objects, and unknown component fallbacks", async () => {
     const multiObj = `{
       "version": "1.0",

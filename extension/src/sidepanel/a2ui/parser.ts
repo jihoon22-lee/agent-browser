@@ -559,7 +559,8 @@ function sanitizeComponents(
       delete copy.src;
     }
 
-    const allowDataImage = copy.component === "Image";
+    // ArtifactEmbed previews an inline raster image too; its own repair below repeats the same allowance.
+    const allowDataImage = copy.component === "Image" || copy.component === "ArtifactEmbed";
     const unwrappedUrl = unwrapLiteral(copy.url);
     if (typeof unwrappedUrl === "string") {
       if (!isSafeHttpOrRasterImageUrl(unwrappedUrl, allowDataImage)) {

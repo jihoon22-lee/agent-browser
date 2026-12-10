@@ -160,8 +160,18 @@ export const SafeMarkdown = memo(function SafeMarkdown({
       if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
         const start = i, ordered = /^\s*\d+\.\s+/.test(line), items: ReactNode[] = [];
         const matcher = ordered ? /^\s*\d+\.\s+/ : /^\s*[-*+]\s+/;
-        do { items.push(<li key={i}>{inline(lines[i]!.replace(matcher, ""))}</li>); i++; } while (i < lines.length && matcher.test(lines[i]!)); i--;
-        out.push(ordered ? <ol key={`ol-${start}`}>{items}</ol> : <ul key={`ul-${start}`}>{items}</ul>); continue;
+        // A list continued after a code block or table keeps the number the author wrote.
+        const written = ordered ? /^\s*(\d{1,9})\./.exec(line) : null;
+        const first = written ? Number(written[1]) : 1;
+        for (;;) {
+          items.push(<li key={i}>{inline(lines[i]!.replace(matcher, ""))}</li>);
+          // Blank lines between items do not end the list.
+          let following = i + 1;
+          while (following < lines.length && !lines[following]!.trim()) following++;
+          if (following >= lines.length || !matcher.test(lines[following]!)) break;
+          i = following;
+        }
+        out.push(ordered ? <ol key={`ol-${start}`} start={first === 1 ? undefined : first}>{items}</ol> : <ul key={`ul-${start}`}>{items}</ul>); continue;
       }
       if (isTableHeader(line, lines[i + 1])) {
         const start = i, rows: string[][] = [parseTableRow(line)];
