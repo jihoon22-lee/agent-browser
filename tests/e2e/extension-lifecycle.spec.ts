@@ -143,6 +143,18 @@ test("L06 after the extension is updated in place, tools work on a tab that was 
   }
 });
 
+test("L07 Chrome names an undelivered message the way the background recognizes it", async () => {
+  const page = await world.open("index.html"), tabId = await world.tabId(page);
+  const send = (stale: boolean) => world.adminPage.evaluate(async ({ tabId, stale }) => {
+    const c = (globalThis as any).chrome, [top] = (await c.webNavigation.getAllFrames({ tabId })).filter((f: any) => f.frameId === 0);
+    if (stale) { await c.scripting.executeScript({ target: { tabId }, files: ["content.js"] }); await c.tabs.reload(tabId); await new Promise(r => setTimeout(r, 1000)); }
+    return c.tabs.sendMessage(tabId, { kind: "input-state" }, { documentId: top.documentId }).then(() => "delivered", (e: Error) => e.message);
+  }, { tabId, stale });
+  // No content script in the document, and a document that navigation replaced.
+  expect(await send(false)).toMatch(/Receiving end does not exist/);
+  expect(await send(true)).toMatch(/Receiving end does not exist/);
+});
+
 test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
   const { page, operationId } = await attach("trusted.html");
   await world.adminPage.bringToFront();
