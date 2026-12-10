@@ -1,7 +1,30 @@
 use crate::server::registry::CommandClass;
 use serde_json::{json, Value};
 
-pub struct ToolDef { pub name: &'static str, pub description: &'static str, pub schema: Value }
+pub struct ToolDef {
+    pub name: &'static str,
+    /// Shown to people (OpenCode does not pass it to the model).
+    pub title: &'static str,
+    pub description: &'static str,
+    pub schema: Value,
+    /// Every action only reads; announced as `readOnlyHint`, which lets a client retry the call.
+    pub read_only: bool,
+}
+
+/// Tools a browser can refuse for a settings reason (an off setting or an optional permission not
+/// granted). They are listed only while the selected browser reports that it would run them.
+pub const SETTING_GATED: [&str; 4] = ["browser_bookmarks", "browser_pointer", "browser_dialog", "browser_downloads"];
+
+/// Before any browser has reported its settings, the list is the one for settings left off.
+pub fn default_hidden() -> Vec<String> { SETTING_GATED.iter().map(|name| name.to_string()).collect() }
+
+/// The tools to leave out for a browser's report `{tool: runs now}`: a gated tool unless it was
+/// reported runnable, and any tool reported as not runnable.
+pub fn hidden_by(report: &serde_json::Map<String, Value>) -> Vec<String> {
+    all().iter().map(|tool| tool.name)
+        .filter(|name| match report.get(*name).and_then(Value::as_bool) { Some(runs) => !runs, None => SETTING_GATED.contains(name) })
+        .map(String::from).collect()
+}
 
 /// Field descriptions repeated in every schema cost the most; the tool descriptions say where ids come from.
 fn op() -> Value { json!({"type":"string"}) }
@@ -20,7 +43,7 @@ pub fn find(name: &str) -> Option<&'static ToolDef> { TOOLS.iter().find(|tool| t
 
 fn build() -> Vec<ToolDef> {
     vec![
-        ToolDef { name: "browser_tabs", description:
+        ToolDef { name: "browser_tabs", title: "Browser tabs", read_only: false, description:
             "list/windows read tabs. In a panel request attach/new and page tools may omit requestId and operationId; otherwise attach (no tabId = request's tab) or new (url) with the Browser context requestId, then reuse operationId. Results include a snapshot and openTabs. about:blank tabs cannot be closed.",
             schema: json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["list","windows","attach","new","switch","close","release"]},
@@ -30,13 +53,13 @@ fn build() -> Vec<ToolDef> {
                 "windowId":{"type":"integer","minimum":1},
                 "operationId": op()},
                 "required":["action"],"additionalProperties":false}) },
-        ToolDef { name: "browser_bookmarks", description: "Read-only bookmarks: list a folder (folderId) or search. Needs the optional bookmarks permission.",
+        ToolDef { name: "browser_bookmarks", title: "Bookmarks", read_only: true, description: "Read-only bookmarks: list a folder (folderId) or search. Needs the optional bookmarks permission.",
             schema: json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["list","search"]},
                 "folderId":{"type":"string"},"query":{"type":"string"},
                 "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},
                 "additionalProperties":false}) },
-        ToolDef { name: "browser_snapshot", description:
+        ToolDef { name: "browser_snapshot", title: "Page snapshot", read_only: true, description:
             "Read page text and refs (DOM-based). Navigation, press and page-changing clicks already include one. query keeps matching lines, rows and elements. Continue with offset/elementOffset/frameOffset.",
             schema: json!({"type":"object","properties":{"operationId":op(),
                 "query":{"type":"string","maxLength":80},
@@ -45,46 +68,46 @@ fn build() -> Vec<ToolDef> {
                 "elementOffset":{"type":"integer","minimum":0},
                 "frameOffset":{"type":"integer","minimum":0}},
                 "additionalProperties":false}) },
-        ToolDef { name: "browser_navigate", description: "goto a URL, or back/forward/reload. Waits for load and returns a snapshot.",
+        ToolDef { name: "browser_navigate", title: "Navigate", read_only: false, description: "goto a URL, or back/forward/reload. Waits for load and returns a snapshot.",
             schema: json!({"type":"object","properties":{"operationId":op(),
                 "action":{"type":"string","enum":["goto","back","forward","reload"]},
                 "url":{"type":"string"}},"additionalProperties":false}) },
-        ToolDef { name: "browser_click", description: "Click a ref; double/right/hover/drag (toRef). For a known outcome, use waitFor text/textGone/urlIncludes (text is read in the clicked frame; default all, 5s): waits then returns a snapshot, without replaying the click. newTab opens a link; cannot use waitFor.",
+        ToolDef { name: "browser_click", title: "Click", read_only: false, description: "Click a ref; double/right/hover/drag (toRef). For a known outcome, use waitFor text/textGone/urlIncludes (text is read in the clicked frame; default all, 5s): waits then returns a snapshot, without replaying the click. newTab opens a link; cannot use waitFor.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"newTab":{"type":"boolean"},
                 "mode":{"type":"string","enum":["click","double","right","hover","drag"]},"toRef":{"type":"string"},"waitFor":wait_for()},"required":["ref"],"additionalProperties":false}) },
-        ToolDef { name: "browser_fill", description: "Replace the text of an input, textarea or editable area.",
+        ToolDef { name: "browser_fill", title: "Fill text", read_only: false, description: "Replace the text of an input, textarea or editable area.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"text":{"type":"string"}},"required":["ref","text"],"additionalProperties":false}) },
-        ToolDef { name: "browser_select", description: "Choose a select option by value or label, or set checked on a checkbox/radio.",
+        ToolDef { name: "browser_select", title: "Select option", read_only: false, description: "Choose a select option by value or label, or set checked on a checkbox/radio.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"option":{"type":"string"},"checked":{"type":"boolean"}},"required":["ref"],"additionalProperties":false}) },
-        ToolDef { name: "browser_press", description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows, or a modified letter/digit, on ref or focus; returns a snapshot. Optional waitFor works like click (default all, 5s).",
+        ToolDef { name: "browser_press", title: "Press key", read_only: false, description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows, or a modified letter/digit, on ref or focus; returns a snapshot. Optional waitFor works like click (default all, 5s).",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),
                 "key":{"type":"string","maxLength":10},
                 "modifiers":{"type":"array","items":{"enum":["Control","Shift","Alt","Meta"]},"maxItems":4},"waitFor":wait_for()},
                 "required":["key"],"additionalProperties":false}) },
-        ToolDef { name: "browser_batch", description: "Run 1-6 click/fill/select/press steps in order in one call, each with that tool's arguments plus tool. Stops at a failure, page change or dialog; reports which steps ran.",
+        ToolDef { name: "browser_batch", title: "Batch of actions", read_only: false, description: "Run 1-6 click/fill/select/press steps in order in one call, each with that tool's arguments plus tool. Stops at a failure, page change or dialog; reports which steps ran.",
             schema: json!({"type":"object","properties":{"operationId":op(),"steps":{"type":"array","maxItems":6,"items":{"type":"object","properties":{"tool":{"type":"string","enum":["click","fill","select","press"]}},"required":["tool"]}}},"required":["steps"],"additionalProperties":false}) },
-        ToolDef { name: "browser_scroll", description: "Scroll the page or a ref container.",
+        ToolDef { name: "browser_scroll", title: "Scroll", read_only: false, description: "Scroll the page or a ref container.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),
                 "direction":{"type":"string","enum":["up","down","left","right","top","bottom"]}},"required":["direction"],"additionalProperties":false}) },
-        ToolDef { name: "browser_wait", description: "Wait for text/textGone/refGone/urlIncludes. Default any; match=all combines text and URL conditions (without refGone).",
+        ToolDef { name: "browser_wait", title: "Wait for the page", read_only: true, description: "Wait for text/textGone/refGone/urlIncludes. Default any; match=all combines text and URL conditions (without refGone).",
             schema: json!({"type":"object","properties":{"operationId":op(),"text":{"type":"string"},"textGone":{"type":"string"},
                 "refGone":{"type":"string"},"urlIncludes":{"type":"string"},"frameRef":{"type":"string"},
                 "match":{"type":"string","enum":["any","all"]},
                 "timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},
                 "additionalProperties":false}) },
-        ToolDef { name: "browser_extract", description: "Extract text, selection or a table (ref, else the first table); continue with nextOffset.",
+        ToolDef { name: "browser_extract", title: "Extract content", read_only: true, description: "Extract text, selection or a table (ref, else the first table); continue with nextOffset.",
             schema: json!({"type":"object","properties":{"operationId":op(),"kind":{"type":"string","enum":["text","selection","table"]},
                 "ref":r#ref(),"maxChars":{"type":"integer","minimum":200,"maximum":50000},"offset":{"type":"integer","minimum":0}},
                 "required":["kind"],"additionalProperties":false}) },
-        ToolDef { name: "browser_screenshot", description: "PNG. Advanced mode (Chrome 125+, debugger) supports fullPage/region and returns a 30s captureId for visual actions. Region is viewport CSS pixels; fullPage cannot authorize input.",
+        ToolDef { name: "browser_screenshot", title: "Screenshot", read_only: true, description: "PNG. Advanced mode (Chrome 125+, debugger) supports fullPage/region and returns a 30s captureId for visual actions. Region is viewport CSS pixels; fullPage cannot authorize input.",
             schema: json!({"type":"object","properties":{"operationId":op(),"scope":{"enum":["viewport","fullPage","region"]},"region":{"type":"object","properties":{"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0},"width":{"type":"number","exclusiveMinimum":0},"height":{"type":"number","exclusiveMinimum":0}},"required":["x","y","width","height"],"additionalProperties":false}},"additionalProperties":false}) },
-        ToolDef { name: "browser_pointer", description: "Advanced visual input. Requires Chrome 125+, debugger, image-capable panel model and fresh viewport/region captureId. Use returned image pixel coordinates. Each input consumes the capture; observe again. Never guess coordinates.",
+        ToolDef { name: "browser_pointer", title: "Pointer input", read_only: false, description: "Advanced visual input. Requires Chrome 125+, debugger, image-capable panel model and fresh viewport/region captureId. Use returned image pixel coordinates. Each input consumes the capture; observe again. Never guess coordinates.",
             schema: json!({"type":"object","properties":{"operationId":op(),"captureId":{"type":"string"},"mode":{"enum":["click","double","right","hover","drag","wheel"]},"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0},"toX":{"type":"number","minimum":0},"toY":{"type":"number","minimum":0},"deltaX":{"type":"number","minimum":-2000,"maximum":2000},"deltaY":{"type":"number","minimum":-2000,"maximum":2000}},"required":["captureId","x","y"],"additionalProperties":false}) },
-        ToolDef { name: "browser_dialog", description: "Advanced page dialog list/respond. Respond using the returned dialogId, accept and optional prompt text. Never repeat the click that opened it. Leave-page confirmation belongs to the user.",
+        ToolDef { name: "browser_dialog", title: "Page dialog", read_only: false, description: "Advanced page dialog list/respond. Respond using the returned dialogId, accept and optional prompt text. Never repeat the click that opened it. Leave-page confirmation belongs to the user.",
             schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","respond"]},"dialogId":{"type":"string"},"accept":{"type":"boolean"},"text":{"type":"string","maxLength":4000}},"required":["action"],"additionalProperties":false}) },
-        ToolDef { name: "browser_downloads", description: "Advanced download candidates/status/wait; requires optional downloads permission. User binds the matching candidate in the browser panel. Never claim an unbound candidate completed this task. Does not read files or start downloads.",
+        ToolDef { name: "browser_downloads", title: "Downloads", read_only: false, description: "Advanced download candidates/status/wait; requires optional downloads permission. User binds the matching candidate in the browser panel. Never claim an unbound candidate completed this task. Does not read files or start downloads.",
             schema: json!({"type":"object","properties":{"operationId":op(),"action":{"enum":["list","status","wait"]},"downloadId":{"type":"integer","minimum":0},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},"required":["action"],"additionalProperties":false}) },
-        ToolDef { name: "browser_upload", description: "Put a file the user attached to this request into a file input (its ref, label or button). file: the attachment name.",
+        ToolDef { name: "browser_upload", title: "Upload a file", read_only: false, description: "Put a file the user attached to this request into a file input (its ref, label or button). file: the attachment name.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"file":{"type":"string"}},"required":["ref","file"],"additionalProperties":false}) },
     ]
 }
@@ -103,7 +126,11 @@ mod tests {
     #[test]
     fn tools_list_matches_contract_fixture() {
         let ours: Vec<serde_json::Value> = super::all().iter()
-            .map(|t| serde_json::json!({"name": t.name, "description": t.description, "inputSchema": t.schema}))
+            .map(|t| {
+                let mut tool = serde_json::json!({"name": t.name, "title": t.title, "description": t.description, "inputSchema": t.schema});
+                if t.read_only { tool["annotations"] = serde_json::json!({"readOnlyHint": true}); }
+                tool
+            })
             .collect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/fixtures/tools-list.json");
         if std::env::var_os("UPDATE_FIXTURES").is_some() {
@@ -115,10 +142,45 @@ mod tests {
         assert_eq!(ours, fixture, "tool contract changed; review and rerun with UPDATE_FIXTURES=1");
     }
 
+    /// What a model reads of each listed tool (OpenCode sends neither the title nor annotations to it).
+    fn size_without(hidden: &[String]) -> usize {
+        super::all().iter().filter(|t| !hidden.iter().any(|h| h == t.name)).map(|t| t.description.len() + t.schema.to_string().len()).sum()
+    }
+
     #[test]
     fn total_schema_size_stays_small_for_free_models() {
-        let size: usize = super::all().iter().map(|t| t.description.len() + t.schema.to_string().len()).sum();
-        assert!(size < 8500, "tool definitions grew to {size} chars");
+        let everything = size_without(&[]);
+        assert!(everything < 8500, "with every setting on, tool definitions grew to {everything} chars");
+        let default = size_without(&super::default_hidden());
+        assert!(default < everything && default < 8500, "with settings off, tool definitions grew to {default} chars");
+    }
+
+    #[test]
+    fn a_tool_announced_as_read_only_only_reads() {
+        use crate::server::registry::CommandClass;
+        let hinted: Vec<&str> = super::all().iter().filter(|t| t.read_only).map(|t| t.name).collect();
+        assert_eq!(hinted, ["browser_bookmarks", "browser_snapshot", "browser_wait", "browser_extract", "browser_screenshot"]);
+        for tool in super::all().iter().filter(|t| t.read_only) {
+            let mut calls = vec![serde_json::json!({})];
+            for key in ["action", "kind", "scope", "mode"] {
+                for value in tool.schema["properties"][key]["enum"].as_array().into_iter().flatten() { calls.push(serde_json::json!({key: value})); }
+            }
+            for args in calls { assert_eq!(super::class_of(tool.name, &args), CommandClass::Read, "{} {args}", tool.name); }
+        }
+        for tool in super::all().iter().filter(|t| !t.read_only && t.name != "browser_tabs" && t.name != "browser_dialog" && t.name != "browser_downloads") {
+            assert_eq!(super::class_of(tool.name, &serde_json::json!({})), CommandClass::Write, "{} is not announced read-only, so it writes", tool.name);
+        }
+    }
+
+    #[test]
+    fn a_browser_report_decides_which_gated_tools_are_listed() {
+        let report = |value: serde_json::Value| super::hidden_by(value.as_object().unwrap());
+        assert_eq!(report(serde_json::json!({})), super::default_hidden(), "nothing reported: the gated tools stay out");
+        assert_eq!(report(serde_json::json!({"browser_bookmarks": true, "browser_dialog": true, "browser_downloads": true, "browser_pointer": false})), ["browser_pointer"]);
+        assert!(report(serde_json::json!({"browser_bookmarks": true, "browser_pointer": true, "browser_dialog": true, "browser_downloads": true})).is_empty());
+        assert_eq!(report(serde_json::json!({"browser_bookmarks": true, "browser_pointer": true, "browser_dialog": true, "browser_downloads": true, "browser_upload": false, "browser_nonexistent": false})), ["browser_upload"],
+            "a browser may also turn off another tool, never an unknown name");
+        assert_eq!(report(serde_json::json!({"browser_bookmarks": "yes"})), super::default_hidden(), "only true lists a gated tool");
     }
 
     #[test]

@@ -307,6 +307,34 @@ impl ServeClient {
         Ok(client)
     }
 
+    /// Follows which tools the selected browser would run now, on a link of its own: the call links
+    /// read only their own replies. It never starts serve (calls do); it retries until the process ends.
+    pub async fn watch_tools(&self, hidden: tokio::sync::watch::Sender<Vec<String>>) {
+        let mut pause = Duration::from_secs(1);
+        loop {
+            if let Ok(mut ws) = self.open().await {
+                pause = Duration::from_secs(1);
+                let watch = Envelope::req("tools.watch", json!({}));
+                let sent = ws.send(Message::text(watch.to_text())).await.is_ok();
+                while let Some(Ok(frame)) = if sent { ws.next().await } else { None } {
+                    let Message::Text(text) = frame else { continue };
+                    let list = match parse_envelope(&text) {
+                        Ok(Envelope::Res { id, ok: true, result: Some(result), .. }) if Some(id.as_str()) == watch.id() => result,
+                        // A serve from before this method: keep the list for settings left off.
+                        Ok(Envelope::Res { id, ok: false, .. }) if Some(id.as_str()) == watch.id() => return,
+                        Ok(Envelope::Evt { event, data, .. }) if event == "tools.changed" => data,
+                        _ => continue,
+                    };
+                    let Some(names) = list["hidden"].as_array() else { continue };
+                    let names: Vec<String> = names.iter().filter_map(Value::as_str).filter(|name| tools::find(name).is_some()).map(String::from).collect();
+                    hidden.send_if_modified(|current| if *current == names { false } else { *current = names; true });
+                }
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(10));
+        }
+    }
+
     async fn open(&self) -> Result<Ws, String> {
         let current = self.token.lock().unwrap().clone();
         match self.open_with_token(&current).await {
