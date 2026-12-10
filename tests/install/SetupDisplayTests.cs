@@ -19,6 +19,28 @@ namespace AgentBrowser.Installer {
                 Check(control);
             }
         }
+        // A visible label or text box must lie inside its parent's client area and inside the window's: the part
+        // outside is cut off. Inside a scrolling panel the content may run past the bottom (the panel scrolls),
+        // but never past the right edge.
+        static readonly List<string> OutOfBounds = new List<string>();
+        static void CheckBounds(Control root, string where) { CheckBounds(root, root, where, false); }
+        static void CheckBounds(Control root, Control parent, string where, bool scrolled) {
+            foreach (Control control in parent.Controls) {
+                if (!control.Visible) continue;
+                if ((control is Label || control is TextBoxBase) && control.Width > 2 && control.Height > 2) {
+                    var inParent = control.Bounds; var client = parent.ClientRectangle;
+                    var scroll = parent as ScrollableControl;
+                    bool scrolls = scroll != null && scroll.AutoScroll;
+                    if (inParent.Left < -1 || inParent.Right > client.Right + 1 || (!scrolls && (inParent.Top < -1 || inParent.Bottom > client.Bottom + 1)))
+                        OutOfBounds.Add(where + ": " + Describe(control) + " bounds=" + inParent + " outside parent " + Describe(parent) + " client=" + client);
+                    var inRoot = root.RectangleToClient(control.Parent.RectangleToScreen(control.Bounds));
+                    if (inRoot.Left < -1 || inRoot.Right > root.ClientSize.Width + 1 || (!scrolled && !scrolls && (inRoot.Top < -1 || inRoot.Bottom > root.ClientSize.Height + 1)))
+                        OutOfBounds.Add(where + ": " + Describe(control) + " rect=" + inRoot + " outside the window client=" + root.ClientRectangle);
+                }
+                var own = control as ScrollableControl;
+                CheckBounds(root, control, where, scrolled || (own != null && own.AutoScroll));
+            }
+        }
         // Sibling controls must not cover each other: the one added first is on top and hides the other's text.
         static readonly List<string> Overlaps = new List<string>();
         static string Describe(Control c) { return (c.Name.Length > 0 ? c.Name : c.GetType().Name) + "[" + (c.Text.Length > 24 ? c.Text.Substring(0, 24) : c.Text) + "]"; }
@@ -76,7 +98,7 @@ namespace AgentBrowser.Installer {
                         Application.DoEvents();
                         foreach (int page in new [] {0,1,2,3,4,5,6,7}) {
                             typeof(SetupForm).GetMethod("SetPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {page});
-                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt page " + page);
+                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt page " + page);CheckBounds(form, size + "pt page " + page);
                             // At the design size every page fits: scrollbars are for small screens only.
                             if (size == 10F) {
                                 var viewport = (ScrollableControl)form.Controls.Find("PageViewport", true)[0];
@@ -102,7 +124,7 @@ namespace AgentBrowser.Installer {
                             ((ComboBox)form.Controls.Find("Operation", true)[0]).SelectedIndex = removal ? 2 : 1;
                             typeof(SetupForm).GetMethod("ShowResult", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {text, removal});
                             ((Notice)form.Controls.Find("Status", true)[0]).Text = removal ? "제거 완료." : "업데이트 완료. [다음]을 누르면 연결 확인을 이어서 진행합니다.";
-                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt " + (removal ? "removal" : "update") + " result");
+                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt " + (removal ? "removal" : "update") + " result");CheckBounds(form, size + "pt " + (removal ? "removal" : "update") + " result");
                             var shown = (TextBox)form.Controls.Find("ChangePreview", true)[0];
                             if (!shown.Visible || !shown.Text.Contains("보관했습니다") || !shown.Text.Contains("건너뛴 항목")) throw new Exception("Result page does not show kept and skipped items");
                             Capture(form, Path.Combine(args[0], "font-" + size + "-" + (removal ? "removal" : "update") + "-result.png"));
@@ -120,7 +142,7 @@ namespace AgentBrowser.Installer {
                         checks.Items.Add("✗ 저장된 실행 환경이 없습니다. [OpenCode 설정으로]를 누르세요.");
                         typeof(SetupForm).GetMethod("MarkDone", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {false});
                         ((Notice)form.Controls.Find("Status", true)[0]).Fail(Friendly.Message(new IOException("An installed file was modified: " + Path.Combine(args[0], "synthetic-install", "extension", "manifest.json"))));
-                        Application.DoEvents();Check(form);
+                        Application.DoEvents();Check(form);CheckBounds(form, size + "pt final actions");
                         foreach (string name in new [] {"FixChrome", "FixRuntime", "Recheck"}) CheckButton(form, name);
                         Capture(form, Path.Combine(args[0], "font-" + size + "-final-actions.png"));
                         Exception dialogError=null;
@@ -130,7 +152,7 @@ namespace AgentBrowser.Installer {
                                     if(dialog==form)continue;
                                     timer.Stop();
                                     try {
-                                        Check(dialog);CheckOverlap(dialog, size + "pt advanced");
+                                        Check(dialog);CheckOverlap(dialog, size + "pt advanced");CheckBounds(dialog, size + "pt advanced");
                                         foreach (string name in new [] {"CancelAdvanced", "CloseAdvanced"}) {
                                             CheckButton(dialog, name);
                                             var b = dialog.Controls.Find(name, true)[0];
@@ -153,6 +175,7 @@ namespace AgentBrowser.Installer {
                     }
                 }
                 if (Overlaps.Count > 0) throw new Exception("Overlapping controls:\r\n" + String.Join("\r\n", Overlaps.Distinct()));
+                if (OutOfBounds.Count > 0) throw new Exception("Text outside its parent or the window:\r\n" + String.Join("\r\n", OutOfBounds.Distinct()));
                 return 0;
             } catch(Exception error) {Console.Error.WriteLine(error.Message);return 1;}
         }

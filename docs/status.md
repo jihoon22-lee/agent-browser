@@ -32,7 +32,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - CI Windows 목록에 Rust `unreadable_response` 통합 테스트를 추가했다.
 - 실제 Windows(WSL interop)에서 실행해 통과: NativeEngineTests 84 PASS(REVIEW 74 포함), SetupFlowTests 34 PASS, SetupDisplayTests 글꼴 4종(10/12.5/15/20pt) PASS와 업데이트·제거 결과 화면 캡처 육안 확인, `install.tests.ps1`(프로세스 테스트 포함, 27 cases), `jsonc.tests.ps1` 4, `diagnostics.tests.ps1` 3, `security-review.tests.ps1` 1, `runtime-cleanup.tests.ps1` 4, `package.tests.ps1` 5, Rust `unreadable_response` 2 passed(Windows exe). ManagedPathTests·NativeCoreTests·SetupDisplayTests는 CI Windows에서도 실행한다.
 - 실행하지 않음: `recovery-package.tests.ps1`(이전 패키지·WSL 필요), `wizard-data-drive.tests.ps1`(CI 전용 인자), `wsl-settings.tests.ps1`(WSL 배포판 실행 필요), ManagedRuntimeUpgradeTests·GuiSmokeTests(릴리스 검증에서 실행).
-- 관찰(기존 화면): 20pt 최종 작업 화면 캡처에서 상태 알림이 창 오른쪽 끝을 넘어 잘린다.
+- 상태 알림 잘림 수정: GUI 상단·하단 패널이 기본 폭 200px일 때 좌우 고정된 제목·안내·상태 알림을 넣어, 창 폭 720px에서 이 컨트롤들이 1176px로 늘어났다. 20pt 최종 작업 화면에서 상태 알림 글자가 창 오른쪽 밖까지 이어진 원인이다. 패널에 창 폭을 먼저 주도록 고쳤다. SetupDisplayTests는 레이블·텍스트 상자의 글자 높이만 재고 부모·창 경계는 보지 않아 통과했었다. 모든 화면·글꼴에서 보이는 레이블·텍스트 상자가 부모와 창의 클라이언트 영역 안에 있는지 검사를 추가했다(수정 전 코드에서 실패 확인). 수정 후 실제 Windows에서 SetupDisplayTests 10/12.5/15/20pt PASS, SetupFlowTests 34 PASS, 10pt·20pt 최종 작업 화면과 다른 화면 캡처를 육안 확인했다.
 
 ## v0.7.1 Windows preview — 게시 완료 (2026-12-10)
 

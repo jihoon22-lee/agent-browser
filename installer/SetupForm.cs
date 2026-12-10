@@ -198,9 +198,12 @@ namespace AgentBrowser.Installer {
             var scan=installedDiscovery??new Func<DiscoveryResult>(Discovery.InstalledPaths);
             Shown+=async delegate{if(!Has(args,"--no-discover"))await DiscoverInstallations(scan);};
             // Keep navigation visible on small displays; only the page content scrolls.
-            var header=new Panel{Dock=DockStyle.Top,Height=116,BackColor=Color.White};
+            // The panels take the window's width before the anchored controls move in: an anchor keeps the right margin
+            // it has when added, and a default 200 px panel left the title, steps and status 488 px wider than the window,
+            // so their text wrapped past its right edge.
+            var header=new Panel{Width=ClientSize.Width,Height=116,BackColor=Color.White};header.Dock=DockStyle.Top;
             header.Controls.Add(stepBar);header.Controls.Add(heading);header.Controls.Add(steps);header.Controls.Add(line);
-            var bottom=new Panel{Dock=DockStyle.Bottom,Height=124,BackColor=Color.White};
+            var bottom=new Panel{Width=ClientSize.Width,Height=124,BackColor=Color.White};bottom.Dock=DockStyle.Bottom;
             status.Location=new Point(32,8);status.Height=52;bottom.Controls.Add(status);
             footer.Dock=DockStyle.Bottom;bottom.Controls.Add(footer);
             var navigation=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Padding=new Padding(12,9,12,9)};
