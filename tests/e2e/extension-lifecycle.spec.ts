@@ -176,6 +176,17 @@ test("L07 Chrome names an undelivered message the way the background recognizes 
   // No content script in the document, and a document that navigation replaced.
   expect(await send(false)).toMatch(/Receiving end does not exist/);
   expect(await send(true)).toMatch(/Receiving end does not exist/);
+  // A command that reached the page and lost its reply when the document went away is a different error.
+  const lost = await world.adminPage.evaluate(async tabId => {
+    const c = (globalThis as any).chrome, [top] = (await c.webNavigation.getAllFrames({ tabId })).filter((f: any) => f.frameId === 0);
+    await c.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    const reply = c.tabs.sendMessage(tabId, { kind: "cmd", method: "wait", params: { text: "never shown", timeoutMs: 20_000, requestId: "lost" } }, { documentId: top.documentId }).then(() => "answered", (e: Error) => e.message);
+    await new Promise(r => setTimeout(r, 300));
+    await c.tabs.reload(tabId);
+    return reply;
+  }, tabId);
+  expect(lost).not.toMatch(/Receiving end does not exist/);
+  expect(lost).not.toBe("answered");
 });
 
 test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
