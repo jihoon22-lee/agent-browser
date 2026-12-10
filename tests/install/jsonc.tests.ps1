@@ -28,6 +28,20 @@ $changed = $edit.Text.Replace('browser-bridge.exe','different.exe')
 Assert-Throws { Edit-BrowserMcp -Text $changed -Entry $entry -ExpectedEntryHash $edit.EntryHash } 'User modified browser entry must conflict'
 Write-Output 'PASS JSONC merge, preservation, ownership and conflicts'
 
+# A config already in the OpenCode v2 shape gets a v2 server entry: `disabled`, never `enabled` (v2 rejects
+# unknown keys), and the browser tools offered natively rather than through Code Mode.
+$v2 = Edit-BrowserMcp -Text '{"mcp":{"servers":{"other":{"type":"local","command":["other.exe"]}}}}' -Entry $entry
+$server = (ConvertFrom-Json (Get-JsonMinified $v2.Text)).mcp.servers.browser
+Assert ($server.command[0] -eq $entry.command[0]) 'v2 browser server missing'
+Assert ($server.disabled -eq $false -and $server.codemode -eq $false) 'v2 browser server must be enabled and offered natively'
+Assert ($null -eq $server.PSObject.Properties['enabled']) 'v2 browser server must not carry the v1 enabled key'
+Assert ($server.environment.AGENT_BROWSER_HOME -eq 'C:\Agent Browser\data') 'v2 browser server lost its environment'
+$v2Again = Edit-BrowserMcp -Text $v2.Text -Entry $entry -ExpectedEntryHash $v2.EntryHash
+Assert (-not $v2Again.Changed) 'Repeated identical v2 merge should not write'
+$v2Entry = New-BrowserMcpEntry ([pscustomobject]@{ CurrentExe='C:\Agent Browser\app\browser-bridge.exe'; DataDir='C:\Agent Browser\data'; Port=4317 }) 'windows' -V2
+Assert ($v2Entry.codemode -eq $false -and $v2Entry.disabled -eq $false -and -not $v2Entry.Contains('enabled')) 'New-BrowserMcpEntry -V2 must build a native v2 server'
+Write-Output 'PASS JSONC v2 server entry shape'
+
 $noted = '{' + "`r`n" + '  "mcp": { "browser": { // user note' + "`r`n" + '    "type": "local" }, "other": {"type":"local","command":["other.exe"]} }' + "`r`n" + '}'
 $notedHash = Get-TextHash (Get-JsonMinified '{"type": "local"}')
 $stripped = Edit-BrowserMcp -Text $noted -Remove -ExpectedEntryHash $notedHash

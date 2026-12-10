@@ -228,6 +228,14 @@ function Remove-JsonProperty([string]$Text, $Tokens, $Property) {
     $middle = if ($comments.Length -eq 0) { '' } else { "`n" + $comments.ToString() + "`n" }
     return $Text.Substring(0, $start) + $middle + $Text.Substring($end)
 }
+# OpenCode v2 servers take `disabled` and reject unknown keys such as v1's `enabled`. The browser server is
+# offered natively, not through Code Mode, where OpenCode describes a server named `browser` as its own
+# desktop-app browser (docs/opencode-v2-compatibility.md). Same shape as the GUI installer.
+function ConvertTo-BrowserMcpV2($Entry) {
+    $v2 = [ordered]@{ type=$Entry['type']; command=$Entry['command']; disabled=$false; codemode=$false }
+    if ($Entry.Contains('environment')) { $v2.environment = $Entry['environment'] }
+    return $v2
+}
 function Edit-BrowserMcp {
     param([string]$Text, $Entry, [string]$ExpectedEntryHash, [switch]$Remove, [switch]$RemoveEmptyMcp, [switch]$RegisterMissing, [switch]$V2)
     $null = Get-JsonMinified $Text
@@ -268,6 +276,7 @@ function Edit-BrowserMcp {
         $null = Get-JsonMinified $edited
         return [pscustomobject]@{ Text=$edited; Changed=($edited -ne $Text); EntryHash=$null; CreatedMcp=$false; ReRegistered=$false }
     }
+    if ($useV2) { $Entry = ConvertTo-BrowserMcpV2 $Entry }
     $value = ConvertTo-Json $Entry -Depth 30 -Compress
     if ($browser.Count) {
         if ((Get-TextHash (Get-JsonMinified $value)) -eq $oldHash) { $edited = $Text }
@@ -613,8 +622,9 @@ function New-BrowserMcpEntry($State, [string]$Kind='windows', [string]$Distribut
     $executable = $State.CurrentExe
     $environment = [ordered]@{ AGENT_BROWSER_HOME=$State.DataDir; AGENT_BROWSER_PORT=[string]$State.Port }
     if ($Kind -eq 'wsl') { $executable = Get-WslPath $executable $Distribution; $environment.WSLENV='AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w' }
-    if ($V2) { return [ordered]@{ type='local'; command=@($executable, 'mcp'); disabled=$false; environment=$environment } }
-    return [ordered]@{ type='local'; command=@($executable, 'mcp'); enabled=$true; environment=$environment }
+    $entry = [ordered]@{ type='local'; command=@($executable, 'mcp'); enabled=$true; environment=$environment }
+    if ($V2) { return ConvertTo-BrowserMcpV2 $entry }
+    return $entry
 }
 function Quote-NativeArgument([string]$Value) {
     # Win32 argv quoting, including trailing backslashes. No cmd.exe evaluation.
