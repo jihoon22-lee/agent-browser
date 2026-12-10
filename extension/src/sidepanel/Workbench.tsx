@@ -18,6 +18,7 @@ import { ErrorNotice } from "./ErrorNotice";
 import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
 import { McpServers } from "./McpServers";
+import { VcsBadge } from "./VcsBadge";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
 import { ArtifactCard } from "./a2ui/catalog";
@@ -1044,7 +1045,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && typeof wb.vcs?.branch === "string" && wb.vcs.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div></div>
+    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span></div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>

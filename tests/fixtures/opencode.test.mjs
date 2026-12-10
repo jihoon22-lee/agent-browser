@@ -35,4 +35,6 @@ test('synthetic v1 fixture lists MCP servers and reconnects them as real 1.19.6 
   assert.deepEqual([after.notes.status, after.browser.status, after.broken.status], ['connected', 'connected', 'failed']);
   assert.equal((await request('/mcp/none/connect', 'POST')).status, 404);
   assert.deepEqual(fixture.state.mcpConnects, ['notes', 'browser', 'broken']);
+  // GET /vcs is {branch, default_branch}, as measured on 1.19.6.
+  assert.deepEqual((await request('/vcs')).body, { branch: 'main', default_branch: 'main' });
 });

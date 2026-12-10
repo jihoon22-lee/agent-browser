@@ -75,6 +75,14 @@ test('v2 fixture reconnects an MCP server as real 2.4.5/2.5.1 do: 204, pending t
   assert.deepEqual(fixture.state.mcpConnects, ['browser', 'broken']);
 });
 
+test('v2 fixture can answer the first VCS read empty, as a freshly booted 2.4.5/2.5.1 location does', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  fixture.state.vcsEmptyReads = 1;
+  assert.deepEqual((await request('/api/vcs')).body.data, { branch: {} });
+  assert.deepEqual((await request('/api/vcs')).body.data, { provider: 'git', branch: { current: 'feat/v2-preview', default: 'main' } });
+});
+
 test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const request = client(fixture);

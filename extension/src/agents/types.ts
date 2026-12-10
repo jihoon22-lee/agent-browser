@@ -73,6 +73,9 @@ export type SendCommandInput = {
   delivery?: "steer" | "queue";
 };
 
+/** The checked-out branch of the panel's folder; `status` (changed files) comes from v2 only. */
+export type VcsInfo = { branch?: string; defaultBranch?: string; status?: Data[] };
+
 export type FileReadResult = {
   content: string;
   encoding?: "base64";
@@ -164,7 +167,8 @@ export interface AgentClient {
   cancelJob?(jobId: string): Promise<void>;
   listSavedPermissions?(projectId?: string): Promise<Data[]>;
   deleteSavedPermission?(id: string): Promise<void>;
-  getVcsInfo?(): Promise<{ branch?: string; status?: Data[] } | null>;
+  /** Null outside a repository, while the server has not read it yet (v2 right after boot) or when the read fails. */
+  getVcsInfo?(): Promise<VcsInfo | null>;
   getUsageLimits?(): Promise<Data | null>;
   putInstruction?(sessionId: string, key: string, value: string): Promise<void>;
   deleteInstruction?(sessionId: string, key: string): Promise<void>;

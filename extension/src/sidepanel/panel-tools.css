@@ -16,3 +16,9 @@
 .mcp-actions button { min-height: 26px; padding: 2px 9px; font-size: 11.5px; }
 .mcp-confirm p { margin: 0 0 6px; }
 .mcp-empty { margin: 6px 0; }
+
+/* Header: the branch badge sits beside the profile chip, so the connection status keeps its own line. A long branch
+   name gives way first; its full name stays in the title. */
+.workspace-name-row { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.workspace-name-row:has(> .vcs-pill) > .control-chip { flex-shrink: 0; max-width: calc(100% - 48px); }
+.workspace-name-row > .vcs-pill { flex: 0 1 auto; min-width: 44px; }

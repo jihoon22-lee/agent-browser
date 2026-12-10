@@ -56,6 +56,9 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     mcp: [{ name: 'browser', status: { status: 'connected' } }],
     mcpBroken: new Set(),
     mcpConnects: [],
+    // Opt-in, as real 2.4.5/2.5.1 boot a location (measured): the first GET /api/vcs is empty and the branch is there
+    // about 3 s later. This many upcoming reads answer {branch:{}}.
+    vcsEmptyReads: 0,
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -381,7 +384,10 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         res.end();
         return;
       }
-      if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
+      if (path === '/api/vcs') {
+        if (state.vcsEmptyReads > 0) { state.vcsEmptyReads--; return send({ location: { directory }, data: { branch: {} } }); }
+        return send({ location: { directory }, data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
+      }
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
       if (path === '/api/experimental/artifacts') {

@@ -12,7 +12,8 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
   // Real 1.19.6 MCP (measured): GET /mcp is {name: {status, error?}}; POST /mcp/{name}/connect restarts a connected server's
   // process and revives a dead one; a server whose process died stays `failed` until then; no event on connect.
   // `mcpBroken` names servers whose process cannot start, so a connect leaves them `failed`.
-  const state = { sessions: [], messages: new Map(), questions: [], permissions: [], statuses: {}, requests: [], replies: [], modelsCalled: 0, mcp: { browser: { status: 'connected' } }, mcpBroken: new Set(), mcpConnects: [] };
+  // GET /vcs is {branch, default_branch} (measured on 1.19.6, which sends no branch event); {} outside a repository.
+  const state = { sessions: [], messages: new Map(), questions: [], permissions: [], statuses: {}, requests: [], replies: [], modelsCalled: 0, mcp: { browser: { status: 'connected' } }, mcpBroken: new Set(), mcpConnects: [], vcs: { branch: 'main', default_branch: 'main' } };
   const directory = '/synthetic/workspace';
   const tokens = { input: 20, output: 8, reasoning: 2, cache: { read: 10, write: 0 } };
   const model = { id: 'fixture', providerID: 'fixture', name: '합성 모델', api: { id: 'fixture', url: 'http://127.0.0.1', npm: '@ai-sdk/openai-compatible' }, family: 'fixture', capabilities: { temperature: true, reasoning: true, attachment: true, toolcall: true, input: { text: true, image: true, audio: false, video: false, pdf: true }, output: { text: true, image: false, audio: false, video: false, pdf: false }, interleaved: false }, cost: { input: 0, output: 0, cache: { read: 0, write: 0 } }, limit: { context: 8192, input: 7000, output: 1024 }, status: 'active', options: {}, headers: {}, release_date: '2026-01-01', variants: { brief: {}, deep: {} } };
@@ -78,6 +79,7 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
       if (path === '/command') return send(commands);
       if (path === '/skill') return send([{ name: 'attached-skill', description: '정의를 첨부하는 스킬', location: '/synthetic/skills/SKILL.md', content: '# 합성 스킬\n현재 문서의 요약을 작성한다.' }]);
       if (path === '/mcp') return send(state.mcp);
+      if (path === '/vcs') return send(state.vcs);
       const mcpConnect = /^\/mcp\/([^/]+)\/connect$/.exec(path);
       if (mcpConnect && req.method === 'POST') {
         const name = mcpConnect[1];

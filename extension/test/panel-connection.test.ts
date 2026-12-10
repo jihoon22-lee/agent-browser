@@ -15,10 +15,11 @@ vi.mock("../src/agents/opencode-v1/client", async importOriginal => ({ ...(await
   events(event: any, online: any, signal: AbortSignal) { test.stream = event; online(true); return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })); }
 } }));
 
-let host: HTMLDivElement, root: Root, mcp: Record<string, any>, sessions: any[];
+let host: HTMLDivElement, root: Root, mcp: Record<string, any>, sessions: any[], vcs: Record<string, any>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mcp = { browser: { status: "connected" }, notes: { status: "failed", error: "process exited" } };
+  vcs = { branch: "main-work", default_branch: "main" };
   sessions = [{ id: "ses-one", title: "기존 대화", directory: "/fixture", time: { updated: 1 } }];
   test.get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/provider") return { all: [{ id: "p", name: "업무", models: { m: { id: "m", providerID: "p", name: "모델", limit: { context: 1000 } } } }], connected: ["p"], default: { p: "m" } };
@@ -27,6 +28,8 @@ beforeEach(() => {
     if (path === "/session/ses-one") return sessions[0];
     if (path === "/session/status") return {};
     if (path === "/mcp") return structuredClone(mcp);
+    if (path === "/vcs") return structuredClone(vcs);
+    if (path.startsWith("/session/") && path.split("/").length === 3) return sessions.find(session => path === `/session/${session.id}`);
     return [];
   });
   test.post.mockReset().mockResolvedValue(true);
@@ -90,4 +93,31 @@ it("keeps a server that stays dead as failed and still refreshes its row after a
   expect(row("notes")?.querySelector(".mcp-status")?.textContent).toBe("실패");
   expect(row("notes")?.textContent).toContain("still dead");
   expect(row("notes")?.querySelector("[role=alert]")?.textContent).toContain("connect failed");
+});
+
+it("shows the v1 branch badge and reads it again on a session switch and when the panel regains focus", async () => {
+  sessions.push({ id: "ses-two", title: "둘째 대화", directory: "/fixture", time: { updated: 2 } });
+  await render();
+  const pill = () => host.querySelector(".vcs-pill");
+  expect(pill()?.textContent).toBe("main-work");
+  expect(pill()?.getAttribute("title")).toContain("기본 브랜치: main");
+  const reads = () => test.get.mock.calls.filter(([path]) => path === "/vcs").length;
+  // v1 sends no branch event, so the panel reads it again when another session is opened...
+  let before = reads();
+  vcs = { branch: "feat/next", default_branch: "main" };
+  await click([...host.querySelectorAll<HTMLButtonElement>("button")].find(element => element.querySelector("strong")?.textContent === "둘째 대화"));
+  expect(reads()).toBe(before + 1);
+  expect(pill()?.textContent).toBe("feat/next");
+  // ...and when the panel comes back into focus.
+  before = reads();
+  vcs = { branch: "fix/after-focus", default_branch: "main" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle();
+  expect(reads()).toBe(before + 1);
+  expect(pill()?.textContent).toBe("fix/after-focus");
+  // A folder that is not a repository has no badge.
+  vcs = {};
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle();
+  expect(pill()).toBeNull();
 });

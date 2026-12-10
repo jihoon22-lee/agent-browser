@@ -351,7 +351,7 @@ describe("OpenCodeV2Adapter & normalization", () => {
           : jsonResponse({ data: { provider: "git", branch: { current: "feat/v2", default: "main" } } }),
       ),
     );
-    expect(await gitClient.getVcsInfo()).toEqual({ branch: "feat/v2", status: [{ path: "a.ts", status: "modified" }] });
+    expect(await gitClient.getVcsInfo()).toEqual({ branch: "feat/v2", defaultBranch: "main", status: [{ path: "a.ts", status: "modified" }] });
   });
 
   it("asks the server for root sessions only, so child sessions do not use up the page", async () => {

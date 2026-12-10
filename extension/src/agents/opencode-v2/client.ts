@@ -13,6 +13,7 @@ import type {
   SendPromptInput,
   SessionListResult,
   UiMessage,
+  VcsInfo,
 } from "../types";
 import {
   normalizeForm,
@@ -697,7 +698,11 @@ export class OpenCodeV2Adapter implements AgentClient {
   async deleteSavedPermission(id: string): Promise<void> {
     await this.request("DELETE", `/api/permission/saved/${encodeURIComponent(id)}`);
   }
-  async getVcsInfo(): Promise<{ branch?: string; status?: Data[] } | null> {
+  /**
+   * `GET /api/vcs` → `{provider, branch:{current, default}}`. Measured: the first call after a location boots is empty
+   * and the branch is there about 3 s later. Only `current` names the checked-out branch; `default` is never shown in its place.
+   */
+  async getVcsInfo(): Promise<VcsInfo | null> {
     try {
       const [vcs, status] = await Promise.all([
         this.request<{
@@ -707,17 +712,13 @@ export class OpenCodeV2Adapter implements AgentClient {
         this.request<{ data?: Data[] }>("GET", "/api/vcs/status", { includeLocation: true }).catch(() => ({ data: [] })),
       ]);
       const rawBranch = vcs?.data?.branch ?? vcs?.branch;
-      const branch =
-        typeof rawBranch === "string"
-          ? rawBranch || undefined
-          : typeof rawBranch?.current === "string" && rawBranch.current
-            ? rawBranch.current
-            : typeof rawBranch?.default === "string" && rawBranch.default
-              ? rawBranch.default
-              : undefined;
+      const branch = typeof rawBranch === "string"
+        ? rawBranch || undefined
+        : typeof rawBranch?.current === "string" && rawBranch.current ? rawBranch.current : undefined;
+      const defaultBranch = typeof rawBranch === "object" && typeof rawBranch?.default === "string" && rawBranch.default ? rawBranch.default : undefined;
       const statusList = Array.isArray(status?.data) ? status.data : [];
-      if (!branch && !statusList.length) return null;
-      return { branch, status: statusList };
+      if (!branch) return null;
+      return { branch, ...(defaultBranch ? { defaultBranch } : {}), status: statusList };
     } catch { return null; }
   }
   async getUsageLimits(): Promise<Data | null> {
