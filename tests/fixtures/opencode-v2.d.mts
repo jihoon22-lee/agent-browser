@@ -32,6 +32,7 @@ export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number }): 
     vcsEmptyReads: number;
     automations: Array<Record<string, any> & { id: string; name: string; status: string }>;
     automationRuns: string[];
+    projects: Array<{ id: string; canonical: string; vcs?: string; time: { created: number; updated: number }; sandboxes: string[] }>;
   };
   session(body?: { title?: string; parentID?: string; model?: unknown; agent?: string }): V2FixtureSession;
   emit(type: string, data: Record<string, unknown>, sessionID?: string): unknown;

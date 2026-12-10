@@ -110,6 +110,21 @@ test('v2 fixture runs automations in the real 2.4.5/2.5.1 shapes: prompt to the 
   assert.equal(fixture.state.modelsCalled, 0);
 });
 
+test('v2 fixture lists projects as a bare array and places sessions only by the body location, as real 2.4.5/2.5.1 do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  const projects = (await request('/api/project')).body;
+  assert.ok(Array.isArray(projects));
+  assert.deepEqual(projects.map((project) => [project.id, project.canonical]), [['synthetic-v2', fixture.directory], ['synthetic-v2-other', '/synthetic/other-v2']]);
+  const other = '/synthetic/other-v2';
+  const placed = (await request('/api/session', 'POST', { title: 'there', location: { directory: other } })).body.data;
+  assert.equal(placed.location.directory, other);
+  const ignored = (await request(`/api/session?location[directory]=${encodeURIComponent(other)}`, 'POST', { title: 'query only' })).body.data;
+  assert.equal(ignored.location.directory, fixture.directory);
+  assert.deepEqual((await request(`/api/session?parentID=null&directory=${encodeURIComponent(other)}`)).body.data.map((session) => session.id), [placed.id]);
+  assert.deepEqual((await request(`/api/session?parentID=null&directory=${encodeURIComponent(fixture.directory)}`)).body.data.map((session) => session.id), [ignored.id]);
+});
+
 test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const request = client(fixture);

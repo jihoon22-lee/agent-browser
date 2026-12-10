@@ -16,7 +16,9 @@ import type {
   SessionListResult,
   UiMessage,
   VcsInfo,
+  ProjectInfo,
 } from "../types";
+import { normalizeProjects } from "../projects";
 import {
   normalizeForm,
   normalizeMcpList,
@@ -774,6 +776,11 @@ export class OpenCodeV2Adapter implements AgentClient {
       query: sessionId ? { sessionID: sessionId } : undefined,
     });
     return res?.data ?? [];
+  }
+
+  /** `GET /api/project` (no location) → `[{id, canonical, vcs, time, sandboxes}]`, a bare array in the spec. */
+  async listProjects(): Promise<ProjectInfo[]> {
+    return normalizeProjects(await this.request("GET", "/api/project"), "canonical");
   }
 
   // Automations (2.4.5/2.5.1, measured): the endpoints take no location; the list is narrowed to the project of the

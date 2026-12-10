@@ -38,3 +38,17 @@ test('synthetic v1 fixture lists MCP servers and reconnects them as real 1.19.6 
   // GET /vcs is {branch, default_branch}, as measured on 1.19.6.
   assert.deepEqual((await request('/vcs')).body, { branch: 'main', default_branch: 'main' });
 });
+
+test('synthetic v1 fixture lists projects and keeps each folder\'s sessions apart, as real 1.19.6 does', async t => {
+  const fixture = await startOpenCodeFixture(); t.after(() => fixture.close());
+  const headers = { Authorization: 'Basic ' + Buffer.from('opencode:' + fixture.password).toString('base64'), 'Content-Type': 'application/json' };
+  const request = async (path, method = 'GET', body) => (await fetch(fixture.origin + path, { headers, method, body: body ? JSON.stringify(body) : undefined })).json();
+  const projects = await request('/project?directory=/synthetic/workspace');
+  assert.deepEqual(projects.map(project => [project.id, project.worktree]), [['synthetic', '/synthetic/workspace'], ['synthetic-other', '/synthetic/other-project'], ['global', '/']]);
+  assert.ok(projects.every(project => typeof project.time.updated === 'number' && Array.isArray(project.sandboxes)));
+  const here = await request('/session?directory=/synthetic/workspace', 'POST', { title: 'here' });
+  const there = await request('/session?directory=/synthetic/other-project', 'POST', { title: 'there' });
+  assert.equal(there.directory, '/synthetic/other-project');
+  assert.deepEqual((await request('/session?directory=/synthetic/other-project')).map(session => session.id), [there.id]);
+  assert.deepEqual((await request('/session?directory=/synthetic/workspace')).map(session => session.id), [here.id]);
+});

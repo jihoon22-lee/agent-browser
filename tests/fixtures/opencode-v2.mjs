@@ -64,6 +64,11 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     // a client re-reads. `automationRuns` logs run-now calls; the fixture never calls a model for them.
     automations: [],
     automationRuns: [],
+    // GET /api/project (no location) answers a bare array of {id, canonical, vcs, time, sandboxes} (2.4.5/2.5.1 spec).
+    projects: [
+      { id: 'synthetic-v2', canonical: directory, vcs: 'git', time: { created: 1_765_000_000_000, updated: 1_765_100_000_000 }, sandboxes: [] },
+      { id: 'synthetic-v2-other', canonical: '/synthetic/other-v2', vcs: 'git', time: { created: 1_765_000_000_000, updated: 1_765_100_000_000 }, sandboxes: [] },
+    ],
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -508,16 +513,17 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const activeMap = Object.fromEntries([...state.active].map((sid) => [sid, { type: 'running' }]));
         return send({ data: activeMap });
       }
+      if (path === '/api/project' && req.method === 'GET') return send(state.projects);
       if (path === '/api/session') {
-        if (req.method === 'POST') {
-          const dir = url.searchParams.get('location[directory]') || directory;
-          return send({ data: session(body, dir) });
-        }
+        // Measured: only the body's {location:{directory}} places a new session; a query or header location is ignored.
+        if (req.method === 'POST') return send({ data: session(body, directory) });
         const search = url.searchParams.get('search') || '';
         const parentID = url.searchParams.get('parentID');
         const limit = Number(url.searchParams.get('limit') || 100);
+        // ?directory= lists one folder's sessions, matched exactly (measured).
+        const folder = url.searchParams.get('directory');
         const list = state.sessions
-          .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true))
+          .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true) && (!folder || s.location.directory === folder))
           .sort((a, b) => b.time.updated - a.time.updated)
           .slice(0, limit);
         return send({ data: list });
