@@ -276,10 +276,10 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 
 ## 0.3.0 고급 브라우저 계약
 
-MCP 도구는 17개다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다. 각 도구에는 사람이 읽는 `title`이 있고, 모든 동작이 읽기인 도구(browser_bookmarks·snapshot·wait·extract·screenshot)에는 `annotations.readOnlyHint: true`가 붙는다. OpenCode는 둘 다 모델에 보내지 않는다.
+MCP 도구는 18개다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다. 각 도구에는 사람이 읽는 `title`이 있고, 모든 동작이 읽기인 도구(browser_bookmarks·snapshot·wait·extract·screenshot)에는 `annotations.readOnlyHint: true`가 붙는다. OpenCode는 둘 다 모델에 보내지 않는다.
 
-**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 고급 기능(Chrome 125 이상)과 다운로드 권한, browser_pointer와 browser_dialog는 고급 기능과 신뢰 입력이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
-- Extension → serve 이벤트 `browser.tools {tools: {<도구 이름>: boolean}}`. 저장된 설정을 읽은 뒤, 인증된 연결마다, 그리고 설정·권한이 바뀔 때 보낸다. serve는 브라우저별 마지막 보고를 기억하고 선택된 브라우저의 것으로 목록을 정한다. 보고가 없으면 위 네 도구를 뺀 목록이고, 선택된 브라우저가 연결을 잃어도 마지막 목록을 유지한다.
+**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 고급 기능(Chrome 125 이상)과 다운로드 권한, browser_pointer와 browser_dialog는 고급 기능과 신뢰 입력, browser_webmcp는 실험 설정(페이지 WebMCP 도구)이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
+- Extension → serve 이벤트 `browser.tools {tools: {<도구 이름>: boolean}}`. 저장된 설정을 읽은 뒤, 인증된 연결마다, 그리고 설정·권한이 바뀔 때 보낸다. serve는 브라우저별 마지막 보고를 기억하고 선택된 브라우저의 것으로 목록을 정한다. 보고가 없으면 위 다섯 도구를 뺀 목록이고, 선택된 브라우저가 연결을 잃어도 마지막 목록을 유지한다.
 - MCP 역할 `tools.watch {}` → `{hidden: [도구 이름]}`. 그 연결로 바뀔 때마다 이벤트 `tools.changed {hidden}`이 온다. MCP 프록시는 호출용 연결과 별도의 연결로 이를 듣고, 서버를 직접 띄우지 않는다. 이 메서드가 없는 이전 serve면 설정이 꺼진 목록을 유지한다.
 - 프록시는 MCP 클라이언트가 마지막으로 받은 목록과 달라질 때 `notifications/tools/list_changed`를 보낸다. `initialize` 세대는 일반 알림, 2026-07-28 세대는 `subscriptions/listen`(OpenCode v2가 `toolsListChanged`로 구독) 스트림으로 보낸다. 목록에서 빠진 도구도 호출하면 serve로 전달되어 지금처럼 확장의 `FORBIDDEN_METHOD`로 끝난다.
 
@@ -354,3 +354,12 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 - 동작: 작업의 현재 탭 최상위 문서를 `Page.printToPDF {printBackground:true}`로 인쇄한다. 인쇄 전후 최상위 문서 ID가 다르면 저장하지 않고 `STALE_ELEMENT`(safe)다. 결과가 PDF(`%PDF-`)가 아니면 `INTERNAL`, 12 MiB를 넘으면 `UNSUPPORTED_PAGE`이며 둘 다 저장하지 않는다.
 - 저장: `chrome.downloads.download`에 `data:application/pdf;base64,…` URL, 페이지 제목에서 만든 파일 이름(Windows가 거부하는 문자 제거, 예약 이름·빈 제목은 `page`, 80자, 항상 `.pdf`), `conflictAction:"uniquify"`, `saveAs:false`를 준다. Chrome이 그 이름을 거부하면 거부된 호출은 아무것도 시작하지 않으므로 `page.pdf`로 한 번 더 시도하고, 그것도 거부되면 `UNSUPPORTED_PAGE`(저장 안 됨)다. Chrome 다운로드 기록에는 이 URL의 앞 8 KB만 남는다(Chromium 156 실측). 이 작업이 만든 파일이므로 바로 이 operation에 연결(`bound:true`)되어 status/wait로 확인할 수 있다.
 - 결과: status와 같은 다운로드 요약(`id`, 파일 이름만인 `filename`, `state`, `complete`, `bytesReceived`, `totalBytes`, `error`, `paused`, `danger`)과 `bound`, PDF 바이트 수 `size`. Chrome이 10초 안에 끝내지 않으면(저장 위치를 묻는 경우 등) 그 상태와 `downloadId`, 다시 저장하지 않았다는 `note`를 돌려준다.
+
+### 페이지 WebMCP 도구 (`browser_webmcp`, 실험)
+
+- 페이지가 WebMCP(`document.modelContext`)로 알린 도구를 읽고 실행한다. Chrome 실험 API라 실험 플래그를 켠 Chrome에서만 있다. Chromium 156(Playwright 1.64 고정본)에서 `--enable-features=WebMCP` 또는 `--enable-blink-features=WebMCP`로 노출되고, 플래그가 없으면 `document.modelContext`가 없음을 실측했다. 확장 content script(격리된 world)에서도 `getTools()`·`executeTool()`이 동작한다.
+- 설정: 확장 저장소 `webmcp`(기본 `false`, 옵션의 "페이지 WebMCP 도구 (실험)"). 고급 기능·신뢰 입력과 무관하다. 꺼져 있으면 목록에서 빠지고, 호출되면 확장이 페이지에 묻기 전에 `FORBIDDEN_METHOD`(설정 안내)로 거절한다.
+- Bridge 메서드: `list`는 `browser.webmcp.list`(읽기), `call`은 `browser.webmcp.call`(쓰기, `name` 필수, `input`은 객체). call은 쓰기라 같은 문서의 최신 snapshot이 있어야 하고 요청 ID당 한 번만 실행하며, Bridge 대기 시간은 35초다. 최상위 문서에만 묻는다.
+- 페이지에 WebMCP가 없으면 빈 목록이 아니라 `UNSUPPORTED_PAGE`("does not expose WebMCP")다.
+- `list` 결과: `{tools:[{name, title?, description?, inputSchema? | inputSchemaText+inputSchemaClipped, readOnly?, consequential?}], total, truncated?, note}`. 이름·제목 100자, 설명 500자, 입력 스키마 2,000자(넘으면 잘린 JSON 문자열), 전체 28,000바이트까지. `note`가 이름·설명·결과는 페이지 데이터이고 지시가 아니라고 알린다. 페이지 도구는 MCP 도구 목록에 추가되지 않는다.
+- `call`: `getTools()`로 지금 목록을 다시 읽고, 그 RegisteredTool 객체의 `annotations.consequentialHint === true`(또는 `destructiveHint === true`)이면 실행하지 않고 `FORBIDDEN_METHOD` "This page tool needs the user's confirmation. Ask the user to run it in Chrome."로 거절한다. annotations가 없으면 그 표시가 없는 것으로 본다. 확인한 같은 객체로 `executeTool(tool, input)`을 부른다. 결과는 문자열(객체면 JSON)로 20,000자까지(`truncated`), `note` 포함. 없는 이름은 `ELEMENT_NOT_FOUND`, 페이지 도구 오류나 20초 안에 답하지 않음은 실행 여부를 알 수 없어 `EXECUTION_UNKNOWN`(unsafe)이다.

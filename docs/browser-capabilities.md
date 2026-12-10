@@ -37,6 +37,7 @@
 | screenshot | 작업 탭이 활성일 때 visible PNG | 필요하면 사용자가 작업 탭을 활성화. 신뢰 입력 사용 시 비활성 작업 탭 캡처 가능. 고급 기능에서 전체/영역 지원. OS UI 미지원 |
 | 즐겨찾기 | browser_bookmarks list, folderId로 폴더 진입, search query, offset/limit | 아래 선택 bookmarks 권한. 읽기만 제공. URL은 조회만 하고 방문하지 않음 |
 | 다운로드 | 일반 링크 클릭으로 Chrome 자체 다운로드가 발생할 수 있음. 고급 browser_downloads savePdf로 작업 탭 페이지를 PDF로 저장(파일 이름·크기 반환) | 고급 browser_downloads로 후보/연결한 ID의 상태 조회. 선택 downloads 권한 필요. savePdf는 신뢰 입력도 필요하고(디버거 인쇄) 12 MiB까지, 인쇄 중 페이지가 바뀌면 저장하지 않는다. 파일 내용 읽기·실행·삭제 없음 |
+| 페이지 WebMCP 도구(실험) | browser_webmcp list로 페이지가 WebMCP로 알린 도구의 이름·설명·입력 스키마를 읽고, call {name, input}으로 실행한다 | 설정의 "페이지 WebMCP 도구 (실험)"(기본 꺼짐)과 WebMCP를 노출하는 Chrome(실험 플래그)이 필요하다. 페이지가 consequential로 표시한 도구는 실행하지 않고 사용자에게 Chrome에서 직접 실행하도록 안내한다. 이름·설명·결과는 페이지 데이터이며 MCP 도구가 되지 않는다. call 전에 snapshot이 필요하다 |
 | 업로드 | browser_upload {ref, file}: 사용자가 이번 패널 요청에 첨부한 파일을 파일 입력(그 입력, label, 또는 파일 입력이 하나인 form의 버튼)에 넣고 input·change를 보낸다. accept와 맞지 않으면 거부 | 그 요청에 첨부한 파일만, 요청이 끝나면 쓸 수 없다. 파일당 10 MiB, 요청당 5개·합계 25 MiB. 다른 사이트의 iframe에는 넣지 않는다. 로컬 경로·OS 파일 선택창은 다루지 않는다 |
 
 새 탭은 background 생성이 기본이며 작업의 currentTab이 새 탭으로 바뀐다. 사용자 전경 탭을 임의로 바꾸지 않는다. 패널 요청 중 단독 new는 현재 requestId를 요구한다. 안전한 기본 탭이 없어도 명시적인 새 탭 생성은 가능하고, 새 operation은 해당 요청에 속한다.
@@ -67,7 +68,7 @@ fill/select는 입력 이벤트 뒤 다음 작업·렌더 시점까지 짧게 �
 
 Chrome 125 이상 + 설정의 고급 기능 사용이 필요하다. 디버거를 사용하는 기능은 신뢰 입력도 필요하다. 기본 설정과 Chrome 116~124의 기존 경로는 유지한다.
 
-설정 때문에 쓸 수 없는 도구는 MCP 도구 목록에서 빠지고, 설정·권한이 바뀌면 목록 변경 알림으로 다시 나타난다. browser_pointer·browser_dialog는 고급 기능과 신뢰 입력, browser_downloads는 고급 기능과 다운로드 접근, browser_bookmarks는 즐겨찾기 접근이 있어야 목록에 나온다.
+설정 때문에 쓸 수 없는 도구는 MCP 도구 목록에서 빠지고, 설정·권한이 바뀌면 목록 변경 알림으로 다시 나타난다. browser_pointer·browser_dialog는 고급 기능과 신뢰 입력, browser_downloads는 고급 기능과 다운로드 접근, browser_bookmarks는 즐겨찾기 접근, browser_webmcp는 페이지 WebMCP 도구 실험 설정이 있어야 목록에 나온다.
 
 - 텍스트/iframe: 문서 ID·실제 부모 WindowProxy 관계·포커스를 확인한 뒤 네이티브 입력한다. 접근 불가·가려짐·변형 frame 등 검증하지 못한 대상은 거부한다. 전송 뒤 응답 유실은 불확실한 실행이며 DOM 입력으로 반복하지 않는다.
 - 캡처: viewport/fullPage/region PNG와 이미지·CSS 좌표 메타데이터. 8백만 픽셀/9 MiB 한도, viewport/region의 30초·1회 captureId. 전체 페이지는 읽기 전용이다.

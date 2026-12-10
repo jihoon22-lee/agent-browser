@@ -7,6 +7,7 @@ import { ErrorNotice } from "../sidepanel/ErrorNotice";
 import "./style.css";
 import { BookmarksPermission } from "./BookmarksPermission";
 import { AdvancedSetting } from "./AdvancedSetting";
+import { WebMcpSetting } from "./WebMcpSetting";
 import { TrustedInputSetting } from "./TrustedInputSetting";
 import { ConcurrentSetting } from "./ConcurrentSetting";
 import { TabGroupsPermission } from "./TabGroupsPermission";
@@ -102,6 +103,7 @@ export function App() {
     <ConcurrentSetting />
     <TrustedInputSetting />
     <AdvancedSetting />
+    <WebMcpSetting />
     <TabGroupsPermission />
     <section><h2>연결 진단</h2><p>Extension·Bridge·실행 환경·OpenCode·MCP 상태를 확인합니다. 모델 요청은 보내지 않습니다.</p><button disabled={busy || !connected} onClick={() => void run(async () => { setDoctor(await bridgeRequest("doctor.run")); })}>진단 실행</button>{doctor && <DoctorChecks result={doctor} profiles={profiles} />}</section>
   </main>;

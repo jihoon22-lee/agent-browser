@@ -31,10 +31,12 @@ const debuggerApi=debugRecords.api;
 const recovery=inputRecovery(chrome.storage.session,realChromeApi.listFrames);
 chrome.tabs.onRemoved.addListener(tabId=>{void recovery.removeTab(tabId).catch(()=>{});});
 const trusted = trustedInput(debuggerApi,()=>advancedEnabled&&advancedAvailable(),recovery);
-let trustedEnabled = false, ownClientId: string | undefined;
-const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, clientId }) => {
+// Page WebMCP tools (experimental, off by default) have their own setting and need no debugger.
+let trustedEnabled = false, webmcpEnabled = false, ownClientId: string | undefined;
+const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "webmcp", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, webmcp, clientId }) => {
   advancedEnabled = advanced === true;
   trustedEnabled = on === true;
+  webmcpEnabled = webmcp === true;
   if (typeof clientId === "string") ownClientId = clientId;
 }).catch(() => {});
 // The person holding the browser (paused operation) gets every tab back, debugger detached.
@@ -57,7 +59,7 @@ chrome.permissions.onRemoved.addListener(syncGroups);
 // settings (a report of the defaults first would flip the list twice) and go out in order.
 let toolReport: Promise<unknown> = Promise.resolve();
 const reportTools = () => { toolReport = toolReport.then(() => ready).then(async () => {
-  conn.sendEvent("browser.tools", { tools: settingTools(await readToolSettings(advancedEnabled, trustedEnabled)) });
+  conn.sendEvent("browser.tools", { tools: settingTools(await readToolSettings(advancedEnabled, trustedEnabled, webmcpEnabled)) });
 }).catch(() => {}); };
 chrome.permissions.onAdded.addListener(() => reportTools());
 chrome.permissions.onRemoved.addListener(() => reportTools());
@@ -74,7 +76,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
   // Only the panel request that holds the browser now; its files are forgotten when it ends.
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
   return attachmentFor(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
-},advanced,downloadTracker,recovery,debugRecords);
+},advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled);
 let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
 let liveOperations: LiveOperation[] = [], waiting = false;
@@ -148,6 +150,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (typeof changes.clientId?.newValue === "string") ownClientId = changes.clientId.newValue;
     syncTrusted(); syncGroups(); refreshMarkers(); reportTools();
   }
+  if (area === "local" && changes.webmcp) { webmcpEnabled = changes.webmcp.newValue === true; reportTools(); }
   if (area === "local" && (changes.pairingToken || changes.bridgeUrl)) { void ready.then(() => { conn.stop(); conn.start(); }); }
 });
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

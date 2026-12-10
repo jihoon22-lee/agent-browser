@@ -6,6 +6,7 @@ import { runAction } from "./actions";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, withCommandCancellation } from "./cancellation";
 import { observeUserInput } from "./user-input";
+import { pageTools } from "./webmcp";
 
 declare global { interface Window { __agentBrowserContent?: boolean } }
 
@@ -40,6 +41,7 @@ if (!window.__agentBrowserContent) {
     if (msg?.kind !== "cmd") return;
     (async () => {
       if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => takeSnapshot({ ...msg.params, checkLayout: true }));
+      if (msg.method === "webmcp.list" || msg.method === "webmcp.call") return pageTools(msg.method, msg.params);
       return runAction(msg.method, msg.params);
     })().then(
       (result) => sendResponse({ ok: true, result }),

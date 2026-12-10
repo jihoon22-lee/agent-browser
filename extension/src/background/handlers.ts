@@ -14,8 +14,10 @@ import { trackCreatedTabs } from './tab-routing';
 import { pageConditions, CONDITION_KEYS } from '../protocol/conditions';
 import { readSnapshot } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
-const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf']);
-const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract']);
+const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
+const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
+/** How long a page's own WebMCP tool may run before its outcome is reported as unknown. */
+const PAGE_TOOL_MS = 20_000;
 /** How long a click or key press that changed nothing is watched for a script navigation. */
 const LATE_NAVIGATION_MS = 1000;
 const cancelled = () => new ProtocolError('CANCELLED', 'This browser command was stopped.');
@@ -93,7 +95,7 @@ function effective<T extends { verified?: Record<string, unknown> }>(result: T):
 }
 const withEffect = (result: any) => result?.verified?.noEffect && (result.verified.navigated || result.verified.urlChanged || result.verified.domChanged || result.openedTabs?.length) ? effective(result) : result;
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>}) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -255,6 +257,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced features require Chrome 125+ and Settings activation.');
             return download!.handle(p,signal);
         }
+        if (req.method.startsWith('browser.webmcp.') && !webmcp?.())
+            throw new ProtocolError('FORBIDDEN_METHOD', 'Page WebMCP tools are an experimental setting that is off. Turn on page WebMCP tools in Settings.');
         if (req.method === 'browser.bookmarks') return readBookmarks(api.bookmarks,p);
         if (req.method === 'browser.tabs.list')
             return { tabs: (await api.tabsQuery(typeof p.windowId === 'number' ? {windowId:p.windowId} : {})).map(describeTab) };
@@ -501,7 +505,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 // and page readiness are observed by later snapshot/wait calls.
                 return {executed:true,openedTabs:[{...describeTab(created),pendingUrl:created.pendingUrl??(!isWeb(created.url)?url:undefined),sourceTabId:tabId,sourceFrameId:frame.frameId}]};
             }
-            const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : p, run);
+            const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS } : p, run);
             if((result as any)?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;
             return expected ? waitForConditions(tabId,frame,expected,run,result,tab.url) : result;

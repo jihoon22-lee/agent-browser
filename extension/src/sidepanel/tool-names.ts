@@ -4,6 +4,7 @@ const BROWSER_TOOLS: Record<string, string> = {
   browser_batch: "여러 단계 실행", browser_click: "클릭", browser_fill: "텍스트 입력", browser_select: "항목 선택", browser_press: "키 입력",
   browser_scroll: "스크롤", browser_wait: "조건 대기", browser_extract: "내용 추출", browser_screenshot: "화면 캡처",
   browser_pointer: "화면 좌표 조작", browser_dialog: "대화상자 응답", browser_downloads: "다운로드 확인", browser_upload: "파일 올리기",
+  browser_webmcp: "페이지 WebMCP 도구",
 };
 const OPENCODE_TOOLS: Record<string, string> = {
   bash: "셸 명령", read: "파일 읽기", edit: "파일 수정", write: "파일 쓰기", grep: "내용 검색", glob: "파일 찾기",

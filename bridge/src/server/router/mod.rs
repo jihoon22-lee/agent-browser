@@ -115,8 +115,8 @@ pub async fn call_tool_as(state: &ServerState, caller: &Caller, name: &str, args
 }
 
 /// Tools that act inside an operation; in a bound panel request their operationId may be omitted.
-pub const OPERATION_TOOLS: [&str; 15] = ["browser_batch","browser_snapshot","browser_navigate","browser_click","browser_fill","browser_select",
-    "browser_press","browser_scroll","browser_wait","browser_extract","browser_screenshot","browser_upload","browser_pointer","browser_dialog","browser_downloads"];
+pub const OPERATION_TOOLS: [&str; 16] = ["browser_batch","browser_snapshot","browser_navigate","browser_click","browser_fill","browser_select",
+    "browser_press","browser_scroll","browser_wait","browser_extract","browser_screenshot","browser_upload","browser_pointer","browser_dialog","browser_downloads","browser_webmcp"];
 
 /// Fills ids a model omitted when the caller is bound to the open panel request.
 /// Returns the arguments to run with and whether an implicit attach created the operation.
@@ -301,6 +301,7 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
 fn operation_method(name: &str, args: &Value) -> String {
     match (name, args["action"].as_str()) {
         ("browser_downloads", Some("savePdf")) => "browser.downloads.savePdf".into(),
+        ("browser_webmcp", Some(action @ ("list" | "call"))) => format!("browser.webmcp.{action}"),
         _ => format!("browser.{}", name.trim_start_matches("browser_")),
     }
 }
@@ -489,6 +490,16 @@ mod tests {
         assert_eq!(timeout_for("browser_downloads", &json!({"action":"wait","downloadId":1})), Duration::from_secs(8));
     }
 
+    #[test]
+    fn a_page_tool_call_names_the_tool_and_may_take_its_time() {
+        assert!(validate_action("browser_webmcp", &json!({"action":"list"})).is_ok());
+        assert!(validate_action("browser_webmcp", &json!({"action":"call"})).is_err(), "call needs the page tool's name");
+        assert!(validate_action("browser_webmcp", &json!({"action":"call","name":"add_note"})).is_ok());
+        assert!(validate(&tools::find("browser_webmcp").unwrap().schema, &json!({"action":"call","name":"a","input":"text"})).is_err(), "input is an object");
+        assert!(timeout_for("browser_webmcp", &json!({"action":"call","name":"a"})) >= Duration::from_secs(30));
+        assert!(OPERATION_TOOLS.contains(&"browser_webmcp"), "a bound panel request may omit operationId");
+    }
+
     /// Actions that the extension runs differently get their own method, as browser_tabs' do.
     #[tokio::test]
     async fn save_pdf_is_sent_as_its_own_method() {
@@ -502,11 +513,13 @@ mod tests {
             let env = parse_envelope(&rx.try_recv().unwrap()).unwrap();
             if !matches!(&env, Envelope::Req { method, .. } if method == "browser.cancel") { return env; }
         };
-        for (args, expected) in [
-            (json!({"operationId":op.id,"action":"savePdf"}), "browser.downloads.savePdf"),
-            (json!({"operationId":op.id,"action":"list"}), "browser.downloads"),
+        for (name, args, expected) in [
+            ("browser_downloads", json!({"operationId":op.id,"action":"savePdf"}), "browser.downloads.savePdf"),
+            ("browser_downloads", json!({"operationId":op.id,"action":"list"}), "browser.downloads"),
+            ("browser_webmcp", json!({"operationId":op.id,"action":"list"}), "browser.webmcp.list"),
+            ("browser_webmcp", json!({"operationId":op.id,"action":"call","name":"add_note","input":{"text":"x"}}), "browser.webmcp.call"),
         ] {
-            let mut pending = Box::pin(call_tool(&state, "browser_downloads", args));
+            let mut pending = Box::pin(call_tool(&state, name, args));
             assert!(futures_util::poll!(pending.as_mut()).is_pending());
             let Envelope::Req { method, .. } = next(&mut rx) else { panic!() };
             assert_eq!(method, expected);
