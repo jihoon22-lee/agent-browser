@@ -2,32 +2,7 @@ import { useState } from "react";
 import { AlertIcon } from "./Icons";
 import type { Data } from "./workbench-state";
 
-/** The MCP server name AgentBrowser is registered under, by the installer and in the Bridge-run OpenCode. */
-const BROWSER_SERVER = "browser";
-
-/**
- * The Bridge's question before an action the browser refused for the user's sake: closing a tab with edited
- * input, or leaving a page through the leave-page warning the agent's own action raised. OpenCode v2 shows it
- * as a global form (sessionID "global", tied to no conversation) with one yes/no field.
- */
-export function isBrowserConfirmation(request: Data): boolean {
-  const fields = Array.isArray(request?.fields) ? request.fields : [];
-  return request?.kind === "form" && request.sessionID === "global"
-    && request.metadata?.kind === "mcp-elicitation" && request.metadata?.server === BROWSER_SERVER
-    && fields.length === 1 && fields[0]?.key === "confirm" && fields[0]?.type === "boolean";
-}
-
-/** A trailing separator never matters; a Windows path names the same folder in any case or slash. */
-function place(directory: string): string {
-  const trimmed = directory.replace(/[\\/]+$/, "");
-  return /^[a-z]:([\\/]|$)/i.test(trimmed) ? trimmed.replace(/\//g, "\\").toLowerCase() : trimmed;
-}
-
-/** A confirmation asked in this project. A listed form carries no location: the list was already this project's. */
-export function confirmationHere(request: Data, directory: string): boolean {
-  const at = request?.location?.directory;
-  return isBrowserConfirmation(request) && (typeof at !== "string" || place(at) === place(directory));
-}
+export { awaitsConfirmation, confirmationHere, isBrowserConfirmation } from "./confirmation-request";
 
 /** Yes or no to the Bridge's question. The question is the Bridge's own text (it names only the site), shown as text. */
 export function ConfirmationCard({ request, onReplyForm }: { request: Data; onReplyForm: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {

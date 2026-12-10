@@ -6,7 +6,7 @@ import { App } from "../src/sidepanel/App";
 // global form (sessionID "global"), announced by form.created with the project's location, listed by GET /api/form
 // for that location, and answered with POST /api/session/global/form/{id}/reply.
 let host: HTMLDivElement, root: Root;
-let posts: Array<{ path: string; body: any }>, storage: Record<string, any>, pending: any[], sse: ReadableStreamDefaultController<Uint8Array> | undefined;
+let posts: Array<{ path: string; body: any }>, storage: Record<string, any>, pending: any[], history: any[], sse: ReadableStreamDefaultController<Uint8Array> | undefined;
 const storageListeners = new Set<(changes: Record<string, { newValue?: unknown }>, area: string) => void>();
 const session = { id: "ses_v2", title: "v2 대화", projectID: "p", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, updated: 1 }, location: { directory: "/fixture" } };
 const model = { id: "fixture", modelID: "fixture", providerID: "fixture", name: "합성 모델", status: "active", enabled: true, capabilities: { tools: true, input: ["text"], output: ["text"] }, variants: [], time: { released: 1 }, cost: [], limit: { context: 1000, output: 100 } };
@@ -35,13 +35,13 @@ function fetchStub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     "/api/model": [model], "/api/model/default": model,
     "/api/agent": [{ id: "build", name: "build", mode: "primary" }],
     "/api/session/active": {}, "/api/session": [session], [`/api/session/${session.id}`]: session,
-    [`/api/session/${session.id}/message`]: [],
+    [`/api/session/${session.id}/message`]: history,
   };
   return Promise.resolve(json({ data: data[path] ?? [] }));
 }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  posts = []; pending = []; sse = undefined; storageListeners.clear();
+  posts = []; pending = []; history = []; sse = undefined; storageListeners.clear();
   storage = { clientId: "local", lastProfileId: "v2", "recentSession:v2": session.id };
   vi.stubGlobal("fetch", vi.fn(fetchStub));
   vi.stubGlobal("chrome", {
@@ -66,11 +66,18 @@ async function emit(type: string, data: unknown, location: unknown = { directory
   await settle();
 }
 const card = () => host.querySelector('article[aria-label="브라우저 작업 확인"]');
+// The call the Bridge asks about, as the server streams it: this conversation's close is still running.
+const closing = { sessionID: session.id, assistantMessageID: "msg_a", id: "call_close" };
+async function closeInFlight() {
+  await emit("session.tool.input.started", { ...closing, name: "browser_browser_tabs" });
+  await emit("session.tool.called", { ...closing, input: { action: "close" } });
+}
 const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === text);
 
 it("asks in the conversation whose request is live, and answers the global form", async () => {
   storage.panelBrowserRequest = lease;
   await render();
+  await closeInFlight();
   pending = [browserForm()];
   await emit("form.created", { form: browserForm() });
   expect(card()?.textContent).toContain(MESSAGE);
@@ -84,12 +91,29 @@ it("asks in the conversation whose request is live, and answers the global form"
 it("a question still pending when the panel opens is shown from the project's list", async () => {
   storage.panelBrowserRequest = lease;
   pending = [browserForm()];
+  history = [{ id: "msg_a", type: "assistant", time: { created: 1 }, agent: "build", model: { providerID: "fixture", id: "fixture" },
+    content: [{ type: "tool", id: "call_close", name: "browser_browser_tabs", state: { status: "running", input: { action: "close" }, metadata: {} }, time: { created: 1, ran: 1 } }] }];
   await render();
+  expect(card()?.textContent).toContain(MESSAGE);
+});
+
+it("is not shown in a conversation whose own request has no close or dialog call waiting", async () => {
+  // Another conversation of this project asked: this one also has a live request, but nothing of its own to confirm.
+  storage.panelBrowserRequest = lease;
+  await render();
+  pending = [browserForm()];
+  await emit("form.created", { form: browserForm() });
+  expect(card()).toBeNull();
+  await emit("session.tool.input.started", { sessionID: session.id, assistantMessageID: "msg_a", id: "call_click", name: "browser_browser_click" });
+  await emit("session.tool.called", { sessionID: session.id, assistantMessageID: "msg_a", id: "call_click", input: { ref: "e1" } });
+  expect(card()).toBeNull();
+  await closeInFlight();
   expect(card()?.textContent).toContain(MESSAGE);
 });
 
 it("is not shown in a conversation without a live request, for another project, or for another server", async () => {
   await render();
+  await closeInFlight();
   pending = [browserForm()];
   await emit("form.created", { form: browserForm() });
   expect(card()).toBeNull();
