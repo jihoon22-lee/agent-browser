@@ -294,6 +294,13 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (!goto) requireWeb(tab.url);
         await check(req, signal);
         const tabId = tab.id!;
+        // Chrome unloaded the tab to save memory (Memory Saver): no document is left to read. A read
+        // reloads it once, as activating the tab would; a write finds no document and asks for a snapshot.
+        if (tab.discarded && !WRITE.has(req.method)) {
+            if ((await loadedTab(api, tabId, () => api.tabsReload(tabId), signal, true)).discarded)
+                throw new ProtocolError('FRAME_UNAVAILABLE', 'Chrome did not reload this unloaded tab. Activate it in Chrome, then take a snapshot.', 'safe');
+            return dispatch(run, snapshotAttempt, snapshotDeadline);
+        }
         if(WRITE.has(req.method)&&req.method!=='browser.dialog'){if(goto)await recovery?.assertWritable(tabId,true);else await recovery?.assertWritable(tabId);if(trusted?.stopping?.(tabId))throw new ProtocolError('BROWSER_BUSY','The previous debugger session is still stopping. Inspect the page manually.');}
         if(WRITE.has(req.method)&&req.method!=='browser.dialog'&&advanced?.busy(tabId))throw new ProtocolError('BROWSER_BUSY','The previous input is still settling. Observe before another action.','safe');
         if(advanced?.pending(tabId)&&req.method!=='browser.dialog'){

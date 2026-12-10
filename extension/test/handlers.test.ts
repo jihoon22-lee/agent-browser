@@ -1209,3 +1209,35 @@ describe('a page that stops answering', () => {
     expect(h.isRunning(1, 'dlg-req', 'browser.click')).toBe(false);
   });
 });
+
+describe('a tab Chrome discarded (Memory Saver)', () => {
+    const discard = (w: ReturnType<typeof world>) => { Object.assign(w.tabs.get(1)!, { discarded: true, status: 'unloaded' }); w.frames.set(1, []); };
+    it('a read reloads the tab once and reads the new document', async () => {
+        const w = world(), tab = w.tabs.get(1)!;
+        let reloads = 0;
+        discard(w);
+        w.api.tabsReload = async id => {
+            reloads++;
+            Object.assign(tab, { discarded: false, status: 'loading' });
+            setTimeout(() => {
+                Object.assign(tab, { status: 'complete' });
+                w.frames.set(1, [{ frameId: 0, documentId: 'doc-reloaded', url: tab.url! }]);
+                for (const fn of w.updates) fn(id, { status: 'complete' }, { ...tab });
+            }, 20);
+        };
+        const h = createHandlers(w.api, memorySessionStore());
+        const result: any = await h(request('browser.snapshot'));
+        expect(reloads).toBe(1);
+        expect(result.frames[0].elements).toHaveLength(1);
+    });
+    it('a write is not run and asks for a fresh snapshot, without reloading', async () => {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        const ref = await firstRef(h);
+        let reloads = 0;
+        discard(w);
+        w.api.tabsReload = async () => { reloads++; };
+        await expect(h(request('browser.click', { ref }))).rejects.toMatchObject({ code: 'STALE_ELEMENT' });
+        expect(reloads).toBe(0);
+        expect(w.sent.filter(s => s.msg.kind === 'cmd' && s.msg.method === 'click')).toEqual([]);
+    });
+});

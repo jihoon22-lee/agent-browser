@@ -70,3 +70,18 @@ test("L02 an attachment left by a stopped worker is detached when nothing needs 
   await expect.poll(() => attachedNow(tabId)).toBe(false);
 });
 
+test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
+  const { page, operationId } = await attach("trusted.html");
+  await world.adminPage.bringToFront();
+  // This Chromium gives the discarded tab a new id (D17 covers the old id); the operation takes it with switch.
+  const discarded = await world.adminPage.evaluate(tabId => (globalThis as any).chrome.tabs.discard(tabId), await world.tabId(page));
+  expect(discarded).toMatchObject({ discarded: true, status: "unloaded" });
+  const switched = await world.ok("browser_tabs", { action: "switch", operationId, tabId: discarded.id });
+  expect(switched.data.snapshotError).toBeUndefined();
+  expect(await world.adminPage.evaluate(id => (globalThis as any).chrome.tabs.get(id).then((t: any) => t.discarded), discarded.id)).toBe(false);
+  const read = await world.ok("browser_snapshot", { operationId });
+  const button = all(read.data).find(e => e.name === "신뢰 버튼")!;
+  await world.ok("browser_click", { operationId, ref: button.ref });
+  await expect.poll(() => world.adminPage.evaluate(async id => (await (globalThis as any).chrome.scripting.executeScript({ target: { tabId: id }, func: () => document.getElementById("result")!.textContent }))[0].result, discarded.id)).toBe("무시");
+});
+
