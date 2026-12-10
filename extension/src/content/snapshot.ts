@@ -236,14 +236,17 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (before) {
       const was = before.get(el);
       if (was) seen.add(was);
-      // Unchanged means it looks the same and the ref the model holds for it still resolves.
-      if (was && was.print === entry.print && (!was.ref || refResolves(was.ref))) {
+      // Unchanged means it looks the same and the ref the model holds for it still resolves. An element
+      // that snapshot counted but did not list (past a limit or offset, outside a query, cut for size)
+      // has no ref: the model has not seen it, so it is added.
+      if (was?.ref && was.print === entry.print && refResolves(was.ref)) {
         Object.assign(entry, { ref: was.ref, role: was.role, name: was.name });
-        if (was.ref) carried.add(was.ref);
+        carried.add(was.ref);
         counts.unchanged++;
         return;
       }
-      change = was ? "changed" : "added";
+      change = was?.ref ? "changed" : "added";
+      if (was && !was.ref) limits.add("since-unshown-added");
       counts[change]++;
     }
     // Match only what a snapshot would show: a password value must not become a search oracle.

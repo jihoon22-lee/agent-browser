@@ -33,16 +33,45 @@ it("returns only what changed since an earlier snapshot of the same document", (
   expect(diff.text.content).not.toContain("Unchanged line");
 });
 
-it("compares the whole frame, not only the page of elements the earlier snapshot returned", () => {
+it("compares the whole frame, and lists as added what the earlier snapshot counted but never showed", () => {
   document.body.innerHTML = Array.from({ length: 30 }, (_, i) => `<button>Item ${i}</button>`).join("");
   const first = snap({ maxElements: 5 });
   expect(first.elementsNextOffset).toBe(5);
+  // The model holds refs for Item 0-4 only: the other 25 are new to it, however unchanged they are.
   const diff = snap({ since: first.snapshotId });
-  expect(diff.diff).toMatchObject({ added: 0, changed: 0, unchanged: 30, removedTotal: 0 });
-  expect(diff.elements).toEqual([]);
+  expect(diff.diff).toMatchObject({ added: 25, changed: 0, unchanged: 5, removedTotal: 0 });
+  expect(diff.elements.map(e => e.name)).toEqual(Array.from({ length: 25 }, (_, i) => `Item ${i + 5}`));
+  expect(diff.elements.every(e => e.change === "added")).toBe(true);
+  expect(diff.limits).toContain("since-unshown-added");
+  // Once shown, they compare like the rest.
   document.querySelectorAll("button")[20]!.setAttribute("disabled", "");
-  const later = snap({ since: first.snapshotId });
+  const later = snap({ since: diff.snapshotId });
+  expect(later.diff).toMatchObject({ added: 0, changed: 1, unchanged: 29 });
   expect(later.elements).toEqual([expect.objectContaining({ name: "Item 20", disabled: true, change: "changed" })]);
+  expect(later.limits).not.toContain("since-unshown-added");
+});
+
+it("lists as added the elements an earlier page skipped with elementOffset or left out for a query", () => {
+  document.body.innerHTML = Array.from({ length: 8 }, (_, i) => `<button>${i % 2 ? "Beta" : "Alpha"} ${i}</button>`).join("");
+  const paged = snap({ elementOffset: 4, maxElements: 2 });
+  expect(paged.elements.map(e => e.name)).toEqual(["Alpha 4", "Beta 5"]);
+  expect(snap({ since: paged.snapshotId }).elements.map(e => e.name)).toEqual(["Alpha 0", "Beta 1", "Alpha 2", "Beta 3", "Alpha 6", "Beta 7"]);
+  const queried = snap({ query: "alpha" });
+  expect(queried.elements.map(e => e.name)).toEqual(["Alpha 0", "Alpha 2", "Alpha 4", "Alpha 6"]);
+  const diff = snap({ since: queried.snapshotId });
+  expect(diff.elements.map(e => [e.name, e.change])).toEqual([["Beta 1", "added"], ["Beta 3", "added"], ["Beta 5", "added"], ["Beta 7", "added"]]);
+});
+
+it("lists as added the elements an earlier snapshot cut for size", () => {
+  const long = "x".repeat(1800);
+  document.body.innerHTML = Array.from({ length: 40 }, (_, i) => `<a href="/${long}${i}">Link ${i}</a>`).join("");
+  const first = snap();
+  expect(first.limits).toContain("snapshot-size-limited");
+  const shown = first.elements.length;
+  expect(shown).toBeLessThan(40);
+  const diff = snap({ since: first.snapshotId });
+  expect(diff.diff).toMatchObject({ unchanged: shown, added: 40 - shown });
+  expect(diff.elements[0]).toMatchObject({ name: `Link ${shown}`, change: "added" });
 });
 
 it("reports state changes a snapshot shows: checked, disabled, expanded and values", () => {
