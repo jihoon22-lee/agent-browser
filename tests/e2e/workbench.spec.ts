@@ -638,3 +638,26 @@ test("W21 @a2ui/react streams skeleton, renders custom & basic catalog, enforces
   const plainReq = api.state.requests.findLast(r => r.path === `/session/${id}/prompt_async`)!;
   expect(plainReq.body.system).not.toContain("Interactive A2UI cards are enabled");
 });
+
+test("W22 v1: a slash command submitted while a run is in progress is refused at once, like a plain prompt", async () => {
+  const id = await createSession(), composer = panel.getByRole("textbox", { name: "메시지", exact: true });
+  const posts = (path: string) => api.state.requests.filter(item => item.method === "POST" && item.path === `/session/${id}/${path}`).length;
+  api.state.statuses[id] = { type: "busy" }; api.emit("session.status", { sessionID: id, status: { type: "busy" } });
+  await expect(panel.getByRole("status").filter({ hasText: "응답 중" })).toBeVisible();
+  for (const [text, path] of [["/command-fixture 실행 중 인수", "command"], ["실행 중 일반 질문", "prompt_async"]] as const) {
+    await composer.fill(text);
+    // The send button is disabled on v1 while a run is in progress; Enter is the only way in.
+    await expect(panel.getByRole("button", { name: "보내기", exact: true })).toBeDisabled();
+    await composer.press("Enter");
+    await expect(panel.getByText("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.")).toBeVisible();
+    expect(posts(path), `${path} must not be posted while busy`).toBe(0);
+    // The draft stays for a later send, and nothing is left "sending".
+    await expect(composer).toHaveValue(text);
+    await expect(panel.getByRole("button", { name: "전송 중…" })).toHaveCount(0);
+  }
+  api.state.statuses[id] = { type: "idle" }; api.emit("session.status", { sessionID: id, status: { type: "idle" } });
+  await composer.fill("/command-fixture 끝난 뒤 인수");
+  await panel.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(panel.getByText("합성 커맨드 실행 결과").first()).toBeVisible();
+  expect(posts("command")).toBe(1);
+});
