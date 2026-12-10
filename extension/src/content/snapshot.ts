@@ -26,24 +26,54 @@ export function diffLines(before: string, after: string): string {
   return [...removed.map(line => `- ${line}`), ...added.map(line => `+ ${line}`)].join("\n");
 }
 
-/** FNV-1a: a baseline keeps a number per element, not its text. */
-function hash(text: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return h >>> 0;
+/** FNV-1a, fed piece by piece: a baseline keeps a number per element, not its text, and building it
+ * allocates no strings. */
+const FNV_SEED = 0x811c9dc5;
+const mixCode = (h: number, code: number) => Math.imul(h ^ code, 0x01000193);
+function mix(h: number, text: string): number {
+  for (let i = 0; i < text.length; i++) h = mixCode(h, text.charCodeAt(i));
+  return mixCode(h, 0xffff);
 }
-/** The first words of an element, without reading layout or walking its nodes: enough to notice a changed label. */
-const leadingText = (el: Element, limit: number) => (el.textContent ?? "").slice(0, limit * 2).replace(/\s+/g, " ").slice(0, limit);
-const PRINTED_ATTRIBUTES = ["role", "aria-label", "aria-labelledby", "title", "placeholder", "alt", "href", "target", "type", "aria-expanded", "aria-selected",
-  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required"];
+/** The first `limit` characters of an element's text, runs of whitespace counted as one: text nodes are
+ * read only until there are enough, so a large table or card costs no more than a button. */
+function mixLeadingText(h: number, el: Element, limit: number): number {
+  let count = 0, space = false, walker: TreeWalker | undefined;
+  const first = el.firstChild;
+  if (!first) return h;
+  let node: Node | null = !first.nextSibling && first.nodeType === Node.TEXT_NODE ? first
+    : (walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT)).nextNode();
+  for (; node && count < limit; node = walker ? walker.nextNode() : null) {
+    const text = (node as Text).data;
+    for (let i = 0; i < text.length && count < limit; i++) {
+      const code = text.charCodeAt(i), blank = code <= 32 || code === 0xa0;
+      if (blank && space) continue;
+      space = blank; count++;
+      h = mixCode(h, blank ? 32 : code);
+    }
+  }
+  return h;
+}
+const PRINTED_ATTRIBUTES = new Set(["role", "aria-label", "aria-labelledby", "title", "placeholder", "alt", "href", "target", "type", "aria-expanded", "aria-selected",
+  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required"]);
 /** What a snapshot would show of an element, cheaply: its own label, value, checked and states. A
- * label elsewhere (aria-labelledby, <label for>) is not read; a ref bound to it goes stale instead. */
-function fingerprint(el: Element, pointer: boolean, focused: Element | null): number {
-  const value = el instanceof HTMLInputElement ? (el.type === "password" ? "" : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value)
-    : el instanceof HTMLTextAreaElement ? el.value
-    : el instanceof HTMLSelectElement ? `${[...el.selectedOptions].map(option => option.value).join("\u0001")}\u0002${el.options.length}`
-    : "";
-  return hash(JSON.stringify([el.tagName, pointer, value, PRINTED_ATTRIBUTES.map(name => el.getAttribute(name)), el === focused, isDisabled(el), leadingText(el, 160)]));
+ * label elsewhere (aria-labelledby, <label for>) is not read; a ref bound to it goes stale instead.
+ * Only the attributes the element has are read; their order does not matter. */
+function fingerprint(el: Element, pointer: boolean, focused: Element | null, disabled: boolean): number {
+  // The tag is not hashed: a baseline compares the same element, whose tag cannot change.
+  let h = mixCode(FNV_SEED, (pointer ? 1 : 0) | (el === focused ? 2 : 0) | (disabled ? 4 : 0));
+  if (el instanceof HTMLInputElement) h = mix(h, el.type === "password" ? "" : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value);
+  else if (el instanceof HTMLTextAreaElement) h = mix(h, el.value);
+  else if (el instanceof HTMLSelectElement) { for (const option of el.selectedOptions) h = mix(h, option.value); h = mixCode(h, el.options.length); }
+  let attributes = 0;
+  if (el.hasAttributes()) {
+    const list = el.attributes;
+    for (let i = 0; i < list.length; i++) {
+      const attribute = list[i]!;
+      if (PRINTED_ATTRIBUTES.has(attribute.name)) attributes = (attributes + mix(mix(FNV_SEED, attribute.name), attribute.value)) | 0;
+    }
+  }
+  h = mixCode(h, attributes);
+  return mixLeadingText(h, el, 160) >>> 0;
 }
 /** Elements and text kept per snapshot for `since`. A larger page is read in full instead. */
 const BASELINE_ELEMENTS = 10_000, BASELINE_TEXT = 1_000_000;
@@ -198,11 +228,24 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
     : page;
   // Every element this snapshot counts, whatever page of them it returns, for a later `since`.
-  const entries: BaselineEntry[] = [], entryOf = new Map<Element, BaselineEntry>();
+  // `shown` holds the entries of the listed elements, in the order of `nodes`.
+  const entries: BaselineEntry[] = [], shown: BaselineEntry[] = [];
   const before = base ? new Map(base.entries.flatMap(entry => { const node = entry.node.deref(); return node ? [[node, entry] as const] : []; })) : undefined;
   const seen = new Set<BaselineEntry>(), carried = new Set<string>();
   const counts = { added: 0, changed: 0, unchanged: 0 };
   const focused = deepActiveElement(document);
+  // isDisabled for a fingerprint, with its inert/aria-disabled walk done once per ancestor for the whole snapshot.
+  const disabledMarks = new Map<Element, boolean>();
+  const disabledAbove = (node: Element | null): boolean => {
+    if (!node) return false;
+    let marked = disabledMarks.get(node);
+    if (marked === undefined) {
+      marked = node.hasAttribute("inert") || node.getAttribute("aria-disabled") === "true" || disabledAbove(composedParent(node));
+      disabledMarks.set(node, marked);
+    }
+    return marked;
+  };
+
   const text = sliceText(fullText, o.offset, Math.min(o.maxChars, 20000));
   // JSON escaping can make a character several times larger on the wire.
   while (JSON.stringify(text).length > MAX_SNAPSHOT_CHARS / 2 || utf8Bytes(JSON.stringify(text)) > MAX_SNAPSHOT_BYTES / 2) {
@@ -230,8 +273,8 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     const isTable = el.tagName === "TABLE" || el.matches('[role="table"],[role="grid"]');
     const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
     if ((!interactive && !isTable && !pointer) || !isRendered(el, { checkLayout: o.checkLayout, cache: styleCache })) return;
-    const entry: BaselineEntry = { node: new WeakRef(el), print: fingerprint(el, pointer, focused) };
-    if (entries.length < BASELINE_ELEMENTS) { entries.push(entry); entryOf.set(el, entry); }
+    const entry: BaselineEntry = { node: new WeakRef(el), print: fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el)) };
+    if (entries.length < BASELINE_ELEMENTS) entries.push(entry);
     let change: SnapElement["change"];
     if (before) {
       const was = before.get(el);
@@ -296,7 +339,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     usedChars += encoded.length + 24; usedBytes += itemBytes;
     e.ref = table.add(el, records, names);
     Object.assign(entry, { ref: e.ref, role: e.role, name: e.name });
-    elements.push(e); nodes.push(el);
+    elements.push(e); nodes.push(el); shown.push(entry);
   }, false, skipSubtree);
   if (base && before) {
     const removed = base.entries.filter(entry => entry.ref && !seen.has(entry));
@@ -337,9 +380,10 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       if (utf8Bytes(JSON.stringify(probe)) <= MAX_SNAPSHOT_BYTES - 512) lo = mid; else hi = mid - 1;
     }
     // Refs cut here were never shown: a later diff must not treat them as known.
-    for (const node of nodes.slice(lo)) { const entry = entryOf.get(node); if (entry) Object.assign(entry, { ref: undefined, role: undefined, name: undefined }); }
+    for (const entry of shown.slice(lo)) Object.assign(entry, { ref: undefined, role: undefined, name: undefined });
     elements.length = lo;
     nodes.length = lo;
+    shown.length = lo;
     limits.add("snapshot-size-limited");
   }
   const next = offset + elements.length;

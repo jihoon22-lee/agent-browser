@@ -126,6 +126,31 @@ it("pages the changed elements with elementOffset against the same earlier snaps
   expect(page2.elements.map(e => e.name)).toEqual(["New 5", "New 6", "New 7", "New 8", "New 9"]);
 });
 
+it("fingerprints a large table or card from its first words, never its whole text", () => {
+  document.body.innerHTML = `<button>First</button><table id="t">${Array.from({ length: 300 }, (_, i) => `<tr><td>row ${i} synthetic cell</td></tr>`).join("")}</table>`;
+  const table = document.getElementById("t") as HTMLTableElement;
+  // Counted but not listed: only its fingerprint reads it.
+  const read = vi.spyOn(Node.prototype, "textContent", "get");
+  try { snap({ maxElements: 1 }); expect(read.mock.contexts).not.toContain(table); }
+  finally { read.mockRestore(); }
+  const first = snap();
+  expect(snap({ since: first.snapshotId }).diff).toMatchObject({ changed: 0, unchanged: 2 });
+  table.rows[0]!.cells[0]!.textContent = "row 0 edited";
+  expect(snap({ since: first.snapshotId }).elements).toEqual([expect.objectContaining({ role: "table", change: "changed" })]);
+});
+
+it("sees what a fingerprint holds: attributes in any order, and an ancestor that disables", () => {
+  document.body.innerHTML = `<div id="wrap"><a href="/a" title="One">Go</a><button>Act</button></div>`;
+  const link = document.querySelector("a")!;
+  const first = snap();
+  link.removeAttribute("href"); link.setAttribute("href", "/a");
+  const reordered = snap({ since: first.snapshotId });
+  expect(reordered.diff).toMatchObject({ changed: 0, unchanged: 2 });
+  document.getElementById("wrap")!.setAttribute("inert", "");
+  const inert = snap({ since: reordered.snapshotId });
+  expect(inert.elements.map(e => [e.name, e.change, e.disabled])).toEqual([["Go", "changed", true], ["Act", "changed", true]]);
+});
+
 it("keeps the diff text within the same budget and pages it with offset", () => {
   document.body.innerHTML = `<p>start</p>`;
   const first = snap();
