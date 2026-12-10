@@ -24,7 +24,7 @@ const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge execu
   --check-only   Verify isolated config and model evidence; do not start MCP or call an LLM.
 OpenCode v1 (1.18-1.19) or v2 (2.4-2.5) is detected from --version.
   v2 only:
-  --codemode on|off            Code Mode for the browser MCP server (default: OpenCode's default, on)
+  --codemode on|off            Code Mode for the browser MCP server (default: off, as AgentBrowser configures v2)
   --permitted-provider <id>    Copy this one provider block from the global v2 config (or AB_PERMITTED_PROVIDER)
   --global-config <path>       Global config to copy it from (default ~/.config/opencode/opencode.json, read only)
   v1 only: --paid-budget <dollars> admits one budgeted paid openai/opencode model.
@@ -236,6 +236,8 @@ async function main() {
   const { family, version } = detectVersion((await cli(options, ['--version'], probeEnv, workspace)).stdout);
   if (family === 'v1' && (permitted || options.codemode !== undefined)) throw new Error('--permitted-provider and --codemode need OpenCode v2; v1 runs Zen free models or one budgeted paid model');
   if (family === 'v2' && options.paidBudget !== undefined && !permitted) throw new Error('--paid-budget on OpenCode v2 applies only to the permitted provider');
+  // The product registers the browser server with Code Mode off (docs/opencode-v2-compatibility.md); runs measure that unless asked.
+  if (family === 'v2' && options.codemode === undefined) options.codemode = 'off';
 
   const paid = family === 'v1' ? options.paidBudget !== undefined : Boolean(permitted);
   const budget = options.paidBudget ?? Infinity;
