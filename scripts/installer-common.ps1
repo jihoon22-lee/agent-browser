@@ -358,14 +358,18 @@ function Get-KeptPath([string]$Path, [string]$Directory, [datetime]$Utc, [int]$N
 }
 function Test-KeptName([string]$Path) { return ([IO.Path]::GetFileName($Path.Replace('/', '\')) -match '\.user-modified-\d{8}-\d{6}(?:-\d+)?(?:\.|$)') }
 function Write-KeptSummary($Kept, $Skipped, [string]$InstallDir='') {
-    if (@($Kept).Count) {
+    # The callers pass List[object]. Windows PowerShell 5.1 throws "Argument types do not match" for
+    # @() around one, so the items are counted by walking them.
+    $keptItems = New-Object Collections.ArrayList; foreach ($k in $Kept) { $null = $keptItems.Add($k) }
+    $skippedItems = New-Object Collections.ArrayList; foreach ($s in $Skipped) { $null = $skippedItems.Add($s) }
+    if ($keptItems.Count) {
         Write-Host 'Files you modified were kept under new names:'
-        foreach ($k in $Kept) { Write-Host ('  ' + $k.Path + ' -> ' + $k.KeptPath) }
+        foreach ($k in $keptItems) { Write-Host ('  ' + $k.Path + ' -> ' + $k.KeptPath) }
         if ($InstallDir) { Write-Host ('The installation folder was left in place because it holds kept files: ' + $InstallDir) }
     }
-    if (@($Skipped).Count) {
+    if ($skippedItems.Count) {
         Write-Host 'Skipped:'
-        foreach ($s in $Skipped) { Write-Host ('  ' + $s.Item + ': ' + $s.Reason) }
+        foreach ($s in $skippedItems) { Write-Host ('  ' + $s.Item + ': ' + $s.Reason) }
     }
 }
 function Assert-OwnedBridgeExe($State) {

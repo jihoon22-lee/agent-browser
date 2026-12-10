@@ -16,6 +16,14 @@ $passed = 0
 $activeInstalls = New-Object 'System.Collections.Generic.List[string]'
 function Assert($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Assert-Throws([scriptblock]$Action, [string]$Message) { $caught=$false; try { $null = & $Action } catch { $caught=$true }; Assert $caught $Message }
+# Runs a script as a person does (no -Quiet): what it printed with Write-Host, and the result object after it.
+function Spoken([scriptblock]$Action) {
+    $all = @(& $Action 6>&1)
+    $lines = @($all | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+    $results = @($all | Where-Object { $_ -isnot [Management.Automation.InformationRecord] })
+    if ($results.Count -ne 1) { throw ('Expected one result after the summary, got ' + $results.Count + ': ' + ($lines -join ' / ')) }
+    return [pscustomobject]@{ Lines=$lines; Result=$results[0] }
+}
 function Case([string]$Name, [scriptblock]$Action) { & $Action; $script:passed++; Write-Output ('PASS ' + $Name) }
 function New-TestPackage([string]$Name, [string]$Version, [string[]]$ExtraFiles=@()) {
     $package = Join-Path $testRoot $Name
@@ -298,10 +306,15 @@ try {
         Assert-Throws { & (Join-Path $package1 'setup.ps1') -InstallDir $blocked -StartupDir $customStartup -NoStart -Quiet } 'Unowned Startup shortcut accepted'
         Assert ((Get-FileSha256 $customLink) -eq $customHash) 'Unowned shortcut changed'
         $modified=Join-Path $testRoot 'modified product'; $activeInstalls.Add($modified)
-        $null=& (Join-Path $package1 'setup.ps1') -InstallDir $modified -NoStartup -NoStart -Quiet
+        # These three runs are without -Quiet, as a person runs them: the summary lines (information stream)
+        # must print and the result must still follow. Every other case is quiet and never reaches those lines.
+        $said=Spoken { & (Join-Path $package1 'setup.ps1') -InstallDir $modified -NoStartup -NoStart }
+        Assert ($said.Result.Installed -and @($said.Lines | Where-Object { $_ -like 'Installed AgentBrowser 0.1.0 in *' }).Count -eq 1 -and -not ($said.Lines -contains 'Files you modified were kept under new names:')) ('The install summary is wrong: ' + ($said.Lines -join ' / '))
         $readme=Join-Path $modified 'README-install.md'
         Write-Utf8Atomic $readme 'user customization'
-        $first=& (Join-Path $package2 'setup.ps1') -InstallDir $modified -NoStartup -NoStart -Quiet
+        $said=Spoken { & (Join-Path $package2 'setup.ps1') -InstallDir $modified -NoStartup -NoStart }
+        $first=$said.Result
+        Assert (($said.Lines -contains 'Files you modified were kept under new names:') -and @($said.Lines | Where-Object { $_ -like ('  ' + $readme + ' -> *') }).Count -eq 1) ('The update did not say which file it kept: ' + ($said.Lines -join ' / '))
         Assert ((Read-InstallState $modified).Version -eq '0.2.0' -and (Read-Utf8Text $readme) -eq 'Synthetic installation fixture, not a release package.') 'Update did not install the package file'
         $keptOne=@($first.Kept)
         Assert ($keptOne.Count -eq 1 -and $keptOne[0].Path -eq $readme -and (Test-KeptName $keptOne[0].KeptPath) -and (Read-Utf8Text $keptOne[0].KeptPath) -eq 'user customization') 'The modified file was not kept beside the original'
@@ -311,7 +324,9 @@ try {
         $keptTwo=@($second.Kept)
         Assert ($keptTwo.Count -eq 1 -and $keptTwo[0].KeptPath -ne $keptOne[0].KeptPath -and (Read-Utf8Text $keptTwo[0].KeptPath) -eq 'second customization' -and (Read-Utf8Text $keptOne[0].KeptPath) -eq 'user customization') 'A second update overwrote or lost a kept copy'
         Write-Utf8Atomic (Join-Path $modified 'LICENSE') 'user license note'
-        $removed=& (Join-Path $package2 'uninstall.ps1') -InstallDir $modified -Quiet
+        $said=Spoken { & (Join-Path $package2 'uninstall.ps1') -InstallDir $modified }
+        $removed=$said.Result
+        Assert (($said.Lines -contains 'Files you modified were kept under new names:') -and ($said.Lines -contains ('The installation folder was left in place because it holds kept files: ' + (Get-FullPath $modified)))) ('The removal did not say what it kept: ' + ($said.Lines -join ' / '))
         Assert ($removed.Removed -and $removed.InstallDirKept -and @($removed.Kept).Count -eq 1 -and (Read-Utf8Text $removed.Kept[0].KeptPath) -eq 'user license note') 'Uninstall did not keep the modified file'
         Assert ((Read-Utf8Text $keptOne[0].KeptPath) -eq 'user customization' -and (Read-Utf8Text $keptTwo[0].KeptPath) -eq 'second customization') 'Uninstall removed an earlier kept copy'
         $left=(@(Get-ChildItem -LiteralPath $modified -Force | ForEach-Object { $_.Name }) | Sort-Object) -join '|'
