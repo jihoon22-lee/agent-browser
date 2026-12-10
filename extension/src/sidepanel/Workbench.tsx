@@ -17,6 +17,7 @@ import type { ConnStatus } from "../background/bridge-connection";
 import { ErrorNotice } from "./ErrorNotice";
 import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
+import { McpServers } from "./McpServers";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
 import { ArtifactCard } from "./a2ui/catalog";
@@ -1032,7 +1033,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`);
     setDrawer(null);
     composer.current?.focus();
-  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><pre>{JSON.stringify(wb.mcp, null, 2)}</pre></details>;
+  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><McpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} /></details>;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>

@@ -46,6 +46,7 @@ export class OpenCodeV1Adapter implements AgentClient {
   getCommands() { return this.inner.get<Data[]>("/command"); }
   getSkills() { return this.inner.get<Data[]>("/skill"); }
   getMcpStatus() { return this.inner.get<Data>("/mcp"); }
+  async connectMcp(name: string) { await this.inner.post(`/mcp/${encodeURIComponent(name)}/connect`); }
 
   async listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult> {
     const limit = opts?.limit ?? 50;

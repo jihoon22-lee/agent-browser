@@ -50,6 +50,12 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     // custom commands appear `delayMs` later and `command.updated` announces them (unless `announce` is false,
     // standing in for a panel that subscribed after the event). Set it to start a fresh "boot".
     commandLoad: null,
+    // Real 2.4.5/2.5.1 MCP (measured): GET /api/mcp data:[{name, status:{status, error?}}]; POST .../connect answers 204,
+    // restarts a connected server's process and announces each change with mcp.status.changed {server}. A server whose
+    // process died stays `failed` on its own. `mcpBroken` names servers whose process cannot start.
+    mcp: [{ name: 'browser', status: { status: 'connected' } }],
+    mcpBroken: new Set(),
+    mcpConnects: [],
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -359,7 +365,22 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
       if (path === '/api/skill') return send({ data: skills });
       // Real 2.4.5: data:[{name, status:{status:"connected"|"pending"|"disabled"|"failed"|"needs_auth", error?}}].
-      if (path === '/api/mcp') return send({ location: { directory }, data: [{ name: 'browser', status: { status: 'connected' } }] });
+      if (path === '/api/mcp') return send({ location: { directory }, data: state.mcp });
+      const mcpConnect = /^\/api\/experimental\/mcp\/([^/]+)\/connect$/.exec(path);
+      if (mcpConnect && req.method === 'POST') {
+        const server = state.mcp.find((item) => item.name === mcpConnect[1]);
+        if (!server) return send({ _tag: 'McpServerNotFoundError', name: mcpConnect[1], message: 'MCP server not found: ' + mcpConnect[1] }, 404);
+        state.mcpConnects.push(server.name);
+        server.status = { status: 'pending' };
+        emit('mcp.status.changed', { server: server.name });
+        schedule(() => {
+          server.status = state.mcpBroken.has(server.name) ? { status: 'failed', error: 'MCP error -32000: Connection closed' } : { status: 'connected' };
+          emit('mcp.status.changed', { server: server.name });
+        });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });

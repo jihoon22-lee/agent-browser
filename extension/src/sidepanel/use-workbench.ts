@@ -25,6 +25,8 @@ export function useWorkbench() {
   const [catalog, setCatalog] = useState<Data>({ all: [], connected: [], default: {} });
   const [agents, setAgents] = useState<Data[]>([]), [commands, setCommands] = useState<Data[]>([]), [skills, setSkills] = useState<Data[]>([]);
   const [todos, setTodos] = useState<Data[]>([]), [children, setChildren] = useState<Data[]>([]), [diff, setDiff] = useState<Data[]>([]), [mcp, setMcp] = useState<Data>({});
+  // When each MCP server last announced a changed tool list (v1 `mcp.tools.changed`; v1 sends nothing on connect).
+  const [mcpToolsChanged, setMcpToolsChanged] = useState<Record<string, number>>({});
   const [vcs, setVcs] = useState<{ branch?: string; status?: Data[] } | null>(null);
   const [usageLimits, setUsageLimits] = useState<Data | null>(null);
   const [savedPermissions, setSavedPermissions] = useState<Data[]>([]);
@@ -351,7 +353,7 @@ export function useWorkbench() {
     sessionQuery.current = { search: "", limit: 50, cursor: null, pages: 1 }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
     lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
-    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
+    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setMcpToolsChanged({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
@@ -503,7 +505,12 @@ export function useWorkbench() {
           refreshTimer.current = setTimeout(() => void resync(false, false), 150);
         }
         if (event.type === "todo.updated" && properties.sessionID === selected.current && Array.isArray(properties.todos)) setTodos(properties.todos);
-        if (event.type === "mcp.status.changed") void api.getMcpStatus().then(next => { if (revision === epoch.current) setMcp(next); }).catch(() => {});
+        // v2 announces status changes; v1 announces only a changed tool list, which also follows a (re)connect.
+        if (event.type === "mcp.status.changed" || event.type === "mcp.tools.changed") void api.getMcpStatus().then(next => { if (revision === epoch.current) setMcp(next); }).catch(() => {});
+        if (event.type === "mcp.tools.changed" && typeof properties.server === "string" && properties.server) {
+          const server = properties.server, at = Date.now();
+          setMcpToolsChanged(previous => ({ ...previous, [server]: at }));
+        }
         if (event.type === "provider.updated" || event.type === "model.updated") void api.getProviderCatalog().then(next => { if (revision === epoch.current) setCatalog(next); }).catch(() => {});
         if (event.type === "agent.updated") void api.getAgents().then(next => { if (revision === epoch.current) setAgents(next); }).catch(() => {});
         if (event.type === "command.updated") void api.getCommands().then(next => { if (revision === epoch.current) setCommands(next); }).catch(() => {});
@@ -689,6 +696,19 @@ export function useWorkbench() {
     setCommands(next);
     return next;
   }, []);
+  // v1 sends no event for a (re)connect and v2's events may lag, so the status is read again here either way;
+  // a refused connect still refreshes the row (a dead server stays `failed`) before the error is shown.
+  const reconnectMcp = useCallback(async (name: string) => {
+    const api = client.current, revision = epoch.current;
+    if (!api) throw new Error("먼저 실행 환경을 연결하세요.");
+    try { await api.connectMcp(name); }
+    finally {
+      if (revision === epoch.current) {
+        const next = await api.getMcpStatus().catch(() => undefined);
+        if (next && revision === epoch.current) setMcp(next);
+      }
+    }
+  }, []);
   const refreshUsageLimits = useCallback(async () => {
     const api = client.current, revision = epoch.current;
     if (!api?.getUsageLimits) return;
@@ -715,5 +735,5 @@ export function useWorkbench() {
     }
   }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }

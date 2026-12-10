@@ -318,6 +318,10 @@ export class OpenCodeV2Adapter implements AgentClient {
     return normalizeMcpList(res?.data ?? []);
   }
 
+  async connectMcp(name: string): Promise<void> {
+    await this.request("POST", `/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { includeLocation: true });
+  }
+
   async listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult> {
     const limit = opts?.limit ?? 50;
     const res = await this.request<{ data: V2SessionInfo[]; cursor?: { next?: string | null } }>("GET", "/api/session", {

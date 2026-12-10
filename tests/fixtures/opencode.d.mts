@@ -12,6 +12,9 @@ export function startOpenCodeFixture(options?: { responseDelayMs?: number }): Pr
     statuses: Record<string, { type: string }>;
     replies: { id: string; body: unknown }[];
     modelsCalled: number;
+    mcp: Record<string, { status: string; error?: string }>;
+    mcpBroken: Set<string>;
+    mcpConnects: string[];
   };
   session(body?: { title?: string; parentID?: string }): FixtureSession;
   emit(type: string, properties: Record<string, unknown>): unknown;

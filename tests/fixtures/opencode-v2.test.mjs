@@ -57,6 +57,24 @@ test('v2 fixture reports MCP status in the real 2.4.5 shape', async t => {
   assert.deepEqual(body.data, [{ name: 'browser', status: { status: 'connected' } }]);
 });
 
+test('v2 fixture reconnects an MCP server as real 2.4.5/2.5.1 do: 204, pending then settled, 404 for an unknown name', async t => {
+  const fixture = await startOpenCodeV2Fixture({ responseDelayMs: 5 }); t.after(() => fixture.close());
+  const request = client(fixture);
+  fixture.state.mcp.push({ name: 'broken', status: { status: 'failed', error: 'exited' } });
+  fixture.state.mcpBroken.add('broken');
+  assert.equal((await request('/api/experimental/mcp/browser/connect?location[directory]=/synthetic/workspace-v2', 'POST')).status, 204);
+  assert.equal((await request('/api/mcp')).body.data[0].status.status, 'pending');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual((await request('/api/mcp')).body.data.map((item) => item.status.status), ['connected', 'failed']);
+  assert.equal((await request('/api/experimental/mcp/broken/connect', 'POST')).status, 204);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal((await request('/api/mcp')).body.data[1].status.status, 'failed');
+  const unknown = await request('/api/experimental/mcp/none/connect', 'POST');
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body._tag, 'McpServerNotFoundError');
+  assert.deepEqual(fixture.state.mcpConnects, ['browser', 'broken']);
+});
+
 test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const request = client(fixture);

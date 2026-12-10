@@ -99,6 +99,8 @@ export interface AgentClient {
   getCommands(): Promise<Data[]>;
   getSkills(): Promise<Data[]>;
   getMcpStatus(): Promise<Data>;
+  /** Restarts an MCP server's connection. Measured on both versions: a connected server's process is started again. */
+  connectMcp(name: string): Promise<void>;
 
   // Sessions
   listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult>;
