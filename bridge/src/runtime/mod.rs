@@ -1118,7 +1118,7 @@ mod tests {
     #[test]
     fn a_recorded_api_version_outlives_the_runtime_but_not_a_changed_executable() {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
-        let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows","directory":home.path(),"executable":"/fixture/opencode"})).unwrap();
+        let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows","directory":home.path(),"executable":home.path().join("opencode.exe")})).unwrap();
         manager.save(profile.clone(),false).unwrap();
         let mut record = native_record(gone()); record.api_version = Some(ApiVersion::V2); manager.persist(&record).unwrap();
         manager.store.update(|config| { config.runtimes.clear(); Ok(()) }).unwrap();
@@ -1126,7 +1126,7 @@ mod tests {
         assert_eq!(recorded(),Some(ApiVersion::V2));
         let mut renamed = profile.clone(); renamed.name = "Renamed".into(); manager.save(renamed,false).unwrap();
         assert_eq!(recorded(),Some(ApiVersion::V2),"an edit that keeps the executable keeps the version");
-        let mut moved = profile; moved.executable = Some("/fixture/other-opencode".into()); manager.save(moved,false).unwrap();
+        let mut moved = profile; moved.executable = Some(home.path().join("other-opencode.exe").to_string_lossy().into_owned()); manager.save(moved,false).unwrap();
         assert_eq!(recorded(),None);
     }
 
