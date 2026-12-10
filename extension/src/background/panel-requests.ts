@@ -17,6 +17,7 @@ const leases=async()=>storedLeases((await chrome.storage.local.get(KEY))[KEY]);
 /** Writes are serialized by the caller's queue: only this worker writes the leases. */
 const saveLeases=async(list:RequestLease[])=>{const value=leaseStorageValue(list);if(value)await chrome.storage.local.set({[KEY]:value});else await chrome.storage.local.remove(KEY);};
 const forgetLease=async(requestId:string)=>saveLeases((await leases()).filter(lease=>lease.requestId!==requestId));
+const beginParams=(lease:RequestLease,clientId:string)=>({requestId:lease.requestId,clientId,tabId:lease.tabId??null,profileId:lease.profileId,sessionId:lease.sessionId,directory:lease.directory,...(lease.concurrent?{concurrent:true}:{})});
 /** `concurrent` says whether conversations may run browser requests side by side; otherwise any open request blocks a new one, as before. */
 export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false) {
   let tail:Promise<unknown>=Promise.resolve();
@@ -167,11 +168,12 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         await call('operation.abort',{operationId:previousOperationId});
       }
       check(lease.profileId,generation);
-      await saveLeases([...(await leases()).filter(saved=>saved.requestId!==lease.requestId),lease]);
+      const begun:RequestLease={...lease,...(target?{tabId:target.tabId}:{}),...(side?{concurrent:true as const}:{})};
+      await saveLeases([...(await leases()).filter(saved=>saved.requestId!==lease.requestId),begun]);
       try {
         check(lease.profileId,generation);
         // Another conversation's attach briefly holds browser selection; wait for it instead of failing the send.
-        for(let attempt=0;;attempt++){try{await call('request.begin',{requestId:lease.requestId,clientId,tabId:target?.tabId??null,profileId:lease.profileId,sessionId:lease.sessionId,directory:lease.directory,...(side?{concurrent:true}:{})});break;}
+        for(let attempt=0;;attempt++){try{await call('request.begin',beginParams(begun,clientId));break;}
           catch(error){if(!side||attempt>=15||!isSelectionInProgress(error))throw error;await new Promise(resolve=>setTimeout(resolve,200));check(lease.profileId,generation);}}
         check(lease.profileId,generation);
       }
@@ -189,6 +191,17 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       return {requestId:lease.requestId,system:requestInstructions(lease.requestId,target,attached.accepted,[...leftOut,...attached.skipped])+` Advanced browser features: ${advancedAvailable()&&features.advancedBrowser===true?"enabled":"disabled"}; debugger input: ${features.trustedInput===true?"enabled":"disabled"}. Image input for this request: ${lease.vision?.image??"unknown"}. Visual coordinate actions require image input and tool calling; do not guess coordinates without reading a screenshot. browser_dialog handles pending page dialogs. browser_downloads lists candidates; unbound downloads must be selected by the user in the panel.`};
     });},
     finish:(scope:Pick<RequestLease,'profileId'|'directory'|'sessionId'>)=>observeCompletion(scope),
+    /** Once the Bridge link (re)opens: the Bridge reclaims a request whose browser stayed away past its grace,
+     *  so every open request is begun again (a live one is unchanged). One the Bridge says already ended is let go;
+     *  any other refusal keeps the lease for completion polling or Stop, without retrying. */
+    resume:()=>serial(async()=>{
+      const data=await chrome.storage.local.get([KEY,'clientId']);
+      if(typeof data.clientId!=='string')return;
+      for(const saved of storedLeases(data[KEY])){
+        try { await call('request.begin',beginParams(saved,data.clientId)); }
+        catch(error) { if((error as any)?.code==='OPERATION_INVALID'){uploads.forget(saved.requestId);await forgetLease(saved.requestId);} }
+      }
+    }),
     /** A saved request whose session waits for the user's answer; only a hint, so it never throws. */
     attention:async():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
       try {

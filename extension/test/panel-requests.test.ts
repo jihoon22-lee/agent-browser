@@ -263,7 +263,7 @@ describe('conversations running side by side',()=>{
     storage.panelBrowserRequest=lease('one');busy('one');
     await panelRequests(call,()=>true).prepare(lease('two'),null);
     expect(call.mock.calls.some(([method])=>method==='request.end')).toBe(false);
-    expect(storage.panelBrowserRequest).toEqual([lease('one'),lease('two')]);
+    expect(storage.panelBrowserRequest).toEqual([lease('one'),{...lease('two'),concurrent:true}]);
   });
   it('still waits for the same conversation\'s open request',async()=>{
     storage.panelBrowserRequest=[lease('one'),lease('two')];busy('one');
@@ -307,14 +307,41 @@ describe('cleanup and waiting while running side by side',()=>{
     call.mockImplementation(async(method:string,params:any)=>method==='runtime.status'?(params.profileId==='deleted'?null:{state:'ready',baseUrl:'http://127.0.0.1:4444'}):{});
     await panelRequests(call,()=>true).prepare(lease('two'),null);
     expect(call).toHaveBeenCalledWith('request.end',{requestId:'one',clientId:'browser',abort:true});
-    expect(storage.panelBrowserRequest).toEqual(lease('two'));
+    expect(storage.panelBrowserRequest).toEqual({...lease('two'),concurrent:true});
   });
   it('waits for another conversation\'s attach instead of failing the send',async()=>{
     let busy=2;
     call.mockImplementation(async(method:string)=>{if(method==='request.begin'&&busy-->0)throw Object.assign(Error('Browser selection or attach is in progress.'),{code:'BROWSER_BUSY'});return method==='runtime.status'?{state:'ready',baseUrl:'http://127.0.0.1:4444'}:{};});
     await panelRequests(call,()=>true).prepare(lease('two'),null);
     expect(call.mock.calls.filter(([method])=>method==='request.begin')).toHaveLength(3);
-    expect(storage.panelBrowserRequest).toEqual(lease('two'));
+    expect(storage.panelBrowserRequest).toEqual({...lease('two'),concurrent:true});
+  });
+});
+
+describe('when the Bridge link reopens',()=>{
+  const begins=()=>call.mock.calls.filter(([method])=>method==='request.begin');
+  it('begins every open request again with the tab and concurrency it was begun with',async()=>{
+    const manager=panelRequests(call,()=>true);
+    await manager.prepare(lease('one'),{tabId:11,windowId:1});
+    await manager.prepare({...lease('two'),sessionId:'session-other'},null);
+    const first=begins().map(([,params])=>params);call.mockClear();
+    await panelRequests(call,()=>false).resume();
+    expect(begins().map(([,params])=>params)).toEqual(first);
+    expect(first[0]).toEqual({requestId:'one',clientId:'browser',tabId:11,profileId:'native',sessionId:'session-one',directory:'/fixture',concurrent:true});
+  });
+  it('lets go of a request the Bridge says already ended and keeps one it could not begin now',async()=>{
+    storage.panelBrowserRequest=[lease('one'),{...lease('two'),sessionId:'session-other'}];
+    call.mockImplementation(async(method:string,params:any)=>{
+      if(method==='request.begin')throw params.requestId==='one'?Object.assign(Error('This requestId belongs to a request that already ended.'),{code:'OPERATION_INVALID'}):Object.assign(Error("This request's browser is not selected."),{code:'BROWSER_BUSY'});
+      return {};
+    });
+    await panelRequests(call).resume();
+    expect(begins().map(([,params])=>params.requestId)).toEqual(['one','two']);
+    expect(storage.panelBrowserRequest).toEqual({...lease('two'),sessionId:'session-other'});
+  });
+  it('does nothing without open requests',async()=>{
+    await panelRequests(call).resume();
+    expect(call).not.toHaveBeenCalled();
   });
 });
 
@@ -358,7 +385,7 @@ describe('OpenCode v2 runtime support', () => {
     const manager = panelRequests(call);
     await manager.prepare(lease('two'), { tabId: 15, windowId: 1 });
     expect(call).toHaveBeenCalledWith('request.end', { requestId: 'one', clientId: 'browser' });
-    expect(storage.panelBrowserRequest).toEqual(lease('two'));
+    expect(storage.panelBrowserRequest).toEqual({ ...lease('two'), tabId: 15 });
 
     await expect(manager.cancel(lease('two'))).resolves.toEqual({ handled: true, abortSent: true });
     expect(fetchMock.mock.calls.some(([u, init]) => String(u).includes('/api/session/session-two/interrupt') && init?.method === 'POST')).toBe(true);
