@@ -722,19 +722,24 @@ export function download(name: string, content: string, mime = "text/plain") {
 export const csv = (rows: unknown[][]) => rows.map(row => row.map(value => '"' + String(value ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n");
 
 /** A slash command this panel sent, with the user messages that already existed when it was sent. */
-export type SentCommand = { messageID: string; name: string; arguments: string; before: string[] };
+export type SentCommand = { messageID: string; name: string; arguments: string; before: string[]; after?: string };
+/** What a command's message is told apart from: the user messages held when it was sent, and the last message then. */
 export const commandBaseline = (messages: UiMessage[]) => messages.filter(message => message.info.role === "user").map(message => String(message.info.id));
+export const commandAnchor = (messages: UiMessage[]) => messages.length ? String(messages.at(-1)!.info.id) : undefined;
 /**
  * Which user message each command produced. No server marks a command message: v1 keeps the client's
- * message ID, v2 ignores it and stores only the expanded template. So v2 takes the first user message
- * that was not there when the command was sent; a message's text is never read for a slash.
+ * message ID, v2 ignores it and stores only the expanded template. So v2 takes the first new user message
+ * after the last message held when the command was sent (older pages loaded later go in front of that
+ * anchor and never count); a message's text is never read for a slash.
  */
 export function commandMessageLabels(sent: SentCommand[], messages: UiMessage[]): Map<string, string> {
   const labels = new Map<string, string>();
   for (const entry of sent) {
     const known = new Set(entry.before);
-    const users = messages.filter(message => message.info.role === "user");
-    const match = users.find(message => message.info.id === entry.messageID) ?? users.find(message => !known.has(String(message.info.id)) && !labels.has(String(message.info.id)));
+    const anchor = entry.after === undefined ? -1 : messages.findIndex(message => message.info.id === entry.after);
+    // The anchor is gone (reverted or out of the window): nothing proves which message is the command's.
+    const users = entry.after !== undefined && anchor < 0 ? [] : messages.filter((message, index) => message.info.role === "user" && index > anchor);
+    const match = messages.find(message => message.info.role === "user" && message.info.id === entry.messageID) ?? users.find(message => !known.has(String(message.info.id)) && !labels.has(String(message.info.id)));
     if (match) labels.set(String(match.info.id), `/${entry.name}${entry.arguments.trim() ? ` ${entry.arguments.trim()}` : ""}`);
   }
   return labels;

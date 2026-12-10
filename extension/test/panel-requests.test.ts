@@ -86,6 +86,13 @@ it('keeps an idle session with a reply that waits on a question or permission',a
   await expect(panelRequests(call).finish(lease('one'))).resolves.toBe(false);
   expect(call.mock.calls.some(c=>c[0]==='request.end')).toBe(false);
 });
+it('keeps an idle session with a reply when its pending lists cannot be read',async()=>{
+  storage.panelBrowserRequest={...lease('one'),createdAt:Date.now()};
+  const unstamped=[{info:{id:'msg-one',role:'user',sessionID:'session-one',time:{created:1}}},{info:{id:'a1',role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{created:2}}}];
+  api.get.mockImplementation(async(path:string)=>{if(path==='/question')throw new OpenCodeApiError(500,'down');return path==='/session/status'?{}:path.endsWith('/message')?unstamped:[];});
+  await expect(panelRequests(call).finish(lease('one'))).resolves.toBe(false);
+  expect(call.mock.calls.some(c=>c[0]==='request.end')).toBe(false);
+});
 it('reads the session state after its messages, so a run that starts between the reads is not taken for finished',async()=>{
   storage.panelBrowserRequest={...lease('one'),createdAt:Date.now()};
   const order:string[]=[];

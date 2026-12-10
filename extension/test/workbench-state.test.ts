@@ -1,5 +1,5 @@
 import { OpenCodeV1Client } from "../src/agents/opencode-v1/client";
-import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages, commandBaseline, commandMessageLabels } from "../src/sidepanel/workbench-state";
+import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages, commandBaseline, commandAnchor, commandMessageLabels } from "../src/sidepanel/workbench-state";
 
 it("updates parts by ID without mixing in another session", () => {
   let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "ses-a", messages: [{ info: { id: "msg-a", sessionID: "ses-a", role: "assistant" }, parts: [{ id: "prt-a", messageID: "msg-a", sessionID: "ses-a", type: "text", text: "시작" }] }] });
@@ -209,7 +209,7 @@ it("reloads as many session pages as were loaded, so sessions shown by \"more\" 
 it("labels the user message a command sent from the panel produced, without guessing from the text", () => {
   // Real v2 /command (2.4.5, 2.5.1): the server ignores the client message ID and stores only the expanded template.
   const before = [{ info: { id: "msg_old", sessionID: "s", role: "user", time: { created: 10 } }, parts: [{ id: "t0", type: "text", text: "이전 질문" }] }];
-  const sent = [{ messageID: "msg_client", name: "hello", arguments: "world", before: commandBaseline(before) }];
+  const sent = [{ messageID: "msg_client", name: "hello", arguments: "world", before: commandBaseline(before), after: commandAnchor(before) }];
   const after = [...before,
     { info: { id: "msg_server", sessionID: "s", role: "user", time: { created: 20 } }, parts: [{ id: "t1", type: "text", text: "Say hello to world" }] },
     { info: { id: "msg_next", sessionID: "s", role: "user", time: { created: 30 } }, parts: [{ id: "t2", type: "text", text: "/hello 처럼 보이는 일반 질문" }] }];
@@ -219,4 +219,9 @@ it("labels the user message a command sent from the panel produced, without gues
   expect([...commandMessageLabels(sent, v1)]).toEqual([["msg_client", "/hello world"]]);
   // Nothing new yet: no label.
   expect(commandMessageLabels(sent, before).size).toBe(0);
+  // An older page loaded later goes in front: its user messages are new to the baseline but never the command's.
+  const olderPage = [{ info: { id: "msg_older", sessionID: "s", role: "user", time: { created: 1 } }, parts: [{ id: "t9", type: "text", text: "아주 오래된 질문" }] }];
+  expect([...commandMessageLabels(sent, [...olderPage, ...after])]).toEqual([["msg_server", "/hello world"]]);
+  // The anchor left the list (e.g. reverted): nothing proves which message the command made.
+  expect(commandMessageLabels(sent, after.slice(1)).size).toBe(0);
 });

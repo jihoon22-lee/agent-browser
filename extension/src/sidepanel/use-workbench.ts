@@ -646,11 +646,7 @@ export function useWorkbench() {
           if (event.durable.seq > prev) lastSeqBySession.current.set(event.durable.aggregateID, event.durable.seq);
         }
         if (initialHydrating) return;
-        if (replaying && DELTA_EVENT_TYPES.has(event.type)) {
-          // Still record the ID: the same event may arrive again on the live stream.
-          if (event.id) seenEventIds.current.add(event.id);
-          return;
-        }
+        if (replaying && DELTA_EVENT_TYPES.has(event.type)) return;
         streamEventHandler.current(event);
       },
       seq => {

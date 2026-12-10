@@ -90,19 +90,22 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     const statuses=await api.getSessionStatuses();
     if(['busy','retry'].includes(statuses[saved.sessionId]?.type))return null;
     if(messages===null||completedRequest(saved,messages))return {abort:false};
-    const waitsOnUser=async()=>{
+    // `unread` is what a list that cannot be read counts as.
+    const waitsOnUser=async(unread:boolean)=>{
       const [questions,permissions,inbox]=await Promise.all([
-        api.listPendingQuestions().catch(()=>[]),
-        api.listPendingPermissions().catch(()=>[]),
-        api.listInbox?api.listInbox(saved.sessionId).catch(()=>[]):Promise.resolve([]),
+        api.listPendingQuestions().catch(()=>null),
+        api.listPendingPermissions().catch(()=>null),
+        api.listInbox?api.listInbox(saved.sessionId).catch(()=>null):Promise.resolve([]),
       ]);
+      if(questions===null||permissions===null||inbox===null)return unread;
       const hasPending=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
       return hasPending(questions)||hasPending(permissions)||(Array.isArray(inbox)&&inbox.length>0);
     };
-    // Idle with a reply in this turn: the run ended even if the reply never got a completion time.
-    if(completedRequest(saved,messages,{idle:true}))return await waitsOnUser()?null:{abort:false};
+    // Idle with a reply in this turn: the run ended even if the reply never got a completion time. Ended at
+    // once, so an unreadable pending list keeps the lease rather than counting as nothing pending.
+    if(completedRequest(saved,messages,{idle:true}))return await waitsOnUser(true)?null:{abort:false};
     // Safe orphan recovery: no reply at all, idle past the grace window, and nothing pending: release the deadlocked lease.
-    if(typeof saved.createdAt==='number'&&Date.now()-saved.createdAt>=ORPHAN_IDLE_GRACE_MS&&!await waitsOnUser())return {abort:true};
+    if(typeof saved.createdAt==='number'&&Date.now()-saved.createdAt>=ORPHAN_IDLE_GRACE_MS&&!await waitsOnUser(false))return {abort:true};
     return null;
   }
   async function complete(saved:RequestLease,clientId:string) {

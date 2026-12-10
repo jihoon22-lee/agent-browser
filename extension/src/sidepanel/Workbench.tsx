@@ -4,7 +4,7 @@ import { selectAttachments } from "../background/uploads";
 import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
-import { availableModels, activeMention, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
@@ -436,7 +436,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           const system=await prepare();
           if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
           attempt.submitted=true;
-          const sent: SentCommand = { messageID, name: command[1]!, arguments: command[2] ?? "", before: commandBaseline(messages) };
+          const sent: SentCommand = { messageID, name: command[1]!, arguments: command[2] ?? "", before: commandBaseline(messages), after: commandAnchor(messages) };
           await selectedApi.sendCommand(activeSessionId, { messageID, name: command[1]!, arguments: command[2] ?? "", model: modelSel, ...(agent ? { agent } : {}), files: filesToSend, system });
           setSentCommands(previous => ({ ...previous, [activeSessionId]: [...(previous[activeSessionId] ?? []).slice(-49), sent] }));
         }
