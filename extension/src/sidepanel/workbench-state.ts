@@ -522,7 +522,8 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       const isEnd = event.type === "session.shell.ended";
       const status = !isEnd ? "running" : shellStatus === "exited" && (exit === undefined || exit === 0) ? "completed" : "error";
       return upsertAssistant(next, v2Sid, shellMsgId, m => {
-        m.info = { ...m.info, v2Type: "shell", agent: "shell" };
+        // The event is the only notice of the end: without a completion time the card would count as still streaming.
+        m.info = { ...m.info, v2Type: "shell", agent: "shell", ...(isEnd ? { time: { ...(m.info.time ?? {}), completed: ts } } : {}) };
         upsertPart(
           m.parts,
           `${shellMsgId}:shell`,
@@ -652,6 +653,24 @@ export async function readPendingAndStatuses(api: {
     ...(statuses.status === "fulfilled" ? { statuses: statuses.value } : {}),
     ...(failed ? { error: failed.reason } : {}),
   };
+}
+/** A session list that pages by cursor can be reloaded this far in one refresh (20 pages of 50). */
+export const MAX_SESSION_PAGES = 20;
+/**
+ * Loads the first `pages` pages of a cursor-paged session list as one list, so the sessions a user
+ * brought in with "more" are still there after a refresh. Stops at the last page.
+ */
+export async function loadSessionPages(
+  list: (cursor?: string) => Promise<{ sessions: Data[]; nextCursor: string | null; hasMore: boolean }>,
+  pages: number,
+): Promise<{ sessions: Data[]; nextCursor: string | null; hasMore: boolean }> {
+  let page = await list();
+  const sessions = new Map<unknown, Data>(page.sessions.map(session => [session.id, session]));
+  for (let loaded = 1; loaded < Math.min(pages, MAX_SESSION_PAGES) && page.nextCursor; loaded++) {
+    page = await list(page.nextCursor);
+    for (const session of page.sessions) if (!sessions.has(session.id)) sessions.set(session.id, session);
+  }
+  return { sessions: [...sessions.values()], nextCursor: page.nextCursor, hasMore: page.hasMore };
 }
 export async function respondOnce(inflight: Set<string>, id: string, list: () => Promise<unknown[]>, submit: () => Promise<unknown>): Promise<boolean> {
   if (inflight.has(id)) return false;

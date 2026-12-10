@@ -1,5 +1,5 @@
 import { OpenCodeV1Client } from "../src/agents/opencode-v1/client";
-import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses } from "../src/sidepanel/workbench-state";
+import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages } from "../src/sidepanel/workbench-state";
 
 it("updates parts by ID without mixing in another session", () => {
   let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "ses-a", messages: [{ info: { id: "msg-a", sessionID: "ses-a", role: "assistant" }, parts: [{ id: "prt-a", messageID: "msg-a", sessionID: "ses-a", type: "text", text: "시작" }] }] });
@@ -145,9 +145,11 @@ it("shows a v2 shell command live from the nested session.shell.* event shape", 
   let state = workbenchReducer(initialWorkbench, { type: "event", event: { id: "evt_s1", created: 10, type: "session.shell.started", properties: { sessionID: "ses-v2", shell } } });
   expect(state.messages["ses-v2"]).toHaveLength(1);
   expect(state.messages["ses-v2"]![0]!.parts[0]).toMatchObject({ type: "tool", tool: "bash", callID: "sh_1", state: { status: "running", input: { command: "echo hi" }, title: "echo hi" } });
+  expect(state.messages["ses-v2"]![0]!.info.time?.completed).toBeUndefined();
   state = workbenchReducer(state, { type: "event", event: { id: "evt_s2", created: 20, type: "session.shell.ended", properties: { sessionID: "ses-v2", shell: { ...shell, status: "exited", exit: 0 }, output: { output: "hi\n", cursor: 3, size: 3, truncated: false } } } });
   expect(state.messages["ses-v2"]).toHaveLength(1);
   expect(state.messages["ses-v2"]![0]!.parts[0]!.state).toMatchObject({ status: "completed", output: "hi\n" });
+  expect(state.messages["ses-v2"]![0]!.info.time.completed).toBe(20);
 
   const failed = workbenchReducer(initialWorkbench, { type: "event", event: { id: "evt_s3", created: 30, type: "session.shell.ended", properties: { sessionID: "ses-v2", shell: { ...shell, id: "sh_2", status: "exited", exit: 2 }, output: { output: "" } } } });
   expect(failed.messages["ses-v2"]![0]!.parts[0]!.state).toMatchObject({ status: "error" });
@@ -180,4 +182,26 @@ it("keeps the status and the other pending list when one pending list cannot be 
   state = workbenchReducer(state, { type: "pending", questions: read.questions, permissions: read.permissions });
   expect(state.questions.map((item: any) => item.id)).toEqual(["q-1"]);
   expect(state.permissions.map((item: any) => item.id)).toEqual(["per-1"]);
+});
+it("reloads as many session pages as were loaded, so sessions shown by \"more\" survive a refresh", async () => {
+  const pages: Record<string, { sessions: any[]; nextCursor: string | null; hasMore: boolean }> = {
+    first: { sessions: [{ id: "s1" }, { id: "s2" }], nextCursor: "c2", hasMore: true },
+    c2: { sessions: [{ id: "s2" }, { id: "s3" }], nextCursor: "c3", hasMore: true },
+    c3: { sessions: [{ id: "s4" }], nextCursor: null, hasMore: false },
+  };
+  const asked: (string | undefined)[] = [];
+  const list = async (cursor?: string) => { asked.push(cursor); return pages[cursor ?? "first"]!; };
+  const two = await loadSessionPages(list, 2);
+  expect(asked).toEqual([undefined, "c2"]);
+  expect(two.sessions.map(session => session.id)).toEqual(["s1", "s2", "s3"]);
+  expect(two).toMatchObject({ nextCursor: "c3", hasMore: true });
+  asked.length = 0;
+  // Asking for more pages than exist stops at the last one.
+  const all = await loadSessionPages(list, 9);
+  expect(asked).toEqual([undefined, "c2", "c3"]);
+  expect(all.sessions.map(session => session.id)).toEqual(["s1", "s2", "s3", "s4"]);
+  expect(all).toMatchObject({ nextCursor: null, hasMore: false });
+  asked.length = 0;
+  expect((await loadSessionPages(list, 1)).sessions).toHaveLength(2);
+  expect(asked).toEqual([undefined]);
 });

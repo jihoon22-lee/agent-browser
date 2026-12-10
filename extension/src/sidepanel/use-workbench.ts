@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { OpenCodeApiError } from "../agents/opencode-v1/client";
 import { createAgentClient } from "../agents/factory";
 import type { AgentClient, ApiVersion, RuntimeCapabilities } from "../agents/types";
-import { DELTA_EVENT_TYPES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, operationBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
+import { DELTA_EVENT_TYPES, MAX_SESSION_PAGES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, loadSessionPages, operationBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
 import { extractToolText } from "../agents/opencode-v2/normalize";
 import { bridgeUnavailable } from "./error-text";
 
@@ -19,7 +19,7 @@ export function useWorkbench() {
   const [apiVersion, setApiVersion] = useState<ApiVersion>("v1"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
   const [sessions, setSessions] = useState<Data[]>([]), [sessionId, setSessionId] = useState("");
   const [knownSessions, setKnownSessions] = useState<Record<string, Data>>({}), [sessionsLoading, setSessionsLoading] = useState(false), [hasMoreSessions, setHasMoreSessions] = useState(false);
-  const sessionQuery = useRef({ search: "", limit: 50, cursor: null as string | null }), sessionListRevision = useRef(0), knownRef = useRef(knownSessions);
+  const sessionQuery = useRef({ search: "", limit: 50, cursor: null as string | null, pages: 1 }), sessionListRevision = useRef(0), knownRef = useRef(knownSessions);
   knownRef.current = knownSessions;
   const deletedSessions = useRef(new Set<string>());
   const [catalog, setCatalog] = useState<Data>({ all: [], connected: [], default: {} });
@@ -86,16 +86,15 @@ export function useWorkbench() {
   const mergeSessions = (items: Data[]) => setKnownSessions(previous => { const next = { ...previous }; for (const item of items) if (typeof item?.id === "string" && !deletedSessions.current.has(item.id)) next[item.id] = item; return next; });
   const refreshSessions = useCallback(async (search?: string, appendCursor?: string | null) => {
     const api = client.current, revision = epoch.current; if (!api) return;
-    if (search !== undefined) sessionQuery.current = { search, limit: 50, cursor: null };
+    if (search !== undefined) sessionQuery.current = { search, limit: 50, cursor: null, pages: 1 };
     const query = { ...sessionQuery.current }, request = ++sessionListRevision.current;
     setSessionsLoading(true);
     try {
-      const result = await api.listSessions({
-        limit: query.limit,
-        search: query.search || undefined,
-        cursor: appendCursor ?? undefined,
-      });
+      const page = (cursor?: string) => api.listSessions({ limit: query.limit, search: query.search || undefined, cursor });
+      // A refresh of a cursor-paged list (v2) reloads every page "more" had brought in; v1 grows `limit` instead.
+      const result = appendCursor ? await page(appendCursor) : await loadSessionPages(page, query.pages);
       if (revision !== epoch.current || request !== sessionListRevision.current) return;
+      if (appendCursor) sessionQuery.current.pages = Math.min(sessionQuery.current.pages + 1, MAX_SESSION_PAGES);
       const roots = result.sessions.filter(session => !session.parentID && !deletedSessions.current.has(session.id));
       sessionQuery.current.cursor = result.nextCursor;
       if (appendCursor) {
@@ -345,7 +344,7 @@ export function useWorkbench() {
     bindings.current.clear();
     clearTimeout(offlineTimer.current); offlineTimer.current = undefined; streamOnline.current = false; if (!automatic) autoRecovered.current = false;
     setLoading(true); setConnected(false); setError(""); setProfileId(id); currentProfile.current = id;
-    sessionQuery.current = { search: "", limit: 50, cursor: null }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
+    sessionQuery.current = { search: "", limit: 50, cursor: null, pages: 1 }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
     lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
     selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
