@@ -22,8 +22,10 @@
 | 작업 탭 묶음(선택 권한) | 작업 탭을 "AgentBrowser" 탭 그룹으로 묶음 | 사용자가 이미 묶은 탭은 옮기지 않고, 직접 묶은 탭만 해제 |
 | 작업 표시·넘겨받기 | 작업 탭 테두리, 클릭 대상 강조, 아이콘 상태(●·!·‖). 패널의 잠시 넘겨받기/이어서 진행 | 표시는 닫힌 shadow DOM·클릭 통과라 스냅샷·클릭 판정에 나타나지 않는다. 재개 뒤 첫 쓰기 전에는 새 스냅샷이 필요하다 |
 | 스냅샷 검색 | browser_snapshot {query}로 그 말이 들어간 본문 줄, 같은 행에 그 말이 있는 컨트롤, 이름·값·링크가 맞는 요소만 읽는다 | 결과의 ref는 일반 snapshot과 같다. 일치 없으면 `query-no-match`. 비밀번호 값은 검색하지 않는다 |
+| 변경분 읽기 | browser_snapshot {since: 앞선 snapshotId}로 그 뒤 추가·변경된 요소(새 ref), 사라진 요소(이전 ref), 추가·삭제된 본문 줄만 읽는다. 변하지 않은 요소의 ref는 그대로 쓴다 | 같은 operation·탭의 같은 문서만 비교한다. 이동·새로고침·만료(10분)·오래된 snapshot이면 전체 snapshot과 이유(`since.reason`)를 돌려준다. query와 함께 쓸 수 없다. 앞선 snapshot이 목록에 보여 주지 않았던 요소는 바뀌지 않았어도 added로 나온다. 다른 요소의 이름표 글자만 바뀐 것은 본문 줄로만 보인다 |
 | 동작 결과의 스냅샷 | 페이지를 바꾼 클릭·키·이동 결과에 도착 페이지를 붙인다(요소 40개까지). 클릭이나 Enter 제출 후 1초 안에 시작된 스크립트 이동도 포함 | 더 많은 요소는 browser_snapshot의 elementOffset. 버튼을 품은 카드는 그 버튼으로만 나온다 |
 | snapshot/read/extract | DOM 텍스트·요소·표(`<table>`, `<thead><td>`, ARIA `[role="table"]`/`[role="grid"]`), 문자/요소/frame cursor. iframe과 open Shadow DOM(포커스·행 문맥 포함). 포인터 커서 영역(clickable), 상태(state), 반복 버튼의 행 맥락(context), 아이콘 이름. 페이지를 바꾼 동작의 결과에 자동 포함 | UTF-8 바이트 예산 안에서 잘리며 cursor로 이어 읽음. 접근 불가 frame은 부분 오류. closed Shadow DOM/canvas/브라우저 내부 UI 불가 |
+| 콘솔·네트워크·접근성 트리(고급) | browser_extract의 kind `console`(console 메시지·예외·브라우저 로그), `network`(method·URL·status·리소스 종류만), `accessibility`(Chrome 접근성 트리를 줄로). offset/nextOffset으로 넘겨 읽는다 | 고급 기능(Chrome 125 이상)과 신뢰 입력이 필요하다(Chrome 디버거로 읽음). 기록은 디버거가 그 탭에 붙은 뒤부터만 있고 분리·확장 재시작·고급 기능 끄기에 지워진다. 탭당 종류별 최근 500개. 헤더 값·본문은 읽지 않는다. 접근성 트리는 DOM snapshot이 아니며 ref가 없다 |
 | 포인터 방식 | browser_click의 mode: double(더블 클릭), right(오른쪽 클릭), hover(마우스 올리기, 누르지 않음), drag(ref를 toRef 위로 끌어다 놓기). drag는 포인터 이벤트와, 원본이 HTML5 끌기 대상이면 dragstart·drop까지 보낸다 | 좌표 지정은 고급 browser_pointer 사용. 긴 누르기·다중 터치 없음. 끌기는 두 ref가 같은 frame이어야 한다. 일반 DOM click/double/right 도중 레코드 키가 없는 주변 텍스트가 바뀌면 대상 교체인지 확인할 수 없어 추가 클릭을 중단한다. 새 스냅샷으로 결과를 확인하며 자동 재입력하지 않는다 |
 | scroll | 문서, ref 요소 또는 그 가장 가까운 스크롤 영역(open Shadow DOM 포함)의 up/down/left/right/top/bottom. 문서가 스크롤되지 않는 앱 화면에서는 가장 큰 스크롤 영역을 움직이고 `moved`·`target`으로 무엇이 움직였는지 알린다. smooth CSS를 기다리지 않는 즉시 이동 후 위치와 atStart/atEnd 반환 | 좌표 기반 wheel은 고급 browser_pointer의 wheel 사용 |
 | wait | 텍스트 나타남/사라짐, refGone, URL 부분문자열과 timeout. 기본 any, text/textGone/urlIncludes는 match:all 가능 | all과 refGone 조합은 거부. 범용 network-idle/사이트 readiness 판정 없음 |
@@ -34,7 +36,8 @@
 | keyboard | Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/화살표와, modifiers(Control·Shift·Alt·Meta)와 함께 영문·숫자 한 글자. 텍스트 칸에서 Control+A 전체 선택, Delete 삭제, Home/End·좌우 화살표 커서 이동(Shift면 선택 확장), Shift+Tab 이전 칸 | 그 밖의 조합은 수정키가 표시된 키 이벤트만 보내고 사이트가 처리한다(`defaultAction:"event-only"`). 글자 입력은 browser_fill. 브라우저 단축키·IME 미지원 |
 | screenshot | 작업 탭이 활성일 때 visible PNG | 필요하면 사용자가 작업 탭을 활성화. 신뢰 입력 사용 시 비활성 작업 탭 캡처 가능. 고급 기능에서 전체/영역 지원. OS UI 미지원 |
 | 즐겨찾기 | browser_bookmarks list, folderId로 폴더 진입, search query, offset/limit | 아래 선택 bookmarks 권한. 읽기만 제공. URL은 조회만 하고 방문하지 않음 |
-| 다운로드 | 일반 링크 클릭으로 Chrome 자체 다운로드가 발생할 수 있음 | 고급 browser_downloads로 후보/연결한 ID의 상태 조회. 선택 downloads 권한 필요. 파일 내용 읽기·실행·삭제 없음 |
+| 다운로드 | 일반 링크 클릭으로 Chrome 자체 다운로드가 발생할 수 있음. 고급 browser_downloads savePdf로 작업 탭 페이지를 PDF로 저장(파일 이름·크기 반환) | 고급 browser_downloads로 후보/연결한 ID의 상태 조회. 선택 downloads 권한 필요. savePdf는 신뢰 입력도 필요하고(디버거 인쇄) 12 MiB까지, 인쇄 중 페이지가 바뀌면 저장하지 않는다. 파일 내용 읽기·실행·삭제 없음 |
+| 페이지 WebMCP 도구(실험) | browser_webmcp list로 페이지가 WebMCP로 알린 도구의 이름·설명·입력 스키마를 읽고, call {name, input}으로 실행한다 | 설정의 "페이지 WebMCP 도구 (실험)"(기본 꺼짐)과 WebMCP를 노출하는 Chrome(실험 플래그)이 필요하다. 페이지가 consequential로 표시한 도구는 실행하지 않고 사용자에게 Chrome에서 직접 실행하도록 안내한다. 이름·설명·결과는 페이지 데이터이며 MCP 도구가 되지 않는다. call 전에 snapshot이 필요하다 |
 | 업로드 | browser_upload {ref, file}: 사용자가 이번 패널 요청에 첨부한 파일을 파일 입력(그 입력, label, 또는 파일 입력이 하나인 form의 버튼)에 넣고 input·change를 보낸다. accept와 맞지 않으면 거부 | 그 요청에 첨부한 파일만, 요청이 끝나면 쓸 수 없다. 파일당 10 MiB, 요청당 5개·합계 25 MiB. 다른 사이트의 iframe에는 넣지 않는다. 로컬 경로·OS 파일 선택창은 다루지 않는다 |
 
 새 탭은 background 생성이 기본이며 작업의 currentTab이 새 탭으로 바뀐다. 사용자 전경 탭을 임의로 바꾸지 않는다. 패널 요청 중 단독 new는 현재 requestId를 요구한다. 안전한 기본 탭이 없어도 명시적인 새 탭 생성은 가능하고, 새 operation은 해당 요청에 속한다.
@@ -65,12 +68,12 @@ fill/select는 입력 이벤트 뒤 다음 작업·렌더 시점까지 짧게 �
 
 Chrome 125 이상 + 설정의 고급 기능 사용이 필요하다. 디버거를 사용하는 기능은 신뢰 입력도 필요하다. 기본 설정과 Chrome 116~124의 기존 경로는 유지한다.
 
-설정 때문에 쓸 수 없는 도구는 MCP 도구 목록에서 빠지고, 설정·권한이 바뀌면 목록 변경 알림으로 다시 나타난다. browser_pointer·browser_dialog는 고급 기능과 신뢰 입력, browser_downloads는 고급 기능과 다운로드 접근, browser_bookmarks는 즐겨찾기 접근이 있어야 목록에 나온다.
+설정 때문에 쓸 수 없는 도구는 MCP 도구 목록에서 빠지고, 설정·권한이 바뀌면 목록 변경 알림으로 다시 나타난다. browser_pointer·browser_dialog는 고급 기능과 신뢰 입력, browser_downloads는 고급 기능과 다운로드 접근, browser_bookmarks는 즐겨찾기 접근, browser_webmcp는 페이지 WebMCP 도구 실험 설정이 있어야 목록에 나온다.
 
 - 텍스트/iframe: 문서 ID·실제 부모 WindowProxy 관계·포커스를 확인한 뒤 네이티브 입력한다. 접근 불가·가려짐·변형 frame 등 검증하지 못한 대상은 거부한다. 전송 뒤 응답 유실은 불확실한 실행이며 DOM 입력으로 반복하지 않는다.
 - 캡처: viewport/fullPage/region PNG와 이미지·CSS 좌표 메타데이터. 8백만 픽셀/9 MiB 한도, viewport/region의 30초·1회 captureId. 전체 페이지는 읽기 전용이다.
 - pointer: click/double/right/hover/drag/wheel. 원본 캡처 픽셀 좌표를 사용하며 화면·문서·탭·배율·대상 패치 변경을 검사한다. 현재 패널 요청의 실제 실행 모델과 root tool call을 v1 API에서 확인하고 이미지/도구 capability가 검증될 때만 실행한다. CLI/확인 불가 요청은 좌표 입력 불가다.
 - dialog: 고급 기능에서 confirm/prompt를 기다리고 ID로 응답한다. 소유한 alert은 자동 확인, 지연된 소유 불명확 대화상자는 수동 처리한다. 원래 입력은 dialogPending으로 반환하며 결과를 잊거나 재전송하지 않는다. beforeunload 보호는 유지한다. 요청 자신의 신뢰 입력이 띄운 나가기 경고만 OpenCode v2에서 사용자 확인 후 수락할 수 있다.
-- downloads: 선택 권한으로 현재 작업 관찰 창의 후보만 수집한다. Chrome DownloadItem에는 원본 tabId가 없으므로 자동 소유 확정은 하지 않는다. 패널에서 사용자가 연결한 ID만 status/wait가 가능하다. 워커 재시작 시 제한된 상태를 복구하며 절대 경로 대신 파일명만 반환한다.
+- downloads: savePdf는 작업 탭을 디버거로 인쇄해 PDF로 저장하고, 에이전트가 만든 파일이므로 바로 그 작업에 연결한다. 그 밖에는 선택 권한으로 현재 작업 관찰 창의 후보만 수집한다. Chrome DownloadItem에는 원본 tabId가 없으므로 자동 소유 확정은 하지 않는다. 패널에서 사용자가 연결한 ID만 status/wait가 가능하다. 워커 재시작 시 제한된 상태를 복구하며 절대 경로 대신 파일명만 반환한다.
 
 좌표와 DOM 검사는 검사 직후 변하는 페이지나 모델 판단 오류 전체를 방지한다는 보장이 아니다. 사용자 입력과 CDP 입력의 모든 팝업을 완벽히 구분하지 못하므로 불명확한 소유는 보수적으로 사용자 입력으로 처리한다. 실제 모델의 화면 판단 평가는 도구의 합성 검증과 별도다.

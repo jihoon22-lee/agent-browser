@@ -166,7 +166,8 @@ export class World {
   private drivers: McpDriver[] = [];
   private output = "";
 
-  async start() {
+  /** `browserArgs` are added to this world's browser command line only (e.g. a Chromium feature a spec needs). */
+  async start(options: { browserArgs?: string[] } = {}) {
     await mkdir(this.config.workRoot, { recursive: true });
     this.dir = await mkdtemp(join(this.config.workRoot, "AgentBrowser-dev-e2e-"));
     try {
@@ -209,8 +210,8 @@ export class World {
           ...(customBrowser ? ["--disable-extensions"] : []),
           ...(process.env.AB_TEST_BFCACHE === '1' ? ["--disable-back-forward-cache"] : []),
         ],
-        args: customBrowser ? ["--enable-unsafe-extension-debugging"]
-          : [`--disable-extensions-except=${this.config.extensionDir}`, `--load-extension=${this.config.extensionDir}`],
+        args: [...(customBrowser ? ["--enable-unsafe-extension-debugging"]
+          : [`--disable-extensions-except=${this.config.extensionDir}`, `--load-extension=${this.config.extensionDir}`]), ...(options.browserArgs ?? [])],
       });
       const browser = this.context.browser();
       if (!browser) throw new Error("The launched browser does not expose a root CDP session");
@@ -337,4 +338,4 @@ export class World {
   }
 }
 
-export const startWorld = () => new World().start();
+export const startWorld = (options: { browserArgs?: string[] } = {}) => new World().start(options);

@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><title>Debug reads synthetic fixture</title>
+<h1>Debug reads</h1>
+<label>Synthetic name<input id="name"></label>
+<button id="log">Log synthetic message</button><button id="fetch">Fetch synthetic data</button>
+<p id="status">idle</p>
+<script>
+console.log('synthetic message before attach');
+document.querySelector('#log').onclick=()=>{
+  console.warn('synthetic warning after attach');
+  setTimeout(()=>{throw new Error('synthetic uncaught error');});
+  document.querySelector('#status').textContent='logged';
+};
+document.querySelector('#fetch').onclick=async()=>{
+  const found=await fetch('/table.html?synthetic=1',{headers:{'X-Synthetic':'synthetic-header-value'}});
+  const missing=await fetch('/missing-synthetic.json');
+  const posted=await fetch('/api/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({q:'synthetic-body-marker'})});
+  document.querySelector('#status').textContent=`fetched ${found.status} ${missing.status} ${posted.status}`;
+};
+</script>

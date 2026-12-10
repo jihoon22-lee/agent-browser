@@ -56,3 +56,12 @@ it("the agent's input command ends a running pick first; a read does not", async
   expect(document.getElementById("agent-browser-picker")).toBeNull();
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ kind: "picker-interrupt", pickId: "p3" });
 });
+
+it("listing the page's WebMCP tools is a read and leaves a running pick; calling one ends it", async () => {
+  listener({ kind: "picker-start", pickId: "p4", top: false }, { id: "test-extension" }, () => {});
+  await command({ kind: "cmd", method: "webmcp.list", params: {} });
+  expect(document.getElementById("agent-browser-picker")).not.toBeNull();
+  await command({ kind: "cmd", method: "webmcp.call", params: { name: "any" } });
+  expect(document.getElementById("agent-browser-picker")).toBeNull();
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ kind: "picker-interrupt", pickId: "p4" });
+});

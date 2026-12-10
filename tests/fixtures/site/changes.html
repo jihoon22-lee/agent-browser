@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Synthetic change list</title>
+<h1>Synthetic change list</h1>
+<p id="status">Status: draft</p>
+<ul id="items"><li>Alpha item</li><li id="beta">Beta item <button>Remove beta</button></li></ul>
+<label><input type="checkbox" id="done"> Mark done</label>
+<button id="keep">Keep me</button>
+<p id="kept">Kept 0</p>
+<script>
+let kept = 0;
+document.getElementById("keep").onclick = () => { document.getElementById("kept").textContent = "Kept " + (++kept); };
+document.querySelector("#beta button").onclick = () => document.getElementById("beta").remove();
+</script>

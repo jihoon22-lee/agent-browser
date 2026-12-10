@@ -8,6 +8,7 @@ import { cancelCommands, withCommandCancellation } from "./cancellation";
 import { deliveringAgentInput, observeUserInput } from "./user-input";
 import { interruptPicker, pickerAt, startPicker, stopPicker } from "./picker";
 import { PICKER_SINK_PATH } from "../protocol/picker";
+import { pageTools } from "./webmcp";
 
 declare global { interface Window { __agentBrowserContent?: boolean } }
 
@@ -17,7 +18,7 @@ if (!window.__agentBrowserContent) {
   // BFCache restores the same document and JS heap: old refs must not revive.
   window.addEventListener('pagehide', resetRegistry);
   // Commands that only read the page; any other is the agent's input, which no element pick may sit under.
-  const READS = new Set(["snapshot", "conditions", "extract", "wait", "link", "close-check"]);
+  const READS = new Set(["snapshot", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
   let acting = 0;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
@@ -65,6 +66,7 @@ if (!window.__agentBrowserContent) {
     if (input) { interruptPicker(); acting++; }
     (async () => {
       if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => takeSnapshot({ ...msg.params, checkLayout: true }));
+      if (msg.method === "webmcp.list" || msg.method === "webmcp.call") return pageTools(msg.method, msg.params);
       return runAction(msg.method, msg.params);
     })().finally(() => { if (input) acting--; }).then(
       (result) => sendResponse({ ok: true, result }),

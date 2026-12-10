@@ -91,7 +91,7 @@ jobs:
       - name: Linux optional downloads permission fixture
         env:
           AB_TEST_DOWNLOADS: '1'
-        run: pnpm --filter agent-browser-e2e exec playwright test advanced-browser.spec.ts -g "A07|A24"
+        run: pnpm --filter agent-browser-e2e exec playwright test advanced-browser.spec.ts save-pdf.spec.ts -g "A07|A24|P01"
       - name: Collect synthetic browser quality metrics (Linux)
         env:
           AB_METRICS_RUN: ci-linux
@@ -165,7 +165,7 @@ jobs:
       - name: Native Windows optional downloads permission fixture
         env:
           AB_TEST_DOWNLOADS: '1'
-        run: node tests/e2e/windows-run.ts -- advanced-browser.spec.ts -g "A07|A24"
+        run: node tests/e2e/windows-run.ts -- advanced-browser.spec.ts save-pdf.spec.ts -g "A07|A24|P01"
       - name: Native Windows request target boundaries
         env:
           AB_BRIDGE_EXE: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release\browser-bridge.exe
