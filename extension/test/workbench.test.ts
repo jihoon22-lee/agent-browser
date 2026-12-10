@@ -249,6 +249,24 @@ it.each(["전체 분기", "새 세션", "여기서 분기"])("does not select a 
   await act(async () => pending.resolve({ ...sessions[0], id: "ses-late", title: "늦은 세션" }));
   expect(host.querySelector(".conversation h2")?.textContent).toBe("둘째 대화"); expect(composerValue().value).toBe("둘째 대화 초안");
 });
+it("keeps the user's draft when an A2UI action is queued into the composer during a running reply", async () => {
+  const card = JSON.stringify({ version: "1.0", createSurface: { surfaceId: "pick", components: [{ id: "root", component: "Button", label: "이대로 적용", action: { event: { name: "apply_plan" } } }] } });
+  messages.push({ info: { ...info, id: "msg-card", role: "assistant", time: { created: 2, completed: 3 } }, parts: [{ id: "prt-card", type: "text", text: `선택하세요.\n\n\`\`\`a2ui\n${card}\n\`\`\`` }] });
+  await render(); await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: "busy" } } }));
+  const action = () => [...host.querySelectorAll<HTMLButtonElement>(".a2ui-shell button")].find(element => element.textContent?.includes("이대로 적용"))!;
+  await draftValue("내가 쓰던 메모");
+  await act(async () => action().click());
+  expect(composerValue().value.startsWith("내가 쓰던 메모\n\n[A2UI 액션: apply_plan]")).toBe(true);
+  await draftValue("");
+  await act(async () => action().click());
+  expect(composerValue().value).toBe("[A2UI 액션: apply_plan]");
+  // When idle the action is sent directly and the draft stays untouched.
+  await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: "idle" } } }));
+  await draftValue("다른 초안");
+  await act(async () => action().click());
+  expect(test.post.mock.calls.some(([path, body]) => path.endsWith("/prompt_async") && JSON.stringify(body).includes("apply_plan"))).toBe(true);
+  expect(composerValue().value).toBe("다른 초안");
+});
 it("stops the explicitly selected response after closing an unknown browser operation gate", async () => {
   await render(); await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: "busy" } } }));
   await act(async () => button("응답 중단").click()); expect(test.calls).toEqual(["bridge-gate", "/session/ses-one/abort"]);
