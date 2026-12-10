@@ -17,8 +17,9 @@ export type RuntimeCapabilities = {
   vcs?: boolean;
   revertStage?: boolean;
   persistentPty?: boolean;
-  /** Not reported by the Bridge: the v2 adapter reads it from the server's OpenAPI document itself. */
+  /** Not reported by the Bridge: the v2 adapter reads these from the server's OpenAPI document itself. */
   automation?: boolean;
+  fsWrite?: boolean;
 };
 
 export type AgentConnection = {
@@ -214,4 +215,10 @@ export interface AgentClient {
   createAutomation?(input: AutomationInput): Promise<AutomationInfo>;
   controlAutomation?(id: string, action: "pause" | "resume" | "run"): Promise<AutomationInfo>;
   deleteAutomation?(id: string): Promise<void>;
+  /** v2 (capability `fsWrite`): whether a file exists in the panel's folder. A missing file is false; anything else,
+   * a missing folder included, throws. */
+  projectFileExists?(path: string): Promise<boolean>;
+  /** v2 `/api/experimental/fs/write` (capability `fsWrite`): writes a file in the panel's folder, creating its parent
+   * folders, and returns the path the server wrote. v1 has no file-write API. */
+  writeProjectFile?(path: string, content: string): Promise<{ path?: string }>;
 }

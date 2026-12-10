@@ -23,6 +23,8 @@ import { AutomationPanel } from "./AutomationPanel";
 import { ProjectList } from "./ProjectList";
 import { ElementPicker, PickedChip } from "./ElementPicker";
 import { pickedChip } from "./element-pick";
+import { SaveAsPanel } from "./SaveAsPanel";
+import { latestUserText } from "./save-as";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
 import { ArtifactCard } from "./a2ui/catalog";
@@ -1046,6 +1048,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const automationPanel = wb.apiVersion === "v2" && wb.capabilities.automation
     ? <AutomationPanel api={wb.client.current} revision={wb.connectionRevision} currentSessionId={wb.sessionId} sessions={wb.session && !wb.sessions.some(item => item.id === wb.session!.id) ? [wb.session, ...wb.sessions] : wb.sessions} />
     : null;
+  // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
+  // mounted across a reconnect (another project folder), which drops only its preview.
+  const saveAsPanel = wb.profileId ? <SaveAsPanel api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
@@ -1064,7 +1069,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><p className="muted">화면 밝기와 취향에 맞는 색을 선택하세요.</p><label>테마<select aria-label="테마" value={theme} onChange={event => chooseTheme(event.target.value)}>{(["system", ...THEMES] as const).map(name => <option key={name} value={name}>{themeNames[name]}</option>)}</select></label><div className="theme-grid">{THEMES.map(name => { const colors = themeTokens(name); return <button key={name} className="theme-card" aria-pressed={theme === name} onClick={() => chooseTheme(name)}><span className="theme-preview" style={{ background: colors["--canvas"] }} aria-hidden="true"><span style={{ background: colors["--surface"], borderColor: colors["--control-border"] }}><i style={{ background: colors["--accent"] }} /><i style={{ background: colors["--text"] }} /><i style={{ background: colors["--muted"] }} /></span></span><strong>{themeNames[name].split(" · ")[0]}</strong><small>{themeNames[name].split(" · ")[1]}</small></button>; })}</div><p className="theme-credit">Catppuccin 색상 · MIT License</p></div>
       </aside>
     </div>

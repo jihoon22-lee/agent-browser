@@ -19,7 +19,7 @@ describe("v2 automation capability", () => {
     // The Bridge's keys resolve at once, without a request, so the reads that need them never wait for the spec.
     expect(await api.detectCapabilities()).toEqual({ instructions: true, vcs: true });
     expect(seen).toEqual([]);
-    expect(await api.detectPanelCapabilities()).toEqual({ instructions: true, vcs: true, automation: true });
+    expect(await api.detectPanelCapabilities()).toEqual({ instructions: true, vcs: true, automation: true, fsWrite: false });
     await api.detectPanelCapabilities();
     expect(seen).toEqual(["/openapi.json"]);
     expect(api.capabilities.automation).toBe(true);

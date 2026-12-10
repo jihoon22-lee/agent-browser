@@ -64,6 +64,9 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     // a client re-reads. `automationRuns` logs run-now calls; the fixture never calls a model for them.
     automations: [],
     automationRuns: [],
+    // Project files written through /api/experimental/fs/write, by absolute path; read back through /api/fs/read.
+    files: new Map(),
+    fileListDelayMs: 100,
     // GET /api/project (no location) answers a bare array of {id, canonical, vcs, time, sandboxes} (2.4.5/2.5.1 spec).
     projects: [
       { id: 'synthetic-v2', canonical: directory, vcs: 'git', time: { created: 1_765_000_000_000, updated: 1_765_100_000_000 }, sandboxes: [] },
@@ -318,6 +321,43 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     return job;
   };
 
+  // A project file's absolute path: the request's location[directory] (or the fixture's folder) joined with `rel`.
+  const projectFile = (url, rel) => rel.startsWith('/') ? rel : `${(url.searchParams.get('location[directory]') || directory).replace(/\/+$/, '')}/${rel}`;
+  // A written file's frontmatter value (the panel quotes values as JSON strings).
+  const frontValue = (text, key) => {
+    const front = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? '';
+    const value = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)?.[1]?.trim();
+    if (value === undefined) return undefined;
+    try { return JSON.parse(value); } catch { return value; }
+  };
+  // POST /api/experimental/fs/write?location[directory]=D&path=rel as measured on 2.4.5/2.5.1: raw bytes as
+  // application/octet-stream (anything else 415), parent folders created, {location, data:{path}} back. New
+  // .opencode/{command,commands}/<name>.md and .opencode/{skill,skills}/<name>/SKILL.md files reach the lists a moment later
+  // (`fileListDelayMs`; about 1 s on a real server), announced by command.updated / skill.updated.
+  function fsWrite(method, url, type, text, send) {
+    if (method !== 'POST') return send({ _tag: 'InvalidRequestError', message: 'Method not allowed' }, 405);
+    if (!String(type ?? '').toLowerCase().startsWith('application/octet-stream')) return send({ _tag: 'InvalidRequestError', message: 'Unsupported Media Type' }, 415);
+    const rel = url.searchParams.get('path');
+    if (!rel) return send({ _tag: 'InvalidRequestError', message: 'Missing path', kind: 'Query', field: 'path' }, 400);
+    const absolute = projectFile(url, rel);
+    state.files.set(absolute, text);
+    const command = /^\.opencode\/commands?\/([^/]+)\.md$/.exec(rel), skill = /^\.opencode\/skills?\/([^/]+)\/SKILL\.md$/.exec(rel);
+    const body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (command && !commands.some((item) => item.name === command[1])) {
+        commands.push({ name: command[1], source: 'command', description: frontValue(text, 'description') ?? '', template: body });
+        emit('command.updated', {});
+      }
+      if (skill && !skills.some((item) => item.name === skill[1])) {
+        skills.push({ id: `skill-${skill[1]}`, name: frontValue(text, 'name') ?? skill[1], description: frontValue(text, 'description') ?? '', path: absolute, content: body });
+        emit('skill.updated', {});
+      }
+    }, state.fileListDelayMs);
+    timers.add(timer);
+    return send({ location: { directory: url.searchParams.get('location[directory]') || directory }, data: { path: absolute } });
+  }
+
   // /api/experimental/automation in the measured 2.4.5/2.5.1 shapes: {data: Automation.Info} answers, DELETE 204, and
   // InvalidRequestError/SessionNotFoundError/AutomationNotFoundError bodies. Error messages are synthetic.
   const DURATION = /^(\d+)\s*(second|minute|hour|day)s?$/;
@@ -393,13 +433,21 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
 
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = decodeURIComponent(url.pathname);
-    let raw = '';
+    const chunks = [];
+    let size = 0;
     for await (const chunk of req) {
-      raw += chunk;
-      if (raw.length > 25 * 1024 * 1024) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > 25 * 1024 * 1024) {
         send({ error: { message: 'Too large' } }, 413);
         return;
       }
+    }
+    const raw = Buffer.concat(chunks).toString('utf8');
+    // Raw bytes, not JSON: answered before the JSON body is parsed.
+    if (path === '/api/experimental/fs/write') {
+      state.requests.push({ method: req.method, path, query: Object.fromEntries(url.searchParams), body: raw, contentType: req.headers['content-type'] });
+      return fsWrite(req.method, url, req.headers['content-type'], raw, send);
     }
     let body = {};
     try {
@@ -504,6 +552,15 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         return send({ data: [{ name: '합성 v2 파일.txt', path: '합성 v2 파일.txt', type: 'file', ignored: false }] });
       }
       if (path.startsWith('/api/fs/read/')) {
+        // Project command and skill files are real fixture files: a missing one is the measured 404 FileNotFoundError.
+        const rel = path.slice('/api/fs/read/'.length);
+        if (rel.startsWith('.opencode/')) {
+          const absolute = projectFile(url, rel);
+          if (!state.files.has(absolute)) return send({ _tag: 'FileNotFoundError', path: absolute, message: `File not found: ${absolute}` }, 404);
+          res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' });
+          res.end(state.files.get(absolute));
+          return;
+        }
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('v2 서버 파일 합성 내용');
         return;

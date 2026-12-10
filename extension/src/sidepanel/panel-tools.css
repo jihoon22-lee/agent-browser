@@ -77,3 +77,19 @@
 .pick-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--muted); }
 .pick-chip-ref { flex: none; font-size: 10px; }
+
+/* Tools drawer: save a prompt as a command or skill file. */
+.save-hint { margin: 6px 0; font-size: 11.5px; }
+.save-kind { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 6px; font-size: 12px; }
+.save-kind label { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-weight: 500; }
+.save-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; margin: 6px 0; font-size: 12px; }
+.save-field input, .save-field textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.save-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 6px; }
+.save-actions button { min-height: 26px; padding: 2px 9px; font-size: 11.5px; }
+.save-error { margin: 6px 0 0; color: var(--danger); font-size: 11.5px; overflow-wrap: anywhere; }
+.save-preview { min-width: 0; margin-top: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); font-size: 11.5px; }
+.save-preview p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.save-preview code, .save-status code { overflow-wrap: anywhere; }
+.save-preview pre { margin: 4px 0; padding: 6px 8px; max-height: 14em; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.save-note { color: var(--muted); }
+.save-status { margin: 6px 0 0; font-size: 11.5px; overflow-wrap: anywhere; }
