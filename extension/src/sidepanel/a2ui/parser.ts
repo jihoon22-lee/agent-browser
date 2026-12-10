@@ -1678,6 +1678,33 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
     }
   }
 
+  // A run of bare components (no message envelope) is one component list for one surface: children refer to
+  // siblings by id. Group each run so it is not split into one surface per component.
+  const grouped: unknown[] = [];
+  let bareRun: unknown[] | undefined;
+  const bareRuns = new Set<unknown>();
+  for (const item of items) {
+    if (isInlineComponent(item)) {
+      if (!bareRun) {
+        bareRun = [];
+        const group = { components: bareRun };
+        bareRuns.add(group);
+        grouped.push(group);
+      }
+      bareRun.push(item);
+    } else {
+      bareRun = undefined;
+      grouped.push(item);
+    }
+  }
+  // Repeated ids mean the components are separate snippets, not one tree: keep one surface per component.
+  items = grouped.flatMap(item => {
+    const run = bareRuns.has(item) ? (item as { components: unknown[] }).components : undefined;
+    if (!run || run.length < 2) return [item];
+    const ids = run.map(c => (isRecord(c) && typeof c.id === "string" ? c.id : undefined)).filter((id): id is string => id !== undefined);
+    return new Set(ids).size === ids.length ? [item] : run;
+  });
+
   const idReg = createIdRegistry();
   const rawNormalized: Array<Record<string, unknown>> = [];
   let lastSurfaceId: string | undefined;

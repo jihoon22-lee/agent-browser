@@ -104,6 +104,40 @@ describe("parseA2uiBlock", () => {
     expect(host.textContent).toContain("초기 값");
   });
 
+  it("keeps a top-level array of bare components in one surface while message arrays keep their surfaceIds", () => {
+    const surfacesOf = (value: unknown) => {
+      const parsed = parseA2uiBlock(JSON.stringify(value));
+      expect(parsed.ok).toBe(true);
+      return parsed.ok ? parsed.messages.filter((m: any) => m.createSurface).map((m: any) => m.createSurface) : [];
+    };
+    const bare = surfacesOf([
+      { id: "root", component: "Card", child: "body" },
+      { id: "body", component: "Column", children: ["t1", "t2"] },
+      { id: "t1", component: "Text", text: "첫째" },
+      { id: "t2", component: "Text", text: "둘째" },
+    ]);
+    expect(bare).toHaveLength(1);
+    const byId = new Map(bare[0].components.map((c: any) => [c.id, c]));
+    expect((byId.get("root") as any).component).toBe("Card");
+    expect((byId.get("root") as any).child).toBe("body");
+    expect((byId.get("body") as any).children).toEqual(["t1", "t2"]);
+
+    // Control: bare components that repeat an id are separate snippets and keep one surface each.
+    expect(surfacesOf([
+      { id: "root", component: "Text", text: "A" },
+      { id: "root", component: "Text", text: "B" },
+    ]).map((s: any) => s.components[0].text)).toEqual(["A", "B"]);
+    // Controls: two messages with different surfaceIds stay two surfaces; create + update of one surface stay one.
+    expect(surfacesOf([
+      { version: "1.0", createSurface: { surfaceId: "a", components: [{ id: "root", component: "Text", text: "A" }] } },
+      { version: "1.0", createSurface: { surfaceId: "b", components: [{ id: "root", component: "Text", text: "B" }] } },
+    ]).map((s: any) => s.surfaceId)).toEqual(["a", "b"]);
+    expect(surfacesOf([
+      { version: "1.0", createSurface: { surfaceId: "a" } },
+      { version: "1.0", updateComponents: { surfaceId: "a", components: [{ id: "root", component: "Text", text: "A" }] } },
+    ]).map((s: any) => s.surfaceId)).toEqual(["a"]);
+  });
+
   it("rejects empty, malformed, and oversized payloads cleanly", () => {
     expect(parseA2uiBlock("").ok).toBe(false);
     expect(parseA2uiBlock("{broken json").ok).toBe(false);
