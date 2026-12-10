@@ -69,7 +69,11 @@ pub struct ServerState {
     pub pairing: StdMutex<Option<PairingWindow>>,
     /// The extension that last asked for pairing, so the installer can show it was loaded.
     pub pair_seen: StdMutex<Option<(String, std::time::Instant)>>,
+    /// How long a disconnected browser may stay away before its operations and requests are reclaimed.
+    pub disconnect_grace: Duration,
 }
+
+pub(super) const DISCONNECT_GRACE: Duration = Duration::from_secs(45);
 
 impl ServerState {
     pub fn new(home: std::path::PathBuf, cfg: Config) -> Self {
@@ -91,6 +95,7 @@ impl ServerState {
             selection: tokio::sync::RwLock::new(()),
             pairing: StdMutex::new(None),
             pair_seen: StdMutex::new(None),
+            disconnect_grace: DISCONNECT_GRACE,
         }
     }
 
@@ -240,8 +245,9 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             // operations/requests so another profile or restarted worker is not permanently blocked.
             let orphan_state = state.clone();
             let orphan_client = hello.client_id.clone();
+            let grace = state.disconnect_grace;
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(45)).await;
+                tokio::time::sleep(grace).await;
                 // A browser that reconnected and dropped again is judged by the timer of that later disconnect.
                 if orphan_state.registry.stayed_away_since(&orphan_client, conn) {
                     let (aborted, cleared) = orphan_state.ops.abort_client(&orphan_client);
