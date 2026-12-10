@@ -364,3 +364,22 @@ async fn a_request_survives_a_link_drop_inside_the_grace() {
     let implicit = tool(&mut mcp, "browser_snapshot", json!({})).await;
     assert_eq!((implicit["ok"].clone(), implicit["operationId"].clone()), (json!(true), read["operationId"].clone()), "{implicit}");
 }
+
+#[tokio::test]
+async fn a_request_the_extension_or_the_user_ended_cannot_be_begun_again() {
+    let f = setup(false).await;
+    let begin = |id: &str| f.ext.request("request.begin", json!({"requestId":id,"clientId":"cli-1","tabId":11,"profileId":"p","sessionId":"ses_panel","directory":DIR}));
+    let ended = f.ext.request("request.end", json!({"requestId":"req","clientId":"cli-1"})).await;
+    assert!(matches!(ended, Envelope::Res { ok: true, .. }));
+    let again = begin("req").await;
+    assert_eq!(err_code(&again), Some(agent_browser_bridge::rpc::ErrorCode::OperationInvalid), "{again:?}");
+    // The user's Stop of a request's operation ends that request as well.
+    let other = begin("req-2").await;
+    assert!(matches!(other, Envelope::Res { ok: true, .. }), "{other:?}");
+    let mut mcp = proxy(&f, Some("rid-now"), DIR).await;
+    let read = tool(&mut mcp, "browser_snapshot", json!({})).await;
+    let stopped = f.ext.request("operation.abort", json!({"operationId": read["operationId"]})).await;
+    assert!(matches!(stopped, Envelope::Res { ok: true, .. }), "{stopped:?}");
+    let resumed = begin("req-2").await;
+    assert_eq!(err_code(&resumed), Some(agent_browser_bridge::rpc::ErrorCode::OperationInvalid), "{resumed:?}");
+}
