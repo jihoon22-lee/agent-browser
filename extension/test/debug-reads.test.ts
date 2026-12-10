@@ -73,6 +73,31 @@ it('records console messages only from when the debugger attached, and says so i
   expect(result).toMatchObject({ kind: 'console', total: 3, offset: 0, nextOffset: null, dropped: 0 });
 });
 
+it('asks Chrome to keep no response bodies, and lets logged objects go once recorded', async () => {
+  const t = setup();
+  const releases: Array<() => void> = [];
+  const send = t.raw.send as unknown as ReturnType<typeof vi.fn<(tabId: number, method: string, params?: object) => Promise<object>>>;
+  const plain = send.getMockImplementation()!;
+  send.mockImplementation((tabId: number, method: string, params?: object) => method === 'Runtime.releaseObjectGroup'
+    ? (t.sent.push([tabId, method, params]), new Promise<object>(resolve => releases.push(() => resolve({}))))
+    : plain(tabId, method, params));
+  await t.reads.api.attach(1);
+  // The smallest buffers the protocol accepts: no body is kept for Network.getResponseBody.
+  expect(t.sent.find(([, method]) => method === 'Network.enable')![2]).toEqual({ maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 });
+  const released = () => t.sent.filter(([, method, params]) => method === 'Runtime.releaseObjectGroup' && (params as any)?.objectGroup === 'console').length;
+  const log = (i: number) => t.emit('Runtime.consoleAPICalled', { type: 'log', timestamp: t.tick(1), args: [{ type: 'object', objectId: `o${i}`, description: 'Object' }] });
+  for (let i = 0; i < 50; i++) log(i);
+  // One release in flight however many messages arrive; one more after it for those that came meanwhile.
+  expect(released()).toBe(1);
+  releases.shift()!(); await Promise.resolve(); await Promise.resolve();
+  expect(released()).toBe(2);
+  releases.shift()!(); await Promise.resolve(); await Promise.resolve();
+  expect(released()).toBe(2);
+  t.emit('Runtime.exceptionThrown', { timestamp: t.tick(1), exceptionDetails: { text: 'Uncaught', exception: { type: 'object', objectId: 'e1', description: 'Error: synthetic' } } });
+  expect(released()).toBe(3);
+  expect((await t.reads.handle(request('console'), signal) as any).total).toBe(51);
+});
+
 it('keeps network method, URL, status and resource type only', async () => {
   const t = setup();
   await t.reads.api.attach(1);

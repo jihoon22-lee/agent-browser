@@ -12,7 +12,9 @@ export const isDebugKind = (kind: unknown) => typeof kind === 'string' && DEBUG_
 type ConsoleRecord = { level: string; text: string; at: string; url?: string; line?: number };
 /** Only these four fields: no header values, no bodies, nothing else from the event. */
 type NetworkRecord = { method: string; url: string; status: number | 'failed' | 'pending'; type: string };
-type TabRecords = { since: number; console: ConsoleRecord[]; network: NetworkRecord[]; requests: Map<string, NetworkRecord>; owners: Map<NetworkRecord, string>; droppedConsole: number; droppedNetwork: number };
+type TabRecords = { since: number; console: ConsoleRecord[]; network: NetworkRecord[]; requests: Map<string, NetworkRecord>; owners: Map<NetworkRecord, string>; droppedConsole: number; droppedNetwork: number;
+  /** A release of logged objects is in flight; `again` asks for one more after it. */
+  releasing: boolean; again: boolean };
 
 const RING = 500, TEXT = 1000, URL_CHARS = 1000, EXTRACT_BYTES = 28_000;
 const RECORD_NOTE = 'Recorded only from when the debugger attached (recordingSince) on this tab; detaching it or restarting the extension clears the records.';
@@ -46,19 +48,36 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
   function start(tabId: number) {
     const existing = tabs.get(tabId);
     if (existing) return Promise.resolve(existing);
-    const records: TabRecords = { since: now(), console: [], network: [], requests: new Map(), owners: new Map(), droppedConsole: 0, droppedNetwork: 0 };
+    const records: TabRecords = { since: now(), console: [], network: [], requests: new Map(), owners: new Map(), droppedConsole: 0, droppedNetwork: 0, releasing: false, again: false };
     tabs.set(tabId, records);
-    // Network.enable keeps no bodies for us: we never ask for them, and post data is not attached to events.
-    return Promise.all([raw.send(tabId, 'Runtime.enable'), raw.send(tabId, 'Log.enable'), raw.send(tabId, 'Network.enable', { maxPostDataSize: 0 })])
+    // We never read bodies: zero buffers (accepted by Chrome 156 and 158) keep none for Network.getResponseBody,
+    // and post data is not attached to events.
+    return Promise.all([raw.send(tabId, 'Runtime.enable'), raw.send(tabId, 'Log.enable'), raw.send(tabId, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 })])
       .then(() => records, error => { if (tabs.get(tabId) === records) tabs.delete(tabId); throw error; });
   }
   const clear = (tabId: number) => { tabs.delete(tabId); };
+  /**
+   * Each console event holds its arguments for this debugger session until released, past the 1,000
+   * messages Chrome itself keeps: the text is already recorded, so let them go. Only this session's
+   * handles are released (not Runtime.discardConsoleEntries, which would empty the console DevTools
+   * shows). One release in flight per tab, and one more if messages arrived meanwhile.
+   */
+  function release(tabId: number, records: TabRecords) {
+    if (records.releasing) { records.again = true; return; }
+    records.releasing = true; records.again = false;
+    void raw.send(tabId, 'Runtime.releaseObjectGroup', { objectGroup: 'console' }).catch(() => {}).finally(() => {
+      records.releasing = false;
+      if (records.again && tabs.get(tabId) === records) release(tabId, records);
+    });
+  }
   raw.onDetach(tabId => clear(tabId));
   raw.onEvent((tabId, method, p: any) => {
     const records = tabs.get(tabId);
     if (!records) return;
     const fresh = (at: unknown) => typeof at !== 'number' || at >= records.since;
     const add = (record: ConsoleRecord) => { if (ring(records.console, record)) records.droppedConsole++; };
+    // Replayed messages from before the attach hold objects too, so every console event triggers a release.
+    if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') release(tabId, records);
     if (method === 'Runtime.consoleAPICalled' && fresh(p?.timestamp)) {
       const frame = p.stackTrace?.callFrames?.[0];
       add({ level: String(p.type ?? 'log'), text: clipText((p.args ?? []).map(describe).join(' '), TEXT), at: iso(p.timestamp ?? now()), ...location(frame?.url, frame?.lineNumber) });
