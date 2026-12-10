@@ -17,7 +17,9 @@ export function evaluateFormWhen(when: unknown, values: Record<string, unknown>)
     const { key, op, value } = clause as Partial<FormWhenClause>;
     if (typeof key !== "string") continue;
     const current = values[key];
-    const equal = Array.isArray(current) ? current.includes(value) : current === value;
+    // Number inputs hold their text; compare a numeric clause against a non-empty numeric string by value.
+    const numericText = typeof value === "number" && typeof current === "string" && current.trim() !== "";
+    const equal = Array.isArray(current) ? current.includes(value) : numericText ? Number(current) === value : current === value;
     if (op === "eq" && !equal) return false;
     if (op === "neq" && equal) return false;
   }
