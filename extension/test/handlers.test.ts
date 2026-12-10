@@ -1236,8 +1236,15 @@ describe('a tab Chrome discarded (Memory Saver)', () => {
         let reloads = 0;
         discard(w);
         w.api.tabsReload = async () => { reloads++; };
-        await expect(h(request('browser.click', { ref }))).rejects.toMatchObject({ code: 'STALE_ELEMENT' });
+        await expect(h(request('browser.click', { ref }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
         expect(reloads).toBe(0);
         expect(w.sent.filter(s => s.msg.kind === 'cmd' && s.msg.method === 'click')).toEqual([]);
+    });
+    it('a write without a ref also asks for a fresh snapshot', async () => {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        await firstRef(h);
+        discard(w);
+        await expect(h(request('browser.scroll', { direction: 'down' }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+        expect(w.sent.filter(s => s.msg.kind === 'cmd' && s.msg.method === 'scroll')).toEqual([]);
     });
 });

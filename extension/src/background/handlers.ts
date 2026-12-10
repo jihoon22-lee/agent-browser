@@ -295,7 +295,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         await check(req, signal);
         const tabId = tab.id!;
         // Chrome unloaded the tab to save memory (Memory Saver): no document is left to read. A read
-        // reloads it once, as activating the tab would; a write finds no document and asks for a snapshot.
+        // reloads it once, as activating the tab would; a write is not run and asks for that snapshot.
+        if (tab.discarded && WRITE.has(req.method) && req.method !== 'browser.navigate')
+            throw new ProtocolError('STALE_ELEMENT', 'Chrome unloaded this tab to save memory, so its page is gone. Take a fresh browser_snapshot (it reloads the tab) before acting.', 'safe', { executed: false });
         if (tab.discarded && !WRITE.has(req.method)) {
             if ((await loadedTab(api, tabId, () => api.tabsReload(tabId), signal, true)).discarded)
                 throw new ProtocolError('FRAME_UNAVAILABLE', 'Chrome did not reload this unloaded tab. Activate it in Chrome, then take a snapshot.', 'safe');
