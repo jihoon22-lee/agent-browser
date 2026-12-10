@@ -563,10 +563,13 @@ try {
             Assert ($report -notmatch [regex]::Escape($diagInstall)) 'Diagnose printed an installation path'
             $null=Stop-OwnedBridge (Read-InstallState $diagInstall)
             $diagState=Read-InstallState $diagInstall; $exeBytes=[IO.File]::ReadAllBytes($diagState.CurrentExe)
-            $append=[IO.File]::Open($diagState.CurrentExe, 'Append'); try { $append.WriteByte(0) } finally { $append.Dispose() }
+            # The stopped Bridge's image, or a virus scanner, can hold the executable for a moment.
+            for ($attempt=0; ; $attempt++) { try { $append=[IO.File]::Open($diagState.CurrentExe, 'Append'); break } catch { if ($attempt -ge 100) { throw }; Start-Sleep -Milliseconds 200 } }
+            try { $append.WriteByte(0) } finally { $append.Dispose() }
             try {
                 Assert-Throws { & (Join-Path $diagInstall 'start-bridge.ps1') } 'Start launched a modified Bridge executable'
                 $refused=(& (Join-Path $Scripts 'diagnose.ps1') -InstallDir $diagInstall) -join "`n"
+                Assert ($LASTEXITCODE -eq 1) ('Diagnose refused a modified Bridge with exit code ' + $LASTEXITCODE)
                 Assert ($refused -match 'DIAG_INSTALLATION_UNVERIFIED' -and $refused -notmatch 'Collecting diagnostics') 'Diagnose ran a modified Bridge executable'
             } finally {
                 # A virus scanner may still be reading the changed executable.
@@ -587,6 +590,9 @@ try {
         }
     }
     $success=$true
+    # Some cases run scripts that are expected to fail (diagnose exits 1 on a modified Bridge). A
+    # passing run must not end with their exit code: the CI step would report it as its own.
+    $global:LASTEXITCODE=0
     Write-Output ('PASS installer integration cases=' + $passed + '; processTests=' + (-not $SkipProcessTests))
 } finally {
     foreach ($path in $activeInstalls) {
