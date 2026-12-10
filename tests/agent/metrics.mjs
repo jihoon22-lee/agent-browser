@@ -1,17 +1,8 @@
-import { EXPECTED_VALUES, stopReason, parseOutcome } from './runner-lib.mjs';
+import { EXPECTED_VALUES, stopReason, extractCalls } from './runner-lib.mjs';
 
-function callsFrom(events) {
-  const calls=new Map();
-  for(const e of events)if(e.type==='tool_use' && (e.part?.callID||e.part?.id))calls.set(e.part.callID??e.part.id,e.part);
-  return [...calls.values()].map(part=>{
-    const outcome=parseOutcome(part.state?.output);
-    const name=part.tool?.replace(/^browser_(?=browser_)/,'');
-    return {part,name,outcome,success:part.state?.status==='completed'&&outcome?.ok===true&&outcome.tool===name};
-  });
-}
 const finite=n=>Number.isFinite(n)&&n>=0;
 export function collectModelMetrics(events,elapsedMs) {
-  const calls=callsFrom(events),steps=new Map();
+  const calls=extractCalls(events),steps=new Map();
   events.forEach((event,index)=>{if(event.type==='step_finish')steps.set(event.part?.id??`event-${index}`,event.part);});
   const usage=[...steps.values()].map(part=>{
     const t=part?.tokens;
@@ -23,10 +14,14 @@ export function collectModelMetrics(events,elapsedMs) {
   // its reported total when present; do not invent a total by adding categories.
   const totals=[...steps.values()].map(part=>part?.tokens?.total);
   if(tokens)tokens.total=totals.every(finite)?totals.reduce((a,b)=>a+b,0):null;
-  const durations=calls.map(c=>{const t=c.part.state?.time;return finite(t?.start)&&finite(t?.end)&&t.end>=t.start?t.end-t.start:null;});
-  const outputs=calls.map(c=>typeof c.part.state?.output==='string'?Buffer.byteLength(c.part.state.output):null);
+  // Time and output belong to the tool part: a native call, or a whole Code Mode execute.
+  const parts=[...new Set([...calls.map(c=>c.part),...calls.wrappers.map(w=>w.part)])];
+  const durations=parts.map(p=>{const t=p.state?.time;return finite(t?.start)&&finite(t?.end)&&t.end>=t.start?t.end-t.start:null;});
+  const outputs=parts.map(p=>typeof p.state?.output==='string'?Buffer.byteLength(p.state.output):null);
   return {elapsedMs:finite(elapsedMs)?elapsedMs:null,modelSteps:steps.size||null,usageSteps:usage.filter(Boolean).length,tokens,
     toolCalls:calls.length,failedTools:calls.filter(c=>!c.success).length,
+    codeModeCalls:calls.filter(c=>c.source==='codemode').length,executeCalls:calls.wrappers.length,
+    unreturnedResults:calls.filter(c=>c.source==='codemode'&&c.outcome===null).length,
     explicitSnapshots:calls.filter(c=>c.name==='browser_snapshot').length,
     consecutiveSnapshots:calls.filter((c,i)=>i>0&&c.name==='browser_snapshot'&&calls[i-1].name==='browser_snapshot').length,
     recoveryErrors:calls.filter(c=>['STALE_ELEMENT','EXECUTION_UNKNOWN','BROWSER_DISCONNECTED'].includes(c.outcome?.error?.code)).length,
@@ -37,7 +32,8 @@ export function collectModelMetrics(events,elapsedMs) {
 /** Goal evaluation admits different tool recipes. Fixture writes and independent tab listing
  * are the oracle; reads/return/release also require actual successful tool evidence, never prose. */
 export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,category,fixtureUrl,initialTabId,finalTabs,paid=false}) {
-  const calls=callsFrom(events),successful=calls.filter(c=>c.success);
+  // Data checks need a result the model saw; a Code Mode call it did not return has none.
+  const calls=extractCalls(events),successful=calls.filter(c=>c.success&&c.outcome);
   const searches=(fixtureLog?.events??[]).filter(e=>e.type==='search');
   const initialIds=new Set((preflight?.tabs?.data?.tabs??[{tabId:initialTabId}]).map(t=>t.tabId));
   const tabs=finalTabs?.data?.tabs??[];
@@ -62,7 +58,7 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
     newTab:detailIds.size>0,tableRead:readDetail,returned:currentTab===initialTabId&&tabs.some(t=>t.tabId===initialTabId&&t.url?.startsWith(fixtureUrl+'/search.html')),
     released,summaryCorrect:EXPECTED_VALUES.every(v=>finalText.includes(v)),cleanExit:exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid)};
   return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},
-    tools:{success:calls.length>0&&successful.length===calls.length,passed:successful.length,total:calls.length},model:{success:Object.values(checks).every(Boolean),checks}};
+    tools:{success:calls.length>0&&calls.every(c=>c.success),passed:calls.filter(c=>c.success).length,total:calls.length},model:{success:Object.values(checks).every(Boolean),checks}};
 }
 const escape=value=>String(value??'미측정').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function renderModelHtml(report) {
