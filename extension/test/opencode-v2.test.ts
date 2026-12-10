@@ -554,4 +554,36 @@ describe("OpenCodeV2Adapter & normalization", () => {
     expect(state.messages.v1!.map(m => m.info.id)).toEqual(["b"]);
     expect(state.history.v1).toBeUndefined();
   });
+
+  describe("artifacts the server has turned off", () => {
+    const forbidden = () => jsonResponse({ _tag: "ForbiddenError", message: "Artifacts are disabled; set experimental.artifacts in config" }, 403);
+    const make = (respond: () => Response | Promise<Response>) => {
+      const calls: string[] = [];
+      const fetcher = vi.fn(async (input: RequestInfo | URL) => { calls.push(new URL(String(input)).pathname); return respond(); });
+      const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2", capabilities: { artifacts: true } }, fetcher);
+      return { client, calls };
+    };
+
+    it("turns the capability off after a 403 and shows nothing", async () => {
+      const { client, calls } = make(forbidden);
+      await expect(client.listArtifacts("s1")).resolves.toEqual([]);
+      expect(client.capabilities.artifacts).toBe(false);
+      expect(calls).toEqual(["/api/experimental/artifacts"]);
+    });
+
+    it("keeps the capability on after a 500 or a network failure, which still surface as errors", async () => {
+      const server = make(() => jsonResponse({ message: "boom" }, 500));
+      await expect(server.client.listArtifacts("s1")).rejects.toThrow(/500/);
+      expect(server.client.capabilities.artifacts).toBe(true);
+      const network = make(() => { throw new TypeError("Failed to fetch"); });
+      await expect(network.client.listArtifacts("s1")).rejects.toThrow(/Failed to fetch/);
+      expect(network.client.capabilities.artifacts).toBe(true);
+    });
+
+    it("keeps working when the server answers 200", async () => {
+      const { client } = make(() => jsonResponse({ data: [{ id: "a1" }] }));
+      await expect(client.listArtifacts("s1")).resolves.toEqual([{ id: "a1" }]);
+      expect(client.capabilities.artifacts).toBe(true);
+    });
+  });
 });
