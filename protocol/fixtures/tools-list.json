@@ -601,7 +601,7 @@
     "title": "Pointer input"
   },
   {
-    "description": "List or answer page dialogs by dialogId (accept, prompt text). Never repeat the click that opened one; leave-page prompts are the user's.",
+    "description": "List or answer page dialogs by dialogId (accept, prompt text). Never repeat the click that opened one; accepting a leave-page prompt needs the user's OK.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
