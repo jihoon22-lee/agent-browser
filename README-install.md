@@ -131,7 +131,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $agentBrowserInstall 'uninstall.ps1') -InstallDir $agentBrowserInstall
 ```
 
-스크립트도 직접 고친 설치 파일을 같은 규칙으로 보관하고, 결과 객체의 `Kept`(원래 경로 → 보관 경로)·`Skipped`(항목·이유)와 콘솔 요약에 표시합니다. 업데이트가 건너뛴 `browser` MCP 항목을 다시 등록하려면 `-RegisterMissing`을 붙여 `setup.ps1`을 실행합니다.
+스크립트도 직접 고친 설치 파일을 같은 규칙으로 보관하고, 결과 객체의 `Kept`(원래 경로 → 보관 경로)·`Skipped`(항목·이유)와 콘솔 요약에 표시합니다. 업데이트가 건너뛴, 지워진 `browser` MCP 항목을 다시 등록하려면 `-RegisterMissing`을 붙여 업데이트합니다. 설정 파일은 설치 기록의 경로를 그대로 씁니다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir $agentBrowserInstall -RegisterMissing
+```
 
 `-RemoveData`는 해당 설치가 소유한 페어링·프로필 데이터까지 지우는 명시적 선택입니다. 복구용 데이터를 보관할 필요가 있는지 먼저 확인합니다. 기존 OpenCode의 인증·세션·다른 프로그램 데이터는 삭제하지 않습니다.
 
