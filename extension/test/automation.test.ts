@@ -49,6 +49,13 @@ describe("v2 automation capability", () => {
 });
 
 describe("v2 automation endpoints", () => {
+  it("refuses to list without a folder: with no directory the server lists every project's automations", async () => {
+    const fetcher = vi.fn(async () => json({ data: [] }));
+    const api = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "", apiVersion: "v2", capabilities: { automation: true } }, fetcher);
+    await expect(api.listAutomations()).rejects.toThrow("작업 폴더가 정해지지 않아");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("lists the folder's automations, creates a prompt automation for a session and controls one, without location parameters", async () => {
     const calls: Array<{ method: string; url: URL; body?: unknown }> = [];
     const info = { id: "aut_1", name: "아침 요약", sessionID: "ses_1", directory: "/w", trigger: { type: "every", every: "5 minutes" }, tz: "UTC", action: { type: "prompt", prompt: "요약", to: { session: "ses_1" } }, status: "active", runCount: 0 };
@@ -124,7 +131,7 @@ describe("automation panel", () => {
     };
     return api as typeof api & Partial<AgentClient>;
   }
-  const render = (api: Partial<AgentClient> | undefined, revision = 1) => act(() => root.render(createElement(AutomationPanel, { api: api as AgentClient, revision, sessions, currentSessionId: "ses_2" })));
+  const render = (api: Partial<AgentClient> | undefined, revision = 1) => act(() => root.render(createElement(AutomationPanel, { api: api as AgentClient, revision, sessions, currentSessionId: "ses_2", directory: "/w" })));
   const open = async () => { const details = host.querySelector("details")!; details.open = true; details.dispatchEvent(new Event("toggle")); await flush(); };
   const field = (label: string) => host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
   const type = (label: string, value: string) => act(() => {
@@ -146,6 +153,17 @@ describe("automation panel", () => {
     // A new connection reads again.
     await render(api, 2); await flush();
     expect(api.listAutomations).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists nothing without a panel folder and says why, since the server would list every project's automations", async () => {
+    const api = fakeApi([{ id: "aut_9", name: "다른 프로젝트", sessionID: "ses_9", trigger: { type: "every", every: "1 hour" }, tz: "UTC", action: { type: "prompt", prompt: "x" }, status: "active", runCount: 0 }]);
+    await act(() => root.render(createElement(AutomationPanel, { api: api as unknown as AgentClient, revision: 1, sessions, currentSessionId: "ses_2", directory: "" })));
+    await open();
+    expect(api.listAutomations).not.toHaveBeenCalled();
+    expect(host.querySelector(".automation-row")).toBeNull();
+    expect(host.textContent).toContain("작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다");
+    await act(async () => { button("새로 고침").click(); }); await flush();
+    expect(api.listAutomations).not.toHaveBeenCalled();
   });
 
   it("creates a prompt automation for the chosen session after checking the interval", async () => {

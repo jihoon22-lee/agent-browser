@@ -12,6 +12,8 @@ type Props = {
   /** Sessions a prompt can go to; the current one is chosen first. */
   sessions: Data[];
   currentSessionId: string;
+  /** The panel's folder; the client's own by default. Without one nothing is listed. */
+  directory?: string;
 };
 
 const blank = (sessionID: string, keep?: AutomationForm): AutomationForm => ({ name: "", kind: keep?.kind ?? "every", amount: keep?.amount ?? "1", unit: keep?.unit ?? "hour", cron: keep?.cron ?? "", at: "", tz: keep?.tz ?? localTimeZone(), sessionID, prompt: "" });
@@ -23,7 +25,9 @@ const tone = (item: AutomationInfo) => item.running || item.status === "active" 
  * resume, run now or delete them. They run inside the OpenCode server, so only while it is up. The server sends no
  * automation event, so the list is read when the section opens, after each change and on "새로 고침".
  */
-export function AutomationPanel({ api, revision, sessions, currentSessionId }: Props) {
+export function AutomationPanel({ api, revision, sessions, currentSessionId, directory }: Props) {
+  // Without a folder the server lists every project's automations, so the panel lists none.
+  const folder = (directory ?? api?.directory ?? "").trim();
   const fallback = sessions.some(session => session.id === currentSessionId) ? currentSessionId : sessions[0]?.id ?? "";
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AutomationInfo[]>([]);
@@ -41,7 +45,7 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId }: P
   useEffect(() => { setForm(previous => sessions.some(session => session.id === previous.sessionID) ? previous : { ...previous, sessionID: fallback }); }, [sessions, fallback]);
 
   const load = useCallback(async () => {
-    if (!api?.listAutomations) return;
+    if (!api?.listAutomations || !folder) return;
     const at = revision;
     setLoading(true);
     try {
@@ -49,7 +53,7 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId }: P
       if (live.current === at) { setItems(list); setLoaded(true); }
     } catch (failure) { if (live.current === at) setError(`자동화 목록을 읽지 못했습니다. ${message(failure)}`); }
     finally { if (live.current === at) setLoading(false); }
-  }, [api, revision]);
+  }, [api, revision, folder]);
   useEffect(() => { if (open) void load(); }, [open, load]);
 
   const change = <K extends keyof AutomationForm>(key: K, value: AutomationForm[K]) => setForm(previous => ({ ...previous, [key]: value }));
@@ -114,8 +118,9 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId }: P
     {notice && <p role="status" className="muted automation-message">{notice}</p>}
     <div className="automation-list-head">
       <h4 className="automation-heading">자동화 목록</h4>
-      <button type="button" className="quiet" disabled={loading} onClick={() => { setError(""); void load(); }}>새로 고침</button>
+      <button type="button" className="quiet" disabled={loading || !folder} onClick={() => { setError(""); void load(); }}>새로 고침</button>
     </div>
+    {!folder && <p className="muted automation-hint">작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다. 폴더 없이 읽으면 서버의 모든 프로젝트 자동화가 섞여 나옵니다. 실행 설정에서 작업 디렉터리를 정하세요.</p>}
     {loading && !loaded && <p className="muted automation-hint">불러오는 중…</p>}
     {loaded && !items.length && <p className="muted automation-hint">만든 자동화가 없습니다.</p>}
     {items.length > 0 && <ul className="automation-list" aria-label="자동화 목록">
