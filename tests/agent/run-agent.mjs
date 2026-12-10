@@ -311,7 +311,8 @@ async function main() {
       const prompt = template.replaceAll('{{FIXTURE_URL}}', options.fixtureUrl).replaceAll('{{TAB_ID}}', String(tabId)).replaceAll('{{QUERY}}', query).replaceAll('{{CATEGORY}}', category);
       const title = 'AgentBrowser synthetic run ' + index;
       // v2 takes the model from the isolated config, so no id is on the command line.
-      const args = family === 'v1' ? ['run', '--pure', '--format', 'json', '--title', title, '--model', options.model, '--agent', 'browser-test', prompt]
+      // v1 logs ERROR lines so a silently retried model failure stops the run instead of reaching the deadline.
+      const args = family === 'v1' ? ['run', '--pure', '--print-logs', '--log-level', 'ERROR', '--format', 'json', '--title', title, '--model', options.model, '--agent', 'browser-test', prompt]
         : ['run', '--standalone', '--format', 'json', '--title', title, '--agent', 'browser-test', prompt];
       run = await executeAgent(options, args, env, workspace, { paid, budgetLeft: budget - spent });
       await writeScrubbed(join(resultDir, 'run-' + index + '.jsonl'), run.stdout);

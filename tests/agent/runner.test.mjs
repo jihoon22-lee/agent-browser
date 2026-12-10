@@ -127,6 +127,11 @@ test('provider access denial and generic API failures retain an actionable stop 
   assert.match(stopReason([{ type: 'error', error: { name: 'APIError', data: { message: 'Provider unavailable', statusCode: 503 } } }]), /API.*503/i);
   assert.match(stopReason([{ type: 'error', error: { name: 'APIError', data: { message: 'Unauthorized', statusCode: 401 } } }]), /access denied.*401/i);
   assert.match(stopReason([{ type: 'error', error: { name: 'APIError', data: { message: 'Provider failed', statusCode: 500, responseHeaders: { 'x-request-id': 'abc429xyz' } } } }]), /API.*500/i);
+  // v1 1.19.6 logs one ERROR and retries without a JSON event; v2 emits a retry event carrying the error.
+  assert.match(stopReason([], 'timestamp=x level=ERROR run=r message="stream error" providerID=opencode error.error="AI_APICallError: Free usage limit reached."'), /quota|rate/i);
+  assert.match(stopReason([], 'timestamp=x level=ERROR run=r message="stream error" providerID=opencode error.error="AI_APICallError: socket hang up"'), /stream error/);
+  assert.equal(stopReason([], 'timestamp=x level=INFO run=r message="stream" providerID=opencode'), null);
+  assert.match(stopReason([{ type: 'retry', attempt: 2, error: { type: 'provider.transport', message: 'ECONNREFUSED' } }]), /Model\/API request failed/);
 });
 
 test('a paid model runs only with an explicit budget and receives only its own provider key', async () => {
