@@ -131,8 +131,7 @@ impl Manager {
             // The shell and MCP use precisely the socket exercised by the canary.
             env.insert("AGENT_BROWSER_INTEROP_SOCKET".into(),socket.clone());
             let mut overlay: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).map_err(|_| failure("Invalid managed MCP overlay"))?;
-            overlay["mcp"]["browser"]["environment"]["WSL_INTEROP"] = json!(&socket);
-            overlay["mcp"]["browser"]["command"] = json!(["/bin/sh","-c",MCP_LAUNCH,"agent-browser-mcp",record.wsl_keeper.as_ref().unwrap().owner_file,instance,socket,probe]);
+            guard_browser_mcp(&mut overlay,&socket,json!(["/bin/sh","-c",MCP_LAUNCH,"agent-browser-mcp",record.wsl_keeper.as_ref().unwrap().owner_file,instance,socket,probe]))?;
             env.insert("OPENCODE_CONFIG_CONTENT".into(),overlay.to_string());
             let (launcher,owner) = self.spawn_wsl_owned(profile,&instance,"owner",command,&env).await?;
             record.launcher = launcher; record.wsl_owner_file = Some(owner);
@@ -225,6 +224,18 @@ read -r nonce ready_socket < "$owner.ready"
 export WSL_INTEROP=$socket
 exec "$bridge" mcp"#;
 
+/// Routes the managed browser MCP entry through the interop keeper. The entry is the one the overlay
+/// wrote for the detected OpenCode version: `mcp.servers.browser` for v2, `mcp.browser` for v1. OpenCode v2
+/// ignores a legacy `mcp.browser`, so writing there would leave its real entry without the guard.
+fn guard_browser_mcp(overlay: &mut Value, socket: &str, command: Value) -> Result<(),RpcError> {
+    let managed = |path: &str| overlay.pointer(&format!("{path}/environment/AGENT_BROWSER_HOME")).is_some();
+    let path = ["/mcp/servers/browser","/mcp/browser"].into_iter().find(|path| managed(path)).ok_or_else(|| failure("Invalid managed MCP overlay"))?;
+    let entry = overlay.pointer_mut(path).ok_or_else(|| failure("Invalid managed MCP overlay"))?;
+    entry["environment"]["WSL_INTEROP"] = json!(socket);
+    entry["command"] = command;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +251,30 @@ mod tests {
         assert!(marker_files(directory,"rid-1",&[Some("/elsewhere/rid-1.owner"),None],same).is_empty(),"a record pointing elsewhere removes nothing");
         assert!(marker_files(directory,"rid-1",&both,|_| None).is_empty(),"an unmappable home removes nothing");
         for instance in ["","../rid-1","rid/1","rid 1"] { assert!(marker_files(directory,instance,&[Some("/home/runtime/../rid-1.owner"),None],same).is_empty(),"{instance:?}"); }
+    }
+    #[test]
+    fn the_keeper_guard_goes_on_the_browser_entry_each_opencode_version_reads() {
+        let managed = json!({"type":"local","command":["/mnt/c/bridge.exe","mcp"],"environment":{"AGENT_BROWSER_HOME":"C:\\home","AGENT_BROWSER_PORT":"4317"}});
+        let guard = json!(["/bin/sh","-c","launch"]);
+        // OpenCode v2 reads mcp.servers.browser and ignores a legacy mcp.browser entry.
+        let mut v2 = json!({"mcp":{"servers":{"browser":managed.clone(),"other":{"type":"local","command":["x"]}}}});
+        guard_browser_mcp(&mut v2,"/run/WSL/9_interop",guard.clone()).unwrap();
+        assert_eq!(v2["mcp"]["servers"]["browser"]["environment"]["WSL_INTEROP"],"/run/WSL/9_interop");
+        assert_eq!(v2["mcp"]["servers"]["browser"]["command"],guard);
+        assert_eq!(v2["mcp"]["servers"]["browser"]["environment"]["AGENT_BROWSER_PORT"],"4317");
+        assert!(v2["mcp"].get("browser").is_none(),"no legacy entry is invented for v2");
+        assert_eq!(v2["mcp"]["servers"]["other"]["command"],json!(["x"]));
+        let mut v1 = json!({"mcp":{"browser":managed.clone()}});
+        guard_browser_mcp(&mut v1,"/run/WSL/9_interop",guard.clone()).unwrap();
+        assert_eq!(v1["mcp"]["browser"]["environment"]["WSL_INTEROP"],"/run/WSL/9_interop");
+        assert_eq!(v1["mcp"]["browser"]["command"],guard);
+        assert!(v1["mcp"].get("servers").is_none(),"no v2 entry is invented for v1");
+        // A v1 server that happens to be named "servers" is not the managed entry.
+        let mut named = json!({"mcp":{"servers":{"type":"local","command":["y"]},"browser":managed}});
+        guard_browser_mcp(&mut named,"/run/WSL/9_interop",guard.clone()).unwrap();
+        assert_eq!(named["mcp"]["browser"]["command"],guard);
+        assert_eq!(named["mcp"]["servers"],json!({"type":"local","command":["y"]}));
+        assert!(guard_browser_mcp(&mut json!({"mcp":{}}),"/run/WSL/9_interop",guard).is_err(),"an overlay without the managed entry is rejected");
     }
     #[test]
     fn keeper_readiness_rejects_init_foreign_nonce_and_malformed_paths() {
