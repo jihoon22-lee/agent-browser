@@ -1,5 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ROOT } from "./runtime";
 
 type ElementRef = { ref: string; name: string; role: string; [key: string]: unknown };
 type Snapshot = { url: string; title: string; snapshotId: number; frames: Array<{ frameId: number; url: string; text: { content: string }; elements: ElementRef[] }>; frameErrors: Array<{ frameId: number; code: string }> };
@@ -206,8 +209,11 @@ test("S15 works with side panel closed", async () => {
 
 test("S16 mcp stdout purity", async () => {
   const list = await world.mcp.request("tools/list");
-  expect(list.tools).toHaveLength(17);
-  expect(list.tools.some((tool:any)=>tool.name === "browser_bookmarks")).toBe(true);
+  // Tools behind a setting or optional permission are listed only while this browser would run them.
+  const names: string[] = list.tools.map((tool: any) => tool.name), gated = ["browser_bookmarks", "browser_pointer", "browser_dialog", "browser_downloads"];
+  const contract: string[] = JSON.parse(readFileSync(join(ROOT, "protocol", "fixtures", "tools-list.json"), "utf8")).map((tool: any) => tool.name);
+  expect(names.every(name => contract.includes(name))).toBe(true);
+  expect(contract.filter(name => !gated.includes(name)).every(name => names.includes(name))).toBe(true);
   await world.ok("browser_tabs", { action: "list" });
   expect(world.mcp.stdout.length).toBeGreaterThan(2);
   expect(world.mcp.invalidStdout).toEqual([]);

@@ -1,6 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { AGENT_BROWSER_CATALOG_ID, parseA2uiBlock } from "../src/sidepanel/a2ui/parser";
+import { MAX_GLOBAL_DEPTH, MessageProcessor } from "@a2ui/web_core";
+import { A2UI_MAX_NESTING_DEPTH, AGENT_BROWSER_CATALOG_ID, parseA2uiBlock } from "../src/sidepanel/a2ui/parser";
 import { safeV09Catalog } from "../src/sidepanel/a2ui/catalog";
 import { A2uiCard, formatA2uiActionMessage } from "../src/sidepanel/a2ui/A2uiCard";
 import { SafeMarkdown } from "../src/sidepanel/SafeMarkdown";
@@ -739,5 +740,270 @@ describe("A2uiCard & SafeMarkdown integration", () => {
     await act(async () => root.render(createElement(A2uiCard, { source: v08, markdownRenderer: plainMd })));
     expect(host.querySelector(".a2ui-fallback")).toBeNull();
     expect(host.textContent).toContain("v0.8 텍스트");
+  });
+});
+
+describe("A2UI 0.17.0 / v1.0 conformance", () => {
+  const surface = (components: unknown[], extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ version: "1.0", createSurface: { surfaceId: "s", catalogId: AGENT_BROWSER_CATALOG_ID, components, ...extra } });
+  const componentsOf = (parsed: ReturnType<typeof parseA2uiBlock>) =>
+    parsed.ok ? ((parsed.messages[0] as any).createSurface.components as Array<Record<string, any>>) : [];
+  /** Longest root-to-leaf path through child references, following each reference once per path. */
+  const treeDepth = (components: Array<Record<string, any>>): number => {
+    const byId = new Map(components.map(c => [c.id, c]));
+    const refs = (c: Record<string, any>): string[] => [
+      ...(Array.isArray(c.children) ? c.children : []),
+      ...[c.child, c.content, c.trigger].filter((v): v is string => typeof v === "string"),
+      ...(Array.isArray(c.tabs) ? c.tabs.map((t: any) => t.child) : []),
+    ];
+    let max = 0;
+    const stack: Array<[string, number, Set<string>]> = [["root", 0, new Set(["root"])]];
+    while (stack.length) {
+      const [id, depth, path] = stack.pop()!;
+      max = Math.max(max, depth);
+      for (const child of refs(byId.get(id) ?? {})) {
+        if (!byId.has(child) || path.has(child)) continue;
+        stack.push([child, depth + 1, new Set([...path, child])]);
+      }
+    }
+    return max;
+  };
+
+  it("uses the library's MAX_GLOBAL_DEPTH (50) as the nesting limit", () => {
+    expect(MAX_GLOBAL_DEPTH).toBe(50);
+    expect(A2UI_MAX_NESTING_DEPTH).toBe(MAX_GLOBAL_DEPTH);
+  });
+
+  it("truncates a flat component chain deeper than the limit with a visible notice", async () => {
+    const chain: Array<Record<string, unknown>> = Array.from({ length: 119 }, (_, i) => ({ id: i ? `c${i}` : "root", component: "Column", children: [`c${i + 1}`] }));
+    chain.push({ id: "c119", component: "Text", text: "가장 깊은 잎" });
+    const parsed = parseA2uiBlock(surface(chain));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    const comps = componentsOf(parsed);
+    expect(treeDepth(comps)).toBe(MAX_GLOBAL_DEPTH);
+    expect(comps.find(c => c.id === "c50")).toMatchObject({ component: "Text" });
+
+    const source = surface(chain);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.querySelector(".a2ui-warning-note")?.textContent).toContain("중첩 깊이가 상한(50단계)");
+    expect(host.querySelectorAll("a2ui-basic-column").length).toBe(MAX_GLOBAL_DEPTH);
+    expect(host.textContent).not.toContain("가장 깊은 잎");
+  });
+
+  it("keeps a tree exactly at the limit untouched and warns about nothing", () => {
+    const chain: Array<Record<string, unknown>> = Array.from({ length: 50 }, (_, i) => ({ id: i ? `c${i}` : "root", component: "Column", children: [`c${i + 1}`] }));
+    chain.push({ id: "c50", component: "Text", text: "잎" });
+    const parsed = parseA2uiBlock(surface(chain));
+    expect(parsed.ok && parsed.warnings).toEqual([]);
+    expect(treeDepth(componentsOf(parsed))).toBe(50);
+    expect(componentsOf(parsed).find(c => c.id === "c50")).toMatchObject({ component: "Text", text: "잎" });
+  });
+
+  it("truncates deep single-child slots (Card, Modal, Button, Tabs) and diamond-shared subtrees too", () => {
+    const comps: Array<Record<string, unknown>> = [];
+    const kinds = ["Card", "Modal", "Button", "Tabs"];
+    for (let i = 0; i < 70; i++) {
+      const id = i ? `n${i}` : "root", next = `n${i + 1}`, kind = kinds[i % kinds.length];
+      if (kind === "Card") comps.push({ id, component: "Card", child: next });
+      if (kind === "Modal") comps.push({ id, component: "Modal", trigger: "open_txt", content: next });
+      if (kind === "Button") comps.push({ id, component: "Button", child: next, action: { event: { name: "b" } } });
+      if (kind === "Tabs") comps.push({ id, component: "Tabs", tabs: [{ title: "탭", child: next }] });
+    }
+    comps.push({ id: "n70", component: "Text", text: "끝" }, { id: "open_txt", component: "Text", text: "열기" });
+    const parsed = parseA2uiBlock(surface(comps));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
+
+    // Two parents share one deep subtree: the longer path decides where it is cut.
+    const diamond: Array<Record<string, unknown>> = [
+      { id: "root", component: "Column", children: ["short", "c1"] },
+      { id: "short", component: "Column", children: ["shared"] },
+    ];
+    for (let i = 1; i < 45; i++) diamond.push({ id: `c${i}`, component: "Column", children: [`c${i + 1}`] });
+    diamond.push({ id: "c45", component: "Column", children: ["shared"] });
+    for (let i = 0; i < 20; i++) diamond.push({ id: i ? `s${i}` : "shared", component: "Column", children: [`s${i + 1}`] });
+    diamond.push({ id: "s20", component: "Text", text: "공유 잎" });
+    const parsedDiamond = parseA2uiBlock(surface(diamond));
+    expect(treeDepth(componentsOf(parsedDiamond))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
+  });
+
+  it("flattens inline trees up to the limit and says so when it drops deeper inline levels", () => {
+    const N = 3000;
+    const inline = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root",' +
+      '"component":"Column","children":[{'.repeat(N) + '"component":"Text","text":"leaf"' + "}]".repeat(N) + "}]}}";
+    const parsed = parseA2uiBlock(inline);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
+  });
+
+  it("rejects data nested deeper than the limit with a notice instead of overflowing the stack", async () => {
+    const deepContext = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","context":{"v":' +
+      "[".repeat(20_000) + "1" + "]".repeat(20_000) + '}}}},{"id":"t","component":"Text","text":"go"}]}}';
+    const deepModel = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"hi"}],"dataModel":' +
+      '{"a":'.repeat(15_000) + '"x"' + "}".repeat(15_000) + "}}";
+    for (const source of [deepContext, deepModel]) {
+      const parsed = parseA2uiBlock(source);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) expect(parsed.error).toContain("중첩 깊이가 상한(50단계)");
+      await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("중첩 깊이가 상한(50단계)");
+      expect(host.textContent).not.toContain("call stack");
+    }
+  });
+
+  it("shows a Korean notice instead of crashing the message list when processing throws", async () => {
+    const spy = vi.spyOn(MessageProcessor.prototype, "processMessagesWithErrors").mockImplementation(() => {
+      throw new RangeError("Maximum call stack size exceeded");
+    });
+    try {
+      const source = surface([{ id: "root", component: "Text", text: "안녕" }]);
+      await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("중첩 깊이");
+      expect(host.textContent).not.toContain("call stack");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rewrites v0.9-style {path}/{call} bindings to v1.0 @path/@call so inputs show bound values", async () => {
+    const source = surface([
+      { id: "root", component: "Column", children: ["name", "greet", "label", "items"] },
+      { id: "name", component: "TextField", label: "이름", value: { path: "/name" } },
+      { id: "greet", component: "TextField", label: "인사", value: { call: "formatString", args: { value: "안녕 ${/name}" }, returnType: "string" } },
+      { id: "label", component: "Text", text: { path: "/name" } },
+      { id: "items", component: "List", children: { componentId: "row", path: "/rows" } },
+      { id: "row", component: "Text", text: { path: "label" } },
+    ], { dataModel: { name: "김", rows: [{ label: "첫째" }] } });
+    const parsed = parseA2uiBlock(source);
+    expect(parsed.ok).toBe(true);
+    const comps = componentsOf(parsed);
+    expect(comps.find(c => c.id === "name")!.value).toEqual({ "@path": "/name" });
+    expect(comps.find(c => c.id === "greet")!.value).toEqual({ "@call": "formatString", args: { value: "안녕 ${/name}" } });
+    expect(comps.find(c => c.id === "label")!.text).toEqual({ "@path": "/name" });
+    // A List template keeps its own `path` key.
+    expect(comps.find(c => c.id === "items")!.children).toEqual({ componentId: "row", path: "/rows" });
+
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    const inputs = [...host.querySelectorAll<HTMLInputElement>(".a2ui-field-input")];
+    expect(inputs.map(i => i.value)).toEqual(["김", "안녕 김"]);
+    expect(host.textContent).toContain("첫째");
+    expect(host.textContent).not.toContain("[object Object]");
+  });
+
+  it("never turns an action context or function args map into a binding, and upgrades a v0.9 functionCall action", async () => {
+    const onAction = vi.fn(() => "sent" as const);
+    const source = surface([
+      { id: "root", component: "Column", children: ["go", "tbl", "open"] },
+      { id: "go", component: "Button", child: "go_txt", action: { event: { name: "go", context: { path: "/settings" } } } },
+      { id: "go_txt", component: "Text", text: "이동" },
+      { id: "tbl", component: "DataTable", columns: ["A"], rows: [["1"]], selectable: true, actionLabel: "선택 전송", onSelectAction: { event: { name: "pick", context: { path: "/rows" } } } },
+      { id: "open", component: "Button", child: "open_txt", action: { functionCall: { call: "openUrl", args: { url: "https://example.test/" } } } },
+      { id: "open_txt", component: "Text", text: "열기" },
+    ]);
+    const comps = componentsOf(parseA2uiBlock(source));
+    expect(comps.find(c => c.id === "go")!.action).toEqual({ event: { name: "go", context: { path: "/settings" } } });
+    expect(comps.find(c => c.id === "tbl")!.onSelectAction).toEqual({ event: { name: "pick", context: { path: "/rows" } } });
+    expect(comps.find(c => c.id === "open")!.action).toEqual({ functionCall: { "@call": "openUrl", args: { url: "https://example.test/" } } });
+
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd, onAction })));
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    await act(async () => { host.querySelector<HTMLButtonElement>("a2ui-basic-button button")!.click(); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ name: "go", context: { path: "/settings" } }));
+  });
+
+  it("leaves v0.9 surface bindings in their v0.9 form", () => {
+    const v09 = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";
+    const parsed = parseA2uiBlock([
+      JSON.stringify({ version: "v0.9", createSurface: { surfaceId: "old", catalogId: v09 } }),
+      JSON.stringify({ version: "v0.9", updateComponents: { surfaceId: "old", components: [{ id: "root", component: "Text", text: { path: "/msg" } }] } }),
+    ].join("\n"));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect((parsed.messages[1] as any).updateComponents.components[0].text).toEqual({ path: "/msg" });
+  });
+
+  it("maps every Text.variant alias onto the v1.0 enum (body | caption) or a Markdown heading", async () => {
+    const aliases = ["h1", "h2", "h3", "h4", "h5", "title", "heading", "subtitle", "subheading", "small", "muted", "caption", "body", "BODY", "display", "label", ""];
+    const comps = [
+      { id: "root", component: "Column", children: aliases.map((_, i) => `t${i}`) },
+      ...aliases.map((variant, i) => ({ id: `t${i}`, component: "Text", text: `글 ${i}`, ...(variant ? { variant } : {}) })),
+    ];
+    const parsed = parseA2uiBlock(surface(comps));
+    expect(parsed.ok && parsed.warnings).toEqual([]);
+    const out = componentsOf(parsed).filter(c => c.component === "Text");
+    for (const c of out) expect([undefined, "body", "caption"]).toContain(c.variant);
+    const byAlias = Object.fromEntries(aliases.map((a, i) => [a || "(none)", out.find(c => c.id === `t${i}`)!]));
+    expect(byAlias.h1).toMatchObject({ text: "# 글 0" });
+    expect(byAlias.h5).toMatchObject({ text: "##### 글 4" });
+    expect(byAlias.title).toMatchObject({ text: "### 글 5" });
+    expect(byAlias.subtitle).toMatchObject({ variant: "caption", text: "글 7" });
+    expect(byAlias.BODY).toMatchObject({ variant: "body" });
+    expect(byAlias.display!.variant).toBeUndefined();
+
+    const source = surface(comps);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.querySelectorAll(".a2ui-text-caption")).toHaveLength(5);
+    // SafeMarkdown draws "# " as h3.md-h1 and "##### " as h6.md-h4.
+    expect(host.querySelector(".a2ui-text .md-h1")?.textContent).toBe("글 0");
+    expect(host.querySelectorAll(".a2ui-text .md-h4")).toHaveLength(2);
+  });
+
+  it("drops the surface theme, so unknown keys, invalid colors, or a non-object theme never fail the card", async () => {
+    for (const theme of [{ primaryColor: "#00BFFF", agentDisplayName: "봇", futureKey: { nested: true } }, { primaryColor: "not-a-color" }, "dark", 42]) {
+      const source = surface([{ id: "root", component: "Text", text: "테마" }], { theme });
+      const parsed = parseA2uiBlock(source);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect((parsed.messages[0] as any).createSurface.theme).toBeUndefined();
+      await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+      expect(host.querySelector(".a2ui-fallback")).toBeNull();
+      expect(host.textContent).toContain("테마");
+    }
+  });
+
+  it("opens a Modal from a Button trigger without sending the trigger's action, and makes a Text trigger keyboard-reachable", async () => {
+    const onAction = vi.fn(() => "sent" as const);
+    const source = surface([
+      { id: "root", component: "Column", children: ["m1", "m2"] },
+      { id: "m1", component: "Modal", trigger: "open_btn", content: "body1" },
+      { id: "open_btn", component: "Button", child: "open_txt", action: { event: { name: "open_details" } } },
+      { id: "open_txt", component: "Text", text: "자세히" },
+      { id: "body1", component: "Text", text: "버튼 모달 본문" },
+      { id: "m2", component: "Modal", trigger: "t2", content: "body2" },
+      { id: "t2", component: "Text", text: "약관 보기" },
+      { id: "body2", component: "Text", text: "텍스트 모달 본문" },
+    ]);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd, onAction })));
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    const modals = [...host.querySelectorAll("agent-browser-a2ui-modal")];
+    expect(modals).toHaveLength(2);
+
+    await act(async () => { modals[0]!.querySelector<HTMLButtonElement>(".a2ui-modal-trigger button")!.click(); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(modals[0]!.querySelector("dialog")?.textContent).toContain("버튼 모달 본문");
+    expect(onAction).not.toHaveBeenCalled();
+
+    const textTrigger = modals[1]!.querySelector<HTMLElement>(".a2ui-modal-trigger")!;
+    expect(textTrigger.getAttribute("tabindex")).toBe("0");
+    expect(textTrigger.getAttribute("role")).toBe("button");
+    expect(modals[0]!.querySelector(".a2ui-modal-trigger")!.hasAttribute("tabindex")).toBe(false);
+    await act(async () => { textTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(modals[1]!.querySelector("dialog")?.textContent).toContain("텍스트 모달 본문");
+  });
+
+  it("keeps rendering a component cycle once, as before", async () => {
+    const source = surface([{ id: "root", component: "Column", children: ["a"] }, { id: "a", component: "Column", children: ["root", "t"] }, { id: "t", component: "Text", text: "순환" }]);
+    const parsed = parseA2uiBlock(source);
+    expect(parsed.ok && parsed.warnings).toEqual([]);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.textContent).toContain("순환");
   });
 });

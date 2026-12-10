@@ -125,6 +125,70 @@ function buildSafeTextFieldComponent<Api extends ComponentApi>(api: Api): ReactC
   });
 }
 
+type ModalElementBase = new () => HTMLElement & {
+  openModal(): void;
+  closeModal(): void;
+  updated(changed: Map<PropertyKey, unknown>): void;
+};
+
+const TRIGGER_FOCUSABLE = "a2ui-basic-button, button, a[href], input, select, textarea";
+
+/**
+ * The basic-catalog Modal (a native `<dialog>` opened with `showModal()` since 0.17.0) with the panel's fixes:
+ * - The trigger only opens the modal. A Button used as the trigger must carry an action in v1.0; sending it would
+ *   start an agent turn every time the user opens the modal.
+ * - Closing with × or the backdrop goes through `dialog.close()`, as Escape does, so focus returns to the trigger
+ *   instead of falling to `<body>` when the library removes the open dialog.
+ * - A trigger without a focusable element of its own (a Text) becomes a keyboard-reachable button.
+ * A separate tag keeps it apart from the library's `a2ui-modal`, which the v0.9 catalog still registers.
+ */
+class PanelModalElement extends (A2uiModal.element as unknown as ModalElementBase) {
+  static readonly tagName = "agent-browser-a2ui-modal";
+
+  private ownPart<T extends Element>(selector: string): T | null {
+    return this.querySelector<T>(`:scope > .a2ui-modal-wrapper > ${selector}`);
+  }
+
+  override closeModal(): void {
+    const dialog = this.ownPart<HTMLDialogElement>("dialog");
+    // `close()` fires `close`, whose handler calls back here once the dialog is no longer open.
+    if (dialog?.open && typeof dialog.close === "function") {
+      dialog.close();
+      return;
+    }
+    super.closeModal();
+  }
+
+  override updated(changed: Map<PropertyKey, unknown>): void {
+    super.updated(changed);
+    const trigger = this.ownPart<HTMLElement>(".a2ui-modal-trigger");
+    if (!trigger) return;
+    if (!trigger.dataset.panelTrigger) {
+      trigger.dataset.panelTrigger = "1";
+      trigger.addEventListener("click", event => {
+        event.stopPropagation();
+        this.openModal();
+      }, { capture: true });
+      trigger.addEventListener("keydown", event => {
+        if (event.target !== trigger || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        this.openModal();
+      });
+    }
+    if (trigger.querySelector(TRIGGER_FOCUSABLE)) {
+      trigger.removeAttribute("tabindex");
+      trigger.removeAttribute("role");
+      trigger.removeAttribute("aria-haspopup");
+    } else {
+      trigger.tabIndex = 0;
+      trigger.setAttribute("role", "button");
+      trigger.setAttribute("aria-haspopup", "dialog");
+    }
+  }
+}
+
+export const PanelModal = { ...A2uiModal, tagName: PanelModalElement.tagName, element: PanelModalElement } as typeof A2uiModal;
+
 export const SafeImageComponent = buildSafeImageComponent(ImageApi);
 export const SafeTextFieldComponent = buildSafeTextFieldComponent(TextFieldApi);
 
@@ -529,7 +593,7 @@ const SAFE_BASIC_V1_COMPONENTS: ReactCatalogComponent[] = [
   A2uiList,
   A2uiCard,
   A2uiTabs,
-  A2uiModal,
+  PanelModal,
   A2uiDivider,
   A2uiButton,
   SafeTextFieldComponent,

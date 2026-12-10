@@ -276,7 +276,12 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 
 ## 0.3.0 고급 브라우저 계약
 
-MCP 도구는 16개다. browser_pointer, browser_dialog, browser_downloads를 추가했다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다.
+MCP 도구는 17개다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다. 각 도구에는 사람이 읽는 `title`이 있고, 모든 동작이 읽기인 도구(browser_bookmarks·snapshot·wait·extract·screenshot)에는 `annotations.readOnlyHint: true`가 붙는다. OpenCode는 둘 다 모델에 보내지 않는다.
+
+**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 고급 기능(Chrome 125 이상)과 다운로드 권한, browser_pointer와 browser_dialog는 고급 기능과 신뢰 입력이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
+- Extension → serve 이벤트 `browser.tools {tools: {<도구 이름>: boolean}}`. 저장된 설정을 읽은 뒤, 인증된 연결마다, 그리고 설정·권한이 바뀔 때 보낸다. serve는 브라우저별 마지막 보고를 기억하고 선택된 브라우저의 것으로 목록을 정한다. 보고가 없으면 위 네 도구를 뺀 목록이고, 선택된 브라우저가 연결을 잃어도 마지막 목록을 유지한다.
+- MCP 역할 `tools.watch {}` → `{hidden: [도구 이름]}`. 그 연결로 바뀔 때마다 이벤트 `tools.changed {hidden}`이 온다. MCP 프록시는 호출용 연결과 별도의 연결로 이를 듣고, 서버를 직접 띄우지 않는다. 이 메서드가 없는 이전 serve면 설정이 꺼진 목록을 유지한다.
+- 프록시는 MCP 클라이언트가 마지막으로 받은 목록과 달라질 때 `notifications/tools/list_changed`를 보낸다. `initialize` 세대는 일반 알림, 2026-07-28 세대는 `subscriptions/listen`(OpenCode v2가 `toolsListChanged`로 구독) 스트림으로 보낸다. 목록에서 빠진 도구도 호출하면 serve로 전달되어 지금처럼 확장의 `FORBIDDEN_METHOD`로 끝난다.
 
 browser_screenshot은 scope(viewport/fullPage/region), region(x/y/width/height)과 PNG 이미지·geometry를 제공한다. viewport/region의 captureId는 operation·대상 전환 epoch·문서·CDP generation·화면 geometry에 묶이며 30초/1회 사용이다. fullPage는 좌표 입력용 ID를 만들지 않는다.
 

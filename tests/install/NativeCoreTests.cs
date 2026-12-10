@@ -19,6 +19,14 @@ namespace AgentBrowser.Installer {
                 var v2Remove=Jsonc.Edit(v2Edit.Text,null,v2Edit.EntryHash,true,false);
                 Assert(!v2Remove.Text.Contains("\"browser\"")&&v2Remove.Text.Contains("\"other\""),"C# v2 Jsonc removal failed");
                 Console.WriteLine("PASS native cmd v1/v2 probe and Jsonc v2 merge/remove");
+                // In Code Mode, OpenCode v2 describes a server named `browser` as its own desktop-app browser.
+                var entry=typeof(InstallerEngine).GetMethod("Entry",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static);
+                var fixture=new InstallState{CurrentExe=Path.Combine(root,"browser-bridge.exe"),DataDir=Path.Combine(root,"data"),Port=4317};
+                string v2Entry=NativeIO.Json.Serialize(entry.Invoke(null,new object[]{fixture,new McpRecord{Kind="windows",Schema="v2"}}));
+                Assert(v2Entry.Contains("\"codemode\":false")&&v2Entry.Contains("\"disabled\":false"),"a v2 registration must offer the browser tools natively: "+v2Entry);
+                string v1Entry=NativeIO.Json.Serialize(entry.Invoke(null,new object[]{fixture,new McpRecord{Kind="windows"}}));
+                Assert(!v1Entry.Contains("codemode")&&v1Entry.Contains("\"enabled\":true"),"a v1 registration has no Code Mode option: "+v1Entry);
+                Console.WriteLine("PASS v2 registration turns Code Mode off");
                 var found=Discovery.Find();
                 Console.WriteLine("DISCOVERY "+NativeIO.Json.Serialize(new {Installs=found.Installs.Count,Distributions=found.Distributions,OpenCode=found.OpenCode.Select(c=>new {c.Kind,c.Distribution,c.User,c.Version,c.Error,SettingsCount=c.Settings.Count}).ToArray(),Notices=found.Notices}));
                 if(args.Length>0) {var selected=found.OpenCode.FirstOrDefault(c=>c.Kind=="wsl"&&c.Distribution==args[0]);Assert(selected!=null&&selected.Version==null&&selected.Error==null,"expected unprobed WSL candidate not found");Assert(Discovery.Version(selected)=="1.18.29","explicit selected-candidate version probe failed");}

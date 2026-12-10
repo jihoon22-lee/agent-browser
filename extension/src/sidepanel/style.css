@@ -355,6 +355,8 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
   --a2ui-card-margin: 0;
   --a2ui-card-padding: 10px;
   --a2ui-button-margin: 0;
+  /* The Slider is width: 100% plus a 16px margin, which pushed it past the card's right edge. */
+  --a2ui-slider-margin: 0;
   --a2ui-font-family-title: inherit;
   --a2ui-font-family-monospace: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
   --a2ui-font-size: 13px;
@@ -362,8 +364,22 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
   --a2ui-font-size-m: 13px;
   --a2ui-font-size-s: 11.5px;
   --a2ui-font-size-xs: 10.5px;
+  --a2ui-font-size-xl: 15px;
+  --a2ui-font-size-2xl: 16.5px;
+  /* The library defaults (light-dark(#666, #aaa), #999, #333) assume a color-scheme the panel does not set. */
+  --a2ui-text-caption-color: var(--muted);
+  --a2ui-text-color: var(--text);
+  --a2ui-modal-background: var(--raised);
+  --a2ui-modal-padding: 14px;
+  --a2ui-modal-backdrop-bg: rgb(17 17 27 / 55%);
 }
 .a2ui-shell label { margin: 0; font-weight: 400; }
+.a2ui-shell input.a2ui-slider { box-sizing: border-box; margin: 0; }
+/* Modal content sits in a native <dialog> in the top layer; the library's min-width: 300px plus padding overflows a 320px panel. */
+.a2ui-shell agent-browser-a2ui-modal .a2ui-modal-content { box-sizing: border-box; min-width: 0; width: min(100vw - 24px, 480px); max-width: calc(100vw - 24px); max-height: calc(100vh - 48px); padding-top: 38px; color: var(--text); border: 1px solid var(--line); }
+.a2ui-shell agent-browser-a2ui-modal .a2ui-modal-close { top: 6px; right: 8px; width: 28px; height: 28px; min-height: 0; padding: 0; line-height: 1; border-radius: 6px; }
+.a2ui-shell agent-browser-a2ui-modal .a2ui-modal-close:focus-visible,
+.a2ui-shell .a2ui-modal-trigger[role="button"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 6px; }
 .a2ui-surface-host a2ui-basic-row, .a2ui-surface-host [style*="flex-direction: row"] { flex-wrap: wrap; min-width: 0; }
 .a2ui-shell-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: var(--ai-surface); border-bottom: 1px solid var(--line); }
 .a2ui-shell-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: var(--ai); }

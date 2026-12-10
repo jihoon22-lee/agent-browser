@@ -45,7 +45,9 @@ export class McpProbe {
     this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     const catalog = await this.request('tools/list');
     const names = catalog.tools?.map(tool => tool.name) ?? [];
-    if (names.length !== TOOL_NAMES.length || TOOL_NAMES.some(name => !names.includes(name))) throw new Error('MCP tool catalogue differs from the browser contract');
+    // Tools behind a setting or optional permission are listed only while the browser would run them.
+    const gated = ['browser_bookmarks', 'browser_pointer', 'browser_dialog', 'browser_downloads'];
+    if (names.some(name => !TOOL_NAMES.includes(name)) || TOOL_NAMES.some(name => !gated.includes(name) && !names.includes(name))) throw new Error('MCP tool catalogue differs from the browser contract');
     const tabs = await this.call('browser_tabs', { action: 'list' });
     return { initialized: true, toolsListed: true, browserConnected: tabs.ok === true && tabs.delivered === true, tabs };
   }

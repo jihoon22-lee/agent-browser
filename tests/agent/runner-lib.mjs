@@ -108,6 +108,78 @@ export function verifyFreeModel(model, records) {
   return entry;
 }
 
+/** OpenCode v2 reroutes a direct call of a Code Mode tool and prefixes its output with this notice. */
+const TOOL_REPAIR = /^\s*<tool-repair>[\s\S]*?<\/tool-repair>\s*/;
+export const toolText = state => {
+  const raw = typeof state?.output === 'string' ? state.output : typeof state?.error === 'string' ? state.error : undefined;
+  return raw?.replace(TOOL_REPAIR, '');
+};
+const repaired = state => TOOL_REPAIR.test(typeof state?.output === 'string' ? state.output : typeof state?.error === 'string' ? state.error : '');
+
+/** Every AgentBrowser outcome object inside a Code Mode result, in document order. */
+function outcomesIn(value, found = []) {
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text.startsWith('{') || text.startsWith('[')) { try { outcomesIn(JSON.parse(text), found); } catch {} }
+  } else if (Array.isArray(value)) value.forEach(item => outcomesIn(item, found));
+  else if (value && typeof value === 'object') {
+    if (typeof value.ok === 'boolean' && TOOL_NAMES.includes(value.tool)) found.push(value);
+    else Object.values(value).forEach(item => outcomesIn(item, found));
+  }
+  return found;
+}
+
+/**
+ * Browser tool calls of a run, from native tool events (v1 and v2: `browser_browser_*`) and from
+ * Code Mode `execute` events (v2). A Code Mode call is taken from OpenCode's own structured record
+ * `state.metadata.metadata.toolCalls` (tool, status, input), never from the JavaScript source. Its
+ * status follows the MCP result: the Bridge marks a failed outcome `isError`, which OpenCode reports
+ * as `error`. Per-call result data does not exist in Code Mode; the outcome is attached only when the
+ * script returned it, matched in order per tool name, and is otherwise null.
+ */
+export function extractCalls(events) {
+  const parts = new Map();
+  for (const event of events) {
+    const part = event.type === 'tool_use' ? event.part : null;
+    // v1: callID is the call id. v2: partID is the part id and id is the provider's call id,
+    // which some providers reuse across steps.
+    const key = part?.partID ?? part?.callID ?? part?.id;
+    if (key) parts.set(key, part);
+  }
+  const calls = [], wrappers = [];
+  for (const part of parts.values()) {
+    const state = part.state ?? {};
+    if (part.tool === 'execute') {
+      const nested = state.metadata?.metadata?.toolCalls ?? state.metadata?.toolCalls;
+      let output; try { output = JSON.parse(toolText(state)); } catch { output = toolText(state); }
+      const pool = outcomesIn(output);
+      const browserCalls = (Array.isArray(nested) ? nested : []).filter(call => /^browser\.browser_[a-z]+$/.test(call?.tool));
+      wrappers.push({ part, status: state.status, ran: Array.isArray(nested), browserCalls: browserCalls.length });
+      for (const call of browserCalls) {
+        const name = call.tool.slice('browser.'.length);
+        const at = pool.findIndex(outcome => outcome.tool === name);
+        const outcome = at >= 0 ? pool.splice(at, 1)[0] : null;
+        calls.push({ part, name, input: call.input ?? {}, status: call.status, outcome, source: 'codemode',
+          success: call.status === 'completed' && (outcome === null || outcome.ok === true) });
+      }
+      continue;
+    }
+    const outcome = parseOutcome(toolText(state));
+    const name = part.tool?.replace(/^browser_(?=browser_)/, '');
+    calls.push({ part, name, input: state.input ?? {}, status: state.status, outcome, source: repaired(state) ? 'repaired' : 'native',
+      success: state.status === 'completed' && outcome?.ok === true && outcome.tool === name });
+  }
+  return Object.assign(calls, { wrappers });
+}
+
+/** Which tool surface the model actually used: `on` (Code Mode), `off` (native) or `mixed`. */
+export function observedCodeMode(events) {
+  const calls = extractCalls(events);
+  const code = calls.wrappers.some(wrapper => wrapper.ran) || calls.some(call => call.source !== 'native');
+  const native = calls.some(call => call.source === 'native' && TOOL_NAMES.includes(call.name));
+  return code && native ? 'mixed' : code ? 'on' : native ? 'off' : 'unknown';
+}
+
 export function parseOutcome(output) {
   try {
     const parsed = typeof output === 'string' ? JSON.parse(output) : output;
@@ -137,29 +209,25 @@ export function stopReason(events, stderr = '', paid = false) {
     return 'OpenCode reported an error; further runs stopped';
   }
   if (/FreeTierError|free tier can only be used/i.test(stderr)) return 'Zen free-tier access denied; further runs stopped';
-  if (/quota|rate[ _-]?limit|429|insufficient.{0,20}credit|payment required/i.test(stderr)) return 'Model quota/rate limit or billing error; further runs stopped';
+  // A bare 429 would also match log timestamps such as .429Z; require a status context.
+  if (/quota|rate[ _-]?limit|usage limit|(?:status|HTTP|code)\D{0,3}429\b|insufficient.{0,20}credit|payment required/i.test(stderr)) return 'Model quota/rate limit or billing error; further runs stopped';
+  // v1 retries a failed model stream silently (no JSON event); its ERROR log line is the only signal.
+  if (/level=ERROR[^\n]*message="stream error"/.test(stderr)) return 'Model/API stream error reported by OpenCode; further runs stopped';
   return null;
 }
 
 export function scoreRun({ events, fixtureLog, preflight, exitCode, query, category, fixtureUrl ,paid=false}) {
-  const calls = new Map();
-  for (const event of events) {
-    const part = event.type === 'tool_use' ? event.part : null;
-    if (part?.callID || part?.id) calls.set(part.callID ?? part.id, part);
-  }
-  const tools = [...calls.values()].map(part => {
-    const outcome = parseOutcome(part.state?.output);
-    const name = part.tool?.replace(/^browser_(?=browser_)/, '');
-    return { input: part.state?.input ?? {}, outcome, success: part.state?.status === 'completed' && outcome?.ok === true && outcome.tool === name };
-  });
+  // Ordered checks need result data; a Code Mode call whose result the script did not return
+  // counts as executed but cannot satisfy a data check.
+  const tools = extractCalls(events).map(call => ({ input: call.input, outcome: call.outcome, success: call.success, data: call.success && call.outcome !== null }));
   const success = tools.filter(tool => tool.success);
-  const attachIndex = tools.findIndex(tool => tool.success && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'attach');
+  const attachIndex = tools.findIndex(tool => tool.data && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'attach');
   const originalTab = tools[attachIndex]?.outcome.data?.tab?.tabId;
-  const newIndex = tools.findIndex((tool, i) => i > attachIndex && tool.success && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'new' && tool.outcome.data?.tab?.tabId !== originalTab && tool.outcome.data?.tab?.url?.startsWith(fixtureUrl + '/detail.html'));
-  const extractIndex = tools.findIndex((tool, i) => i > newIndex && newIndex >= 0 && tool.success && tool.outcome.tool === 'browser_extract' && tool.input.kind === 'table' && EXPECTED_VALUES.every(value => JSON.stringify(tool.outcome.data).includes(value)));
-  const lastTab = tools.filter(tool => tool.success && tool.outcome.tool === 'browser_tabs' && ['attach', 'new', 'switch'].includes(tool.input.action)).at(-1)?.outcome.data?.tab?.tabId;
-  const returnIndex = tools.findIndex((tool, i) => i > extractIndex && extractIndex >= 0 && tool.success && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'switch' && tool.input.tabId === originalTab && tool.outcome.data?.tab?.tabId === originalTab);
-  const released = tools.some((tool, i) => i > returnIndex && returnIndex >= 0 && tool.success && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'release');
+  const newIndex = tools.findIndex((tool, i) => i > attachIndex && tool.data && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'new' && tool.outcome.data?.tab?.tabId !== originalTab && tool.outcome.data?.tab?.url?.startsWith(fixtureUrl + '/detail.html'));
+  const extractIndex = tools.findIndex((tool, i) => i > newIndex && newIndex >= 0 && tool.data && tool.outcome.tool === 'browser_extract' && tool.input.kind === 'table' && EXPECTED_VALUES.every(value => JSON.stringify(tool.outcome.data).includes(value)));
+  const lastTab = tools.filter(tool => tool.data && tool.outcome.tool === 'browser_tabs' && ['attach', 'new', 'switch'].includes(tool.input.action)).at(-1)?.outcome.data?.tab?.tabId;
+  const returnIndex = tools.findIndex((tool, i) => i > extractIndex && extractIndex >= 0 && tool.data && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'switch' && tool.input.tabId === originalTab && tool.outcome.data?.tab?.tabId === originalTab);
+  const released = tools.some((tool, i) => i > returnIndex && returnIndex >= 0 && tool.data && tool.outcome.tool === 'browser_tabs' && tool.input.action === 'release');
   const searches = (fixtureLog?.events ?? []).filter(event => event.type === 'search');
   const searchCorrect = searches.length === 1 && searches[0].body?.q === query && searches[0].body?.category === category;
   const finalText = events.filter(event => event.type === 'text').map(event => event.part?.text ?? '').join('\n');
