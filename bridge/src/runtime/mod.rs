@@ -33,6 +33,9 @@ pub struct RuntimeRecord {
     pub version: Option<String>,
     #[serde(default)]
     pub api_version: Option<ApiVersion>,
+    /// Set when the version check did not answer and the start options were guessed; shown as a warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_guess: Option<String>,
     #[serde(default)]
     pub capabilities: Option<RuntimeCapabilities>,
     #[serde(default)]
@@ -122,7 +125,11 @@ impl Manager {
             // After a reboot or crash the record of a native runtime outlives its processes.
             if config.runtimes.get(&profile.id).is_some_and(ended) { config.runtimes.remove(&profile.id); }
             if config.runtimes.contains_key(&profile.id) { return Err(invalid("Stop the managed runtime before editing its profile")); }
-            if let Some(old) = config.profiles.get(&profile.id) { profile.preserve_secrets(old); }
+            if let Some(old) = config.profiles.get(&profile.id) {
+                profile.preserve_secrets(old);
+                // Another OpenCode installation may be another version: its recorded one no longer applies.
+                if (old.kind,&old.executable,&old.distribution) != (profile.kind,&profile.executable,&profile.distribution) { config.api_versions.remove(&profile.id); }
+            }
             if make_default || config.default_profile_id.is_none() { config.default_profile_id = Some(profile.id.clone()); }
             config.profiles.insert(profile.id.clone(), profile.clone());
             Ok(json!({"profile":profile.summary()}))
@@ -158,7 +165,7 @@ impl Manager {
         let _operation = self.operation_lock_when_free(id).await?;
         let profile = self.profile(id)?; self.stop_inner(&profile).await?;
         self.store.update(|config| {
-            config.profiles.remove(id);
+            config.profiles.remove(id); config.api_versions.remove(id);
             if config.default_profile_id.as_deref() == Some(id) { config.default_profile_id = config.profiles.keys().next().cloned(); }
             Ok(json!({"deleted":true}))
         })
@@ -199,30 +206,49 @@ impl Manager {
             self.store.update(|config| { config.runtimes.remove(&profile.id); Ok(()) })?;
             self.remove_wsl_markers(&record);
         }
+        // A slow or failed version check is not a v1 answer: ask again, then fall back to what this profile's server reported last.
+        let probed = match probe_cli_version(profile).await { Some(found) => Some(found), None => probe_cli_version(profile).await }.map(|(_, api)| api);
+        let choice = choose_api(probed, self.store.read()?.api_versions.get(&profile.id).copied());
+        if choice.guessed() { tracing::warn!(profile_id = %profile.id, choice = ?choice, "OpenCode version check did not answer; start options are guessed"); }
+        match self.launch(profile, origin, choice, None).await? {
+            Started::Ready(value) => Ok(value),
+            Started::Restart(restart) => match self.launch(profile, origin, choice, Some(restart)).await? {
+                Started::Ready(value) => Ok(value),
+                Started::Restart(_) => Err(failure("OpenCode did not start with either API version's options")),
+            },
+        }
+    }
+    /// One start with the options of `choice`, or of `restart` on the single retry. Only a guessed first
+    /// start may ask for that retry: when its server reports the other API version, or exits before answering.
+    async fn launch(&self, profile: &Profile, origin: &str, choice: ApiChoice, restart: Option<Restart>) -> Result<Started, RpcError> {
+        let api = restart.map_or(choice.api(), Restart::api);
+        let may_restart = choice.guessed() && restart.is_none();
         let mut reservation = self.reserve_port(&profile.id,profile.port)?;
         let port = reservation.port;
         let instance = uuid::Uuid::new_v4().simple().to_string();
         let password = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let executable = profile.executable.as_deref().ok_or_else(|| invalid("Missing OpenCode executable"))?;
-        let detected_api = probe_cli_version(profile).await.map(|(_, api)| api);
+        // Without a version answer the health check detects the version instead of assuming the guess.
+        let known_api = (!choice.guessed()).then_some(api);
+        let api_guess = api_warning(choice, restart);
         let mut env = profile.env.clone().unwrap_or_default();
         env.insert("OPENCODE_SERVER_USERNAME".into(), "opencode".into());
         env.insert("OPENCODE_SERVER_PASSWORD".into(), password.clone());
         env.insert("AGENT_BROWSER_RUNTIME_ID".into(), instance.clone());
-        self.overlay_for(profile, &mut env, detected_api.unwrap_or(ApiVersion::V1))?;
+        self.overlay_for(profile, &mut env, api)?;
         let mut serve_args = vec!["serve".into(), "--hostname".into(), "127.0.0.1".into(), "--port".into(), port.to_string(), "--cors".into(), origin.into()];
-        if detected_api != Some(ApiVersion::V2) {
+        if api == ApiVersion::V1 {
             serve_args.push("--pure".into());
         }
         let mut record = if profile.kind == Kind::Wsl {
             let mut command = vec![executable.into()]; command.extend(serve_args);
             let mut launched = self.launch_wsl(profile,port,instance,password,env,command).await?;
-            launched.api_version = detected_api;
+            launched.api_version = known_api; launched.api_guess = api_guess;
             launched
         } else {
             let (program, args) = native_command(executable, serve_args);
             let launcher = process::spawn(&program, &args, Some(&profile.directory), &env).map_err(os_failure("Cannot launch OpenCode; check the executable, working directory, and environment"))?;
-            RuntimeRecord {profile_id:profile.id.clone(),instance,base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher,server:None,wsl_owner_file:None,version:None,api_version:detected_api,capabilities:None,bridge_port:Some(self.port),bridge_executable:std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),wsl_keeper:None}
+            RuntimeRecord {profile_id:profile.id.clone(),instance,base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher,server:None,wsl_owner_file:None,version:None,api_version:known_api,api_guess,capabilities:None,bridge_port:Some(self.port),bridge_executable:std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),wsl_keeper:None}
         };
         if profile.kind != Kind::Wsl {
             // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
@@ -234,7 +260,7 @@ impl Manager {
         }
         drop(reservation);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        let mut exited = false;
+        let (mut exited, mut ended_early) = (false, false);
         // The last readiness check that failed. Without it every start failure read the same.
         let mut last_check = LastCheck::default();
         loop {
@@ -244,6 +270,11 @@ impl Manager {
             };
             if inspection.listener {
                 match health(&record.base_url,Some(&record.username),Some(&record.password),true,record.api_version,&self.verified_docs).await {
+                    Ok(found) if may_restart && found.api_version != api => {
+                        tracing::warn!(profile_id = %profile.id, started = ?api, reported = ?found.api_version, "OpenCode reported another API version than its guessed start options; restarting once");
+                        self.stop_inner(profile).await?;
+                        return Ok(Started::Restart(Restart::Reported(found.api_version)));
+                    }
                     Ok(found) => {
                         last_check.passed(Check::Http);
                         record.version = Some(found.version);
@@ -256,7 +287,7 @@ impl Manager {
                             Ok(Ok(())) => {
                                 self.persist(&record)?;
                                 tracing::info!(profile_id = %profile.id, api_version = ?record.api_version, "OpenCode HTTP and browser MCP ready");
-                                return Ok(info(profile,&record,"ready",true,&self.home));
+                                return Ok(Started::Ready(info(profile,&record,"ready",true,&self.home)));
                             }
                             Ok(Err(error)) => last_check.failed(Check::Mcp,error.message),
                             Err(_) => last_check.failed(Check::Mcp,MCP_UNFINISHED.into()),
@@ -265,20 +296,30 @@ impl Manager {
                     Err(error) => last_check.failed(Check::Http,error.message),
                 }
             }
-            if profile.kind == Kind::Wsl && matches!(inspection.state,WslState::Stopped | WslState::NotStarted) { break; }
+            if profile.kind == Kind::Wsl && matches!(inspection.state,WslState::Stopped | WslState::NotStarted) { ended_early = true; break; }
             // A listener is only adopted through its live launcher, so once the launcher has
             // positively exited without a recorded server nothing can become ready any more.
-            if profile.kind != Kind::Wsl && ended(&record) { exited = true; break; }
+            if profile.kind != Kind::Wsl && ended(&record) { exited = true; ended_early = true; break; }
             if tokio::time::Instant::now() >= deadline { break; }
             tokio::time::sleep(Duration::from_millis(if profile.kind == Kind::Wsl {1500} else {400})).await;
         }
-        if let Err(err) = self.stop_inner(profile).await {
-            tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed");
+        let cleaned = self.stop_inner(profile).await.inspect_err(|err| tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed")).is_ok();
+        // v2 refuses v1's `--pure` and exits at once, so a wrong guess may never answer the health check.
+        if may_restart && ended_early && cleaned {
+            let other = if api == ApiVersion::V1 { ApiVersion::V2 } else { ApiVersion::V1 };
+            tracing::warn!(profile_id = %profile.id, started = ?api, "OpenCode exited with guessed start options; restarting once with the other API version's options");
+            return Ok(Started::Restart(Restart::Exited(other)));
         }
         if exited { return Err(failure(with_last_check("OpenCode exited before its server became ready. Check the executable/version, port, directory, and environment.",last_check.reason()))); }
         Err(failure(with_last_check("OpenCode HTTP and browser MCP did not become ready within 60 seconds. Check the executable/version, port, WSL localhost forwarding, directory, and environment.",last_check.reason())))
     }
-    fn persist(&self, record: &RuntimeRecord) -> Result<(), RpcError> { self.store.update(|config| { config.runtimes.insert(record.profile_id.clone(), record.clone()); Ok(()) }) }
+    fn persist(&self, record: &RuntimeRecord) -> Result<(), RpcError> {
+        self.store.update(|config| {
+            // Only a version the CLI or the server answered: a guessed start has none until its health check.
+            if let Some(api) = record.api_version { config.api_versions.insert(record.profile_id.clone(), api); }
+            config.runtimes.insert(record.profile_id.clone(), record.clone()); Ok(())
+        })
+    }
     /// Status polls and doctor run every few seconds: they publish runtime.json only when the record differs.
     fn persist_changed(&self, record: &RuntimeRecord) -> Result<(), RpcError> {
         let unchanged = self.store.read()?.runtimes.get(&record.profile_id).is_some_and(|stored| serde_json::to_value(stored).ok() == serde_json::to_value(record).ok());
@@ -434,7 +475,7 @@ impl Manager {
     pub fn record_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
         let profile: Profile = serde_json::from_value(profile).expect("test profile");
         let identity = process::identity(std::process::id()).expect("test process identity");
-        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
         self.store.update(|config| { config.profiles.insert(profile.id.clone(), profile); Ok(()) }).expect("store test profile");
         self.persist(&record).expect("store test runtime");
     }
@@ -581,6 +622,7 @@ impl Manager {
             let mut check = json!({"id":"opencode","profileId":id,"status":if status["state"] == "ready" {"ok"} else if status["state"] == "stopped" || status["state"] == "starting" {"warning"} else {"error"},"message":status["error"].as_str().unwrap_or(status["state"].as_str().unwrap_or("unknown")),"runtime":status});
             if let Some(reason) = check["runtime"]["reason"].as_str() { check["reason"] = json!(reason); }
             checks.push(check);
+            if let Some(warning) = status["warning"].as_object() { checks.push(json!({"id":"apiVersion","profileId":id,"status":"warning","reason":warning["reason"],"message":warning["message"]})); }
             if status["state"] == "ready" || status["httpReady"] == true {
                 let is_v2 = status["apiVersion"] == "v2";
                 let mcp = self.diagnostic_api(&profile, if is_v2 { "api/mcp" } else { "mcp" }, is_v2).await;
@@ -689,6 +731,7 @@ fn starting(id: &str, profile: &Profile) -> Value { json!({"profileId":id,"state
 fn info(profile: &Profile, record: &RuntimeRecord, state: &str, secrets: bool, home: &std::path::Path) -> Value {
     let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"apiVersion":record.api_version.unwrap_or(ApiVersion::V1),"owned":true,"attachCommand":attach(&profile.id,home)});
     if let Some(capabilities) = &record.capabilities { value["capabilities"] = json!(capabilities); }
+    if let Some(message) = &record.api_guess { value["warning"] = json!({"reason":API_GUESSED,"message":message}); }
     if secrets { value["username"] = json!(record.username); value["password"] = json!(record.password); } value
 }
 fn attach(id: &str, home: &std::path::Path) -> String { format!("& {} --home {} attach --profile {}",quote_display(&std::env::current_exe().map(|exe| exe.to_string_lossy().into_owned()).unwrap_or_else(|_| "browser-bridge.exe".into())),quote_display(&home.to_string_lossy()),quote_display(id)) }
@@ -710,6 +753,35 @@ fn native_command(executable: &str, args: Vec<String>) -> (String,Vec<String>) {
         return (cmd,vec!["/d".into(),"/s".into(),"/c".into(),tail]);
     }
     (executable.into(),args)
+}
+/// Where a start's API version came from. Only `Probed` is an answer; the others are guesses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ApiChoice { Probed(ApiVersion), LastRecorded(ApiVersion), Default }
+impl ApiChoice {
+    fn api(self) -> ApiVersion { match self { Self::Probed(api) | Self::LastRecorded(api) => api, Self::Default => ApiVersion::V1 } }
+    fn guessed(self) -> bool { !matches!(self, Self::Probed(_)) }
+}
+fn choose_api(probed: Option<ApiVersion>, recorded: Option<ApiVersion>) -> ApiChoice {
+    match (probed, recorded) { (Some(api), _) => ApiChoice::Probed(api), (None, Some(api)) => ApiChoice::LastRecorded(api), (None, None) => ApiChoice::Default }
+}
+/// Why a guessed start was started once more, with the options of the carried version.
+#[derive(Clone, Copy, Debug)]
+enum Restart { Reported(ApiVersion), Exited(ApiVersion) }
+impl Restart { fn api(self) -> ApiVersion { match self { Self::Reported(api) | Self::Exited(api) => api } } }
+enum Started { Ready(Value), Restart(Restart) }
+const API_GUESSED: &str = "API_VERSION_UNVERIFIED";
+/// The warning a guessed start carries in status and doctor. Fixed texts only.
+fn api_warning(choice: ApiChoice, restart: Option<Restart>) -> Option<String> {
+    let started = match choice {
+        ApiChoice::Probed(_) => return None,
+        ApiChoice::LastRecorded(api) => format!("The OpenCode version check did not answer, so the runtime was started with the {} options last recorded for this profile.", api.label()),
+        ApiChoice::Default => "The OpenCode version check did not answer and this profile has no recorded version, so the runtime was started with the v1 options.".to_string(),
+    };
+    Some(match restart {
+        None => format!("{started} The server confirmed that version."),
+        Some(Restart::Reported(api)) => format!("{started} The server reported OpenCode {0}, so it was restarted once with the {0} options.", api.label()),
+        Some(Restart::Exited(api)) => format!("{started} OpenCode exited with those options, so it was restarted once with the {} options.", api.label()),
+    })
 }
 async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     let mut env = profile.env.clone().unwrap_or_default();
@@ -811,7 +883,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows","directory":"C:\\w","executable":"C:\\o\\opencode.exe"})).unwrap();
         manager.store.update(|config| { config.profiles.insert("p".into(), profile); Ok(()) }).unwrap();
-        manager.persist(&RuntimeRecord{profile_id:"p".into(),instance:"rid-now".into(),base_url:base,username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord{profile_id:"p".into(),instance:"rid-now".into(),base_url:base,username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
         let found = manager.busy_sessions("rid-now","C:\\w").await.unwrap();
         assert_eq!((found.profile_id.as_str(),found.wsl),("p",false));
         let mut busy = found.busy; busy.sort(); assert_eq!(busy,vec!["ses_a","ses_c"]);
@@ -1027,6 +1099,37 @@ mod tests {
         server.abort();
     }
 
+    #[test]
+    fn an_unanswered_version_check_is_a_guess_never_a_detected_v1() {
+        use ApiVersion::*;
+        assert_eq!(choose_api(Some(V2),Some(V1)),ApiChoice::Probed(V2),"an answer wins over the record");
+        assert_eq!(choose_api(Some(V1),None),ApiChoice::Probed(V1));
+        assert_eq!(choose_api(None,Some(V2)),ApiChoice::LastRecorded(V2));
+        assert_eq!(choose_api(None,None),ApiChoice::Default);
+        assert_eq!((ApiChoice::Default.api(),ApiChoice::Default.guessed(),ApiChoice::Probed(V1).guessed()),(V1,true,false));
+        assert_eq!(api_warning(ApiChoice::Probed(V1),None),None);
+        let recorded = api_warning(ApiChoice::LastRecorded(V2),None).unwrap();
+        assert!(recorded.contains("v2 options last recorded") && recorded.contains("confirmed"),"{recorded}");
+        let reported = api_warning(ApiChoice::Default,Some(Restart::Reported(V2))).unwrap();
+        assert!(reported.contains("v1 options") && reported.contains("reported OpenCode v2, so it was restarted once with the v2 options"),"{reported}");
+        let exited = api_warning(ApiChoice::Default,Some(Restart::Exited(V2))).unwrap();
+        assert!(exited.contains("exited with those options, so it was restarted once with the v2 options"),"{exited}");
+    }
+    #[test]
+    fn a_recorded_api_version_outlives_the_runtime_but_not_a_changed_executable() {
+        let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
+        let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows","directory":home.path(),"executable":"/fixture/opencode"})).unwrap();
+        manager.save(profile.clone(),false).unwrap();
+        let mut record = native_record(gone()); record.api_version = Some(ApiVersion::V2); manager.persist(&record).unwrap();
+        manager.store.update(|config| { config.runtimes.clear(); Ok(()) }).unwrap();
+        let recorded = || manager.store.read().unwrap().api_versions.get("p").copied();
+        assert_eq!(recorded(),Some(ApiVersion::V2));
+        let mut renamed = profile.clone(); renamed.name = "Renamed".into(); manager.save(renamed,false).unwrap();
+        assert_eq!(recorded(),Some(ApiVersion::V2),"an edit that keeps the executable keeps the version");
+        let mut moved = profile; moved.executable = Some("/fixture/other-opencode".into()); manager.save(moved,false).unwrap();
+        assert_eq!(recorded(),None);
+    }
+
     #[tokio::test]
     async fn doctor_reports_a_broken_profile_and_still_checks_the_others() {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
@@ -1059,7 +1162,7 @@ mod tests {
     }
 
     fn native_record(launcher: Identity) -> RuntimeRecord {
-        RuntimeRecord{profile_id:"p".into(),instance:"rid".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"private".into(),launcher,server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}
+        RuntimeRecord{profile_id:"p".into(),instance:"rid".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"private".into(),launcher,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}
     }
     // No process can have this id: Linux caps PIDs far below it and Windows PIDs are multiples of four.
     fn gone() -> Identity { Identity{pid:4_000_000_001,created:1,image:"ended-fixture".into()} }
@@ -1205,7 +1308,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let owned = process::spawn("/bin/sleep",&["60".into()],None,&BTreeMap::new()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let result = manager.verify_listener(&profile,&mut record).await;
         let alive = process::matches(&owned);
@@ -1219,7 +1322,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let own = process::identity(std::process::id()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own.clone(),server:Some(own),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own.clone(),server:Some(own),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
         manager.persist(&record).unwrap();
         let file = || std::fs::metadata(home.path().join("runtime.json")).unwrap().ino();
         let before = file();
@@ -1234,7 +1337,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let own = process::identity(std::process::id()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        manager.persist(&RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:9".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own,server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:9".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
         let held = manager.operation_lock("fixture").unwrap();
         let busy = manager.diagnostic_api(&profile,"mcp",false).await.unwrap_err();
         assert!(busy.message.contains("Another operation"),"{}",busy.message);
@@ -1250,7 +1353,7 @@ mod stop_all_tests {
         let external = process::spawn("/bin/sleep",&["60".into()],None,&BTreeMap::new()).unwrap();
         let managed: Profile = serde_json::from_value(json!({"id":"owned","name":"Owned fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap(); manager.save(managed,false).unwrap();
         let other: Profile = serde_json::from_value(json!({"id":"external","name":"External fixture","kind":"external","directory":"/fixture","baseUrl":"http://127.0.0.1:65530"})).unwrap(); manager.save(other,false).unwrap();
-        manager.persist(&RuntimeRecord {profile_id:"owned".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord {profile_id:"owned".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
         let result = manager.stop_all().await.unwrap();
         assert_eq!(result["stoppedProfiles"],json!(["owned"])); assert_eq!(result["skippedExternal"],json!(["external"])); assert_eq!(result["errors"],json!([]));
         assert!(!process::matches(&owned)); assert!(process::matches(&external)); assert!(!result.to_string().contains("fixture-private"));
@@ -1282,7 +1385,7 @@ mod overlay_identity_tests {
     #[test]
     fn overlay_reuse_requires_same_port_and_an_existing_original_bridge_executable() {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54321); let executable = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:4096".into(),username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(54321),bridge_executable:Some(executable),wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:4096".into(),username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(54321),bridge_executable:Some(executable),wsl_keeper:None};
         assert!(manager.overlay_current(&record)); record.bridge_port = Some(4317); assert!(!manager.overlay_current(&record));
         record.bridge_port = Some(54321); record.bridge_executable = Some(home.path().join("removed-bridge.exe").to_string_lossy().into_owned()); assert!(!manager.overlay_current(&record));
     }
@@ -1418,7 +1521,7 @@ mod wsl_persist_failure_tests {
         args.extend(["--exec".into(),"/usr/bin/setsid".into(),"--wait".into(),"/bin/sh".into(),"-c".into(),format!("sleep 1; {WSL_LAUNCH}"),"fixture".into(),"/tmp".into(),mapped.clone(),"fixture".into(),"/bin/sh".into(),"-c".into(),"printf executed > \"$1\"; exec /bin/sleep 10".into(),"fixture".into(),executed_linux]);
         let mut env = BTreeMap::from([("AGENT_BROWSER_RUNTIME_ID".into(),"fixture".into())]); forward_wsl_env(&mut env);
         let launcher = process::spawn(&process::wsl_executable(),&args,None,&env).unwrap();
-        let record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture".into(),launcher,server:None,wsl_owner_file:Some(mapped),version:None,api_version:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture".into(),launcher,server:None,wsl_owner_file:Some(mapped),version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
         let pending = std::fs::read_to_string(&owner).unwrap() == "pending fixture\n";
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let persist_failed = manager.persist(&record).is_err();
@@ -1479,7 +1582,7 @@ mod issue8_runtime_tests {
         let profile:Profile=serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":home.path().join("absent-opencode.exe")})).unwrap();
         manager.save(profile,false).unwrap();
         let identity=process::identity(std::process::id()).unwrap();
-        manager.persist(&RuntimeRecord{profile_id:"fixture".into(),instance:"fixture".into(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password:"private-fixture-password".into(),launcher:identity.clone(),server:Some(identity),wsl_owner_file:None,version:None,api_version:None,capabilities:None,bridge_port:Some(0),bridge_executable:Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord{profile_id:"fixture".into(),instance:"fixture".into(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password:"private-fixture-password".into(),launcher:identity.clone(),server:Some(identity),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(0),bridge_executable:Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),wsl_keeper:None}).unwrap();
         let status=manager.status("fixture").await.unwrap();
         assert_eq!(status["state"],"error");
         let doctor=manager.doctor(Some("fixture")).await.unwrap();server.abort();
@@ -1524,7 +1627,7 @@ mod issue8_runtime_tests {
         manager.persist(&RuntimeRecord {
             profile_id: "p1".into(), instance: "inst".into(), base_url: format!("http://127.0.0.1:{overlay_port}"),
             username: "opencode".into(), password: "pw".into(), launcher: identity.clone(), server: Some(identity),
-            wsl_owner_file: None, version: None, api_version: None, capabilities: None, bridge_port: Some(9999),
+            wsl_owner_file: None, version: None, api_version: None, api_guess: None, capabilities: None, bridge_port: Some(9999),
             bridge_executable: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()), wsl_keeper: None,
         }).unwrap();
         let st = manager.status("p1").await.unwrap();
