@@ -17,7 +17,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
   - 실제 Windows `browser-bridge.exe`(커밋 `10dde8f` 빌드, 이후 `bridge/src/runtime/interop.rs` 변경 없음) + 실제 WSL OpenCode `2.4.5`: `runtime start`가 `state: ready`·`apiVersion: v2`, `opencode serve` 프로세스의 오버레이는 `mcp.servers.browser.command`가 보호 래퍼이고 `environment.WSL_INTEROP`이 keeper 소켓과 같으며 `mcp.browser`는 없음, `GET /api/mcp`의 `browser`는 `connected`. 확인 뒤 `runtime stop-all`로 검증용 프로필만 종료했다.
 - **로컬 검증(Linux + 실제 Windows interop, 최종 트리):** `cargo test --offline --locked --workspace -- --test-threads=4`(**314 통과 / 1 제외**), `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`(경고 0건), 확장 `tsc --noEmit`, 확장 Vitest(**79 파일 / 1003 테스트 통과**), 확장 빌드 + MV3 CSP(`eval`/`new Function` 0건), `node scripts/ci-checks.mjs`(30 tracked `.md`), `pnpm --filter agent-browser-e2e check`, Linux Playwright E2E 전체(**272 통과 / 5 제외**, 9.0m), `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` + 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.1`).
 - **E2E `W12` 간헐 실패 (제품 회귀 아님):** 1차 전체 E2E는 271 통과 / 5 제외 / 1 실패(`W12`)였다. `W04`의 fixture가 완료 시각이 없는 답변을 남기면 그 대화의 요청 임대가 30초 고아 유예까지 남는데, `W12`가 `panelBrowserRequest` 전체가 비었는지를 검사해 그 임대에 걸렸다. `W12`가 자기 세션의 임대만 검사하도록 고쳤다(`workbench-v2.spec.ts` + `workbench.spec.ts` 수정 전 반복 실행에서 4회 재현, 수정 후 43회 연속 통과). 남는 제품 동작: 마지막 답변에 완료 시각이 없는 유휴 세션은 임대가 생성 30초 뒤에야 풀린다.
-- **E2E `B10` 간헐 실패 (테스트 하네스 경합, 제품 결함 아님):** 게시 뒤 올린 기록 커밋 `d534eea`의 main CI Windows 1차 실행에서 `B10`만 90초 타임아웃으로 실패했다(나머지 271 통과 / 5 제외, 다음 커밋 `9b1188b`의 main CI는 Linux 12m16s·Windows 24m47s로 1차 실행 통과). Linux 로컬에서 `board-navigation.spec.ts` 전체 반복으로 재현했고(6회차, 프로토콜 로그를 켠 실행은 1회차), CDP 로그로 원인을 확인했다. 확장이 연 탭에 Playwright가 붙는 동안 iframe이 커밋되면 그 iframe에는 Playwright utility world가 만들어지지 않는데, Playwright 1.64.0의 `expect`는 첫 판정을 제한 시간 없이 실행하면서(`_expectInternal`의 `noAbort` → `nullProgress`) 그 컨텍스트를 기다리므로 10초 `expect` 제한이 적용되지 않는다. `B10`이 그 탭의 iframe을 프레임 로케이터 대신 메인 월드(`frame.evaluate`)로 읽도록 고쳤다. 수정 후 같은 스펙 50회 연속 통과했고, 프로토콜 로그를 켠 25회 중 1회는 두 iframe 모두 utility world가 없는 실패 조건이었는데도 통과했다. 제품이 연 탭에 프레임 로케이터를 쓰는 다른 스펙은 없다.
+- **E2E `B10` 간헐 실패 (테스트 하네스 경합, 제품 결함 아님):** 게시 뒤 올린 기록 커밋 `d534eea`의 main CI Windows 1차 실행에서 `B10`만 90초 타임아웃으로 실패했다(나머지 271 통과 / 5 제외, 다음 커밋 `9b1188b`의 main CI는 Linux 12m16s·Windows 24m47s로 1차 실행 통과). Linux 로컬에서 `board-navigation.spec.ts` 전체 반복으로 재현했고(6회차, 프로토콜 로그를 켠 실행은 1회차), CDP 로그로 원인을 확인했다. 확장이 연 탭에 Playwright가 붙는 동안 iframe이 커밋되면 그 iframe에는 Playwright utility world가 만들어지지 않는데, Playwright 1.64.0의 `expect`는 첫 판정을 제한 시간 없이 실행하면서(`_expectInternal`의 `noAbort` → `nullProgress`) 그 컨텍스트를 기다리므로 10초 `expect` 제한이 적용되지 않는다. `B10`이 그 탭의 iframe을 프레임 로케이터 대신 메인 월드(`frame.evaluate`)로 읽도록 고쳤다. 수정 후 같은 스펙 50회 연속 통과했고, 프로토콜 로그를 켠 25회 중 1회는 두 iframe 모두 utility world가 없는 실패 조건이었는데도 통과했다. 제품이 연 탭에 프레임 로케이터를 쓰는 다른 스펙은 없다. 2026-10-18부터 미해결로 두었던 B10 조사 절(heartbeat 겹침 가설)은 이 원인으로 종결해 삭제했다.
 - **실행하지 않은 것:** 실제 모델 호출(라이브 대화), 설치 화면 육안 확인, 로컬 Windows 설치·업데이트·제거 스위트(PR·main CI의 Windows 작업에서만 통과). 재동기화 내성과 **더 보기** 유지는 분리한 함수의 단위 테스트로, 재연결 유예는 레지스트리 판정의 단위 테스트로 확인했고 훅·타이머 배선 자체를 따로 시험하지는 않았다.
 - **게시본 검증 및 정리:** CI 아티팩트에서 `package-manifest.json`(37개 파일 SHA-256 일치, `Version: "0.7.1"`), `extension/manifest.json`(`0.7.1`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.1`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트 일치(`cmp`) 및 `sha256sum -c`를 확인했다. 병합된 브랜치(`fix/v0.7.1-stability-a2ui-ux`), 임시 스크래치 스크립트·Playwright 로컬 산출물·Windows 임시 검증 폴더를 정리했다. 최종 파일은 `release/v0.7.1-main/`.
 
@@ -551,21 +551,6 @@ PR #30 리뷰 지적([discussion](https://github.com/jihoon22-lee/agent-browser/
 - **수정:** 포트를 bind한 serve만, accept 전에 PID를 쓴다(`server::start_publishing_pid`). 인증을 마친 클라이언트는 항상 승자의 PID를 읽으므로 v0.2.0에서 고친 "pid 파일 없음" 경합도 다시 생기지 않는다. 정상 종료 때는 포트를 놓기 전에, 자기 PID일 때만 지운다. 리뷰가 제안한 "자기 PID일 때만 삭제"만으로는 진 쪽이 나중에 덮어쓴 경우를 막지 못한다. 쓰는 프로세스가 하나뿐이고 읽는 쪽은 기록 뒤에야 인증되므로 임시 파일+rename은 넣지 않았다.
 - **Linux:** 실패 테스트 2개(`losing_serve_keeps_the_running_servers_pid_file`, `graceful_exit_removes_only_its_own_pid_file`)가 수정 전 실패·수정 후 통과. 회귀 방지 `serve_publishes_its_pid_before_answering_clients` 추가. `serve_port_conflict` 5회 반복 통과, Bridge Rust 전체 **223 통과**, clippy 경고 수 main과 동일(23).
 - **Windows:** 로컬 WSL interop이 `UtilAcceptVsock accept4 failed 110`으로 멈춰 로컬 실제 Windows 실행은 하지 못했다. [PR #34 CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/39687166655) Windows 작업에서 `serve_port_conflict` **4개 통과**(graceful exit 테스트는 Unix 전용). 같은 작업에서 이 exe로 PowerShell 설치 수명주기·런타임 정리·패키징·GUI 엔진 회귀와 Windows Chrome E2E도 통과했다.
-
----
-
-# B10 간헐 시간 초과 조사 — 2026-10-18 KST, 미해결
-
-`board-navigation.spec.ts:160` B10(앞서 검사한 iframe이 나중 close 검사 중 수정됨)이 Linux E2E에서 90초 시간 초과로 멈추는 간헐 실패를 조사했다. 원인은 확정하지 못했고 코드는 바꾸지 않았다.
-
-- **발생 기록:** 계획 4 검증(2026-10-17) 때 1회, v0.2.0 태그 대상 [main CI 39124432525](https://github.com/jihoon22-lee/agent-browser/actions/runs/39124432525) 1차 시도에서 1회. 계획 4 이전에는 기록이 없다.
-- **재현:** `taskset -c 0,1 pnpm --filter agent-browser-e2e exec playwright test board-navigation.spec.ts --repeat-each N --workers 1`로 spec 전체를 반복하면 재현된다. 계측 없음 1/8, 단계 로그만 넣었을 때 1/10(B10 기준). B10 단독 실행에서는 재현하지 못했다.
-- **멈춘 위치:** 단계 로그상 `browser_tabs new`는 정상 반환했고, 이어지는 iframe 입력칸 `toBeVisible()` 두 줄에서 멈췄다. expect 제한은 10초인데 테스트는 90초 동안 멈췄다. 이 모순은 풀지 못했다. 테스트 코드보다 아래 단계(브라우저·CDP)에서 걸렸을 가능성이 있다.
-- **실패 화면:** CI artifact의 확장 설정 화면이 "Bridge 연결을 다시 시도하는 중…"이었다. 실패 순간 확장과 Bridge 연결이 끊겨 있었던 것으로 보인다. 정상 실행 때의 같은 화면과는 비교하지 못했다.
-- **가설(미확인):** spec의 `beforeAll`이 반복마다 새 world를 띄우므로 B10은 항상 그 world의 마지막 테스트다. 시작 시점이 연결 약 15~20초 뒤라서, 확장의 첫 heartbeat(연결 20초 뒤 전송, 응답 10초 제한, 없으면 소켓 종료 — `extension/src/background/bridge-connection.ts`)와 겹친다. Bridge `serve_extension`(`bridge/src/server/conn.rs`)은 확장의 일반 요청을 수신 루프 안에서 직접 기다리므로, 그동안 heartbeat 응답이 늦어질 수 있는 구조다.
-- **배제:** 신뢰 입력 debugger는 이 spec에서 꺼져 있어 탭에 붙지 않는다.
-- **중단 이유:** 30·60초 상태 덤프(페이지·frame, 서비스 워커 evaluate, 연결 상태, `status.get`, Bridge 출력)와 trace 보존을 넣은 뒤로는 B10이 80회 연속 통과했다. 계측이 타이밍을 바꿔 경합을 숨기는 것으로 보인다.
-- **다음에 할 일:** heartbeat 간격을 테스트에서 조정해 B10과 일부러 겹치게 만들고 멈춤이 재현되는지 확인한다. 재현되면 그 테스트를 실패 테스트로 삼아 고친다. 원인 확인 전에 B10에 시간 제한·재시도를 넣지 않는다.
 
 ---
 
