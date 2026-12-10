@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenCodeV2Adapter } from "../src/agents/opencode-v2/client";
 import type { AgentClient, AutomationInfo } from "../src/agents/types";
 import { AutomationPanel } from "../src/sidepanel/AutomationPanel";
-import { automationInput, clipOutput, everyDuration, triggerText, type AutomationForm } from "../src/sidepanel/automation";
+import { automationInput, clipOutput, everyDuration, outputText, triggerText, type AutomationForm } from "../src/sidepanel/automation";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const json = (body: unknown, status = 200) => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -114,6 +114,16 @@ describe("automation form rules", () => {
     expect(clipOutput("a".repeat(500), 10)).toBe("aaaaaaaaaa…");
     expect(clipOutput("<b>짧은 결과</b>")).toBe("<b>짧은 결과</b>");
   });
+
+  it("says where a prompt automation's prompt went instead of showing the raw session id", () => {
+    const known = [{ id: "ses_1", title: "현재 세션" }, { id: "ses_9", title: "" }];
+    expect(outputText("Prompted ses_1", known)).toBe("\"현재 세션\" 대화에 프롬프트를 보냄");
+    expect(outputText("Prompted ses_404", known)).toBe("대화에 프롬프트를 보냄");
+    expect(outputText("Prompted ses_9", known)).toBe("대화에 프롬프트를 보냄");
+    expect(outputText("Prompted ses_1 and more", known)).toBe("Prompted ses_1 and more");
+    expect(outputText("Prompted nothing", known)).toBe("Prompted nothing");
+    expect(outputText("<script>실행 결과</script>", known)).toBe("<script>실행 결과</script>");
+  });
 });
 
 describe("automation panel", () => {
@@ -183,6 +193,18 @@ describe("automation panel", () => {
     expect(api.listAutomations).toHaveBeenCalledTimes(2);
     expect(host.querySelector(".automation-row")?.textContent).toContain("2시간마다");
     expect(field("자동화 이름").value).toBe("");
+  });
+
+  it("shows where a prompt went instead of the raw session id in the last result", async () => {
+    const base = { trigger: { type: "cron", cron: "0 9 * * *" }, tz: "UTC", action: { type: "prompt", prompt: "요약" }, status: "active", runCount: 1, lastOutcome: "fired", lastRunAt: 1 };
+    await render(fakeApi([
+      { ...base, id: "aut_1", name: "알려진", sessionID: "ses_1", lastOutput: "Prompted ses_1" },
+      { ...base, id: "aut_2", name: "모르는", sessionID: "ses_x", lastOutput: "Prompted ses_x" },
+      { ...base, id: "aut_3", name: "기타", sessionID: "ses_1", lastOutput: "다른 결과 텍스트" },
+    ] as AutomationInfo[])); await open();
+    const outputs = [...host.querySelectorAll(".automation-output")].map(node => node.textContent);
+    expect(outputs).toEqual(["\"현재 세션\" 대화에 프롬프트를 보냄", "대화에 프롬프트를 보냄", "다른 결과 텍스트"]);
+    expect(host.textContent).not.toContain("Prompted ses_");
   });
 
   it("shows status, next run and last result, and pauses, resumes, runs and deletes with a confirmation", async () => {

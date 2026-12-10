@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { AgentClient, AutomationInfo } from "../agents/types";
 import type { Data } from "./workbench-state";
-import { AUTOMATION_OUTCOME, AUTOMATION_STATUS, automationInput, automationTime, clipOutput, localTimeZone, triggerText, type AutomationForm } from "./automation";
+import { AUTOMATION_OUTCOME, AUTOMATION_STATUS, automationInput, automationTime, clipOutput, localTimeZone, outputText, triggerText, type AutomationForm } from "./automation";
 import "./panel-tools.css";
 
 type Props = {
@@ -135,7 +135,7 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId, dir
           <p className="automation-meta">대상: {item.action?.type === "prompt" ? sessionTitle(item.sessionID) : `${item.action?.type === "shell" ? "셸 명령" : item.action?.type === "code" ? "Code Mode 코드" : "기타 동작"} (패널 밖에서 만든 자동화)`}</p>
           <p className="automation-meta">다음 실행: {item.status === "active" && typeof item.nextDueAt === "number" ? automationTime(item.nextDueAt) : "없음"}</p>
           <p className="automation-meta">마지막 결과: {typeof item.lastRunAt === "number" ? `${outcome} · ${automationTime(item.lastRunAt)}` : "아직 실행하지 않음"}{item.runCount ? ` · 총 ${item.runCount}회` : ""}</p>
-          {item.lastOutput && <p className="automation-output">{clipOutput(item.lastOutput)}</p>}
+          {item.lastOutput && <p className="automation-output">{clipOutput(outputText(item.lastOutput, sessions))}</p>}
           {confirming === item.id
             ? <div className="automation-confirm" role="group" aria-label={`${item.name} 삭제 확인`}>
               <p>이 자동화를 지웁니다. 되돌릴 수 없습니다.</p>
