@@ -13,7 +13,8 @@ const execFile = promisify(execFileCallback);
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const WINDOWS_NODE = '/mnt/c/Program Files/nodejs/node.exe';
 const POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
-const expectedTools = ['browser_tabs', 'browser_snapshot', 'browser_navigate', 'browser_click', 'browser_fill', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_extract', 'browser_screenshot'];
+// No browser is connected here, so the tools behind a setting or optional permission are left out.
+const expectedTools = ['browser_tabs', 'browser_snapshot', 'browser_navigate', 'browser_batch', 'browser_click', 'browser_fill', 'browser_select', 'browser_press', 'browser_scroll', 'browser_wait', 'browser_extract', 'browser_screenshot', 'browser_upload'];
 const argument = (name, fallback) => { const index = process.argv.indexOf(name); return index < 0 ? fallback : process.argv[index + 1]; };
 const cleanText = text => String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));

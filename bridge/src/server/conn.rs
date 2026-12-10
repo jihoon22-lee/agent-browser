@@ -73,6 +73,11 @@ pub struct ServerState {
     pub pair_seen: StdMutex<Option<(String, std::time::Instant)>>,
     /// How long a disconnected browser may stay away before its operations and requests are reclaimed.
     pub disconnect_grace: Duration,
+    /// Each browser's last report of the tools it would run now, by client id.
+    tool_reports: StdMutex<std::collections::HashMap<String, serde_json::Map<String, Value>>>,
+    /// The tools MCP clients should not be offered, from the selected browser's report. It keeps the
+    /// last known value while that browser is away.
+    pub hidden_tools: tokio::sync::watch::Sender<Vec<String>>,
 }
 
 pub(super) const DISCONNECT_GRACE: Duration = Duration::from_secs(45);
@@ -99,7 +104,25 @@ impl ServerState {
             pairing: StdMutex::new(None),
             pair_seen: StdMutex::new(None),
             disconnect_grace: DISCONNECT_GRACE,
+            tool_reports: StdMutex::default(),
+            hidden_tools: tokio::sync::watch::Sender::new(crate::mcp::tools::default_hidden()),
         }
+    }
+
+    /// Keeps a browser's report of the tools it would run now (`{tool: bool}`, known tools only).
+    pub fn report_tools(&self, client_id: &str, report: &Value) {
+        let Some(report) = report.as_object() else { return };
+        let known = report.iter().filter(|(name, runs)| crate::mcp::tools::find(name).is_some() && runs.is_boolean())
+            .map(|(name, runs)| (name.clone(), runs.clone())).collect();
+        self.tool_reports.lock().unwrap().insert(client_id.to_string(), known);
+        self.publish_tools();
+    }
+
+    /// Offers MCP clients the tools of the selected browser's last report. Without one, the list stays as it was.
+    pub fn publish_tools(&self) {
+        let Some(selected) = self.registry.selected_client() else { return };
+        let Some(hidden) = self.tool_reports.lock().unwrap().get(&selected).map(crate::mcp::tools::hidden_by) else { return };
+        self.hidden_tools.send_if_modified(|current| if *current == hidden { false } else { *current = hidden; true });
     }
 
     /// Payload shared by `status.get` and the `status.changed` event.
@@ -115,6 +138,8 @@ impl ServerState {
 
     pub fn broadcast_status(&self) {
         self.registry.broadcast(&Envelope::evt("status.changed", self.status()).to_text());
+        // A connect, disconnect or new selection may change which browser decides the tool list.
+        self.publish_tools();
     }
 
     /// Writes the registry's current selection to config.json when it changed. On failure the
@@ -488,6 +513,9 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
     // A cancellation may cross an attach reply in flight. Track recent created operations per
     // socket so concurrent attaches do not overwrite one another.
     let mut attached: Vec<(String, String)> = Vec::new();
+    // The proxy's watching link asks once with `tools.watch` and then hears of every change.
+    let mut hidden = state.hidden_tools.subscribe();
+    let mut watching = false;
     loop {
         tokio::select! {
             biased;
@@ -510,6 +538,12 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                         }
                     }
                     if !send(ws, &Envelope::ok(id, json!({"cancelled":true}))).await { break; }
+                    continue;
+                }
+                if method == "tools.watch" {
+                    watching = true;
+                    let reply = Envelope::ok(id, json!({"hidden": *hidden.borrow_and_update()}));
+                    if !send(ws, &reply).await { break; }
                     continue;
                 }
                 if method == "status.get" {
@@ -545,6 +579,11 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                     let result = Abortable::new(router::call_tool_as(state, &caller, &name, arguments), registration).await;
                     (id, result)
                 });
+            }
+            changed = hidden.changed(), if watching => {
+                if changed.is_err() { watching = false; continue; }
+                let event = Envelope::evt("tools.changed", json!({"hidden": *hidden.borrow_and_update()}));
+                if !send(ws, &event).await { break; }
             }
             Some((id, result)) = pending.next(), if !pending.is_empty() => {
                 running.remove(&id);
@@ -635,6 +674,10 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
                             && state.ops.remove_tab_for_client(&client, tab_id)
                         {
                             state.broadcast_status();
+                        }
+                        // Which setting-gated tools this browser would run now; the selected one decides the MCP list.
+                        if event == "browser.tools" && let Some(client) = state.registry.client_id_of(conn) {
+                            state.report_tools(&client, &data["tools"]);
                         }
                         // Chrome swapped the tab for a new id, as when it unloads a tab to save memory.
                         if event == "tab.replaced"

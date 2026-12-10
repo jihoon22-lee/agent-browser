@@ -12,6 +12,7 @@ import { chromeStorage, realChromeApi } from "./chrome-api";
 import { isExtensionPage } from "./sender";
 import { panelRequests } from './panel-requests';
 import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input';
+import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
 import { concurrentRequestsOn } from './concurrency';
 import { operationChanges, statusOperations, type LiveOperation } from './operations';
@@ -49,6 +50,14 @@ const syncGroups = () => { grouping = grouping.then(async () => {
 // Allowing or revoking tab groups in the options applies now, not at the next status change.
 chrome.permissions.onAdded.addListener(syncGroups);
 chrome.permissions.onRemoved.addListener(syncGroups);
+// The Bridge offers MCP clients only the tools this browser would run now. Reports wait for the stored
+// settings (a report of the defaults first would flip the list twice) and go out in order.
+let toolReport: Promise<unknown> = Promise.resolve();
+const reportTools = () => { toolReport = toolReport.then(() => ready).then(async () => {
+  conn.sendEvent("browser.tools", { tools: settingTools(await readToolSettings(advancedEnabled, trustedEnabled)) });
+}).catch(() => {}); };
+chrome.permissions.onAdded.addListener(() => reportTools());
+chrome.permissions.onRemoved.addListener(() => reportTools());
 const advanced=advancedBrowser(realChromeApi,debuggerApi,trusted,()=>advancedEnabled,tabId=>trusted.ensure(tabId,trustedState()),(requestId,args)=>requests.vision(requestId,args),tabId=>ownOperations().find(op=>op.tabs?.includes(tabId))??null,tabId=>recovery.status(tabId));
 // Chrome does not say which tab started a download: new downloads are kept only while one operation runs.
 const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},()=>advanced.enabled(),id=>ownOperations().some(op=>op.id===id));
@@ -89,7 +98,7 @@ const conn = new BridgeConnection({
   clearTimer: (id) => clearTimeout(id),
   onRequest: (req) => handleBridgeRequest(req),
   onDisconnect: () => handleBridgeRequest.disconnect(),
-  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
+  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); reportTools(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
   extensionVersion: chrome.runtime.getManifest().version,
   reload: () => chrome.runtime.reload(),
   onEvent: (event, data) => {
@@ -132,7 +141,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;advanced.clear();}
     if (changes.trustedInput) trustedEnabled = changes.trustedInput.newValue === true;
     if (typeof changes.clientId?.newValue === "string") ownClientId = changes.clientId.newValue;
-    syncTrusted(); syncGroups(); refreshMarkers();
+    syncTrusted(); syncGroups(); refreshMarkers(); reportTools();
   }
   if (area === "local" && (changes.pairingToken || changes.bridgeUrl)) { void ready.then(() => { conn.stop(); conn.start(); }); }
 });

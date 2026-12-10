@@ -65,6 +65,8 @@ fill/select는 입력 이벤트 뒤 다음 작업·렌더 시점까지 짧게 �
 
 Chrome 125 이상 + 설정의 고급 기능 사용이 필요하다. 디버거를 사용하는 기능은 신뢰 입력도 필요하다. 기본 설정과 Chrome 116~124의 기존 경로는 유지한다.
 
+설정 때문에 쓸 수 없는 도구(browser_pointer·browser_dialog·browser_downloads·browser_bookmarks)는 MCP 도구 목록에서 빠지고, 설정·권한이 바뀌면 목록 변경 알림으로 다시 나타난다. 조건은 [프로토콜 문서](./protocol.md)의 설정에 따른 도구 목록을 따른다.
+
 - 텍스트/iframe: 문서 ID·실제 부모 WindowProxy 관계·포커스를 확인한 뒤 네이티브 입력한다. 접근 불가·가려짐·변형 frame 등 검증하지 못한 대상은 거부한다. 전송 뒤 응답 유실은 불확실한 실행이며 DOM 입력으로 반복하지 않는다.
 - 캡처: viewport/fullPage/region PNG와 이미지·CSS 좌표 메타데이터. 8백만 픽셀/9 MiB 한도, viewport/region의 30초·1회 captureId. 전체 페이지는 읽기 전용이다.
 - pointer: click/double/right/hover/drag/wheel. 원본 캡처 픽셀 좌표를 사용하며 화면·문서·탭·배율·대상 패치 변경을 검사한다. 현재 패널 요청의 실제 실행 모델과 root tool call을 v1 API에서 확인하고 이미지/도구 capability가 검증될 때만 실행한다. CLI/확인 불가 요청은 좌표 입력 불가다.

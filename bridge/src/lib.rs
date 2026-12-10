@@ -137,8 +137,10 @@ pub fn run_mcp() -> anyhow::Result<()> {
         // and reaching serve (or starting it) can take longer than that. A call made meanwhile waits for the link.
         let client = std::sync::Arc::new(mcp::client::ServeClient::new(&home, port, &exe)?);
         let link = client.clone();
-        tokio::spawn(async move { link.warm_up().await });
-        let server = mcp::BridgeMcp { client }.serve(rmcp::transport::stdio()).await?;
+        // Until the selected browser says otherwise, tools behind settings are left out.
+        let (hidden, view) = tokio::sync::watch::channel(mcp::tools::default_hidden());
+        tokio::spawn(async move { link.warm_up().await; link.watch_tools(hidden).await });
+        let server = mcp::BridgeMcp { client, tools: mcp::ToolView::new(view) }.serve(rmcp::transport::stdio()).await?;
         server.waiting().await?;
         Ok(())
     })
