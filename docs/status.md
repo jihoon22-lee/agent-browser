@@ -2,6 +2,32 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.7.1 Windows preview — 게시 완료 (2026-12-10)
+
+[v0.7.1](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.7.1)(prerelease)를 **2026-12-10 09:08:56 UTC / 18:08:56 KST**에 게시했다. 주석 태그는 [PR #62](https://github.com/jihoon22-lee/agent-browser/pull/62)의 main 병합 커밋 **`d17a722d266ef998ab507b593a1adfc357d7bb56`**를 가리킨다.
+
+- **배포 ZIP:** **4,392,005 bytes / 38 files**, SHA256 **`c6663b7d25b2b15a1ebb5f25dc9f5d6407845c612269bef17da8ba018d3d6611`**. ZIP은 [배포 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/48507397332)의 Windows 작업이 만든 아티팩트다. PR #62 CI(Linux 12m17s·Windows 24m40s)와 main CI(Linux 12m16s·Windows 23m52s)가 모두 1차 실행에서 통과했다.
+- **반영 내용:** 작업 완료 인식·스트리밍 안정화, A2UI 렌더링·파싱 보강, Bridge·MCP·Service Worker 견고화, 사이드 패널·설정 화면 정돈(세부는 `CHANGELOG.md`의 0.7.1)과, 2026-12-10 전체 검토에서 확인한 결함 수정이다.
+  - **사이드 패널:** 재동기화가 대기 질문·권한·상태 조회 중 하나만 실패해도 전체 갱신을 건너뛰던 문제, v2 세션 목록의 하위 세션 혼입(`parentID=null`)과 **더 보기** 뒤 새로고침 때 목록이 줄던 문제, v2 셸 이벤트(`data.shell`) 형태 불일치, 번호 목록 번호 초기화, `ArtifactEmbed` 인라인 이미지 제거.
+  - **확장 백그라운드·콘텐츠:** 요청 임대 정리에서 한 대화의 조회 실패가 다른 대화의 정리를 막던 문제, `browser_wait` 텍스트 조건의 전체 텍스트 재읽기(읽기 비용이 4ms 이상인 페이지만 간격을 둔다).
+  - **Bridge:** WSL 프로필 + OpenCode v2의 interop 보호 래퍼 적용 위치(`mcp.servers.browser`), 재연결 뒤 다시 끊겼을 때 첫 끊김의 타이머가 45초 유예 없이 작업을 회수하던 문제, 실행 여부 불명 결과의 "The action ran" 문구.
+  - **CI·의존성·문서:** Clippy `-D warnings`, 테스트 전용 `ws` 8.23.0, v1 전용으로 남아 있던 문서(`architecture.md`·`README.md`·`README-install.md`·`protocol.md`·`troubleshooting.md`·`user-guide.md`·`handoff.md`)를 v1/v2 결정(2026-12-06)에 맞춤, 완료된 계획 `docs/plans/opencode-v2-support.md` 삭제.
+- **실제 실행으로 확인한 것 (모델 호출 없음):**
+  - 격리한 OpenCode `2.4.5`에서 `GET /api/session?parentID=null`이 루트 세션만 돌려주는 것(없으면 하위 세션 3개 포함 5개)과 `session.shell.started`/`ended`의 실제 형태(`data.shell`, `ended`는 `data.output` 추가)를 확인했다.
+  - 실제 Windows `browser-bridge.exe`(커밋 `10dde8f` 빌드, 이후 `bridge/src/runtime/interop.rs` 변경 없음) + 실제 WSL OpenCode `2.4.5`: `runtime start`가 `state: ready`·`apiVersion: v2`, `opencode serve` 프로세스의 오버레이는 `mcp.servers.browser.command`가 보호 래퍼이고 `environment.WSL_INTEROP`이 keeper 소켓과 같으며 `mcp.browser`는 없음, `GET /api/mcp`의 `browser`는 `connected`. 확인 뒤 `runtime stop-all`로 검증용 프로필만 종료했다.
+- **로컬 검증(Linux + 실제 Windows interop, 최종 트리):** `cargo test --offline --locked --workspace -- --test-threads=4`(**314 통과 / 1 제외**), `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`(경고 0건), 확장 `tsc --noEmit`, 확장 Vitest(**79 파일 / 1003 테스트 통과**), 확장 빌드 + MV3 CSP(`eval`/`new Function` 0건), `node scripts/ci-checks.mjs`(30 tracked `.md`), `pnpm --filter agent-browser-e2e check`, Linux Playwright E2E 전체(**272 통과 / 5 제외**, 9.0m), `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` + 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.1`).
+- **E2E `W12` 간헐 실패 (제품 회귀 아님):** 1차 전체 E2E는 271 통과 / 5 제외 / 1 실패(`W12`)였다. `W04`의 fixture가 완료 시각이 없는 답변을 남기면 그 대화의 요청 임대가 30초 고아 유예까지 남는데, `W12`가 `panelBrowserRequest` 전체가 비었는지를 검사해 그 임대에 걸렸다. `W12`가 자기 세션의 임대만 검사하도록 고쳤다(`workbench-v2.spec.ts` + `workbench.spec.ts` 수정 전 반복 실행에서 4회 재현, 수정 후 43회 연속 통과). 남는 제품 동작: 마지막 답변에 완료 시각이 없는 유휴 세션은 임대가 생성 30초 뒤에야 풀린다.
+- **실행하지 않은 것:** 실제 모델 호출(라이브 대화), 설치 화면 육안 확인, 로컬 Windows 설치·업데이트·제거 스위트(PR·main CI의 Windows 작업에서만 통과). 재동기화 내성과 **더 보기** 유지는 분리한 함수의 단위 테스트로, 재연결 유예는 레지스트리 판정의 단위 테스트로 확인했고 훅·타이머 배선 자체를 따로 시험하지는 않았다.
+- **게시본 검증 및 정리:** CI 아티팩트에서 `package-manifest.json`(37개 파일 SHA-256 일치, `Version: "0.7.1"`), `extension/manifest.json`(`0.7.1`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.7.1`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트 일치(`cmp`) 및 `sha256sum -c`를 확인했다. 병합된 브랜치(`fix/v0.7.1-stability-a2ui-ux`), 임시 스크래치 스크립트·Playwright 로컬 산출물·Windows 임시 검증 폴더를 정리했다. 최종 파일은 `release/v0.7.1-main/`.
+
+### 2026-12-10 전체 검토에서 확인했으나 v0.7.1에서 고치지 않은 항목
+
+- **Bridge:** OpenCode 버전 확인이 실패하면 경고 없이 v1 옵션으로 시작한다(`runtime/mod.rs`; 실제 Windows·WSL 재현이 필요해 미뤘다). `mcp` 모드는 `serve` 준비를 기다린 뒤에야 MCP 초기 응답을 한다(`lib.rs`; 준비 판정이 MCP `connected`에 기대므로 설계 변경이 필요하다). 패널 요청 없이 만든 작업(CLI)의 해제 누락, `doctor`가 프로필 하나의 오류로 전체 보고를 중단.
+- **사이드 패널·요청 임대:** v2는 최신 200건 이전 기록과 서버 집계 토큰을 불러오지 않는다. v2 권한 카드의 요청 출처, v2 커맨드 표기, 실패한 압축 표시가 실제와 다르다. 패널은 `messages`가 바뀔 때만 `request-finish`를 다시 보내고, 확장은 재연결 뒤 `request.begin`을 다시 보내지 않는다.
+- **A2UI·Markdown:** JSON 문자열 안의 실제 줄바꿈·`/* */` 주석 복구, 순서로 짝짓는 폼 자동 바인딩, 따옴표가 홀수인 줄에서 닫는 펜스를 놓치는 문제, 최상위 배열의 카드 분리, `FormCard` 숫자 필드 `when`, A2UI 액션이 작성 중 초안을 덮어쓰는 문제.
+- **콘텐츠·설치·CI:** 10만 셀을 넘는 표의 구조화 추출 거부, 설치 마법사(C#)와 PowerShell의 시작 전 파일 검사 범위 차이, `unreadable_response` 테스트가 Windows CI 목록에 없음, `B10`의 첫 `expect`가 10초 제한으로 끝나지 않는 구조.
+- **재현이 먼저 필요한 의심 항목:** 서비스 워커 재시작 뒤 디버거 세션 잔류, 폐기된 작업 탭 되살리기, bfcache 복원 페이지의 작업 표시 잔류, 확장 리로드 뒤 콘텐츠 스크립트 재주입, 전달되지 않은 명령의 "실행됨" 보고, 스트림 재연결 직후 답변 중복, v1의 실행 중 슬래시 커맨드 대기.
+
 ## v0.7.0 Windows preview — 게시 완료 (2026-12-06)
 
 [v0.7.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.7.0)(prerelease)를 **2026-12-06 06:50:01 UTC / 15:50:01 KST**에 게시했다. 주석 태그는 [PR #60](https://github.com/jihoon22-lee/agent-browser/pull/60)의 main 병합 커밋 **`306293cb78121f10cc0f5460b077bc0f0be81627`**를 가리킨다.
@@ -565,7 +591,7 @@ PR #30 리뷰 지적([discussion](https://github.com/jihoon22-lee/agent-browser/
 - 인증: Extension·MCP는 토큰을 전송하지 않는 HMAC-SHA256 상호 인증을 쓴다. 구형 인증 클라이언트와 호환되지 않으므로 Bridge와 Extension을 함께 갱신한다.
 - 지원하지 않는 대상: Chrome 내부 페이지·OS 대화상자 및 닫힌 Shadow DOM/canvas의 구조화된 DOM 읽기. 고급 기능의 화면 좌표 조작과 전체·영역 캡처는 위 지원 조건을 따른다.
 - 고치지 않고 남긴 작은 결함(계획 6 판단): 늦은 이동 감시 중 Bridge 연결이 끊긴 클릭의 결과 재조회, 고급 기능 off 경로의 신뢰 클릭 좌표 왕복 뒤 재확인, 긴 같은 이름 첨부의 지시문 표시, 탐색 재표시의 드문 경합.
-- GitHub Dependabot 경고(2026-12-10 조회): `zod`(고친 판은 4.6.6뿐)가 열려 있다. `@a2ui/react`·`@a2ui/web_core`는 0.16.1과 0.17.0 모두 `zod ^3.25.76`을 요구하고, zod 4.6.6으로 올린 [PR #61](https://github.com/jihoon22-lee/agent-browser/pull/61)은 A2UI 테스트 5건이 실패하므로 A2UI가 zod 4를 지원할 때까지 올리지 않는다. 테스트 전용 `ws`는 v0.7.1에서 8.23.0으로 올렸다.
+- GitHub Dependabot 경고(2026-12-10 조회): `zod`(고친 판은 4.6.6뿐)가 열려 있다. `@a2ui/react`·`@a2ui/web_core`는 0.16.1과 0.17.0 모두 `zod ^3.25.76`을 요구하고, zod 4.6.6으로 올리는 Dependabot [PR #63](https://github.com/jihoon22-lee/agent-browser/pull/63)(`ws`까지 묶었던 PR #61을 대체)은 A2UI 테스트 7건이 실패하므로 A2UI가 zod 4를 지원할 때까지 병합하지 않는다. 테스트 전용 `ws`는 v0.7.1에서 8.23.0으로 올렸고 그 경고는 병합 뒤 닫혔다.
 
 ## 참고 사항
 
