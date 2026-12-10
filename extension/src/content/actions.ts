@@ -292,7 +292,9 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         }
         return (el as HTMLElement).isContentEditable;
       });
-      if (dirty) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'Edited form controls or an editable region may contain unsaved data; preserve this tab.');
+      // Marked, so the background can tell edited input (the user may still confirm closing)
+      // from a frame that could not be checked at all (never closed).
+      if (dirty) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'Edited form controls or an editable region may contain unsaved data; preserve this tab.', 'never', {unsavedInput: true});
       return {executed: false};
     }
     case "click": {

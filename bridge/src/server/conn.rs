@@ -60,6 +60,8 @@ pub struct ServerState {
     pub mcp_links: std::sync::Arc<crate::runtime::Links>,
     /// Parents of runtime sessions, for tying a sub-session's calls to its conversation's request.
     pub session_parents: super::binding::SessionParents,
+    /// Refusals offered to the user for confirmation, by handle.
+    pub confirmations: super::confirm::Confirmations,
     pub home: std::path::PathBuf,
     pub cfg: tokio::sync::Mutex<Config>,
     pub registry: Registry,
@@ -94,6 +96,7 @@ impl ServerState {
             runtime: crate::runtime::Manager::new(home.clone(),port).with_links(mcp_links.clone()),
             mcp_links,
             session_parents: Default::default(),
+            confirmations: Default::default(),
             home,
             cfg: tokio::sync::Mutex::new(cfg),
             registry,
@@ -287,7 +290,7 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             });
         }
         Role::Mcp => {
-            let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()), session: None };
+            let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()), ..Default::default() };
             if send_hello_ok(&mut ws, hello_id, &connection_id, false, &hello.client_id).await {
                 let _linked = hello.runtime_id.as_deref().map(|instance| state.mcp_links.enter(instance));
                 serve_mcp(&mut ws, &state, &caller).await;
@@ -574,7 +577,11 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                 running.insert(id.clone(), abort);
                 // OpenCode v2 names the calling session on every tool call; other clients send none.
                 let session = params["sessionId"].as_str().filter(|id| super::binding::session_id(id)).map(String::from);
-                let caller = router::Caller { session, ..caller.clone() };
+                // The proxy says whether its client can ask the user, and carries the user's answer back.
+                let elicit = params["elicit"] == true;
+                let answer = params["confirmation"]["handle"].as_str().filter(|handle| handle.len() <= 64)
+                    .map(|handle| super::confirm::Answer { handle: handle.to_string(), accepted: params["confirmation"]["accepted"] == true });
+                let caller = router::Caller { session, elicit, answer, ..caller.clone() };
                 pending.push(async move {
                     let result = Abortable::new(router::call_tool_as(state, &caller, &name, arguments), registration).await;
                     (id, result)

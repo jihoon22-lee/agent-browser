@@ -1,4 +1,5 @@
 import { visionEvidence } from './vision-evidence';
+import { isBrowserConfirmation } from '../sidepanel/confirmation-request';
 import { advancedAvailable } from '../agents/opencode-v1/capabilities';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
 import { createAgentClient } from '../agents/factory';
@@ -240,7 +241,8 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
           if(!api)continue;
           const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
           const mine=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
-          if(mine(questions))return {waiting:true,kind:'question'};
+          // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
+          if(mine(questions)||(Array.isArray(questions)&&questions.some(isBrowserConfirmation)))return {waiting:true,kind:'question'};
           if(mine(permissions))return {waiting:true,kind:'permission'};
         }
         return {waiting:false};

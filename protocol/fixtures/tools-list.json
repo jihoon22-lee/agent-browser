@@ -595,7 +595,7 @@
     "title": "Pointer input"
   },
   {
-    "description": "Advanced page dialog list/respond. Respond using the returned dialogId, accept and optional prompt text. Never repeat the click that opened it. Leave-page confirmation belongs to the user.",
+    "description": "Advanced page dialog list/respond. Respond using the returned dialogId, accept and optional prompt text. Never repeat the click that opened it. Accepting a leave-page prompt needs the user's OK.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

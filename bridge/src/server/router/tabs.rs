@@ -1,5 +1,5 @@
 //! Tab list/attach/new/switch/close/release routing (`browser_tabs`).
-use super::{validate::{invalid, timeout_for}, ensure_not_held, observation_required, operation_required, reply_within, DEFAULT_TIMEOUT, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT, Executed, ToolOutcome};
+use super::{validate::{invalid, timeout_for}, confirm_params, ensure_not_held, observation_required, operation_required, reply_within, Caller, DEFAULT_TIMEOUT, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT, Executed, ToolOutcome};
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, registry::CommandClass};
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ pub(super) async fn add_open_tabs(state: &ServerState, args: &Value, outcome: &m
 }
 
 
-pub(super) async fn run_tabs(state: &ServerState, args: &Value) -> ToolOutcome {
+pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value) -> ToolOutcome {
     const NAME: &str = "browser_tabs";
     let action = args["action"].as_str().unwrap_or_default();
     let read = |method: &'static str, params: Value| state.registry.send_command(method, params, CommandClass::Read, DEFAULT_TIMEOUT);
@@ -192,6 +192,7 @@ pub(super) async fn run_tabs(state: &ServerState, args: &Value) -> ToolOutcome {
                 if op.needs_observation {return Err(observation_required(op));}
                 if args.get("tabId").is_some() { return Err(invalid("close targets the current tab; switch first")); }
                 let mut params = json!({"operationId":op.id,"generation":op.generation,"tabId":op.current_tab}).as_object().cloned().expect("object");
+                confirm_params(caller, &mut params);
                 reply_within(&mut params, DEFAULT_TIMEOUT);
                 let queued = state.registry.queue_command_for(&op.client_id,"browser.tabs.close",Value::Object(params),CommandClass::Write)?;
                 Ok((op.current_tab, queued))

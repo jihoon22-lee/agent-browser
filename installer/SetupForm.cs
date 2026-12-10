@@ -48,6 +48,8 @@ namespace AgentBrowser.Installer {
         readonly ProgressBar progress=new ProgressBar();
         readonly List<McpRecord> selected=new List<McpRecord>();
         readonly string[] args;InstallPlan plan;CancellationTokenSource cancellation;bool working;int revision,page;string loadedFolder;
+        /// The committed result shown on page 2 while [다음] still has to open the connection steps.
+        string pendingResult;
         static readonly Color Ink=Color.FromArgb(28,33,40),Muted=Notice.Routine,Accent=Color.FromArgb(0,103,192),Border=Color.FromArgb(214,218,224);
         static readonly string[] InstallSteps={"설치","확장 추가","Chrome 연결","OpenCode","완료"},RemoveSteps={"제거","완료"};
         static string DefaultFolder {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentBrowser");}}
@@ -183,7 +185,7 @@ namespace AgentBrowser.Installer {
             var footer=new Panel{BackColor=Color.FromArgb(246,247,249)};footer.SetBounds(0,508,720,56);Controls.Add(footer);
             var footerLine=new Panel{BackColor=Border};footerLine.SetBounds(0,0,720,1);footer.Controls.Add(footerLine);
             back.Text="< 뒤로";back.TabIndex=1;Position(footer,back,"Back",384,520-508,96,32);back.Click+=delegate{GoBack();};
-            prepare.Text="다음 >";prepare.TabIndex=2;Position(footer,prepare,"Preview",488,12,96,32);StyleButton(prepare,true);prepare.Click+=async delegate{if(page==0){SetPage(1);status.Clear();}else if(page==1)await Prepare();else if(page==4)await PreparePairing();else if(page==5){SetPage(6);status.Clear();await EnterRuntimePage();}else if(page==6){SetPage(7);status.Clear();await RunDoneChecks();}};
+            prepare.Text="다음 >";prepare.TabIndex=2;Position(footer,prepare,"Preview",488,12,96,32);StyleButton(prepare,true);prepare.Click+=async delegate{if(page==0){SetPage(1);status.Clear();}else if(page==1)await Prepare();else if(page==2&&pendingResult!=null){string result=pendingResult;pendingResult=null;await AfterApply(result);}else if(page==4)await PreparePairing();else if(page==5){SetPage(6);status.Clear();await EnterRuntimePage();}else if(page==6){SetPage(7);status.Clear();await RunDoneChecks();}};
             apply.Text="설치";apply.TabIndex=2;Position(footer,apply,"Apply",488,12,96,32);StyleButton(apply,true);apply.Click+=async delegate{await Apply();};
             cancel.Text="취소";cancel.TabIndex=3;Position(footer,cancel,"Cancel",600,12,96,32);cancel.Click+=delegate{if(working&&cancellation!=null){cancellation.Cancel();status.Text="취소 중입니다. 변경 사항을 복구할 때까지 기다려 주세요.";}else Close();};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){CancelPairingWait();if(working){e.Cancel=true;if(cancellation!=null)cancellation.Cancel();status.Text="작업이 끝날 때까지 기다려 주세요.";}};
@@ -196,15 +198,20 @@ namespace AgentBrowser.Installer {
             var scan=installedDiscovery??new Func<DiscoveryResult>(Discovery.InstalledPaths);
             Shown+=async delegate{if(!Has(args,"--no-discover"))await DiscoverInstallations(scan);};
             // Keep navigation visible on small displays; only the page content scrolls.
-            var header=new Panel{Dock=DockStyle.Top,Height=116,BackColor=Color.White};
+            // The panels take the window's width before the anchored controls move in: an anchor keeps the right margin
+            // it has when added, and a default 200 px panel left the title, steps and status 488 px wider than the window,
+            // so their text wrapped past its right edge.
+            var header=new Panel{Width=ClientSize.Width,Height=116,BackColor=Color.White};header.Dock=DockStyle.Top;
             header.Controls.Add(stepBar);header.Controls.Add(heading);header.Controls.Add(steps);header.Controls.Add(line);
-            var bottom=new Panel{Dock=DockStyle.Bottom,Height=124,BackColor=Color.White};
+            var bottom=new Panel{Width=ClientSize.Width,Height=124,BackColor=Color.White};bottom.Dock=DockStyle.Bottom;
             status.Location=new Point(32,8);status.Height=52;bottom.Controls.Add(status);
             footer.Dock=DockStyle.Bottom;bottom.Controls.Add(footer);
             var navigation=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Padding=new Padding(12,9,12,9)};
             foreach(var button in new[]{cancel,prepare,apply,back}){button.Margin=new Padding(6,0,6,0);navigation.Controls.Add(button);}
             footer.Controls.Add(navigation);footerLine.Dock=DockStyle.Top;footerLine.BringToFront();
             status.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;heading.Anchor=steps.Anchor=stepBar.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+            // A window made narrower (or wider again) decides anew whether every step name fits.
+            stepBar.SizeChanged+=delegate{RenderSteps();};
             FontChanged+=delegate{ReplaceFont(heading,ref headingFont,new Font(Font.FontFamily,Font.Size*1.8F,FontStyle.Bold));ReplaceFont(complete,ref completeFont,new Font(Font.FontFamily,Font.Size*1.6F,FontStyle.Bold));ReplaceFont(check,ref doneMarkFont,new Font("Segoe UI Symbol",Font.Size*3.2F));ReplaceFont(pairingCode,ref pairingCodeFont,PairingCodeFontFor(Font));RenderSteps();};
             body.Name="PageViewport";body.Size=new Size(ClientSize.Width,ClientSize.Height-header.Height-bottom.Height);body.Dock=DockStyle.Fill;body.AutoScroll=true;
             foreach(var panel in panels){panel.Location=new Point(32,20);panel.MinimumSize=new Size(656,0);body.Controls.Add(panel);panel.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;panel.SizeChanged+=delegate{FitViewport();};}
@@ -230,7 +237,7 @@ namespace AgentBrowser.Installer {
             base.Dispose(disposing);
         }
         void SetPage(int value){
-            revision++;page=value;welcome.Visible=page==0;input.Visible=page==1;review.Visible=page==2||page==3;connection.Visible=page==4;pairing.Visible=page==5;runtime.Visible=page==6;done.Visible=page==7;
+            revision++;page=value;pendingResult=null;welcome.Visible=page==0;input.Visible=page==1;review.Visible=page==2||page==3;connection.Visible=page==4;pairing.Visible=page==5;runtime.Visible=page==6;done.Visible=page==7;
             preview.Visible=page==2;installing.Visible=progress.Visible=page==3;
             heading.Text=new[]{"AgentBrowser 설치","설치 위치 선택","설치 준비 완료","설치 중","Chrome 확장 추가","Chrome 연결","OpenCode 설정","설정 완료"}[page];
             steps.Text=new[]{"설치 마법사에 오신 것을 환영합니다.","프로그램을 설치할 폴더를 선택하세요.","아래 내용을 확인한 뒤 [설치]를 누르세요.","잠시 기다려 주세요.","Chrome에서 한 번만 진행하면 됩니다.","추가한 확장 프로그램과 연결합니다.","기존 OpenCode의 실행 환경을 선택합니다.","AgentBrowser를 사용할 준비가 되었습니다."}[page];
@@ -244,18 +251,27 @@ namespace AgentBrowser.Installer {
         }
         /// The step a wizard page belongs to. Pages 0-3 (welcome to installing) are one step.
         internal static int StepOf(int page,bool uninstall){return uninstall?(page==7?1:0):(page<=3?0:page-3);}
+        /// A step's label: its number (a check once done) and name. Shortened, only the current step keeps its name.
+        internal static string StepText(int step,int current,string name,bool shortened){string mark=step<current?"✓":(step+1).ToString();return shortened&&step!=current?mark:mark+" "+name;}
         void RenderSteps(){
             bool uninstall=operation.SelectedIndex==2;var names=uninstall?RemoveSteps:InstallSteps;int current=StepOf(page,uninstall);
             var bold=new Font(Font,FontStyle.Bold);
             stepBar.SuspendLayout();
             while(stepBar.Controls.Count>0){var old=stepBar.Controls[0];stepBar.Controls.RemoveAt(0);old.Dispose();}
+            var labels=new List<Label>();
             for(int i=0;i<names.Length;i++){
                 if(i>0)stepBar.Controls.Add(new Label{Text="›",AutoSize=true,ForeColor=Muted,Margin=new Padding(0,0,6,0)});
-                var step=new Label{Text=(i<current?"✓ ":(i+1)+" ")+names[i],AutoSize=true,ForeColor=i==current?Accent:i<current?Notice.Good:Muted,Margin=new Padding(0,0,6,0)};
+                var step=new Label{Text=StepText(i,current,names[i],false),AutoSize=true,ForeColor=i==current?Accent:i<current?Notice.Good:Muted,Margin=new Padding(0,0,6,0)};
                 if(i==current)step.Font=bold;
-                stepBar.Controls.Add(step);
+                stepBar.Controls.Add(step);labels.Add(step);
             }
             stepBar.ResumeLayout(true);
+            // A large font or a narrow window cannot fit every name on the one line: the other steps keep only their mark.
+            if(labels[labels.Count-1].Right>stepBar.ClientSize.Width){
+                stepBar.SuspendLayout();
+                for(int i=0;i<labels.Count;i++)labels[i].Text=StepText(i,current,names[i],true);
+                stepBar.ResumeLayout(true);
+            }
             if(stepBold!=null)stepBold.Dispose();stepBold=bold;
             // One sentence for screen readers instead of five fragments.
             stepBar.AccessibleName=names.Length+"단계 중 "+(current+1)+"단계: "+names[current];

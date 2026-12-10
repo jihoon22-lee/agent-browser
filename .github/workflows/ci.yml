@@ -151,7 +151,7 @@ jobs:
       - name: Native Windows Rust unit and portable integration tests
         # mcp_stdio has a Unix-only cleanup command; Windows MCP lifecycle is covered by native Chrome E2E below.
         # Every other integration test is portable (loopback sockets and temp directories only).
-        run: cargo test --offline --locked -p agent-browser-bridge --target x86_64-pc-windows-msvc --lib --test protocol_contract --test config_concurrent --test runtime_management --test serve_auth --test serve_port_conflict --test tool_router --test pairing_window --test request_binding --test snapshot_paging
+        run: cargo test --offline --locked -p agent-browser-bridge --target x86_64-pc-windows-msvc --lib --test protocol_contract --test config_concurrent --test runtime_management --test serve_auth --test serve_port_conflict --test tool_router --test pairing_window --test request_binding --test snapshot_paging --test unreadable_response
       - name: Build native Windows release Bridge
         run: cargo build --offline --locked --release -p agent-browser-bridge --target x86_64-pc-windows-msvc
       - name: Build extension
