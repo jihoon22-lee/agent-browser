@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AgentClient, Data } from "../agents/types";
 import { CopyButton } from "./CopyButton";
 import { conflictOf, savePlan, type SaveForm, type SavePlan } from "./save-as";
@@ -33,9 +33,13 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  // What the panel is connected to now: a result for another connection is dropped, as in ProjectList.
+  const live = useRef({ api, revision });
+  live.current = { api, revision };
+  const current = (at: { api?: AgentClient; revision: number }) => live.current.api === at.api && live.current.revision === at.revision;
   useEffect(() => { if (open) setForm(current => current.content ? current : { ...current, content: lastUserText }); }, [open]);
-  // Another profile or project folder: the preview named a file there no longer.
-  useEffect(() => { setPreview(undefined); }, [revision, api]);
+  // Another profile or project folder: the preview named a file there no longer, and what was said is about the old one.
+  useEffect(() => { setPreview(undefined); setSaved(undefined); setError(""); setBusy(false); }, [revision, api]);
   // Listed once the server's command.updated / skill.updated refreshed the panel's lists; otherwise read once more.
   useEffect(() => {
     if (!saved || saved.listed !== undefined) return;
@@ -58,16 +62,18 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     let plan: SavePlan;
     try { plan = savePlan(form, directory); } catch (failure) { setError(errorText(failure)); return; }
     if (!api) { setError("먼저 실행 환경을 연결하세요."); return; }
+    const at = { api, revision };
     setBusy(true);
     try {
       // v2's write API is in its spec; until that is read it is unknown, and unknown is not offered.
       const capabilities = apiVersion === "v2" ? (api.detectPanelCapabilities ? await api.detectPanelCapabilities() : api.capabilities) : {};
       const mode = apiVersion === "v2" && capabilities.fsWrite === true && api.writeProjectFile && api.projectFileExists ? "write" : "copy";
       const conflict = await conflictOf(api, plan, mode === "write");
+      if (!current(at)) return;
       if (conflict) { setError(conflict); return; }
       setPreview({ plan, mode, api, revision });
-    } catch (failure) { setError(errorText(failure)); }
-    finally { setBusy(false); }
+    } catch (failure) { if (current(at)) setError(errorText(failure)); }
+    finally { if (current(at)) setBusy(false); }
   }
 
   async function write(shown: Preview) {
@@ -76,12 +82,14 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     try {
       // fs/write replaces a file without asking: check again right before writing.
       const conflict = await conflictOf(shown.api, shown.plan, true);
+      if (!current(shown)) return;
       if (conflict) { setPreview(undefined); setError(conflict); return; }
       const written = await shown.api.writeProjectFile!(shown.plan.relative, shown.plan.content);
+      if (!current(shown)) return;
       setPreview(undefined);
       setSaved({ name: shown.plan.name, kind: shown.plan.kind, path: written.path ?? shown.plan.absolute ?? shown.plan.relative });
-    } catch (failure) { setError(errorText(failure)); }
-    finally { setBusy(false); }
+    } catch (failure) { if (current(shown)) setError(errorText(failure)); }
+    finally { if (current(shown)) setBusy(false); }
   }
 
   const plan = preview?.plan;

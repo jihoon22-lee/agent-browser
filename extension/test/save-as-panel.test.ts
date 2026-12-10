@@ -136,6 +136,46 @@ describe("save as command or skill", () => {
     expect(api.writeProjectFile).not.toHaveBeenCalled();
   });
 
+  it("drops a preview still loading when the project switches, so the old folder's path is never shown under the new one", async () => {
+    for (const apiVersion of ["v1", "v2"] as const) {
+      const { api } = fakeApi();
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      api.getCommands.mockImplementationOnce(async () => { await gate; return [{ name: "init" }]; });
+      render(props(api, { apiVersion }));
+      open();
+      type("이름", "weekly-report");
+      await press("미리 보기");
+      expect(preview()).toBeNull();
+      // The switch lands while the old client is still answering.
+      const other = fakeApi();
+      render(props(other.api, { apiVersion, revision: 2, directory: "/repo/other" }));
+      await act(async () => { release(); await gate; });
+      for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+      expect(preview(), apiVersion).toBeNull();
+      expect(container.textContent).not.toContain("/repo/app");
+      expect(button("미리 보기").disabled).toBe(false);
+      act(() => root.render(createElement("div")));
+    }
+  });
+
+  it("clears the saved status and an error when the connection changes", async () => {
+    const { api } = fakeApi({ commands: ["init", "taken"] });
+    render(props(api));
+    open();
+    type("이름", "taken");
+    await press("미리 보기");
+    expect($("[role=alert]")!.textContent).toContain("같은 이름의 커맨드나 스킬이 이미 있습니다");
+    render(props(api, { revision: 2 }));
+    expect($("[role=alert]")).toBeNull();
+    type("이름", "weekly-report");
+    await press("미리 보기");
+    await press("이 내용으로 저장");
+    expect($("[role=status]")!.textContent).toContain("저장했습니다");
+    render(props(fakeApi().api, { revision: 3, directory: "/repo/other" }));
+    expect($("[role=status]")).toBeNull();
+  });
+
   it("v2 without the write API (or with it still unknown after the probe) shows the file to make by hand", async () => {
     for (const fsWrite of [false, "unknown"] as const) {
       const { api } = fakeApi({ fsWrite });
