@@ -2,6 +2,28 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.8.0 — 진행 중 (2026-12-10 시작)
+
+범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)다. 묶음마다 PR 하나로 `main`에 병합하고, 실행한 검증만 여기에 적는다. 게시 전까지 이 절은 진행 기록이다.
+
+### 실측 (제품 코드 변경 전, 2026-12-10)
+
+격리한 임시 환경에서 실제 OpenCode **1.19.6 / 2.4.5 / 2.5.1**과 Playwright Chromium, Windows Chrome으로 쟀다. 모델 요청은 가짜 공급자가 받았고, 실제 모델은 사용자 허용 모델의 도구 호출 스모크 1회만 썼다. 사용자 전역 OpenCode 설정·실제 설치·Chrome 프로필은 바꾸지 않았다. 원시 기록은 임시 폴더에만 두었고 커밋하지 않는다.
+
+- **OpenCode:** 결과는 [v2 호환성 문서](./opencode-v2-compatibility.md#251-비교와-추가-실측-2026-12-10)와 [v1 호환성 문서](./opencode-v1-compatibility.md#1196-비교와-추가-실측-2026-12-10)에 있다. 설계를 정한 사실은 다음과 같다.
+  - v2는 모든 도구 호출에 세션 ID를 보내고 v1은 보내지 않는다 → 세션 귀속은 v2에서만, v1은 기존 방식.
+  - v2는 우리 서버와 2026-07-28 세대로 말하고, 서버별 Code Mode가 기본으로 켜져 있다.
+  - 도구의 `title`·annotations는 모델에 가지 않는다. `structuredContent`는 Code Mode에서만 쓰인다. v1 1.19.6은 `outputSchema`가 있으면 결과를 대조해 거절한다.
+  - 세 버전 모두 `tools/list_changed`로 도구 목록을 다시 읽는다.
+  - 사용자 확인 폼은 v2에서만 뜨고, 세션이 아니라 `global` 폼으로 온다.
+- **Chromium:**
+  - WebMCP(`document.modelContext`)는 `--enable-features=WebMCP`일 때만 있고, 격리 월드의 콘텐츠 스크립트에서 `getTools()`·`executeTool()`을 부를 수 있다. 호출 형식이 빌드마다 다르다(151/153은 JSON 문자열 인자, 156은 객체, 158/159는 Tool 인스턴스와 객체). 인자를 검증하지 않고, 중대 표시(`consequentialHint`) 도구도 묻지 않고 실행한다. 교차 출처 iframe의 도구는 최상위 프레임에서 보이지 않는다.
+  - 사이드 패널: `chrome.sidePanel.onOpened`/`onClosed`가 151 이상에서 `{path, windowId, tabId?}`로 온다. 테스트에서는 `page.evaluate()`가 사용자 동작으로 쳐져 `sidePanel.open()`이 된다.
+  - PDF: `chrome.debugger`의 `Page.printToPDF` 결과를 `chrome.downloads.download`의 `data:` URL로 저장할 수 있다(76MB까지 확인, 사용자 동작 불필요). MV3 워커에는 `URL.createObjectURL`이 없다.
+  - CDP 읽기: Runtime·Log·Network·Page·DOM·Accessibility 도메인을 쓸 수 있다. OOPIF에는 `Target.setAutoAttach({flatten:true})`가 필요하다. 21KB 페이지의 전체 접근성 트리가 3,298노드·약 1.28MB라 범위를 줄여야 한다. 디버거 연결과 켜 둔 도메인은 서비스 워커가 다시 시작해도 남는다.
+- **도구 예산:** 테스트의 계산식(설명 + 스키마 문자 수)으로 17개 도구 합계 **8,142자**, 한도 8,500자.
+- **실행하지 않음:** 자동화의 `event` 트리거·`code` 동작, v2 설정 PATCH, 실제 가격이 있는 모델의 비용 집계, PDF의 "저장 위치 묻기" 설정.
+
 ## v0.7.1 Windows preview — 게시 완료 (2026-12-10)
 
 [v0.7.1](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.7.1)(prerelease)를 **2026-12-10 09:08:56 UTC / 18:08:56 KST**에 게시했다. 주석 태그는 [PR #62](https://github.com/jihoon22-lee/agent-browser/pull/62)의 main 병합 커밋 **`d17a722d266ef998ab507b593a1adfc357d7bb56`**를 가리킨다.

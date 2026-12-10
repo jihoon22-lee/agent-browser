@@ -15,6 +15,18 @@ WSL 설치본이 **1.19.3**으로 자동 갱신되어 같은 방식(격리 설�
 
 1.18.29 명세는 계속 기준 문서다. 제품은 1.x 버전이면 받아들이고, 버전별 분기는 두지 않는다.
 
+## 1.19.6 비교와 추가 실측 (2026-12-10)
+
+격리 환경의 실제 **1.19.6**에서 `GET /doc`을 받아 저장된 1.19.3 명세와 비교했다. 키 순서를 맞추면 내용이 같다. 아래는 가짜 공급자와 기록용 MCP 서버로 확인한 동작이다.
+
+- **MCP 클라이언트:** `initialize`에 `2025-11-25`를 보낸다. `tools/call`의 `_meta`에는 `progressToken`만 있고 세션 ID는 없다. `tools/list_changed`를 받으면 목록을 다시 읽는다. 사용자 확인(elicitation)은 지원하지 않는다(`-32601`). `outputSchema`가 있으면 `structuredContent`를 대조해 불일치는 `-32602`, 스키마만 있고 값이 없으면 `-32600`으로 거절한다. `structuredContent` 자체는 모델에 전달하지 않는다.
+- **커맨드·스킬 파일:** 프로젝트 `.opencode/`, `$XDG_CONFIG_HOME/opencode/`, `$OPENCODE_CONFIG_DIR`, `~/.opencode/`를 읽는다. `/command`는 스킬도 `source:"skill"`로 함께 준다. 실행 중 추가한 파일은 3분이 지나도, 새 세션을 만들어도 보이지 않았고 `POST /instance/dispose` 뒤에 보였다. 이 호출은 `/event` 스트림을 닫는다(`/global/event`는 유지).
+- **셸:** `POST /session/{id}/shell {"agent","command"}`은 모델 호출 없이 프로젝트 폴더에서 실행하고 결과를 메시지로 돌려준다. `bash: ask` 설정에서도 실행됐다. 파일 쓰기 경로는 없다.
+- **프로젝트:** `GET /project` 항목은 `{id, worktree, vcs, time, sandboxes}`. `?directory=` 또는 `x-opencode-directory` 헤더로 세션을 그 폴더에 만들고 거른다. git이 아닌 폴더는 `{id:"global", worktree:"/"}`가 된다.
+- **MCP 상태:** `GET /mcp` → `{name:{status, error?}}`. `POST /mcp/{name}/connect`는 연결된 서버도 다시 띄우고, 죽은 프로세스를 되살린다. 프로세스가 죽으면 `failed`로 남는다. 이벤트는 `mcp.tools.changed {server}`뿐이며 연결·해제에는 이벤트가 없다.
+- **VCS:** `GET /vcs?directory=` → `{branch, default_branch}`. 브랜치를 바꿔도 `vcs.branch.updated`가 오지 않았고 `/instance/dispose` 전까지 이전 값이 남았다.
+- 측정 중 서버 전체가 77–110초 멈추는 일이 네 번 있었다(로그에 "background dependency install failed"). 원인은 확인하지 못했다.
+
 ## 확인된 서버 특성
 
 | 항목 | 확인 결과 | 방법 |
