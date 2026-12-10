@@ -571,6 +571,14 @@ describe("OpenCodeV2Adapter & normalization", () => {
       expect(calls).toEqual(["/api/experimental/artifacts"]);
     });
 
+    it("stays off when the server's spec, read afterwards, still lists the path", async () => {
+      const fetcher = vi.fn(async (input: RequestInfo | URL) => new URL(String(input)).pathname === "/openapi.json"
+        ? jsonResponse({ paths: { "/api/experimental/artifacts": {} } }) : forbidden());
+      const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2", capabilities: { artifacts: true } }, fetcher);
+      await client.listArtifacts("s1");
+      expect((await client.detectCapabilities()).artifacts).toBe(false);
+    });
+
     it("keeps the capability on after a 500 or a network failure, which still surface as errors", async () => {
       const server = make(() => jsonResponse({ message: "boom" }, 500));
       await expect(server.client.listArtifacts("s1")).rejects.toThrow(/500/);
