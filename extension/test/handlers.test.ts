@@ -1247,4 +1247,30 @@ describe('a tab Chrome discarded (Memory Saver)', () => {
         await expect(h(request('browser.scroll', { direction: 'down' }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
         expect(w.sent.filter(s => s.msg.kind === 'cmd' && s.msg.method === 'scroll')).toEqual([]);
     });
+    // Going to an address or reloading loads a page into the tab, which is all a snapshot would do first.
+    it.each([
+        ['goto', { url: 'https://example.test/next' }, 'https://example.test/next'],
+        ['reload', { action: 'reload' }, 'https://example.test/1'],
+    ] as const)('%s loads the unloaded tab instead of asking for a snapshot', async (_action, params, url) => {
+        const w = world(), tab = w.tabs.get(1)!, h = createHandlers(w.api, memorySessionStore());
+        discard(w);
+        const load = (next: string) => {
+            Object.assign(tab, { url: next, discarded: false, status: 'loading' });
+            setTimeout(() => {
+                Object.assign(tab, { status: 'complete' });
+                w.frames.set(1, [{ frameId: 0, documentId: 'doc-loaded', url: next }]);
+                for (const fn of w.updates) fn(1, { status: 'complete' }, { ...tab });
+            }, 20);
+        };
+        w.api.tabsUpdate = async (_id, p) => { load(String(p.url)); return { ...tab }; };
+        w.api.tabsReload = async () => { load(tab.url!); };
+        await expect(h(request('browser.navigate', params))).resolves.toMatchObject({ executed: true, verified: { url } });
+    });
+    it.each(['back', 'forward'])('%s is not run and asks for a fresh snapshot', async action => {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        discard(w);
+        w.api.tabsGoBack = vi.fn(); w.api.tabsGoForward = vi.fn();
+        await expect(h(request('browser.navigate', { action }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+        expect(w.api.tabsGoBack).not.toHaveBeenCalled(); expect(w.api.tabsGoForward).not.toHaveBeenCalled();
+    });
 });

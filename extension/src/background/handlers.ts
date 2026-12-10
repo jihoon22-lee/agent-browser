@@ -296,7 +296,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         const tabId = tab.id!;
         // Chrome unloaded the tab to save memory (Memory Saver): no document is left to read. A read
         // reloads it once, as activating the tab would; a write is not run and asks for that snapshot.
-        if (tab.discarded && WRITE.has(req.method) && req.method !== 'browser.navigate')
+        // Going to an address or reloading loads a page itself, so those run.
+        const loadsPage = req.method === 'browser.navigate' && (goto || p.action === 'reload');
+        if (tab.discarded && WRITE.has(req.method) && !loadsPage)
             throw new ProtocolError('STALE_ELEMENT', 'Chrome unloaded this tab to save memory, so its page is gone. Take a fresh browser_snapshot (it reloads the tab) before acting.', 'safe', { executed: false });
         if (tab.discarded && !WRITE.has(req.method)) {
             if ((await loadedTab(api, tabId, () => api.tabsReload(tabId), signal, true)).discarded)
@@ -382,7 +384,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if (action === 'goto')
                 requireWeb(String(p.url ?? ''));
             const document = isWeb(tab.url) ? (await frames.list(tabId)).find(f=>f.frameId===0) : undefined;
-            if (!document && (!goto || isWeb(tab.url))) throw new ProtocolError('FRAME_UNAVAILABLE', 'The top document is unavailable. Wait and take a fresh snapshot before navigating.');
+            if (!document && !tab.discarded && (!goto || isWeb(tab.url))) throw new ProtocolError('FRAME_UNAVAILABLE', 'The top document is unavailable. Wait and take a fresh snapshot before navigating.');
             const actions: Record<string, () => Promise<unknown>> = { goto: () => api.tabsUpdate(tabId, { url: String(p.url) }), back: () => api.tabsGoBack(tabId, document?.documentId), forward: () => api.tabsGoForward(tabId, document?.documentId), reload: () => api.tabsReload(tabId) };
             const act = actions[String(action)];
             if (!act)
