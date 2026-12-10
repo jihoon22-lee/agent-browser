@@ -1,4 +1,4 @@
-import { EXPECTED_VALUES, stopReason, extractCalls } from './runner-lib.mjs';
+import { EXPECTED_VALUES, TOOL_NAMES, stopReason, extractCalls } from './runner-lib.mjs';
 
 const finite=n=>Number.isFinite(n)&&n>=0;
 export function collectModelMetrics(events,elapsedMs) {
@@ -20,6 +20,8 @@ export function collectModelMetrics(events,elapsedMs) {
   const outputs=parts.map(p=>typeof p.state?.output==='string'?Buffer.byteLength(p.state.output):null);
   return {elapsedMs:finite(elapsedMs)?elapsedMs:null,modelSteps:steps.size||null,usageSteps:usage.filter(Boolean).length,tokens,
     toolCalls:calls.length,failedTools:calls.filter(c=>!c.success).length,
+    // Browser tool calls only (refused shell/file attempts excluded): comparable with the Bridge timeline.
+    browserCalls:calls.filter(c=>TOOL_NAMES.includes(c.name)).length,
     codeModeCalls:calls.filter(c=>c.source==='codemode').length,executeCalls:calls.wrappers.length,
     unreturnedResults:calls.filter(c=>c.source==='codemode'&&c.outcome===null).length,
     explicitSnapshots:calls.filter(c=>c.name==='browser_snapshot').length,

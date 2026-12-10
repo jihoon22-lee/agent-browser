@@ -54,7 +54,9 @@ test('native v2 tool events are keyed by part id, and repaired Code Mode calls s
   assert.deepEqual(calls.map(c=>[c.name,c.source,c.success]),[['browser_tabs','native',true],['browser_snapshot','native',true],['browser_snapshot','repaired',false],['browser_tabs','repaired',true]]);
   assert.equal(calls[2].outcome.error.code,'TAB_NOT_FOUND');
   const m=collectModelMetrics(events,500);
-  assert.equal(m.toolCalls,4);assert.equal(m.failedTools,1);assert.equal(m.explicitSnapshots,2);assert.equal(m.codeModeCalls,0);assert.equal(m.toolDurationMs,240);
+  assert.equal(m.toolCalls,4);assert.equal(m.browserCalls,4);assert.equal(m.failedTools,1);assert.equal(m.explicitSnapshots,2);
+  const refused=v2Part('prt_s','call_s','shell',{status:'error',input:{command:'id'},error:'No tool named "shell" is currently available.'});
+  assert.deepEqual([collectModelMetrics([...events,refused],1).toolCalls,collectModelMetrics([...events,refused],1).browserCalls],[5,4]);assert.equal(m.codeModeCalls,0);assert.equal(m.toolDurationMs,240);
   assert.equal(observedCodeMode(events.slice(0,2)),'off');assert.equal(observedCodeMode(events),'mixed');
 });
 test('Code Mode calls are counted from execute metadata, with returned results matched in order',()=>{
@@ -66,7 +68,7 @@ test('Code Mode calls are counted from execute metadata, with returned results m
   assert.deepEqual(calls.map(c=>[c.name,c.status,c.success,c.source]),[['browser_tabs','completed',true,'codemode'],['browser_snapshot','completed',true,'codemode'],['browser_click','error',false,'codemode'],['browser_wait','interrupted',false,'codemode']]);
   assert.equal(calls[1].outcome.data.tabId,2);assert.equal(calls[2].outcome,null);
   const m=collectModelMetrics([execute],1000);
-  assert.equal(m.toolCalls,4);assert.equal(m.failedTools,2);assert.equal(m.codeModeCalls,4);assert.equal(m.executeCalls,1);assert.equal(m.unreturnedResults,2);assert.equal(m.explicitSnapshots,1);assert.equal(m.toolDurationMs,60);
+  assert.equal(m.toolCalls,4);assert.equal(m.browserCalls,4);assert.equal(m.failedTools,2);assert.equal(m.codeModeCalls,4);assert.equal(m.executeCalls,1);assert.equal(m.unreturnedResults,2);assert.equal(m.explicitSnapshots,1);assert.equal(m.toolDurationMs,60);
   assert.equal(observedCodeMode([execute]),'on');
   // A script that returns only a derived string still counts its calls, but supplies no result data.
   const opaque=structuredClone(execute);opaque.part.state.output='"done"';

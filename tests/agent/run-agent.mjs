@@ -349,7 +349,7 @@ async function main() {
       summary.runs.push(record);
       await jsonFile(join(resultDir, 'summary.json'), summary);
       await saveMetrics();
-      say(JSON.stringify({ run: index, communication: scores.communication.success, tools: scores.tools, model: scores.model.success, observedCodeMode: observed, toolCalls: record.metrics.toolCalls }));
+      say(JSON.stringify({ run: index, communication: scores.communication.success, tools: scores.tools, model: scores.model.success, observedCodeMode: observed, browserCalls: record.metrics.browserCalls }));
       if (record.stopReason || run.exitCode !== 0 || run.events.some(event => event.type === 'error')) break;
     } catch (error) {
       const metrics = run ? collectModelMetrics(run.events, run.elapsedMs) : null;
