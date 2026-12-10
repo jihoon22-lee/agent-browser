@@ -349,3 +349,38 @@ describe("several operations of this browser", () => {
     expect(await t.ensure(3, two())).toBe(false);
   });
 });
+
+describe("sessions left by a stopped worker", () => {
+  // Chrome keeps chrome.debugger sessions across a worker restart; tab 7 is another debugger's.
+  function restarted(ours: number[]) {
+    const d = fakeDebugger(), send = d.api.send, attach = d.api.attach;
+    d.api.attachedTabs = async () => [...ours, 7];
+    d.api.send = async (tabId, method, params) => { if (tabId === 7) throw Error(`Debugger is not attached to the tab with id: ${tabId}.`); return send(tabId, method, params); };
+    d.api.attach = async tabId => { if (ours.includes(tabId) || tabId === 7) { d.calls.push(["attach-refused", tabId]); throw Error(`Another debugger is already attached to the tab with id: ${tabId}.`); } return attach(tabId); };
+    return d;
+  }
+  it("adopts a session the operation still needs, with page events enabled in the new worker", async () => {
+    const d = restarted([1]), t = trustedInput(d.api);
+    await t.sync(on([]), false);
+    expect(d.calls.filter(c => c[0] === "detach")).toEqual([]);
+    expect(await t.ensure(1, on([1]))).toBe(true);
+    expect(d.calls.filter(c => c[0] === "attach-refused")).toEqual([]);
+    expect(d.calls).toContainEqual(["send", 1, "Page.enable", undefined]);
+    expect(t.isAttached(1)).toBe(true);
+    await t.sync(on([]));
+    expect(d.calls).toContainEqual(["detach", 1]);
+  });
+  it("detaches a session nothing needs once the operations are known, and leaves other debuggers alone", async () => {
+    const d = restarted([1]), t = trustedInput(d.api);
+    await t.sync(on([]));
+    expect(d.calls.filter(c => c[0] === "detach")).toEqual([["detach", 1]]);
+  });
+  it("takes over its own session when attach reports it already attached", async () => {
+    const d = restarted([1]);
+    delete d.api.attachedTabs;
+    const t = trustedInput(d.api);
+    expect(await t.ensure(1, on([1]))).toBe(true);
+    expect(d.calls).toContainEqual(["attach-refused", 1]);
+    expect(await t.ensure(7, on([7]))).toBe(false);
+  });
+});

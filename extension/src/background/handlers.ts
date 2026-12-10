@@ -54,6 +54,8 @@ const OUT_OF_TIME = 'The page did not answer before this request ran out of time
 const OUT_OF_TIME_WRITE = 'No reply before this request ran out of time; the action may or may not have happened. Take a new browser_snapshot before repeating anything.';
 /** Nothing reached the page: the request spent its time waiting (behind another write, or on Chrome). */
 const spent = () => new ProtocolError('TIMEOUT', 'This request ran out of time before it reached the page; nothing was done. Take a new browser_snapshot before trying again.', 'safe', { reason: 'deadline' });
+/** chrome.tabs.sendMessage found no receiver in the target document, so nothing ran there. */
+const undelivered = (e: unknown) => /Receiving end does not exist/i.test(e instanceof Error ? e.message : String(e));
 const unanswered = (e: unknown) => ['page-unresponsive', 'deadline'].includes(String((asError(e).details as { reason?: unknown } | undefined)?.reason));
 /** Rejects when the content script has not replied within `ms`. The reply itself may still arrive later.
  * When `extend` returns true (e.g. a modal dialog is open), the deadline pauses until it clears. */
@@ -179,6 +181,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             tabs?.dispose();
             if (e instanceof ProtocolError && e.code !== 'EXECUTION_UNKNOWN' && e.code !== 'TIMEOUT')
                 throw e;
+            // Chrome found no listener in that document: the command was never delivered, so a
+            // navigation seen now was not caused by it (a lost reply after delivery is a different error).
+            if (!(e instanceof ProtocolError) && undelivered(e))
+                throw new ProtocolError('STALE_ELEMENT', 'The page changed before the command reached it; nothing was done. Take a fresh snapshot.', 'safe', { executed: false });
             // An upload's change handler may submit or navigate too.
             if ((tracksTabs || run.req.method === 'browser.upload') && await navigatedAway(tabId, frame, run.sourceTopDocument))
                 return { executed: true, verified: { navigated: true, urlChanged: true } };
@@ -288,6 +294,17 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (!goto) requireWeb(tab.url);
         await check(req, signal);
         const tabId = tab.id!;
+        // Chrome unloaded the tab to save memory (Memory Saver): no document is left to read. A read
+        // reloads it once, as activating the tab would; a write is not run and asks for that snapshot.
+        // Going to an address or reloading loads a page itself, so those run.
+        const loadsPage = req.method === 'browser.navigate' && (goto || p.action === 'reload');
+        if (tab.discarded && WRITE.has(req.method) && !loadsPage)
+            throw new ProtocolError('STALE_ELEMENT', 'Chrome unloaded this tab to save memory, so its page is gone. Take a fresh browser_snapshot (it reloads the tab) before acting.', 'safe', { executed: false });
+        if (tab.discarded && !WRITE.has(req.method)) {
+            if ((await loadedTab(api, tabId, () => api.tabsReload(tabId), signal, true)).discarded)
+                throw new ProtocolError('FRAME_UNAVAILABLE', 'Chrome did not reload this unloaded tab. Activate it in Chrome, then take a snapshot.', 'safe');
+            return dispatch(run, snapshotAttempt, snapshotDeadline);
+        }
         if(WRITE.has(req.method)&&req.method!=='browser.dialog'){if(goto)await recovery?.assertWritable(tabId,true);else await recovery?.assertWritable(tabId);if(trusted?.stopping?.(tabId))throw new ProtocolError('BROWSER_BUSY','The previous debugger session is still stopping. Inspect the page manually.');}
         if(WRITE.has(req.method)&&req.method!=='browser.dialog'&&advanced?.busy(tabId))throw new ProtocolError('BROWSER_BUSY','The previous input is still settling. Observe before another action.','safe');
         if(advanced?.pending(tabId)&&req.method!=='browser.dialog'){
@@ -367,7 +384,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if (action === 'goto')
                 requireWeb(String(p.url ?? ''));
             const document = isWeb(tab.url) ? (await frames.list(tabId)).find(f=>f.frameId===0) : undefined;
-            if (!document && (!goto || isWeb(tab.url))) throw new ProtocolError('FRAME_UNAVAILABLE', 'The top document is unavailable. Wait and take a fresh snapshot before navigating.');
+            if (!document && !tab.discarded && (!goto || isWeb(tab.url))) throw new ProtocolError('FRAME_UNAVAILABLE', 'The top document is unavailable. Wait and take a fresh snapshot before navigating.');
             const actions: Record<string, () => Promise<unknown>> = { goto: () => api.tabsUpdate(tabId, { url: String(p.url) }), back: () => api.tabsGoBack(tabId, document?.documentId), forward: () => api.tabsGoForward(tabId, document?.documentId), reload: () => api.tabsReload(tabId) };
             const act = actions[String(action)];
             if (!act)

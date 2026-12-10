@@ -32,12 +32,22 @@ it('reads a costly page text a bounded number of times while the page keeps chan
     expect(await waiting).toMatchObject({ verified: { met: 'text' } });
   } finally { read.mockRestore(); }
 });
+// With frozen clocks a read costs nothing and no timer can fire (no 250 ms poll, no pause), so an
+// answer that arrives at all came from the page change itself. Wall-clock bounds failed under CI load.
+async function answeredWithoutAnyTimer(start: () => Promise<Record<string, unknown>>, change: () => void) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+  try {
+    let answer: Record<string, unknown> | undefined;
+    start().then(value => { answer = value; }, () => {});
+    change();
+    for (let turn = 0; turn < 20 && !answer; turn++) await Promise.resolve();
+    return answer;
+  } finally { vi.useRealTimers(); }
+}
 it('answers at once on an ordinary page, where reading the text costs next to nothing', async () => {
-  const waiting = waitFor({ text: 'Shipment ready', timeoutMs: 1000 });
-  const began = Date.now();
-  document.body.append(Object.assign(document.createElement('p'), { textContent: 'Shipment ready' }));
-  expect(await waiting).toMatchObject({ verified: { met: 'text' } });
-  expect(Date.now() - began).toBeLessThan(80);
+  const answer = await answeredWithoutAnyTimer(() => waitFor({ text: 'Shipment ready', timeoutMs: 1000 }),
+    () => document.body.append(Object.assign(document.createElement('p'), { textContent: 'Shipment ready' })));
+  expect(answer).toMatchObject({ verified: { met: 'text' } });
 });
 it('still notices a removed element at once: only the text reading is paced', async () => {
   document.body.innerHTML = '<button id="gone">x</button>';
@@ -45,10 +55,7 @@ it('still notices a removed element at once: only the text reading is paced', as
   const refs = await import('../src/content/refs');
   const resolve = vi.spyOn(refs, 'resolveRef').mockReturnValue(node as any);
   try {
-    const waiting = waitFor({ refGone: 'e1', timeoutMs: 1000 });
-    const began = Date.now();
-    node.remove();
-    expect(await waiting).toMatchObject({ verified: { met: 'refGone' } });
-    expect(Date.now() - began).toBeLessThan(80);
+    const answer = await answeredWithoutAnyTimer(() => waitFor({ refGone: 'e1', timeoutMs: 1000 }), () => node.remove());
+    expect(answer).toMatchObject({ verified: { met: 'refGone' } });
   } finally { resolve.mockRestore(); }
 });

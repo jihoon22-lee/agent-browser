@@ -36,7 +36,7 @@ const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "clie
 }).catch(() => {});
 // The person holding the browser (paused operation) gets every tab back, debugger detached.
 const trustedState = () => trustedTargetsFor(liveOperations, ownClientId, trustedEnabled);
-const syncTrusted = () => void trusted.sync(trustedState()).catch(() => {});
+const syncTrusted = (known = true) => void trusted.sync(trustedState(), known).catch(() => {});
 // Optional tab groups: serialized so status bursts cannot group a tab twice.
 let everConnected = false, groups: GroupState | undefined, grouping: Promise<unknown> = Promise.resolve();
 const syncGroups = () => { grouping = grouping.then(async () => {
@@ -98,7 +98,7 @@ const conn = new BridgeConnection({
   clearTimer: (id) => clearTimeout(id),
   onRequest: (req) => handleBridgeRequest(req),
   onDisconnect: () => handleBridgeRequest.disconnect(),
-  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); reportTools(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
+  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); reportTools(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
   extensionVersion: chrome.runtime.getManifest().version,
   reload: () => chrome.runtime.reload(),
   onEvent: (event, data) => {
@@ -249,11 +249,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => { conn.sendEvent("tab.closed", { tabId }); });
+// Chrome swaps a tab for a new id when it unloads it to save memory; the Bridge moves the operation along.
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => { conn.sendEvent("tab.replaced", { removedTabId, addedTabId }); });
 // A navigation replaces the document and its marker; put it back on a tab that is still marked.
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionQualifiers }) => {
   if (frameId !== 0) return;
-  if (marked === null) { refreshMarkers(); return; }
-  if (!shouldRemark(tabId, frameId, marked)) return;
+  if (marked === null || !shouldRemark(tabId, frameId, marked)) {
+    if (marked === null) refreshMarkers();
+    // A page restored from the back/forward cache still shows the marker it had when it was left.
+    if (transitionQualifiers.includes("forward_back")) marking = marking.then(() => marked?.has(tabId) ? undefined
+      : chrome.scripting.executeScript({ target: { tabId }, func: markerScript, args: [false, ""] })).catch(() => {});
+    return;
+  }
   marking = remarkInQueue(marking, tabId, frameId, () => marked, tabId => {
     const label = ownOperations().find(op => op.tabs?.includes(tabId))?.paused ? "AgentBrowser · 사용자가 조작 중" : "AgentBrowser 작업 중";
     return chrome.scripting.executeScript({ target: { tabId }, func: markerScript, args: [true, label] });

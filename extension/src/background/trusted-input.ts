@@ -8,6 +8,8 @@ export type DebuggerApi = {
   send<T = unknown>(tabId: number, method: string, params?: object): Promise<T>;
   onDetach(listener: (tabId: number, reason: string) => void): () => void;
   onEvent(listener: (tabId: number, method: string, params: any) => void): () => void;
+  /** Tabs some debugger is attached to, this extension's or another's. */
+  attachedTabs?(): Promise<number[]>;
 };
 export type InputPhase = "prepare" | "press" | "continue" | "release" | "keyRelease";
 export type ActiveInput = (phase?:InputPhase) => boolean | Promise<boolean>;
@@ -109,7 +111,20 @@ export function trustedInput(api: DebuggerApi, advanced = () => false, recovery?
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(work: () => Promise<T>) => { const next = queue.then(work); queue = next.catch(() => {}); return next; };
 
+  // Chrome keeps this extension's debugger sessions when the worker stops. Sessions found at start
+  // wait here until the operations are known, then are adopted or detached (see sync).
+  const inherited = new Set<number>();
+  const adopt = (tabId: number) => { inherited.delete(tabId); attached.add(tabId); sessions.set(tabId, ++nextSession); };
+  void serial(async () => {
+    for (const tabId of await api.attachedTabs?.().catch(() => []) ?? []) {
+      if (attached.has(tabId)) continue;
+      // Only this extension's own session answers. Page.enable also routes the tab's dialog events to this worker.
+      try { await api.send(tabId, "Page.enable"); inherited.add(tabId); } catch {}
+    }
+  });
+
   api.onDetach((tabId, reason) => {
+    inherited.delete(tabId);
     const held=heldInputs.get(tabId);if(held)void markUnresolved(held);
     attached.delete(tabId);sessions.delete(tabId);
     // No closed event follows a detach: a remembered dialog would outlive the session.
@@ -254,18 +269,22 @@ export function trustedInput(api: DebuggerApi, advanced = () => false, recovery?
         current = state; forgetEnded();
         if (!state.enabled || !state.operationTabs.includes(tabId) || isCancelled(ownerOf(tabId)) || detaching.has(tabId)) return false;
         if (attached.has(tabId)) return true;
+        if (inherited.has(tabId)) { adopt(tabId); return true; }
         try {
-          await api.attach(tabId);
-          attached.add(tabId);sessions.set(tabId,++nextSession);
+          // A session this extension still holds answers Page.enable below; another debugger's does not.
+          await api.attach(tabId).catch(error => { if (!/already attached/i.test(String(error?.message))) throw error; });
+          adopt(tabId);
           await api.send(tabId, "Page.enable");
           return true;
         } catch { await release(tabId); return false; }
       });
     },
-    sync(state: TrustedState & { operationId: string | null }): Promise<void> {
+    /** `known` is false while the operations are not known yet (connecting): inherited sessions wait. */
+    sync(state: TrustedState & { operationId: string | null }, known = true): Promise<void> {
       return serial(async () => {
         operationId = state.operationId;
         current = state; forgetEnded();
+        if (known) for (const tabId of [...inherited]) adopt(tabId);
         for (const tabId of [...attached]) if (!state.enabled || !state.operationId || !ownerOf(tabId) || !state.operationTabs.includes(tabId)) await release(tabId);
       });
     },
@@ -325,6 +344,7 @@ export function chromeDebugger(): DebuggerApi {
   return {
     attach: tabId => wrap<void>(done => chrome.debugger.attach({ tabId }, "1.3", () => done())),
     detach: tabId => wrap<void>(done => chrome.debugger.detach({ tabId }, () => done())),
+    attachedTabs: async () => (await chrome.debugger.getTargets()).filter(t => t.attached && t.tabId !== undefined).map(t => t.tabId!),
     send: (tabId, method, params) => wrap(done => chrome.debugger.sendCommand({ tabId }, method, (params ?? {}) as { [key: string]: unknown }, result => done(result as any))),
     onDetach: listener => { const fn = (source: chrome.debugger.Debuggee, reason: string) => { if (source.tabId !== undefined) listener(source.tabId, reason); }; chrome.debugger.onDetach.addListener(fn); return () => chrome.debugger.onDetach.removeListener(fn); },
     onEvent: listener => { const fn = (source: chrome.debugger.Debuggee, method: string, params?: object) => { if (source.tabId !== undefined) listener(source.tabId, method, params); }; chrome.debugger.onEvent.addListener(fn); return () => chrome.debugger.onEvent.removeListener(fn); },
