@@ -320,6 +320,8 @@ describe('cleanup and waiting while running side by side',()=>{
 
 describe('when the Bridge link reopens',()=>{
   const begins=()=>call.mock.calls.filter(([method])=>method==='request.begin');
+  let session:Record<string,any>;
+  beforeEach(()=>{session={};(chrome.storage as any).session={get:async()=>structuredClone(session),set:async(v:any)=>Object.assign(session,v),remove:async(k:string)=>{delete session[k];}};});
   it('begins every open request again with the tab and concurrency it was begun with',async()=>{
     const manager=panelRequests(call,()=>true);
     await manager.prepare(lease('one'),{tabId:11,windowId:1});
@@ -328,6 +330,29 @@ describe('when the Bridge link reopens',()=>{
     await panelRequests(call,()=>false).resume();
     expect(begins().map(([,params])=>params)).toEqual(first);
     expect(first[0]).toEqual({requestId:'one',clientId:'browser',tabId:11,profileId:'native',sessionId:'session-one',directory:'/fixture',concurrent:true});
+  });
+  it('does not pin a tab id from before a browser restart',async()=>{
+    await panelRequests(call).prepare(lease('one'),{tabId:11,windowId:1});
+    session={};call.mockClear();
+    await panelRequests(call).resume();
+    expect(begins().map(([,params])=>params.tabId)).toEqual([null]);
+  });
+  it('ends instead of beginning a request whose session finished or whose profile is gone',async()=>{
+    storage.panelBrowserRequest=[lease('one'),{...lease('two'),profileId:'deleted',sessionId:'session-other'}];
+    call.mockImplementation(async(method:string,params:any)=>method==='runtime.status'?(params.profileId==='deleted'?null:{state:'ready',baseUrl:'http://127.0.0.1:4444'}):{});
+    api.get.mockImplementation(async(path:string)=>path==='/session/status'?{}:[{info:{role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{completed:1},finish:'stop'}}]);
+    await panelRequests(call).resume();
+    expect(begins()).toEqual([]);
+    expect(call).toHaveBeenCalledWith('request.end',{requestId:'one',clientId:'browser'});
+    expect(call).toHaveBeenCalledWith('request.end',{requestId:'two',clientId:'browser',abort:true});
+    expect(storage.panelBrowserRequest).toBeUndefined();
+  });
+  it('begins a request whose state it cannot read',async()=>{
+    storage.panelBrowserRequest=lease('one');
+    call.mockImplementation(async(method:string)=>{if(method==='runtime.status')throw Error('offline');return {};});
+    await panelRequests(call).resume();
+    expect(begins().map(([,params])=>params.requestId)).toEqual(['one']);
+    expect(storage.panelBrowserRequest).toEqual(lease('one'));
   });
   it('lets go of a request the Bridge says already ended and keeps one it could not begin now',async()=>{
     storage.panelBrowserRequest=[lease('one'),{...lease('two'),sessionId:'session-other'}];
@@ -385,7 +410,7 @@ describe('OpenCode v2 runtime support', () => {
     const manager = panelRequests(call);
     await manager.prepare(lease('two'), { tabId: 15, windowId: 1 });
     expect(call).toHaveBeenCalledWith('request.end', { requestId: 'one', clientId: 'browser' });
-    expect(storage.panelBrowserRequest).toEqual({ ...lease('two'), tabId: 15 });
+    expect(storage.panelBrowserRequest).toEqual(lease('two'));
 
     await expect(manager.cancel(lease('two'))).resolves.toEqual({ handled: true, abortSent: true });
     expect(fetchMock.mock.calls.some(([u, init]) => String(u).includes('/api/session/session-two/interrupt') && init?.method === 'POST')).toBe(true);

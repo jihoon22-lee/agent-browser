@@ -17,7 +17,20 @@ const leases=async()=>storedLeases((await chrome.storage.local.get(KEY))[KEY]);
 /** Writes are serialized by the caller's queue: only this worker writes the leases. */
 const saveLeases=async(list:RequestLease[])=>{const value=leaseStorageValue(list);if(value)await chrome.storage.local.set({[KEY]:value});else await chrome.storage.local.remove(KEY);};
 const forgetLease=async(requestId:string)=>saveLeases((await leases()).filter(lease=>lease.requestId!==requestId));
-const beginParams=(lease:RequestLease,clientId:string)=>({requestId:lease.requestId,clientId,tabId:lease.tabId??null,profileId:lease.profileId,sessionId:lease.sessionId,directory:lease.directory,...(lease.concurrent?{concurrent:true}:{})});
+const beginParams=(lease:RequestLease,clientId:string,tabId:number|null)=>({requestId:lease.requestId,clientId,tabId,profileId:lease.profileId,sessionId:lease.sessionId,directory:lease.directory,...(lease.concurrent?{concurrent:true}:{})});
+const TABS='panelRequestTabs';
+/** A tab id only means something within one browser session, so the pinned tabs live where a browser restart clears them. */
+const pinnedTabs=async():Promise<Record<string,number>>=>{
+  try { const value=(await chrome.storage.session.get(TABS))[TABS];return value&&typeof value==='object'?value as Record<string,number>:{}; } catch { return {}; }
+};
+const pinTab=async(requestId:string,tabId:number|undefined)=>{
+  try {
+    const open=new Set((await leases()).map(lease=>lease.requestId));
+    const tabs=Object.fromEntries(Object.entries(await pinnedTabs()).filter(([id])=>open.has(id)));
+    if(tabId!==undefined)tabs[requestId]=tabId;
+    await chrome.storage.session.set({[TABS]:tabs});
+  } catch { /* Without the pin a request is begun again without a tab; nothing else depends on it. */ }
+};
 /** `concurrent` says whether conversations may run browser requests side by side; otherwise any open request blocks a new one, as before. */
 export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false) {
   let tail:Promise<unknown>=Promise.resolve();
@@ -168,12 +181,13 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         await call('operation.abort',{operationId:previousOperationId});
       }
       check(lease.profileId,generation);
-      const begun:RequestLease={...lease,...(target?{tabId:target.tabId}:{}),...(side?{concurrent:true as const}:{})};
+      const begun:RequestLease={...lease,...(side?{concurrent:true as const}:{})};
       await saveLeases([...(await leases()).filter(saved=>saved.requestId!==lease.requestId),begun]);
+      await pinTab(lease.requestId,target?.tabId);
       try {
         check(lease.profileId,generation);
         // Another conversation's attach briefly holds browser selection; wait for it instead of failing the send.
-        for(let attempt=0;;attempt++){try{await call('request.begin',beginParams(begun,clientId));break;}
+        for(let attempt=0;;attempt++){try{await call('request.begin',beginParams(begun,clientId,target?.tabId??null));break;}
           catch(error){if(!side||attempt>=15||!isSelectionInProgress(error))throw error;await new Promise(resolve=>setTimeout(resolve,200));check(lease.profileId,generation);}}
         check(lease.profileId,generation);
       }
@@ -191,17 +205,23 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       return {requestId:lease.requestId,system:requestInstructions(lease.requestId,target,attached.accepted,[...leftOut,...attached.skipped])+` Advanced browser features: ${advancedAvailable()&&features.advancedBrowser===true?"enabled":"disabled"}; debugger input: ${features.trustedInput===true?"enabled":"disabled"}. Image input for this request: ${lease.vision?.image??"unknown"}. Visual coordinate actions require image input and tool calling; do not guess coordinates without reading a screenshot. browser_dialog handles pending page dialogs. browser_downloads lists candidates; unbound downloads must be selected by the user in the panel.`};
     });},
     finish:(scope:Pick<RequestLease,'profileId'|'directory'|'sessionId'>)=>observeCompletion(scope),
-    /** Once the Bridge link (re)opens: the Bridge reclaims a request whose browser stayed away past its grace,
-     *  so every open request is begun again (a live one is unchanged). One the Bridge says already ended is let go;
-     *  any other refusal keeps the lease for completion polling or Stop, without retrying. */
-    resume:()=>serial(async()=>{
-      const data=await chrome.storage.local.get([KEY,'clientId']);
-      if(typeof data.clientId!=='string')return;
-      for(const saved of storedLeases(data[KEY])){
-        try { await call('request.begin',beginParams(saved,data.clientId)); }
-        catch(error) { if((error as any)?.code==='OPERATION_INVALID'){uploads.forget(saved.requestId);await forgetLease(saved.requestId);} }
+    /** Once the Bridge link (re)opens: the Bridge reclaims a request whose browser stayed away past its grace, so
+     *  every request still running is begun again (a live one is unchanged); a finished one is ended as polling would.
+     *  One the Bridge says already ended is let go; any other refusal keeps the lease for polling or Stop, without retrying. */
+    resume:async()=>{
+      const {clientId}=await chrome.storage.local.get('clientId');
+      if(typeof clientId!=='string')return;
+      for(const saved of await leases()){
+        // Network probes stay outside the queue Stop needs; a state that cannot be read counts as still running.
+        const result=await completion(saved,true).catch(()=>null);
+        await serial(async()=>{
+          if(!(await leases()).some(lease=>lease.requestId===saved.requestId))return;
+          if(result){await end(saved,clientId,result.abort);return;}
+          try { await call('request.begin',beginParams(saved,clientId,(await pinnedTabs())[saved.requestId]??null)); }
+          catch(error) { if((error as any)?.code==='OPERATION_INVALID'){uploads.forget(saved.requestId);await forgetLease(saved.requestId);} }
+        }).catch(()=>{});
       }
-    }),
+    },
     /** A saved request whose session waits for the user's answer; only a hint, so it never throws. */
     attention:async():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
       try {

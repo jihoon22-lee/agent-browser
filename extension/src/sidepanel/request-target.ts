@@ -1,8 +1,8 @@
 import { isWeb } from '../background/tabs';
 export type RequestTarget = { tabId: number; windowId: number };
 export type RequestLease = { requestId: string; messageId: string; sessionId: string; profileId: string; directory: string; createdAt?: number; command?: boolean; vision?: {model:string;image:'supported'|'unsupported'|'unknown';toolcall:boolean};
-  /** How the request was begun at the Bridge, so it can be begun again after the link drops. */
-  tabId?: number; concurrent?: true };
+  /** The request was begun to run beside other conversations', so it is begun again that way after the link drops. */
+  concurrent?: true };
 type LeaseScope = Pick<RequestLease, 'profileId' | 'directory' | 'sessionId'>;
 /** Open panel requests in storage. One request is stored as before; several as a list. */
 export function storedLeases(value: unknown): RequestLease[] {
