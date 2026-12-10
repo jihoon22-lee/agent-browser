@@ -652,10 +652,25 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
   };
   const say = (key: string, payload: unknown) => {
     const messageID = `msg_${key}_${id}`;
+    const json = typeof payload === "string" ? payload : JSON.stringify(payload);
     api.saveMessage({
       info: { id: messageID, sessionID: id, role: "assistant", time: { created: Date.now(), completed: Date.now() } },
-      parts: [{ id: `prt_${key}_${id}`, sessionID: id, messageID, type: "text", text: `카드입니다.\n\n\`\`\`a2ui\n${JSON.stringify(payload)}\n\`\`\`` }],
+      parts: [{ id: `prt_${key}_${id}`, sessionID: id, messageID, type: "text", text: `카드입니다.\n\n\`\`\`a2ui\n${json}\n\`\`\`` }],
     });
+  };
+  const contrastOf = (target: ReturnType<Page["locator"]>) => target.evaluate(el => {
+    const rgb = (v: string) => v.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(c => { c /= 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; });
+    const lum = (v: string) => rgb(v).reduce((s, c, i) => s + c * [.2126, .7152, .0722][i]!, 0);
+    let bg = "rgb(255, 255, 255)";
+    for (let n: Element | null = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== "transparent") { bg = b; break; } }
+    const [a, b] = [lum(getComputedStyle(el).color), lum(bg)];
+    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+  });
+  const setTheme = async (theme: "latte" | "mocha") => {
+    await panel.getByRole("button", { name: "화면 테마 선택" }).click();
+    await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption(theme);
+    await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
+    await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", theme);
   };
   const catalogId = "https://agent-browser.local/catalogs/v1";
   say("form", { version: "1.0", createSurface: { surfaceId: "form", catalogId, components: [
@@ -685,6 +700,18 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
     { id: "root", component: "Column", children: variants.map(v => `v_${v}`) },
     ...variants.map(v => ({ id: `v_${v}`, component: "Text", variant: v, text: `${v} — 가나다라 텍스트 변형 확인용 문장입니다` })),
   ] } });
+  // Pathological nesting in the real browser: a 119-level chain is cut with a notice, 20,000-deep data is refused.
+  say("chain", { version: "1.0", createSurface: { surfaceId: "chain", catalogId, components: [
+    ...Array.from({ length: 119 }, (_, i) => ({ id: i ? `c${i}` : "root", component: "Column", children: [`c${i + 1}`] })),
+    { id: "c119", component: "Text", text: "깊은 사슬의 잎" },
+  ] } });
+  say("deepdata", '{"version":"1.0","createSurface":{"surfaceId":"deep","components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","context":{"v":' +
+    "[".repeat(20_000) + "1" + "]".repeat(20_000) + '}}}},{"id":"t","component":"Text","text":"깊은 데이터"}]}}');
+  const chain = panel.locator(".a2ui-shell").filter({ has: panel.locator("a2ui-basic-column a2ui-basic-column") }).filter({ hasText: "중첩 깊이" });
+  await expect(chain.locator(".a2ui-warning-note")).toContainText("중첩 깊이가 상한(50단계)");
+  expect(await chain.locator("a2ui-basic-column").count()).toBe(50);
+  await expect(panel.locator(".a2ui-fallback-note").filter({ hasText: "중첩 깊이가 상한(50단계)" })).toHaveCount(1);
+  await expect(panel.getByText("call stack")).toHaveCount(0);
 
   const form = panel.locator(".a2ui-shell").filter({ hasText: "예약 정보 입력" });
   const text = panel.locator(".a2ui-shell").filter({ hasText: "텍스트 변형" });
@@ -697,29 +724,24 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
   expect(sizes[2]!).toBeGreaterThan(body);
   const prompts = () => api.state.requests.filter(r => r.path === `/session/${id}/prompt_async`).length;
 
-  for (const width of [320, 400]) {
+  // Mocha (dark) at both widths is where the library's light-dark()/#999 defaults failed; Latte checks the light side.
+  for (const [theme, width] of [["mocha", 320], ["mocha", 400], ["latte", 320]] as const) {
     await panel.setViewportSize({ width, height: 760 });
-    expect(await panel.evaluate(() => document.documentElement.scrollWidth - innerWidth), `overflow ${width}`).toBeLessThanOrEqual(1);
-    const contrast = await text.locator(".a2ui-text-caption").first().evaluate(el => {
-      const rgb = (v: string) => v.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(c => { c /= 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; });
-      const lum = (v: string) => rgb(v).reduce((s, c, i) => s + c * [.2126, .7152, .0722][i]!, 0);
-      let bg = "rgb(255, 255, 255)";
-      for (let n: Element | null = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (!/rgba\(.*, 0\)$/.test(b) && b !== "transparent") { bg = b; break; } }
-      const [a, b] = [lum(getComputedStyle(el).color), lum(bg)];
-      return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
-    });
-    expect(contrast, `caption contrast ${width}`).toBeGreaterThanOrEqual(4.5);
+    await setTheme(theme);
+    const tag = `${theme}-${width}`;
+    expect(await panel.evaluate(() => document.documentElement.scrollWidth - innerWidth), `overflow ${tag}`).toBeLessThanOrEqual(1);
+    expect(await contrastOf(text.locator(".a2ui-text-caption").first()), `caption contrast ${tag}`).toBeGreaterThanOrEqual(4.5);
     const spill = await form.locator(".a2ui-surface-host").evaluate(host => {
       const edge = host.getBoundingClientRect().right - parseFloat(getComputedStyle(host).paddingRight);
       return [...host.querySelectorAll("*")].filter(el => el.getClientRects().length && el.getBoundingClientRect().right > edge + 1).map(el => `${el.tagName}.${el.className}`);
     });
-    expect(spill, `elements past the card edge at ${width}`).toEqual([]);
+    expect(spill, `elements past the card edge at ${tag}`).toEqual([]);
     // A tall viewport so each whole card fits in its screenshot; the modal is checked at a realistic height.
     await panel.setViewportSize({ width, height: 1800 });
     await form.scrollIntoViewIfNeeded();
-    await shoot(`form-${width}`, form);
+    await shoot(`form-${tag}`, form);
     await text.scrollIntoViewIfNeeded();
-    await shoot(`text-variants-${width}`, text);
+    await shoot(`text-variants-${tag}`, text);
     await panel.setViewportSize({ width, height: 760 });
     await form.locator(".a2ui-modal-trigger").first().scrollIntoViewIfNeeded();
 
@@ -741,7 +763,9 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
       await panel.keyboard.press("Tab");
       expect(await dialog.evaluate(d => d.contains(document.activeElement) || document.activeElement === document.body), `focus after Tab ${i + 1}`).toBe(true);
     }
-    await shoot(`modal-open-${width}`, panel);
+    expect(await contrastOf(dialog.getByRole("button", { name: "Close" })), `close button contrast ${tag}`).toBeGreaterThanOrEqual(4.5);
+    expect(await contrastOf(dialog.locator(".a2ui-text p").first()), `modal text contrast ${tag}`).toBeGreaterThanOrEqual(4.5);
+    await shoot(`modal-open-${tag}`, panel);
 
     // Escape closes it, returns focus to the trigger and reaches no panel handler.
     const focusAt = () => panel.evaluate(() => { const a = document.activeElement; return a?.closest(".a2ui-modal-trigger") ? "trigger" : a === document.body ? "body" : `${a?.tagName}.${a?.className}`; });
