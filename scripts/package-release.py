@@ -44,7 +44,7 @@ def main():
             subprocess.run([str(compiler),"/nologo","/codepage:65001","/target:winexe","/platform:x64","/optimize+","/out:"+win(gui),*["/r:"+name for name in ["System.Web.Extensions.dll","System.Core.dll","System.Management.dll","System.Windows.Forms.dll","System.Drawing.dll"]],*map(win,sources)],check=True)
             stamp.write_text(json.dumps({"source":fingerprint,"binary":sha(gui)}))
         copy(gui,"AgentBrowser-Setup.exe")
-        allowed=re.compile(r"^(?:manifest\.json|(?:background|content|options|sidepanel)\.js|src/(?:options|sidepanel)/index\.html|(?:assets|chunks)/[^\r\n]+)$")
+        allowed=re.compile(r"^(?:manifest\.json|(?:background|content|options|sidepanel|picker-sink)\.js|src/(?:options|sidepanel)/index\.html|src/picker/sink\.html|(?:assets|chunks)/[^\r\n]+)$")
         for path in sorted(a.extension.rglob("*")):
             if path.is_symlink(): raise ValueError("Symlink in extension")
             if path.is_dir(): continue
