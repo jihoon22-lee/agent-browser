@@ -180,7 +180,7 @@ pub(crate) struct Lanes {
     routes: std::sync::Mutex<Routes>,
 }
 #[derive(Default)]
-struct Routes { next: usize, requests: Vec<(String, usize)>, operations: Vec<(String, usize)>, inflight: [usize; LANES] }
+struct Routes { next: usize, requests: Vec<(String, usize)>, operations: Vec<(String, usize)>, sessions: Vec<(String, usize)>, inflight: [usize; LANES] }
 const LANES: usize = 4;
 const REMEMBERED: usize = 64;
 
@@ -190,18 +190,27 @@ impl Default for Lanes {
 
 impl Lanes {
     /// 0 is the shared connection: calls outside a panel request, and operations this proxy did not create.
-    fn lane_for(&self, args: &Value) -> usize {
+    /// A client that names its session gets one lane per conversation, so conversations do not wait
+    /// behind one another and a conversation's id-less calls stay on the lane of its operation.
+    fn lane_for(&self, args: &Value, session: Option<&str>) -> usize {
         let mut routes = self.routes.lock().unwrap();
+        let lane = Self::pick(&mut routes, args, session);
+        if lane > 0 && let Some(session) = session { Self::remember(&mut routes.sessions, session, lane); }
+        lane
+    }
+    fn pick(routes: &mut Routes, args: &Value, session: Option<&str>) -> usize {
         if let Some(op) = args.get("operationId").and_then(Value::as_str) {
             return routes.operations.iter().find(|(id, _)| id == op).map_or(0, |(_, lane)| *lane);
         }
         if let Some(request) = args.get("requestId").and_then(Value::as_str) {
             if let Some((_, lane)) = routes.requests.iter().find(|(id, _)| id == request) { return *lane; }
-            // A new request takes the lane with the fewest calls waiting, so it does not queue behind a slow one.
-            let start = routes.next % LANES; routes.next += 1;
-            let lane = 1 + (0..LANES).map(|step| (start + step) % LANES).min_by_key(|index| routes.inflight[*index]).unwrap_or(start);
+            let lane = Self::free_lane(routes);
             Self::remember(&mut routes.requests, request, lane);
             return lane;
+        }
+        if let Some(session) = session {
+            if let Some((_, lane)) = routes.sessions.iter().find(|(id, _)| id == session) { return *lane; }
+            return Self::free_lane(routes);
         }
         // When calls are not concurrently in flight on multiple lanes, an id-less call (such as
         // auto-bound browser_pointer after an explicit requestId attach or implicit screenshot attach)
@@ -213,14 +222,25 @@ impl Lanes {
         }
         0
     }
+    /// The lane with the fewest calls waiting, so a new request or conversation does not queue behind a slow one.
+    fn free_lane(routes: &mut Routes) -> usize {
+        let start = routes.next % LANES; routes.next += 1;
+        1 + (0..LANES).map(|step| (start + step) % LANES).min_by_key(|index| routes.inflight[*index]).unwrap_or(start)
+    }
     /// Counts a call on its lane until the returned guard drops.
     fn enter(&self, lane: usize) -> Flight<'_> {
         if lane > 0 { self.routes.lock().unwrap().inflight[lane - 1] += 1; }
         Flight { lanes: self, lane }
     }
-    fn bind_operation(&self, operation: &str, lane: usize) {
-        if lane == 0 { return; }
-        Self::remember(&mut self.routes.lock().unwrap().operations, operation, lane);
+    /// An id-less call came back naming `operation`. If the operation already has a lane it keeps it,
+    /// and the calling session's later calls go there too; otherwise it takes the lane of this call.
+    fn settle(&self, operation: &str, lane: usize, session: Option<&str>) {
+        let mut routes = self.routes.lock().unwrap();
+        match routes.operations.iter().find(|(id, _)| id == operation).map(|(_, owner)| *owner) {
+            Some(owner) => if let Some(session) = session { Self::remember(&mut routes.sessions, session, owner); },
+            None if lane > 0 => Self::remember(&mut routes.operations, operation, lane),
+            None => {}
+        }
     }
     fn unbind_operation(&self, operation: &str) {
         self.routes.lock().unwrap().operations.retain(|(id, _)| id != operation);
@@ -433,20 +453,23 @@ impl ServeClient {
 
     /// Returns the `ToolOutcome` JSON produced by serve, or one built locally when serve cannot be reached.
     pub async fn call_tool(&self, name: &str, args: Value) -> anyhow::Result<Value> {
-        self.call_tool_cancellable(name, args, std::future::pending()).await
+        self.call_tool_cancellable(name, args, None, std::future::pending()).await
     }
 
-    pub async fn call_tool_cancellable(&self, name: &str, args: Value, cancel: impl std::future::Future<Output = ()> + Send) -> anyhow::Result<Value> {
+    /// `session` is the OpenCode session the MCP client named for this call, if it named one.
+    pub async fn call_tool_cancellable(&self, name: &str, args: Value, session: Option<&str>, cancel: impl std::future::Future<Output = ()> + Send) -> anyhow::Result<Value> {
         tokio::pin!(cancel);
         let class = tools::class_of(name, &args);
-        let lane = self.lanes.lane_for(&args);
+        let lane = self.lanes.lane_for(&args, session);
         let _flight = self.lanes.enter(lane);
         let mut conn = tokio::select! {
             biased;
             _ = &mut cancel => return Ok(self.cancelled(name, &args, false)),
             conn = self.lane(lane).lock() => conn,
         };
-        let req = Envelope::req("tool.call", json!({ "name": name, "arguments": args }));
+        let mut params = json!({ "name": name, "arguments": args });
+        if let Some(session) = session { params["sessionId"] = json!(session); }
+        let req = Envelope::req("tool.call", params);
         let req_text = req.to_text();
 
         // Before sending, a dead connection is simply replaced: nothing can have been executed yet.
@@ -524,8 +547,9 @@ impl ServeClient {
                         self.lanes.unbind_operation(op);
                     }
                 } else if let (None, Some(op)) = (args.get("operationId").and_then(Value::as_str), op_out) {
-                    // The operation this call created keeps its request's lane.
-                    self.lanes.bind_operation(op, lane);
+                    // A new operation keeps the lane that created it; a known one stays where it is, and
+                    // the calling conversation follows it there (the Bridge pins visual input to that link).
+                    self.lanes.settle(op, lane, session);
                 }
                 return Ok(outcome);
             }
@@ -617,7 +641,7 @@ mod auth_tests {
             polls += 1;
             if polls == 3 { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
         });
-        let outcome = client.call_tool_cancellable("browser_click",json!({"ref":"e1","operationId":"fixture"}),cancel).await.unwrap();
+        let outcome = client.call_tool_cancellable("browser_click",json!({"ref":"e1","operationId":"fixture"}),None,cancel).await.unwrap();
         assert_eq!(outcome["error"]["code"],"CANCELLED");
         assert_eq!(outcome["delivered"],false); assert_eq!(outcome["executed"],"no");
         assert!(tokio::time::timeout(Duration::from_millis(30),peer.next()).await.is_err(),"Neither tool.call nor tool.cancel should be sent");
@@ -649,26 +673,45 @@ mod auth_tests {
     #[test]
     fn a_request_keeps_its_lane_and_calls_outside_requests_share_the_first() {
         let lanes = Lanes::default();
-        assert_eq!(lanes.lane_for(&json!({"action":"list"})), 0);
-        let (a, b) = (lanes.lane_for(&json!({"requestId":"a"})), lanes.lane_for(&json!({"requestId":"b"})));
+        assert_eq!(lanes.lane_for(&json!({"action":"list"}), None), 0);
+        let (a, b) = (lanes.lane_for(&json!({"requestId":"a"}), None), lanes.lane_for(&json!({"requestId":"b"}), None));
         assert!(a > 0 && b > 0 && a != b);
-        assert_eq!(lanes.lane_for(&json!({"requestId":"a","action":"new"})), a);
-        assert_eq!(lanes.lane_for(&json!({"operationId":"op-a"})), 0, "an operation this proxy did not create uses the shared connection");
-        lanes.bind_operation("op-a", a);
+        assert_eq!(lanes.lane_for(&json!({"requestId":"a","action":"new"}), None), a);
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-a"}), None), 0, "an operation this proxy did not create uses the shared connection");
+        lanes.settle("op-a", a, None);
         let busy = lanes.enter(b);
-        let (c, d) = (lanes.lane_for(&json!({"requestId":"c"})), lanes.lane_for(&json!({"requestId":"d"})));
+        let (c, d) = (lanes.lane_for(&json!({"requestId":"c"}), None), lanes.lane_for(&json!({"requestId":"d"}), None));
         assert!(c != b && d != b, "a new request avoids a lane with a call waiting");
         drop(busy);
-        assert_eq!(lanes.lane_for(&json!({"operationId":"op-a","requestId":"b"})), a, "the operation decides, not a stray requestId");
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-a","requestId":"b"}), None), a, "the operation decides, not a stray requestId");
         // Single active bound operation: an id-less visual input call must stay on that operation's lane.
-        assert_eq!(lanes.lane_for(&json!({"captureId":"c1","x":10,"y":20})), a, "id-less call after explicit requestId attach keeps the same lane");
+        assert_eq!(lanes.lane_for(&json!({"captureId":"c1","x":10,"y":20}), None), a, "id-less call after explicit requestId attach keeps the same lane");
         // A second turn's operation (after the first ended via request.end without MCP release) becomes
         // the latest bound operation; id-less calls must follow it rather than dropping back to lane 0.
-        lanes.bind_operation("op-b", b);
-        assert_eq!(lanes.lane_for(&json!({"captureId":"c2","x":10,"y":20})), b, "id-less call follows the latest bound operation across turns");
+        lanes.settle("op-b", b, None);
+        assert_eq!(lanes.lane_for(&json!({"captureId":"c2","x":10,"y":20}), None), b, "id-less call follows the latest bound operation across turns");
         // Implicit attach on the same lane also preserves that lane for subsequent id-less calls.
-        lanes.bind_operation("op-b2", b);
-        assert_eq!(lanes.lane_for(&json!({"captureId":"c3","x":10,"y":20})), b);
+        lanes.settle("op-b2", b, None);
+        assert_eq!(lanes.lane_for(&json!({"captureId":"c3","x":10,"y":20}), None), b);
+        // A client that names its session: each conversation keeps a lane of its own.
+        let lanes = Lanes::default();
+        let (one, two) = (lanes.lane_for(&json!({}), Some("ses_1")), lanes.lane_for(&json!({}), Some("ses_2")));
+        assert!(one > 0 && two > 0 && one != two, "two conversations do not share a lane: {one} {two}");
+        assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), one, "a conversation's id-less calls stay on its lane");
+        let request = lanes.lane_for(&json!({"requestId":"r","action":"attach"}), Some("ses_1"));
+        lanes.settle("op-r", request, None);
+        assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), request, "after an explicit attach its id-less calls follow that operation's lane");
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-r"}), Some("ses_2")), request, "the operation decides the lane, whoever calls");
+        // A sub-session joins its conversation's operation: the operation stays on the lane that created it.
+        let lanes = Lanes::default();
+        let parent = lanes.lane_for(&json!({}), Some("ses_parent"));
+        lanes.settle("op-x", parent, Some("ses_parent"));
+        let child = lanes.lane_for(&json!({}), Some("ses_child"));
+        assert_ne!(child, parent, "a new conversation first gets a lane of its own");
+        lanes.settle("op-x", child, Some("ses_child"));
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-x"}), Some("ses_parent")), parent, "explicit calls stay on the creating lane");
+        assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_child")), parent, "the sub-session's next id-less call follows the operation");
+        assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_parent")), parent);
     }
 
     #[tokio::test]
@@ -703,7 +746,7 @@ mod auth_tests {
             assert!(tokio::time::timeout(Duration::from_secs(1),ws.next()).await.is_ok());
         });
         let client = ServeClient {port,exe:PathBuf::new(),home:PathBuf::new(),token:std::sync::Mutex::new("fixture".into()),conn:tokio::sync::Mutex::new(None),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes:Lanes::default()};
-        let outcome = tokio::time::timeout(Duration::from_secs(1), client.call_tool_cancellable("browser_tabs",json!({"action":"list"}),async {let _ = cancel.await;})).await.unwrap().unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(1), client.call_tool_cancellable("browser_tabs",json!({"action":"list"}),None,async {let _ = cancel.await;})).await.unwrap().unwrap();
         assert_eq!(outcome["error"]["code"],"CANCELLED"); assert_eq!(outcome["delivered"],false);
         fake.await.unwrap();
     }

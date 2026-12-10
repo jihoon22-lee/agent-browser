@@ -58,6 +58,8 @@ pub struct ServerState {
     pub runtime: crate::runtime::Manager,
     /// Shared with `runtime`, which holds a start until the launched proxy appears here.
     pub mcp_links: std::sync::Arc<crate::runtime::Links>,
+    /// Parents of runtime sessions, for tying a sub-session's calls to its conversation's request.
+    pub session_parents: super::binding::SessionParents,
     pub home: std::path::PathBuf,
     pub cfg: tokio::sync::Mutex<Config>,
     pub registry: Registry,
@@ -86,6 +88,7 @@ impl ServerState {
         Self {
             runtime: crate::runtime::Manager::new(home.clone(),port).with_links(mcp_links.clone()),
             mcp_links,
+            session_parents: Default::default(),
             home,
             cfg: tokio::sync::Mutex::new(cfg),
             registry,
@@ -259,10 +262,11 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             });
         }
         Role::Mcp => {
-            let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()) };
+            let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()), session: None };
             if send_hello_ok(&mut ws, hello_id, &connection_id, false, &hello.client_id).await {
                 let _linked = hello.runtime_id.as_deref().map(|instance| state.mcp_links.enter(instance));
                 serve_mcp(&mut ws, &state, &caller).await;
+                super::abandoned::link_closed(&state, &connection_id);
             }
         }
     }
@@ -470,7 +474,7 @@ fn forbidden(id: String, method: &str) -> Envelope {
 
 /// Ends an operation whose creating call was cancelled or could not be answered. Like every
 /// other abort, the browser that owns it is told so it stops that operation's work.
-fn abort_created_operation(state: &ServerState, operation_id: &str) {
+pub(super) fn abort_created_operation(state: &ServerState, operation_id: &str) {
     if let Some(op) = state.ops.abort(Some(operation_id)) {
         state.registry.notify_for(&op.client_id, "browser.cancel", json!({ "operationId": op.id, "generation": op.generation }));
     }
@@ -534,7 +538,9 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                 let (abort, registration) = AbortHandle::new_pair();
                 running.insert(id.clone(), abort);
-                let caller = caller.clone();
+                // OpenCode v2 names the calling session on every tool call; other clients send none.
+                let session = params["sessionId"].as_str().filter(|id| super::binding::session_id(id)).map(String::from);
+                let caller = router::Caller { session, ..caller.clone() };
                 pending.push(async move {
                     let result = Abortable::new(router::call_tool_as(state, &caller, &name, arguments), registration).await;
                     (id, result)
@@ -630,6 +636,17 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
                         {
                             state.broadcast_status();
                         }
+                        // Chrome swapped the tab for a new id, as when it unloads a tab to save memory.
+                        if event == "tab.replaced"
+                            && let (Some(client), Some(removed), Some(added)) = (
+                                state.registry.selected_connection_client(conn),
+                                data.get("removedTabId").and_then(Value::as_i64),
+                                data.get("addedTabId").and_then(Value::as_i64),
+                            )
+                            && state.ops.replace_tab_for_client(&client, removed, added)
+                        {
+                            state.broadcast_status();
+                        }
                     }
                 }
             }
@@ -649,6 +666,9 @@ async fn extension_request(state: &ServerState, id: String, method: &str, params
             // Selection validation and reservation must be atomic with browser.use.
             // Never wait on this socket: attach may need its tabs.get response.
             // End remains independent so Stop can invalidate an in-flight attach.
+            // A conversation outside the panel that has finished no longer holds the browser. This is
+            // the only wait here, it is bounded, and it happens only while such an operation exists.
+            if method=="request.begin" { super::abandoned::release_idle(state,None).await; }
             let _selection = if method=="request.begin" {
                 match state.selection.try_read() {
                     Ok(lock)=>Some(lock),
