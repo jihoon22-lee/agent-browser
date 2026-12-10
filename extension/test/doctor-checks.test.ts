@@ -22,6 +22,14 @@ it("turns doctor checks into Korean rows that keep the original message", () => 
   for (const row of rows) expect(row.summary).toMatch(/[가-힣]/);
 });
 
+it("explains a start whose OpenCode API version was guessed", () => {
+  const guessed = { ok: true, checks: [{ id: "apiVersion", profileId: "work", status: "warning", reason: "API_VERSION_UNVERIFIED", message: "The OpenCode version check did not answer and this profile has no recorded version, so the runtime was started with the v1 options. The server confirmed that version." }] };
+  const [row] = doctorRows(guessed, [{ id: "work", name: "업무 WSL" }]);
+  expect(row).toMatchObject({ label: "OpenCode API 버전 · 업무 WSL", status: "warning" });
+  expect(row!.summary).toContain("버전 확인");
+  expect(row!.detail).toContain("API_VERSION_UNVERIFIED");
+});
+
 it("keeps the Bridge's view of which Chrome profile is selected", () => {
   const unselected = { ok: true, checks: [{ id: "extension", status: "warning", message: "Select an authenticated, connected Chrome profile" }] };
   expect(doctorRows(unselected, [])[0]).toMatchObject({ label: "Chrome 연결", status: "warning" });
