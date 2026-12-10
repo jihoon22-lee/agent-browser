@@ -281,6 +281,74 @@ describe("parseA2uiBlock", () => {
       expect(goBtn.action.event.context).toEqual({ note: { "@path": "/_form/note" } });
     }
   });
+
+  it("auto-binds form inputs to action paths by name before position and only pairs by position when unambiguous", () => {
+    const bind = (inputs: Array<Record<string, unknown>>, context: Record<string, unknown>) => {
+      const parsed = parseA2uiBlock(JSON.stringify({
+        version: "1.0",
+        createSurface: {
+          surfaceId: "bind",
+          components: [
+            { id: "root", component: "Column", children: [...inputs.map(input => input.id), "go"] },
+            ...inputs,
+            { id: "go", component: "Button", label: "보내기", action: { event: { name: "submit", context } } },
+          ],
+        },
+      }));
+      expect(parsed.ok).toBe(true);
+      const cs = parsed.ok ? (parsed.messages[0] as any).createSurface : undefined;
+      const pathOf = (id: string) => cs.components.find((c: any) => c.id === id).value["@path"];
+      return { cs, pathOf, context: cs.components.find((c: any) => c.id === "go").action.event.context };
+    };
+
+    // Reordered: the fields are declared in a different order than the inputs; labels name them.
+    const reordered = bind(
+      [{ id: "f1", component: "TextField", label: "Name", value: "홍길동" }, { id: "f2", component: "TextField", label: "Email", value: "a@b.test" }],
+      { email: { "@path": "/email" }, name: { "@path": "/name" } },
+    );
+    expect(reordered.pathOf("f1")).toBe("/name");
+    expect(reordered.pathOf("f2")).toBe("/email");
+    expect(reordered.cs.dataModel).toEqual({ name: "홍길동", email: "a@b.test" });
+
+    // Extra field: the single input matches the second field by name, not the first by position.
+    const extraField = bind(
+      [{ id: "x", component: "TextField", label: "memo", value: "" }],
+      { title: { "@path": "/title" }, memo: { "@path": "/memo" } },
+    );
+    expect(extraField.pathOf("x")).toBe("/memo");
+
+    // Extra field with no name match: ambiguous, so the input is not guessed onto /title and still reaches the action.
+    const extraFieldUnnamed = bind(
+      [{ id: "x", component: "TextField", label: "메모", value: "v" }],
+      { title: { "@path": "/title" }, memo: { "@path": "/memo" } },
+    );
+    expect(extraFieldUnnamed.pathOf("x")).toBe("/_form/x");
+    expect(extraFieldUnnamed.context).toEqual({ title: { "@path": "/title" }, memo: { "@path": "/memo" }, x: { "@path": "/_form/x" } });
+
+    // Extra input: the first input is extra; the second one names the only field.
+    const extraInput = bind(
+      [{ id: "nick", component: "TextField", label: "별명", value: "" }, { id: "y", component: "TextField", label: "name", value: "" }],
+      { name: { "@path": "/name" } },
+    );
+    expect(extraInput.pathOf("y")).toBe("/name");
+    expect(extraInput.pathOf("nick")).toBe("/_form/nick");
+
+    // Extra input with no name match: no positional guess.
+    const extraInputUnnamed = bind(
+      [{ id: "p", component: "TextField", label: "하나", value: "" }, { id: "q", component: "TextField", label: "둘", value: "" }],
+      { name: { "@path": "/name" } },
+    );
+    expect(extraInputUnnamed.pathOf("p")).toBe("/_form/p");
+    expect(extraInputUnnamed.pathOf("q")).toBe("/_form/q");
+
+    // Same count and nothing matched by name: position is unambiguous.
+    const positional = bind(
+      [{ id: "p", component: "TextField", label: "하나", value: "1" }, { id: "q", component: "TextField", label: "둘", value: "2" }],
+      { first: { "@path": "/first" }, second: { "@path": "/second" } },
+    );
+    expect(positional.pathOf("p")).toBe("/first");
+    expect(positional.pathOf("q")).toBe("/second");
+  });
 });
 
 describe("A2uiCard & SafeMarkdown integration", () => {

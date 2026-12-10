@@ -1261,27 +1261,37 @@ function autoBindFormInputs(
   const usedPaths = new Set<string>(boundPaths);
   const assigned = new Map<Record<string, unknown>, string>();
 
-  // Pass 1: Match unbound input IDs against orphan action path leaf segments or context keys.
-  for (const comp of unboundInputs) {
-    const idLower = typeof comp.id === "string" ? comp.id.toLowerCase() : "";
-    if (!idLower) continue;
-    const matched = actionPathOrder.find(p => {
-      if (usedPaths.has(p)) return false;
-      const leaf = p.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "";
-      if (leaf === idLower) return true;
-      return actionPathMeta.get(p)?.has(idLower) ?? false;
-    });
-    if (matched) {
-      assigned.set(comp, matched);
-      usedPaths.add(matched);
+  // Pass 1: Match unbound input IDs, then labels, against orphan action path leaf segments or context keys.
+  const nameKey = (raw: unknown) => (typeof raw === "string" ? raw.trim().toLowerCase().replace(/[\s_-]+/g, "") : "");
+  const pathNames = new Map<string, Set<string>>();
+  for (const p of actionPathOrder) {
+    const names = new Set([...(actionPathMeta.get(p) ?? [])].map(nameKey));
+    names.add(nameKey(p.split("/").filter(Boolean).at(-1)));
+    names.delete("");
+    pathNames.set(p, names);
+  }
+  for (const key of ["id", "label"] as const) {
+    for (const comp of unboundInputs) {
+      const name = nameKey(comp[key]);
+      if (!name || assigned.has(comp)) continue;
+      const matched = actionPathOrder.find(p => !usedPaths.has(p) && pathNames.get(p)!.has(name));
+      if (matched) {
+        assigned.set(comp, matched);
+        usedPaths.add(matched);
+      }
     }
   }
 
-  // Pass 2: Pair remaining unbound inputs with remaining orphan action paths in order, else `/_form/<id>`.
+  // Pass 2: Pair the rest by position only when that is unambiguous: the same number of inputs and orphan paths
+  // remain, and either nothing was matched by name or exactly one of each is left. Otherwise bind `/_form/<id>`.
+  const remainingInputs = unboundInputs.filter(comp => !assigned.has(comp));
+  const remainingOrphans = actionPathOrder.filter(p => !usedPaths.has(p));
+  const positional = remainingInputs.length === remainingOrphans.length &&
+    (assigned.size === 0 || remainingInputs.length === 1);
   const fallbackBindings: Array<{ key: string; path: string }> = [];
   for (const comp of unboundInputs) {
     if (assigned.has(comp)) continue;
-    const nextOrphan = actionPathOrder.find(p => !usedPaths.has(p));
+    const nextOrphan = positional ? remainingOrphans.find(p => !usedPaths.has(p)) : undefined;
     if (nextOrphan) {
       assigned.set(comp, nextOrphan);
       usedPaths.add(nextOrphan);
@@ -1302,8 +1312,10 @@ function autoBindFormInputs(
     comp.value = { "@path": boundPath };
   }
 
-  // If a Button has an empty/omitted context and the surface has unreferenced fallback form fields, attach them.
+  // If a Button has an empty/omitted context, or references action paths that could not be matched to an input,
+  // attach the unreferenced fallback form fields so the user's input still reaches the action.
   if (fallbackBindings.length > 0) {
+    const unmatchedOrphans = new Set(remainingOrphans.filter(p => !usedPaths.has(p)));
     for (const comp of records) {
       if (comp.component !== "Button" || !isRecord(comp.action) || !isRecord(comp.action.event)) continue;
       const ev = comp.action.event;
@@ -1314,6 +1326,10 @@ function autoBindFormInputs(
           nextCtx[item.key] = { "@path": item.path };
         }
         ev.context = nextCtx;
+      } else if (Object.values(existingCtx).some(v => unmatchedOrphans.has(extractBindingPath(v) ?? ""))) {
+        for (const item of fallbackBindings) {
+          if (!(item.key in existingCtx)) existingCtx[item.key] = { "@path": item.path };
+        }
       }
     }
   }
