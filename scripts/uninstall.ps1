@@ -16,21 +16,32 @@ if (-not $state) {
     if (-not $Quiet) { Write-Host 'No owned installation marker was found. No files or settings were removed.' }
     return [pscustomobject]@{ Removed=$false; AlreadyRemoved=$true; InstallDir=$root }
 }
-Assert-OwnedFiles $root $state
-if ($state.Startup -and (Test-Path -LiteralPath $state.Startup.Path)) {
-    Assert-PlainPath $state.Startup.Path
-    if ((Get-FileSha256 $state.Startup.Path) -ne $state.Startup.Sha256) { throw 'Startup shortcut was modified; uninstall did not remove it.' }
-}
+# A file the user modified is not deleted: it is renamed beside the original (a modified Startup shortcut
+# goes into the installation folder, since everything in the Startup folder runs at logon).
+$check = Get-OwnedFileCheck $root $state
+$modifiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$keepHashes = @{}
+foreach ($file in $check.Modified) { $path = Join-SafePath $root $file.Path; $null = $modifiedPaths.Add($path); $keepHashes[$path] = Get-FileSha256 $path }
+if ($check.StartupModified) { $keepHashes[$state.Startup.Path] = Get-FileSha256 $state.Startup.Path }
+$kept = New-Object 'System.Collections.Generic.List[object]'
+$skipped = New-Object 'System.Collections.Generic.List[object]'
 $mcpPlan = $null
 if ($state.Mcp -and (Test-Path -LiteralPath $state.Mcp.Path)) {
     Assert-PlainPath $state.Mcp.Path
     $originalHash = Get-FileSha256 $state.Mcp.Path
     $original = Read-Utf8Text $state.Mcp.Path
-    $edit = Edit-BrowserMcp -Text $original -Remove -ExpectedEntryHash $state.Mcp.EntryHash -RemoveEmptyMcp:([bool]$state.Mcp.CreatedMcp)
-    $removeFile = $false
-    # Comments are user content too; remove only a whitespace-only empty object.
-    if ($state.Mcp.CreatedFile -and [regex]::IsMatch($edit.Text, '^\s*\{\s*\}\s*$')) { $removeFile = $true }
-    $mcpPlan = [pscustomobject]@{ Path=$state.Mcp.Path; OriginalHash=$originalHash; Edit=$edit; RemoveFile=$removeFile }
+    $edit = $null
+    try { $edit = Edit-BrowserMcp -Text $original -Remove -ExpectedEntryHash $state.Mcp.EntryHash -RemoveEmptyMcp:([bool]$state.Mcp.CreatedMcp) }
+    catch {
+        if (-not (Get-McpConflictKind $_)) { throw }
+        $skipped.Add([pscustomobject]@{ Item=$state.Mcp.Path; Reason='The browser MCP entry was modified; it was left unchanged.' })
+    }
+    if ($edit) {
+        $removeFile = $false
+        # Comments are user content too; remove only a whitespace-only empty object.
+        if ($state.Mcp.CreatedFile -and [regex]::IsMatch($edit.Text, '^\s*\{\s*\}\s*$')) { $removeFile = $true }
+        $mcpPlan = [pscustomobject]@{ Path=$state.Mcp.Path; OriginalHash=$originalHash; Edit=$edit; RemoveFile=$removeFile }
+    }
 }
 if ($RemoveData -and (Test-Path -LiteralPath $state.DataDir)) {
     Assert-PlainPath $state.DataDir
@@ -53,7 +64,10 @@ try {
     catch { throw 'Another installer is using this directory. Wait for it to finish.' }
     $lockedState = Read-InstallState $root
     if (-not $lockedState -or $lockedState.UpdatedAt -ne $state.UpdatedAt) { throw 'Installation changed while uninstall was preparing; try again.' }
-    Assert-OwnedFiles $root $state
+    # Under the lock: the modified files are exactly the ones planned, so nothing edited meanwhile is deleted.
+    $lockedCheck = Get-OwnedFileCheck $root $state
+    if (@($lockedCheck.Modified).Count -ne $modifiedPaths.Count -or $lockedCheck.StartupModified -ne $check.StartupModified) { throw 'Installation changed while uninstall was preparing; try again.' }
+    foreach ($file in $lockedCheck.Modified) { if (-not $modifiedPaths.Contains((Join-SafePath $root $file.Path))) { throw 'Installation changed while uninstall was preparing; try again.' } }
     $transaction = New-FileTransaction $root
     $null = Save-TransactionFile $transaction (Join-Path $state.DataDir '.installer-bridge-process.json')
     if (Test-Path -LiteralPath (Join-Path $state.DataDir 'runtime.json')) {
@@ -68,7 +82,10 @@ try {
         }
     }
     $stopped = Stop-OwnedBridge $state $transaction
-    if ($state.Startup -and (Test-Path -LiteralPath $state.Startup.Path)) { Remove-TransactionFile $transaction $state.Startup.Path }
+    if ($state.Startup -and (Test-Path -LiteralPath $state.Startup.Path)) {
+        if ($check.StartupModified) { $kept.Add([pscustomobject]@{ Path=$state.Startup.Path; KeptPath=(Move-TransactionKeep $transaction $state.Startup.Path $keepHashes[$state.Startup.Path] $root) }) }
+        else { Remove-TransactionFile $transaction $state.Startup.Path }
+    }
     if ($mcpPlan -and $mcpPlan.Edit.Changed) {
         if ((Get-FileSha256 $mcpPlan.Path) -ne $mcpPlan.OriginalHash) { throw 'OpenCode settings changed during uninstall; no settings were overwritten.' }
         $backup = $mcpPlan.Path + '.agent-browser-uninstall-' + [guid]::NewGuid().ToString('N') + '.bak'
@@ -78,7 +95,8 @@ try {
     }
     foreach ($file in $state.OwnedFiles) {
         $path = Join-SafePath $root $file.Path
-        if (Test-Path -LiteralPath $path) { Remove-TransactionFile $transaction $path }
+        if ($modifiedPaths.Contains($path)) { $kept.Add([pscustomobject]@{ Path=$path; KeptPath=(Move-TransactionKeep $transaction $path $keepHashes[$path]) }) }
+        elseif (Test-Path -LiteralPath $path) { Remove-TransactionFile $transaction $path }
     }
     Remove-TransactionFile $transaction (Join-Path $state.DataDir '.installer-bridge-process.json')
     Remove-TransactionFile $transaction (Join-Path $root $script:AgentBrowserStateName)
@@ -127,6 +145,7 @@ if ($committed) {
         Write-Host 'Existing OpenCode models, authentication, other MCP servers and sessions were not removed.'
         if (-not $RemoveData) { Write-Host ('Pairing and profile data were kept in ' + $state.DataDir) }
         Write-Host 'Remove the AgentBrowser extension yourself in chrome://extensions.'
+        Write-KeptSummary $kept $skipped $root
     }
-    [pscustomobject]@{ Removed=$true; InstallDir=$root; DataPreserved=(-not $RemoveData) }
+    [pscustomobject]@{ Removed=$true; InstallDir=$root; DataPreserved=(-not $RemoveData); InstallDirKept=(Test-Path -LiteralPath $root); Kept=$kept.ToArray(); Skipped=$skipped.ToArray() }
 }

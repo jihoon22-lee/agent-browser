@@ -24,6 +24,20 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **도구 예산:** 테스트의 계산식(설명 + 스키마 문자 수)으로 17개 도구 합계 **8,142자**, 한도 8,500자.
 - **실행하지 않음:** 자동화의 `event` 트리거·`code` 동작, v2 설정 PATCH, 실제 가격이 있는 모델의 비용 집계, PDF의 "저장 위치 묻기" 설정.
 
+### 설치 프로그램: 사용자 수정본 보관 ([PR #72](https://github.com/jihoon22-lee/agent-browser/pull/72))
+
+- GUI와 PowerShell 설치 프로그램 모두, 사용자가 고친 소유 파일을 `<이름>.user-modified-<UTC yyyyMMdd-HHmmss>[-N]<확장자>`로 같은 폴더에 보관하고 업데이트·제거를 계속한다. 이름 바꾸기는 transaction에 기록돼 실패 시 원래 이름·내용으로 되돌린다. 패키지는 이 이름 형식의 파일을 담을 수 없다.
+- 등록 후 사용자가 고치거나 지운 `browser` MCP 항목은 건너뛰고 결과에 표시한다(`-RegisterMissing` 또는 GUI의 명시 등록으로 다시 등록). 고친 Startup 바로가기는 업데이트가 그대로 두고, 제거하거나 자동 시작을 끄면 설치 폴더로 옮겨 보관한다.
+- 시작·진단은 고친 파일 때문에 멈추지 않는다(진단은 `DIAG_MODIFIED_FILES`로 표시). 해시가 다른 `browser-bridge.exe`는 계속 실행하지 않는다.
+- CI Windows 목록에 Rust `unreadable_response` 통합 테스트를 추가했다.
+- 실제 Windows(WSL interop)에서 실행해 통과: NativeEngineTests 84 PASS(REVIEW 74 포함), SetupFlowTests 34 PASS, SetupDisplayTests 글꼴 4종(10/12.5/15/20pt) PASS와 업데이트·제거 결과 화면 캡처 육안 확인, `install.tests.ps1`(프로세스 테스트 포함, 27 cases), `jsonc.tests.ps1` 4, `diagnostics.tests.ps1` 3, `security-review.tests.ps1` 1, `runtime-cleanup.tests.ps1` 4, `package.tests.ps1` 5, Rust `unreadable_response` 2 passed(Windows exe). ManagedPathTests·NativeCoreTests·SetupDisplayTests는 CI Windows에서도 실행한다.
+- 실행하지 않음: `recovery-package.tests.ps1`(이전 패키지·WSL 필요), `wizard-data-drive.tests.ps1`(CI 전용 인자), `wsl-settings.tests.ps1`(WSL 배포판 실행 필요), ManagedRuntimeUpgradeTests·GuiSmokeTests(릴리스 검증에서 실행).
+- 상태 알림 잘림 수정: GUI 상단·하단 패널이 기본 폭 200px일 때 좌우 고정된 제목·안내·상태 알림을 넣어, 창 폭 720px에서 이 컨트롤들이 1176px로 늘어났다. 20pt 최종 작업 화면에서 상태 알림 글자가 창 오른쪽 밖까지 이어진 원인이다. 패널에 창 폭을 먼저 주도록 고쳤다. SetupDisplayTests는 레이블·텍스트 상자의 글자 높이만 재고 부모·창 경계는 보지 않아 통과했었다. 모든 화면·글꼴에서 보이는 레이블·텍스트 상자가 부모와 창의 클라이언트 영역 안에 있는지 검사를 추가했다(수정 전 코드에서 실패 확인). 수정 후 실제 Windows에서 SetupDisplayTests 10/12.5/15/20pt PASS, SetupFlowTests 34 PASS, 10pt·20pt 최종 작업 화면과 다른 화면 캡처를 육안 확인했다.
+- 단계 표시줄: 20pt에서 마지막 단계 이름이 2px 잘리던 문제(CI Windows에서 발견)를 고쳤다. 이름이 한 줄에 다 들어가지 않으면 현재 단계만 이름을 남기고 나머지는 번호·완료 표시만 보인다. 좁힌 창(600px)의 20pt 화면을 실제 Windows에서 캡처해 눈으로 확인했다.
+- 경계 검사와 좁은 화면: CI 러너 화면(1024×768)에서는 15pt·20pt 창이 설계 폭에 이르지 못해 페이지 영역과 고급 설정 창에 가로 스크롤이 생긴다. 검사가 이를 잘림으로 판정하던 것을, 화면 폭에 막힌 창에서 가로 스크롤이 실제로 보일 때는 닿을 수 있는 것으로 보도록 고쳤다.
+- **PowerShell 5.1 요약 출력 결함(리허설에서 발견):** `-Quiet` 없이 실행한 `setup.ps1`·`uninstall.ps1`이 작업을 모두 마친 뒤 "인수 형식이 일치하지 않습니다"로 끝났다. 보관·건너뜀 요약이 `List[object]`를 `@()`로 감쌌고 Windows PowerShell 5.1이 이를 거부한다. 설치 테스트가 전부 `-Quiet`라 그 줄에 닿지 않았다. 요약을 고치고 보관 사례의 설치·업데이트·제거 3회를 `-Quiet` 없이 돌리도록 했다(수정 전 실패 확인, 수정 후 실제 Windows PowerShell 5.1에서 20개 사례 통과, 프로세스 테스트 제외).
+- **실제 설치 상태 리허설:** 실제 설치(0.1.6)의 복사본에 별도 설치 ID·포트를 주고 자동 시작 없이 이 PR의 CI 패키지로 스크립트 업데이트를 실행했다. ① 죽은 관리 런타임 기록이 남아 있으면 스크립트 업데이트가 안내대로 거절한다. ② 기존 0.1.6 Bridge의 `runtime stop-all`이 그 기록을 오류 없이 정리한다. ③ 그 뒤 업데이트가 끝나고 새 Bridge가 시작되며 페어링 토큰·프로필·확장 ID 기록이 보존된다. ④ 제거는 소유 파일만 지우고 데이터를 남긴다. 전후로 실제 설치의 설치 기록·런타임 기록·시작 바로가기 해시와 실행 중인 Bridge가 같음을 확인했다. 리허설 폴더는 삭제했다.
+
 ### 거절된 닫기·나가기의 사용자 확인 (2026-12-11)
 
 편집된 입력 때문에 거절한 탭 닫기와, 요청 자신의 입력이 띄운 나가기 경고 수락을 OpenCode v2에서 사용자에게 묻는다. 동작은 [protocol](./protocol.md#사용자-확인-후-다시-실행-opencode-v2)에 있다.

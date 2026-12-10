@@ -228,6 +228,17 @@ function Remove-JsonProperty([string]$Text, $Tokens, $Property) {
     $middle = if ($comments.Length -eq 0) { '' } else { "`n" + $comments.ToString() + "`n" }
     return $Text.Substring(0, $start) + $middle + $Text.Substring($end)
 }
+# The browser entry is not the one this installation wrote. Callers read the kind from
+# Exception.Data['AgentBrowserMcpConflict'] ('modified' or 'removed'), not from the message.
+function New-McpConflict([string]$Kind, [string]$Message) {
+    $exception = New-Object InvalidOperationException $Message
+    $exception.Data['AgentBrowserMcpConflict'] = $Kind
+    return $exception
+}
+function Get-McpConflictKind($ErrorRecord) {
+    for ($e = $ErrorRecord.Exception; $e; $e = $e.InnerException) { if ($e.Data -and $e.Data.Contains('AgentBrowserMcpConflict')) { return [string]$e.Data['AgentBrowserMcpConflict'] } }
+    return $null
+}
 # OpenCode v2 servers take `disabled` and reject unknown keys such as v1's `enabled`. The browser server is
 # offered natively, not through Code Mode, where OpenCode describes a server named `browser` as its own
 # desktop-app browser (docs/opencode-v2-compatibility.md). Same shape as the GUI installer.
@@ -261,8 +272,8 @@ function Edit-BrowserMcp {
         $property = $browser[0]
         $oldValue = $Text.Substring($tokens[$property.First].Start, $tokens[$property.Last].End - $tokens[$property.First].Start)
         $oldHash = Get-TextHash (Get-JsonMinified $oldValue)
-        if (-not $ExpectedEntryHash -or $oldHash -ne $ExpectedEntryHash) { throw 'The mcp.browser entry is not owned by this installation or was modified. It was not overwritten.' }
-    } elseif ($ExpectedEntryHash -and -not $Remove -and -not $RegisterMissing) { throw 'The previously registered mcp.browser entry was removed. Refusing to recreate it without an explicit new registration.' }
+        if (-not $ExpectedEntryHash -or $oldHash -ne $ExpectedEntryHash) { throw (New-McpConflict 'modified' 'The mcp.browser entry is not owned by this installation or was modified. It was not overwritten.') }
+    } elseif ($ExpectedEntryHash -and -not $Remove -and -not $RegisterMissing) { throw (New-McpConflict 'removed' 'The previously registered mcp.browser entry was removed. Refusing to recreate it without an explicit new registration.') }
     if ($Remove) {
         if (-not $browser.Count) { return [pscustomobject]@{ Text=$Text; Changed=$false; EntryHash=$null; CreatedMcp=$false; ReRegistered=$false } }
         if ($useV2) {
@@ -301,6 +312,7 @@ function Read-VerifiedPackage([string]$Root) {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $manifest.Files) {
         if (-not $seen.Add($entry.Path) -or $entry.Sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid or duplicate package file entry.' }
+        if (Test-KeptName $entry.Path) { throw "Reserved install path in package: $($entry.Path)" }
         $path = Join-SafePath $Root $entry.Path
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Package file missing: $($entry.Path)" }
         if ((Get-FileSha256 $path) -ne $entry.Sha256.ToLowerInvariant()) { throw "Package checksum mismatch: $($entry.Path)" }
@@ -317,12 +329,53 @@ function Read-VerifiedPackage([string]$Root) {
     if ($extension.version -cne $manifest.Version) { throw 'Extension version does not match the package version.' }
     return $manifest
 }
-function Assert-OwnedFiles([string]$Root, $State) {
-    if (-not $State) { return }
-    foreach ($file in $State.OwnedFiles) {
-        $path = Join-SafePath $Root $file.Path
-        if ((Test-Path -LiteralPath $path) -and ((-not (Test-Path -LiteralPath $path -PathType Leaf)) -or (Get-FileSha256 $path) -ne $file.Sha256)) { throw "An installed file was modified and will not be overwritten or deleted: $path" }
+# Reads and hashes every owned file. A file the user modified is reported, not refused: update and
+# uninstall keep it under another name, start and diagnose only report it. An unsafe path or a
+# folder where an owned file belongs still stops everything.
+function Get-OwnedFileCheck([string]$Root, $State) {
+    $modified = New-Object 'System.Collections.Generic.List[object]'
+    $startupModified = $false
+    if ($State) {
+        foreach ($file in $State.OwnedFiles) {
+            $path = Join-SafePath $Root $file.Path
+            if (Test-Path -LiteralPath $path -PathType Container) { throw "A directory blocks an installed file: $path" }
+            if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileSha256 $path) -ne $file.Sha256) { $modified.Add($file) }
+        }
+        if ($State.Startup) {
+            Assert-PlainPath $State.Startup.Path
+            if (Test-Path -LiteralPath $State.Startup.Path -PathType Container) { throw ('A directory blocks the Startup shortcut: ' + $State.Startup.Path) }
+            $startupModified = (Test-Path -LiteralPath $State.Startup.Path -PathType Leaf) -and (Get-FileSha256 $State.Startup.Path) -ne $State.Startup.Sha256
+        }
     }
+    return [pscustomobject]@{ Modified=$modified.ToArray(); StartupModified=[bool]$startupModified }
+}
+# Kept copies are named <name>.user-modified-<UTC yyyyMMdd-HHmmss>[-N]<ext>. A package may not ship
+# such a name, so a kept copy never collides with a package file. Same scheme as the GUI installer.
+function Get-KeptPath([string]$Path, [string]$Directory, [datetime]$Utc, [int]$Number) {
+    $name = [IO.Path]::GetFileName($Path); $ext = [IO.Path]::GetExtension($name); $stem = $name.Substring(0, $name.Length - $ext.Length)
+    $suffix = ''; if ($Number -gt 0) { $suffix = '-' + $Number }
+    return (Join-Path $Directory ($stem + '.user-modified-' + $Utc.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + $suffix + $ext))
+}
+function Test-KeptName([string]$Path) { return ([IO.Path]::GetFileName($Path.Replace('/', '\')) -match '\.user-modified-\d{8}-\d{6}(?:-\d+)?(?:\.|$)') }
+function Write-KeptSummary($Kept, $Skipped, [string]$InstallDir='') {
+    # The callers pass List[object]. Windows PowerShell 5.1 throws "Argument types do not match" for
+    # @() around one, so the items are counted by walking them.
+    $keptItems = New-Object Collections.ArrayList; foreach ($k in $Kept) { $null = $keptItems.Add($k) }
+    $skippedItems = New-Object Collections.ArrayList; foreach ($s in $Skipped) { $null = $skippedItems.Add($s) }
+    if ($keptItems.Count) {
+        Write-Host 'Files you modified were kept under new names:'
+        foreach ($k in $keptItems) { Write-Host ('  ' + $k.Path + ' -> ' + $k.KeptPath) }
+        if ($InstallDir) { Write-Host ('The installation folder was left in place because it holds kept files: ' + $InstallDir) }
+    }
+    if ($skippedItems.Count) {
+        Write-Host 'Skipped:'
+        foreach ($s in $skippedItems) { Write-Host ('  ' + $s.Item + ': ' + $s.Reason) }
+    }
+}
+function Assert-OwnedBridgeExe($State) {
+    $expectedExe = Get-FullPath $State.CurrentExe
+    $owned = @($State.OwnedFiles | Where-Object { (Get-FullPath (Join-SafePath $State.InstallDir $_.Path)) -eq $expectedExe })
+    if ($owned.Count -ne 1 -or -not (Test-Path -LiteralPath $expectedExe -PathType Leaf) -or (Get-FileSha256 $expectedExe) -ne $owned[0].Sha256) { throw 'The current Bridge executable does not match the installed package.' }
 }
 function New-FileTransaction([string]$Root) {
     $stage = Join-Path $Root ('.transaction-' + [guid]::NewGuid().ToString('N'))
@@ -362,12 +415,42 @@ function Remove-TransactionFile($Transaction, [string]$Path) {
     if($actual -ne 'missing'){Remove-Item -LiteralPath $Path -Force}
     $entry.Written='missing'
 }
+# Renames a modified file to a kept copy in the same folder (or in -Directory) and returns its path.
+# File.Move never replaces a file, so an earlier kept copy is never overwritten: a taken name moves
+# on to -1, -2, ... The move is journaled; a rollback renames the file back.
+function Move-TransactionKeep($Transaction, [string]$Path, [string]$ExpectedSha256, [string]$Directory='') {
+    Assert-PlainPath $Path
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or (Get-FileSha256 $Path) -ne $ExpectedSha256) { throw "A file changed before it could be kept: $Path" }
+    if (-not $Directory) { $Directory = [IO.Path]::GetDirectoryName($Path) }
+    $now = [DateTime]::UtcNow
+    for ($n = 0; $n -lt 1000; $n++) {
+        $target = Get-KeptPath $Path $Directory $now $n
+        Assert-PlainPath $target
+        if (Test-Path -LiteralPath $target) { continue }
+        try { [IO.File]::Move($Path, $target) }
+        catch { if (Test-Path -LiteralPath $target) { continue }; throw }
+        # Whatever was moved is what a rollback moves back.
+        $actual = Get-FileSha256 $target
+        $Transaction.Journal.Add([pscustomobject]@{ Path=$Path; Existed=$true; Backup=$null; Written='missing'; Moved=$target; MovedSha256=$actual })
+        if ($actual -ne $ExpectedSha256) { throw "A file changed before it could be kept: $Path" }
+        return $target
+    }
+    throw "No free name was found to keep a modified file: $Path"
+}
 function Undo-FileTransaction($Transaction) {
     $conflicts=New-Object 'System.Collections.Generic.List[string]'
     for ($i=$Transaction.Journal.Count-1; $i -ge 0; $i--) {
         $entry = $Transaction.Journal[$i]
         try {
             Assert-PlainPath $entry.Path
+            if ($entry.Moved) {
+                Assert-PlainPath $entry.Moved
+                if (Test-Path -LiteralPath $entry.Path) { throw 'A file appeared where a kept file belongs; both were retained.' }
+                if (-not (Test-Path -LiteralPath $entry.Moved -PathType Leaf) -or (Get-FileSha256 $entry.Moved) -ne $entry.MovedSha256) { throw 'The kept copy changed; it was retained.' }
+                [IO.File]::Move($entry.Moved, $entry.Path)
+                $entry.Written = $entry.MovedSha256; $entry.Moved = $null
+                continue
+            }
             $actual=if(Test-Path -LiteralPath $entry.Path){Get-FileSha256 $entry.Path}else{'missing'}
             if($actual -ne $entry.Written){throw 'File changed after the installer write; user changes were retained.'}
             if ($entry.Existed) {
@@ -659,7 +742,10 @@ function Invoke-NativeCapture([string]$Executable, [string[]]$Arguments, [string
         return $stdout.Trim()
     } finally { $process.Dispose() }
 }
-function Invoke-BridgeCapture($State, [string[]]$Arguments, [int]$TimeoutMs=20000, [switch]$ReturnResult) {
+# Runs the installation's current Bridge only when it is the exact owned executable. -PackageVerified
+# is for diagnose, which runs the executable of a package whose checksums it has just verified.
+function Invoke-BridgeCapture($State, [string[]]$Arguments, [int]$TimeoutMs=20000, [switch]$ReturnResult, [switch]$PackageVerified) {
+    if (-not $PackageVerified) { Assert-OwnedBridgeExe $State }
     return Invoke-NativeCapture $State.CurrentExe $Arguments $State.InstallDir @{ AGENT_BROWSER_HOME=$State.DataDir; AGENT_BROWSER_PORT=[string]$State.Port } $TimeoutMs -ReturnResult:$ReturnResult
 }
 function Start-OwnedBridge($State, $Transaction=$null) {
@@ -670,8 +756,7 @@ function Start-OwnedBridge($State, $Transaction=$null) {
     }
     if ($existing) { $null = Stop-OwnedBridge $State $Transaction }
     $expectedExe = Get-FullPath $State.CurrentExe
-    $owned = @($State.OwnedFiles | Where-Object { (Get-FullPath (Join-SafePath $State.InstallDir $_.Path)) -eq $expectedExe })
-    if ($owned.Count -ne 1 -or (Get-FileSha256 $expectedExe) -ne $owned[0].Sha256) { throw 'The current Bridge executable does not match the installed package.' }
+    Assert-OwnedBridgeExe $State
     $started = (Invoke-BridgeCapture $State @('start','--port',[string]$State.Port)) | ConvertFrom-Json
     if ($started.running -ne $true -or [int]$started.port -ne [int]$State.Port -or (Get-FullPath $started.home) -ne (Get-FullPath $State.DataDir) -or [int]$started.pid -le 0) { throw 'Bridge start did not confirm the requested home and port.' }
     $pidFile = Join-Path $State.DataDir 'serve.pid'
