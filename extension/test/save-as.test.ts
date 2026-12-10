@@ -27,6 +27,11 @@ describe("save as command or skill: the plan", () => {
       expect(refused({ name }), name).toBe("이름은 영문 소문자·숫자와 하이픈(-)만 써서 64자 이하로 입력하세요. 예: weekly-report");
     expect(refused({ name: "x".repeat(64) })).toBe("");
     expect(refused({ name: "compact" })).toBe("compact는 패널이 대화 압축에 쓰는 이름입니다. 다른 이름을 고르세요.");
+    // Windows device names resolve to a device, not a file, on a Windows server (also as a skill's folder).
+    for (const name of ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"])
+      for (const kind of ["command", "skill"] as const)
+        expect(refused({ name, kind, description: "설명" }), `${kind} ${name}`).toBe(`${name}은(는) Windows에서 장치 이름이라 파일 이름으로 쓸 수 없습니다. 다른 이름을 고르세요.`);
+    for (const name of ["com0", "com10", "console", "nul-note", "lpt"]) expect(refused({ name }), name).toBe("");
     for (const description of ["첫 줄\n둘째 줄", "탭\t문자", "줄\u2028구분", "문단\u2029구분", "다음\u0085줄"])
       expect(refused({ description }), JSON.stringify(description)).toBe("설명은 줄바꿈이나 제어 문자 없이 한 줄로 입력하세요.");
     expect(refused({ description: "가".repeat(1025) })).toBe("설명은 1024자 이하로 입력하세요.");
