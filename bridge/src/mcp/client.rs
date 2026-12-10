@@ -232,9 +232,15 @@ impl Lanes {
         if lane > 0 { self.routes.lock().unwrap().inflight[lane - 1] += 1; }
         Flight { lanes: self, lane }
     }
-    fn bind_operation(&self, operation: &str, lane: usize) {
-        if lane == 0 { return; }
-        Self::remember(&mut self.routes.lock().unwrap().operations, operation, lane);
+    /// An id-less call came back naming `operation`. If the operation already has a lane it keeps it,
+    /// and the calling session's later calls go there too; otherwise it takes the lane of this call.
+    fn settle(&self, operation: &str, lane: usize, session: Option<&str>) {
+        let mut routes = self.routes.lock().unwrap();
+        match routes.operations.iter().find(|(id, _)| id == operation).map(|(_, owner)| *owner) {
+            Some(owner) => if let Some(session) = session { Self::remember(&mut routes.sessions, session, owner); },
+            None if lane > 0 => Self::remember(&mut routes.operations, operation, lane),
+            None => {}
+        }
     }
     fn unbind_operation(&self, operation: &str) {
         self.routes.lock().unwrap().operations.retain(|(id, _)| id != operation);
@@ -541,8 +547,9 @@ impl ServeClient {
                         self.lanes.unbind_operation(op);
                     }
                 } else if let (None, Some(op)) = (args.get("operationId").and_then(Value::as_str), op_out) {
-                    // The operation this call created keeps its request's lane.
-                    self.lanes.bind_operation(op, lane);
+                    // A new operation keeps the lane that created it; a known one stays where it is, and
+                    // the calling conversation follows it there (the Bridge pins visual input to that link).
+                    self.lanes.settle(op, lane, session);
                 }
                 return Ok(outcome);
             }
@@ -671,7 +678,7 @@ mod auth_tests {
         assert!(a > 0 && b > 0 && a != b);
         assert_eq!(lanes.lane_for(&json!({"requestId":"a","action":"new"}), None), a);
         assert_eq!(lanes.lane_for(&json!({"operationId":"op-a"}), None), 0, "an operation this proxy did not create uses the shared connection");
-        lanes.bind_operation("op-a", a);
+        lanes.settle("op-a", a, None);
         let busy = lanes.enter(b);
         let (c, d) = (lanes.lane_for(&json!({"requestId":"c"}), None), lanes.lane_for(&json!({"requestId":"d"}), None));
         assert!(c != b && d != b, "a new request avoids a lane with a call waiting");
@@ -681,10 +688,10 @@ mod auth_tests {
         assert_eq!(lanes.lane_for(&json!({"captureId":"c1","x":10,"y":20}), None), a, "id-less call after explicit requestId attach keeps the same lane");
         // A second turn's operation (after the first ended via request.end without MCP release) becomes
         // the latest bound operation; id-less calls must follow it rather than dropping back to lane 0.
-        lanes.bind_operation("op-b", b);
+        lanes.settle("op-b", b, None);
         assert_eq!(lanes.lane_for(&json!({"captureId":"c2","x":10,"y":20}), None), b, "id-less call follows the latest bound operation across turns");
         // Implicit attach on the same lane also preserves that lane for subsequent id-less calls.
-        lanes.bind_operation("op-b2", b);
+        lanes.settle("op-b2", b, None);
         assert_eq!(lanes.lane_for(&json!({"captureId":"c3","x":10,"y":20}), None), b);
         // A client that names its session: each conversation keeps a lane of its own.
         let lanes = Lanes::default();
@@ -692,9 +699,19 @@ mod auth_tests {
         assert!(one > 0 && two > 0 && one != two, "two conversations do not share a lane: {one} {two}");
         assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), one, "a conversation's id-less calls stay on its lane");
         let request = lanes.lane_for(&json!({"requestId":"r","action":"attach"}), Some("ses_1"));
-        lanes.bind_operation("op-r", request);
+        lanes.settle("op-r", request, None);
         assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), request, "after an explicit attach its id-less calls follow that operation's lane");
         assert_eq!(lanes.lane_for(&json!({"operationId":"op-r"}), Some("ses_2")), request, "the operation decides the lane, whoever calls");
+        // A sub-session joins its conversation's operation: the operation stays on the lane that created it.
+        let lanes = Lanes::default();
+        let parent = lanes.lane_for(&json!({}), Some("ses_parent"));
+        lanes.settle("op-x", parent, Some("ses_parent"));
+        let child = lanes.lane_for(&json!({}), Some("ses_child"));
+        assert_ne!(child, parent, "a new conversation first gets a lane of its own");
+        lanes.settle("op-x", child, Some("ses_child"));
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-x"}), Some("ses_parent")), parent, "explicit calls stay on the creating lane");
+        assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_child")), parent, "the sub-session's next id-less call follows the operation");
+        assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_parent")), parent);
     }
 
     #[tokio::test]
