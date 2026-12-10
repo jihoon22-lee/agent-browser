@@ -240,6 +240,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => { conn.sendEvent("tab.closed", { tabId }); });
+// Chrome swaps a tab for a new id when it unloads it to save memory; the Bridge moves the operation along.
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => { conn.sendEvent("tab.replaced", { removedTabId, addedTabId }); });
 // A navigation replaces the document and its marker; put it back on a tab that is still marked.
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionQualifiers }) => {
   if (frameId !== 0) return;
