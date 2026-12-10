@@ -52,5 +52,13 @@ export function triggerText(trigger: AutomationTrigger | undefined, tz?: string)
   return "알 수 없는 실행 시점";
 }
 
+/** The server's last output for a prompt automation is `Prompted <sessionID>`; say where the prompt went instead. */
+export function outputText(text: string, sessions: ReadonlyArray<{ id?: string; title?: string }>): string {
+  const id = /^Prompted (ses_[A-Za-z0-9_-]+)$/.exec(text.trim())?.[1];
+  if (!id) return text;
+  const title = sessions.find(session => session.id === id)?.title;
+  return title ? `"${title}" 대화에 프롬프트를 보냄` : "대화에 프롬프트를 보냄";
+}
+
 export const clipOutput = (text: string, max = 280) => text.length > max ? `${text.slice(0, max)}…` : text;
 export const automationTime = (at: number) => new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
