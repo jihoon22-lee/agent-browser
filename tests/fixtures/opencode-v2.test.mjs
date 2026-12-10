@@ -57,10 +57,20 @@ test('v2 fixture reports MCP status in the real 2.4.5 shape', async t => {
   assert.deepEqual(body.data, [{ name: 'browser', status: { status: 'connected' } }]);
 });
 
-test('v2 fixture lists only built-in commands yet runs config and file commands, as real 2.4.5/2.5.1 do', async t => {
+test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const request = client(fixture);
-  assert.deepEqual((await request('/api/command')).body.data.map((c) => c.name), ['init', 'review', 'goal']);
+  const names = async () => (await request('/api/command')).body.data.map((c) => c.name);
+  const all = ['init', 'review', 'goal', 'command-v2', 'file-v2'];
+  assert.deepEqual(await names(), all);
+  // Opt-in boot: built-ins first, the rest after the delay, announced by command.updated.
+  const events = await fetch(fixture.origin + '/api/event', { headers: { Authorization: 'Basic ' + Buffer.from('opencode:' + fixture.password).toString('base64') } });
+  const reader = events.body.getReader(); t.after(() => reader.cancel());
+  fixture.state.commandLoad = { delayMs: 150 };
+  assert.deepEqual(await names(), ['init', 'review', 'goal']);
+  let seen = '';
+  while (!seen.includes('"command.updated"')) seen += new TextDecoder().decode((await reader.read()).value);
+  assert.deepEqual(await names(), all);
   const session = fixture.session({ title: 'commands' });
   for (const name of ['command-v2', 'file-v2', 'review']) {
     assert.equal((await request(`/api/session/${session.id}/command`, 'POST', { name, text: '' })).status, 204, name);

@@ -46,6 +46,10 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     modelsCalled: 0,
     failNextCompaction: false,
     logReplayDelayMs: 0,
+    // Opt-in, as real 2.4.5/2.5.1 boot a location (measured): the first GET /api/command lists only the built-ins,
+    // custom commands appear `delayMs` later and `command.updated` announces them (unless `announce` is false,
+    // standing in for a panel that subscribed after the event). Set it to start a fresh "boot".
+    commandLoad: null,
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -77,8 +81,8 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     { id: 'plan', name: 'plan', description: '계획 에이전트', mode: 'primary', native: true },
     { id: 'custom-v2', name: 'custom-v2', description: '사용자 v2 에이전트', mode: 'all' },
   ];
-  // Real 2.4.5/2.5.1 (measured): GET /api/command lists only the built-ins, while POST runs config commands
-  // (`commands` key), project and global file commands too.
+  // Real 2.4.5/2.5.1 (measured) list config (`commands` key), project and global file commands next to the built-ins,
+  // but load them asynchronously: see `state.commandLoad`.
   const builtinCommands = [
     { name: 'init', description: 'guided AGENTS.md setup', template: 'Create or update AGENTS.md. $ARGUMENTS' },
     { name: 'review', description: 'review changes [commit|branch|pr], defaults to uncommitted', template: 'Review changes. $ARGUMENTS' },
@@ -86,8 +90,8 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
   ];
   const commands = [
     ...builtinCommands,
-    { name: 'command-v2', template: 'v2 $ARGUMENTS' }, // config command
-    { name: 'file-v2', template: '파일 커맨드 $ARGUMENTS' }, // .opencode/command/file-v2.md
+    { name: 'command-v2', source: 'command', description: '합성 v2 커맨드', template: 'v2 $ARGUMENTS' }, // config command
+    { name: 'file-v2', source: 'command', description: '합성 v2 파일 커맨드', template: '파일 커맨드 $ARGUMENTS' }, // .opencode/command/file-v2.md
   ];
   const skills = [
     { id: 'skill-v2-a2ui', name: 'v2-skill', description: 'v2 네이티브 스킬', path: '/synthetic/skills/v2/SKILL.md', content: '# v2 스킬\n요약을 작성한다.' },
@@ -343,7 +347,16 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (path === '/api/model') return send({ data: [model, alternateModel, hiddenModel] });
       if (path === '/api/model/default') return send({ data: { providerID: 'fixture', modelID: 'fixture', id: 'fixture' } });
       if (path === '/api/agent') return send({ data: agents });
-      if (path === '/api/command') return send({ data: builtinCommands.map(({ name, description }) => ({ name, description })) });
+      if (path === '/api/command') {
+        const load = state.commandLoad;
+        if (load && load.readyAt === undefined) {
+          load.readyAt = Date.now() + load.delayMs;
+          const timer = setTimeout(() => { timers.delete(timer); if (load.announce !== false && state.commandLoad === load) emit('command.updated', {}); }, load.delayMs);
+          timers.add(timer);
+        }
+        if (load && Date.now() < load.readyAt) return send({ data: builtinCommands.map(({ name, description }) => ({ name, description })) });
+        return send({ data: commands });
+      }
       if (path === '/api/skill') return send({ data: skills });
       // Real 2.4.5: data:[{name, status:{status:"connected"|"pending"|"disabled"|"failed"|"needs_auth", error?}}].
       if (path === '/api/mcp') return send({ location: { directory }, data: [{ name: 'browser', status: { status: 'connected' } }] });

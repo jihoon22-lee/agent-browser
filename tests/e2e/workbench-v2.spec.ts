@@ -184,51 +184,59 @@ test("V2-03 v2 revert staging + commit/cancel, fork, command, and shell work end
   await expect(panel.locator(".command-badge")).toHaveCount(1);
 });
 
-test("V2-12 an unlisted v2 command runs, and an unknown one is reported with the draft kept and no lease left", async () => {
-  const id = await createSession();
-  const composer = panel.getByRole("textbox", { name: "메시지", exact: true });
-  const lease = () => panel.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? null);
+test("V2-12 a custom command loaded after the panel's list still runs; an unknown one is refused with the draft kept and no lease", async () => {
+  // Real 2.4.5/2.5.1 list only the built-ins right after a location boots and announce the rest with command.updated;
+  // here the panel misses that event, so its list stays short while the server already knows the command.
+  api.state.commandLoad = { delayMs: 1_000, announce: false };
+  try {
+    await panel.close();
+    await openPanel();
+    const id = await createSession();
+    const composer = panel.getByRole("textbox", { name: "메시지", exact: true });
+    const lease = () => panel.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? null);
+    const auth = { Authorization: "Basic " + Buffer.from(`${api.username}:${api.password}`).toString("base64") };
+    const serverLists = async () => ((await (await fetch(`${api.origin}/api/command?directory=${encodeURIComponent(api.directory)}`, { headers: auth })).json()).data as { name: string }[]).map((c) => c.name);
+    await expect.poll(serverLists, { timeout: 5_000 }).toContain("file-v2");
+    await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+    await panel.getByText("커맨드·스킬·MCP", { exact: true }).click();
+    await expect(panel.locator(".command-list button", { hasText: "/init" })).toBeVisible();
+    await expect(panel.locator(".command-list button", { hasText: "/file-v2" })).toHaveCount(0);
+    await panel.keyboard.press("Escape");
 
-  // Real v2 lists only its built-ins; the panel says so and still sends a file command it was not shown.
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
-  await panel.getByText("커맨드·스킬·MCP", { exact: true }).click();
-  await expect(panel.locator(".commands-v2-note")).toHaveText("OpenCode v2는 기본 제공 커맨드만 목록에 보여줍니다. 이름을 아는 커맨드는 /이름으로 입력하세요.");
-  await expect(panel.locator(".command-list button", { hasText: "/file-v2" })).toHaveCount(0);
-  await panel.keyboard.press("Escape");
-  await composer.fill("/file-v2 목록 밖 인수");
-  await panel.getByRole("button", { name: "보내기", exact: true }).click();
-  await expect(panel.getByText("합성 v2 커맨드 실행 결과").first()).toBeVisible();
-  expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/command`)?.body).toMatchObject({ name: "file-v2", text: "목록 밖 인수" });
-  await expect(panel.locator("article.message.user", { hasText: "파일 커맨드 목록 밖 인수" }).locator(".command-badge")).toHaveText("/file-v2 목록 밖 인수");
-  await expect.poll(lease).toBeNull();
+    await composer.fill("/file-v2 목록 밖 인수");
+    await panel.getByRole("button", { name: "보내기", exact: true }).click();
+    await expect(panel.getByText("합성 v2 커맨드 실행 결과").first()).toBeVisible();
+    expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/command`)?.body).toMatchObject({ name: "file-v2", text: "목록 밖 인수" });
+    await expect(panel.locator("article.message.user", { hasText: "파일 커맨드 목록 밖 인수" }).locator(".command-badge")).toHaveText("/file-v2 목록 밖 인수");
+    await expect.poll(lease).toBeNull();
 
-  // A name the server does not know: 404 CommandNotFoundError -> unregistered message, draft kept, lease released.
-  // The send path itself must discard the lease it prepared (the idle-finish effect would also clear it later),
-  // so the panel's lease messages are recorded.
-  await panel.evaluate(() => {
-    const runtime = (globalThis as any).chrome.runtime, original = runtime.sendMessage.bind(runtime);
-    (globalThis as any).leaseLog = [];
-    runtime.sendMessage = (message: any, ...rest: unknown[]) => {
-      if (String(message?.kind).startsWith("request-")) (globalThis as any).leaseLog.push({ kind: message.kind, requestId: message.requestId ?? message.lease?.requestId });
-      return original(message, ...rest);
-    };
-  });
-  await composer.fill("/nosuchcmd 없는 인수");
-  await panel.getByRole("button", { name: "보내기", exact: true }).click();
-  await expect(panel.getByText("서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.")).toBeVisible();
-  expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/command`)?.body).toMatchObject({ name: "nosuchcmd" });
-  await expect(composer).toHaveValue("/nosuchcmd 없는 인수");
-  const log = await panel.evaluate(() => (globalThis as any).leaseLog as { kind: string; requestId?: string }[]);
-  const prepared = log.find((entry) => entry.kind === "request-prepare");
-  expect(prepared?.requestId).toBeTruthy();
-  expect(log).toContainEqual({ kind: "request-discard", requestId: prepared!.requestId });
-  await expect.poll(lease).toBeNull();
-  await expect(panel.locator(".command-badge")).toHaveCount(1);
+    // A name the fresh list lacks too is refused before anything is sent or leased; the draft stays.
+    await panel.evaluate(() => {
+      const runtime = (globalThis as any).chrome.runtime, original = runtime.sendMessage.bind(runtime);
+      (globalThis as any).leaseLog = [];
+      runtime.sendMessage = (message: any, ...rest: unknown[]) => {
+        if (String(message?.kind).startsWith("request-")) (globalThis as any).leaseLog.push(message.kind);
+        return original(message, ...rest);
+      };
+    });
+    const commandPosts = () => api.state.requests.filter((r) => r.path === `/api/session/${id}/command`).length;
+    const postsBefore = commandPosts();
+    await composer.fill("/nosuchcmd 없는 인수");
+    await panel.getByRole("button", { name: "보내기", exact: true }).click();
+    await expect(panel.getByText("서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.")).toBeVisible();
+    await expect(composer).toHaveValue("/nosuchcmd 없는 인수");
+    expect(commandPosts()).toBe(postsBefore);
+    expect(await panel.evaluate(() => (globalThis as any).leaseLog)).not.toContain("request-prepare");
+    expect(await lease()).toBeNull();
+    await expect(panel.locator(".command-badge")).toHaveCount(1);
 
-  // The failed command recorded no label, so the next prompt is not marked as a command.
-  await send("실패 뒤 일반 메시지");
-  await expect(panel.locator("article.message.user", { hasText: "실패 뒤 일반 메시지" }).locator(".command-badge")).toHaveCount(0);
-  await expect(panel.locator(".command-badge")).toHaveCount(1);
+    // The refused command recorded no label, so the next prompt is not marked as a command.
+    await send("실패 뒤 일반 메시지");
+    await expect(panel.locator("article.message.user", { hasText: "실패 뒤 일반 메시지" }).locator(".command-badge")).toHaveCount(0);
+    await expect(panel.locator(".command-badge")).toHaveCount(1);
+  } finally {
+    api.state.commandLoad = null;
+  }
 });
 
 for (const [label, delay] of [["", 0], [" when the log replay lands after the snapshot", 1_500]] as const) test(`V2-10 a reply streaming across an event-stream reconnect is shown once${label}`, async () => {

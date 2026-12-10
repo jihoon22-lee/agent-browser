@@ -679,6 +679,16 @@ export function useWorkbench() {
     const next = await api.listSavedPermissions();
     if (revision === epoch.current) setSavedPermissions(next);
   }, []);
+  // The server's command list fills asynchronously (v2 lists only its built-ins until `command.updated`), and the
+  // panel may have missed that event; a name the cached list lacks is checked against a fresh list before refusing.
+  const refreshCommands = useCallback(async (): Promise<Data[] | undefined> => {
+    const api = client.current, revision = epoch.current;
+    if (!api) return undefined;
+    const next = await api.getCommands();
+    if (revision !== epoch.current) return undefined;
+    setCommands(next);
+    return next;
+  }, []);
   const refreshUsageLimits = useCallback(async () => {
     const api = client.current, revision = epoch.current;
     if (!api?.getUsageLimits) return;
@@ -705,5 +715,5 @@ export function useWorkbench() {
     }
   }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }
