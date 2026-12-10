@@ -70,6 +70,37 @@ test("L02 an attachment left by a stopped worker is detached when nothing needs 
   await expect.poll(() => attachedNow(tabId)).toBe(false);
 });
 
+const marker = (page: import("@playwright/test").Page) => page.evaluate(() => document.querySelectorAll("#agent-browser-work-marker").length);
+test("L04 a page restored from the back/forward cache drops the marker of an operation that ended meanwhile", async () => {
+  test.skip(process.env.AB_TEST_BFCACHE !== "1", "Opt in to actual BFCache (Playwright disables it by default)");
+  const { page, operationId, ref } = await attach("board-cache.html");
+  await expect.poll(() => marker(page)).toBe(1);
+  await world.ok("browser_click", { operationId, ref: ref("Cache post") });
+  await expect(page.getByRole("heading", { name: "Cache article" })).toBeVisible();
+  await expect.poll(() => marker(page)).toBe(1);
+  await world.ok("browser_tabs", { action: "release", operationId });
+  await expect.poll(() => marker(page)).toBe(0);
+  await page.evaluate(() => history.back());
+  await expect(page.getByRole("heading", { name: "Cache list" })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).restored)).toBe(true);
+  await expect.poll(() => marker(page)).toBe(0);
+  await page.waitForTimeout(1000);
+  expect(await marker(page)).toBe(0);
+});
+
+test("L05 a page restored from the back/forward cache into a running operation shows the marker", async () => {
+  test.skip(process.env.AB_TEST_BFCACHE !== "1", "Opt in to actual BFCache (Playwright disables it by default)");
+  const page = await world.open("board-cache.html");
+  await page.getByRole("link", { name: "Cache post" }).click();
+  await expect(page.getByRole("heading", { name: "Cache article" })).toBeVisible();
+  const operationId = await world.attach(page);
+  await expect.poll(() => marker(page)).toBe(1);
+  await world.ok("browser_navigate", { operationId, action: "back" });
+  await expect(page.getByRole("heading", { name: "Cache list" })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).restored)).toBe(true);
+  await expect.poll(() => marker(page)).toBe(1);
+});
+
 test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
   const { page, operationId } = await attach("trusted.html");
   await world.adminPage.bringToFront();

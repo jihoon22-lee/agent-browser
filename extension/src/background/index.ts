@@ -241,10 +241,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => { conn.sendEvent("tab.closed", { tabId }); });
 // A navigation replaces the document and its marker; put it back on a tab that is still marked.
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionQualifiers }) => {
   if (frameId !== 0) return;
   if (marked === null) { refreshMarkers(); return; }
-  if (!shouldRemark(tabId, frameId, marked)) return;
+  if (!shouldRemark(tabId, frameId, marked)) {
+    // A page restored from the back/forward cache still shows the marker it had when it was left.
+    if (transitionQualifiers.includes("forward_back")) marking = marking.then(() => marked?.has(tabId) ? undefined
+      : chrome.scripting.executeScript({ target: { tabId }, func: markerScript, args: [false, ""] })).catch(() => {});
+    return;
+  }
   marking = remarkInQueue(marking, tabId, frameId, () => marked, tabId => {
     const label = ownOperations().find(op => op.tabs?.includes(tabId))?.paused ? "AgentBrowser · 사용자가 조작 중" : "AgentBrowser 작업 중";
     return chrome.scripting.executeScript({ target: { tabId }, func: markerScript, args: [true, label] });
