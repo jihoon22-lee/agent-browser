@@ -1745,6 +1745,31 @@ function exceedsNestingDepth(message: unknown): boolean {
   return false;
 }
 
+const V09_CALL_KEYS = new Set(["call", "args", "returnType", "catalogId"]);
+
+/**
+ * Rewrites v0.9 binding forms inside v1.0 component properties: `{ "path": p }` -> `{ "@path": p }` and
+ * `{ "call": f, "args": a }` -> `{ "@call": f, "args": a }`. v1.0 reads neither old form as a binding, so the renderer
+ * showed them as "[object Object]". A List template `{ componentId, path }` keeps its `path`. Run only after
+ * `exceedsNestingDepth`, which bounds this recursion.
+ */
+function toV1Bindings(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toV1Bindings);
+  if (!isRecord(value)) return value;
+  const keys = Object.keys(value);
+  if (keys.length === 1 && typeof value.path === "string") return { "@path": value.path };
+  if (typeof value.call === "string" && !("@call" in value) && keys.every(key => V09_CALL_KEYS.has(key))) {
+    return {
+      "@call": value.call,
+      ...(value.args !== undefined ? { args: toV1Bindings(value.args) } : {}),
+      ...(typeof value.catalogId === "string" ? { catalogId: value.catalogId } : {}),
+    };
+  }
+  const out: Record<string, unknown> = {};
+  for (const key of keys) out[key] = toV1Bindings(value[key]);
+  return out;
+}
+
 /**
  * Parses an A2UI code block payload. Accepts:
  * 1. A single JSON message object (`{"version":"1.0","createSurface":{...}}`)
@@ -1926,6 +1951,11 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   // Deep data (dataModel, action context) cannot be cut meaningfully; refuse it rather than overflow the renderer.
   if (messages.some(exceedsNestingDepth)) {
     return { ok: false, error: DEPTH_REJECTED_ERROR };
+  }
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (msg.version !== "1.0") continue;
+    const body = isRecord(msg.createSurface) ? msg.createSurface : isRecord(msg.updateComponents) ? msg.updateComponents : undefined;
+    if (body && Array.isArray(body.components)) body.components = body.components.map(toV1Bindings);
   }
 
   return { ok: true, messages, warnings: [...new Set(warnings)] };

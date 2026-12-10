@@ -871,6 +871,41 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     }
   });
 
+  it("rewrites v0.9-style {path}/{call} bindings to v1.0 @path/@call so inputs show bound values", async () => {
+    const source = surface([
+      { id: "root", component: "Column", children: ["name", "greet", "label", "items"] },
+      { id: "name", component: "TextField", label: "이름", value: { path: "/name" } },
+      { id: "greet", component: "TextField", label: "인사", value: { call: "formatString", args: { value: "안녕 ${/name}" }, returnType: "string" } },
+      { id: "label", component: "Text", text: { path: "/name" } },
+      { id: "items", component: "List", children: { componentId: "row", path: "/rows" } },
+      { id: "row", component: "Text", text: { path: "label" } },
+    ], { dataModel: { name: "김", rows: [{ label: "첫째" }] } });
+    const parsed = parseA2uiBlock(source);
+    expect(parsed.ok).toBe(true);
+    const comps = componentsOf(parsed);
+    expect(comps.find(c => c.id === "name")!.value).toEqual({ "@path": "/name" });
+    expect(comps.find(c => c.id === "greet")!.value).toEqual({ "@call": "formatString", args: { value: "안녕 ${/name}" } });
+    expect(comps.find(c => c.id === "label")!.text).toEqual({ "@path": "/name" });
+    // A List template keeps its own `path` key.
+    expect(comps.find(c => c.id === "items")!.children).toEqual({ componentId: "row", path: "/rows" });
+
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    const inputs = [...host.querySelectorAll<HTMLInputElement>(".a2ui-field-input")];
+    expect(inputs.map(i => i.value)).toEqual(["김", "안녕 김"]);
+    expect(host.textContent).toContain("첫째");
+    expect(host.textContent).not.toContain("[object Object]");
+  });
+
+  it("leaves v0.9 surface bindings in their v0.9 form", () => {
+    const v09 = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";
+    const parsed = parseA2uiBlock([
+      JSON.stringify({ version: "v0.9", createSurface: { surfaceId: "old", catalogId: v09 } }),
+      JSON.stringify({ version: "v0.9", updateComponents: { surfaceId: "old", components: [{ id: "root", component: "Text", text: { path: "/msg" } }] } }),
+    ].join("\n"));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect((parsed.messages[1] as any).updateComponents.components[0].text).toEqual({ path: "/msg" });
+  });
+
   it("keeps rendering a component cycle once, as before", async () => {
     const source = surface([{ id: "root", component: "Column", children: ["a"] }, { id: "a", component: "Column", children: ["root", "t"] }, { id: "t", component: "Text", text: "순환" }]);
     const parsed = parseA2uiBlock(source);
