@@ -334,3 +334,26 @@ test("K05 a page whose CSP forbids frames still gets its sink, and the pick land
   await expect(page.locator("#out")).toHaveText("");
   await page.close();
 });
+
+test("K06 a cross-origin-isolated page (COEP require-corp or credentialless, COOP same-origin) gets a working sink", async () => {
+  await createSession();
+  const chips = panel.locator(".attachments .pick-chip .pick-chip-name");
+  for (const [index, coep] of ["require-corp", "credentialless"].entries()) {
+    const page = await world.open(`picker-coep.html?coep=${coep}`);
+    await page.bringToFront();
+    await expect(page.locator("#isolated"), coep).toHaveText("true");
+    const target = page.getByRole("button", { name: "격리 페이지 버튼" });
+    await page.mouse.move(2, 2);
+    const plain = await bandAbove(page, target);
+    await startPick(page);
+    // The sink page loaded and reports: the pointer it saw outlines the button.
+    const { x, y } = await middle(target);
+    await pointAt(page, x, y);
+    await expect.poll(async () => (await bandAbove(page, target)).equals(plain), coep).toBe(false);
+    await pickAt(page, target);
+    await expect(chips.nth(index)).toHaveText("격리 페이지 버튼");
+    expect(await target.getAttribute("data-clicks"), coep).toBe("0");
+    expect(await picking(page)).toBe(false);
+    await page.close();
+  }
+});
