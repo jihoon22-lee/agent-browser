@@ -233,7 +233,9 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
 
   // --- v2 form events ---
   if (event.type === "form.created" && p.form?.id) {
-    return { ...next, questions: byId([...state.questions, normalizeForm(p.form)]) };
+    // A global form (an MCP server's question) belongs to no conversation; the project it was asked in places it.
+    const form = event.location && typeof event.location === "object" ? { ...p.form, location: event.location } : p.form;
+    return { ...next, questions: byId([...state.questions, normalizeForm(form)]) };
   }
   if ((event.type === "form.replied" || event.type === "form.cancelled") && typeof p.id === "string") {
     return { ...next, questions: state.questions.filter(q => q.id !== p.id) };

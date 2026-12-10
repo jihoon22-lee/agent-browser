@@ -416,3 +416,124 @@ async fn r01_cancel_attach_does_not_leave_a_late_operation() {
         assert_ne!(reply["result"]["isError"],true,"cancelled attach kept the gate: {reply}"); break;
     }
 }
+
+/// A synthetic browser whose tab has edited input: it marks the close refusal confirmable only when
+/// serve says it may, and closes once serve says the user confirmed.
+async fn unsaved_input_browser(port: u16, token: &str, session: &str) -> (tokio::task::JoinHandle<()>, std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    use futures_util::{SinkExt, StreamExt};
+    use agent_browser_bridge::rpc::{Envelope, ErrorCode, Retry, RpcError, parse_envelope};
+    let mut ws = common::ws_connect(port, "/extension", Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")).await.unwrap();
+    common::hello(&mut ws, "extension", token, "confirm-fixture").await;
+    let begun = common::call(&mut ws, "request.begin", json!({"requestId":"req-confirm","clientId":"confirm-fixture","tabId":11,"profileId":"p","sessionId":session,"directory":"C:\\w"})).await;
+    assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let task = tokio::spawn(async move {
+        while let Some(Ok(frame)) = ws.next().await {
+            let Ok(text) = frame.into_text() else { continue };
+            let Ok(Envelope::Req { id, method, params, .. }) = parse_envelope(&text) else { continue };
+            log.lock().unwrap().push((method.clone(), params.clone()));
+            let reply = match method.as_str() {
+                "browser.tabs.get" => Envelope::ok(id, json!({"tabId": 11, "url": "https://shop.example/cart", "title": "cart", "active": true, "attachable": true})),
+                "browser.snapshot" => Envelope::ok(id, json!({"snapshotId": 1, "url": "https://shop.example/cart", "frames": [], "tabs": [], "tabId": params["tabId"]})),
+                "browser.tabs.close" if params["userConfirmed"]["kind"] == "closeUnsaved" => Envelope::ok(id, json!({"closed": true})),
+                "browser.tabs.close" => {
+                    let refusal = RpcError::new(ErrorCode::ElementNotInteractable, Retry::Never, "A frame has edited controls or cannot be checked; preserve the tab.");
+                    Envelope::err(id, if params["mayConfirm"] == true { refusal.with_details(json!({"confirm":{"kind":"closeUnsaved","url":"https://shop.example/cart","documents":["doc-1"]}})) } else { refusal })
+                }
+                _ => Envelope::ok(id, json!({"tabs": []})),
+            };
+            if ws.send(tokio_tungstenite::tungstenite::Message::text(reply.to_text())).await.is_err() { break; }
+        }
+    });
+    (task, seen)
+}
+
+fn modern_meta(session: &str, capabilities: Value) -> Value {
+    json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":capabilities,
+        "io.modelcontextprotocol/clientInfo":{"name":"test","version":"0"},"ai.opencode/sessionID":session})
+}
+
+/// OpenCode v2 (2026-07-28, form elicitation) is asked to confirm closing a tab with unsaved input, and
+/// its retry with the user's acceptance closes it (shapes measured on OpenCode 2.4.5 and 2.5.1).
+#[tokio::test]
+async fn a_client_that_can_ask_gets_an_input_required_close_and_its_accepted_retry_closes() {
+    let (home, serve, cfg) = common::start_test_serve().await;
+    let (_browser, seen) = unsaved_input_browser(serve.port, &cfg.token, "ses_confirm").await;
+    let mut m = spawn_mcp(home.path(), serve.port).await;
+    let meta = modern_meta("ses_confirm", json!({"elicitation":{"form":{},"url":{}}}));
+    let call = |id: u32, args: Value, extra: Value| {
+        let mut params = json!({"name":"browser_tabs","arguments":args,"_meta":meta.clone()});
+        for (key, value) in extra.as_object().unwrap() { params[key] = value.clone(); }
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params})
+    };
+    m.send(call(2, json!({"action":"attach"}), json!({}))).await;
+    let attached = m.recv_until(25, |msg| msg["id"] == json!(2)).await;
+    assert_ne!(attached["result"]["isError"], true, "{attached}");
+
+    m.send(call(3, json!({"action":"close"}), json!({}))).await;
+    let asked = m.recv_until(25, |msg| msg["id"] == json!(3)).await;
+    let result = &asked["result"];
+    assert_eq!(result["resultType"], "input_required", "{asked}");
+    let state = result["requestState"].as_str().unwrap().to_string();
+    let request = &result["inputRequests"]["confirm"];
+    assert_eq!(request["method"], "elicitation/create", "{request}");
+    let params = &request["params"];
+    assert!(params["message"].as_str().unwrap().contains("shop.example"), "{params}");
+    assert_eq!(params["requestedSchema"]["required"], json!(["confirm"]), "{params}");
+    assert_eq!(params["requestedSchema"]["properties"]["confirm"]["type"], "boolean", "{params}");
+    assert!(result.get("content").is_none(), "nothing is said to the model before the user answers: {asked}");
+
+    let accept = json!({"confirm":{"action":"accept","content":{"confirm":true}}});
+    m.send(call(4, json!({"action":"close"}), json!({"inputResponses":accept,"requestState":state}))).await;
+    let closed = m.recv_until(25, |msg| msg["id"] == json!(4)).await;
+    let text = closed["result"]["content"][0]["text"].as_str().unwrap();
+    let outcome: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(outcome["ok"], true, "{text}");
+    assert!(!text.contains(&state) && !text.contains("confirmation"), "the handle never reaches the model: {text}");
+    let closes: Vec<Value> = seen.lock().unwrap().iter().filter(|(method, _)| method == "browser.tabs.close").map(|(_, p)| p.clone()).collect();
+    assert_eq!(closes.len(), 2, "{closes:?}");
+    assert_eq!(closes[1]["userConfirmed"]["kind"], "closeUnsaved");
+}
+
+/// Any answer but an explicit `confirm: true` gets the refusal the model would always have seen, and a
+/// client that cannot ask (no form elicitation, or the `initialize` generation) is never asked.
+#[tokio::test]
+async fn other_answers_and_clients_that_cannot_ask_get_the_plain_refusal() {
+    let (home, serve, cfg) = common::start_test_serve().await;
+    let (_browser, seen) = unsaved_input_browser(serve.port, &cfg.token, "ses_confirm").await;
+    let refusal_text = |reply: &Value| {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("ELEMENT_NOT_INTERACTABLE") && !text.contains("cfm_") && !text.contains("confirmation") && !text.contains("closeUnsaved"), "{text}");
+        text
+    };
+    let mut m = spawn_mcp(home.path(), serve.port).await;
+    let tool = |id: u32, meta: &Value, extra: Value| {
+        let mut params = json!({"name":"browser_tabs","arguments":{"action":"close"},"_meta":meta});
+        for (key, value) in extra.as_object().unwrap() { params[key] = value.clone(); }
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params})
+    };
+    let asking = modern_meta("ses_confirm", json!({"elicitation":{"form":{}}}));
+    m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"attach"},"_meta":asking}})).await;
+    m.recv_until(25, |msg| msg["id"] == json!(2)).await;
+    let mut plain = None;
+    for (n, answer) in [json!({"confirm":{"action":"accept","content":{"confirm":false}}}), json!({"confirm":{"action":"cancel"}}), json!({"confirm":{"action":"decline"}}), Value::Null].into_iter().enumerate() {
+        let id = 10 + 2 * n as u32;
+        m.send(tool(id, &asking, json!({}))).await;
+        let state = m.recv_until(25, |msg| msg["id"] == json!(id)).await["result"]["requestState"].as_str().unwrap().to_string();
+        let retry = if answer.is_null() { json!({"requestState": state}) } else { json!({"inputResponses": answer, "requestState": state}) };
+        m.send(tool(id + 1, &asking, retry)).await;
+        let text = refusal_text(&m.recv_until(25, |msg| msg["id"] == json!(id + 1)).await);
+        assert_eq!(plain.get_or_insert(text.clone()), &text, "every answer but acceptance gets the same refusal");
+    }
+    let without_forms = modern_meta("ses_confirm", json!({"elicitation":{"url":{}}}));
+    m.send(tool(30, &without_forms, json!({}))).await;
+    assert_eq!(&refusal_text(&m.recv_until(25, |msg| msg["id"] == json!(30)).await), plain.as_ref().unwrap());
+    let mut legacy = spawn_mcp(home.path(), serve.port).await;
+    legacy.init().await;
+    legacy.send(tool(31, &json!({"ai.opencode/sessionID":"ses_confirm"}), json!({}))).await;
+    assert_eq!(&refusal_text(&legacy.recv_until(25, |msg| msg["id"] == json!(31)).await), plain.as_ref().unwrap());
+    let closes = seen.lock().unwrap().iter().filter(|(method, p)| method == "browser.tabs.close" && p.get("userConfirmed").is_some()).count();
+    assert_eq!(closes, 0, "nothing was closed without an acceptance");
+}
