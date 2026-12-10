@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, scoreRun, stopReason, verifyOfficialPricing } from './runner-lib.mjs';
+import { detectVersion, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, assertNeutralPath, permissionsFor, ALIAS } from './runner-v2.mjs';
 
 const selected = 'opencode/synthetic-free';
 const options = { model: selected, exe: '/mnt/c/Agent Browser 테스트/browser-bridge.exe', bridgeHome: 'C:\\Agent Browser 테스트\\home', bridgePort: 4317 };
@@ -123,6 +127,13 @@ test('provider access denial and generic API failures retain an actionable stop 
   assert.match(stopReason([{ type: 'error', error: { name: 'APIError', data: { message: 'Provider unavailable', statusCode: 503 } } }]), /API.*503/i);
   assert.match(stopReason([{ type: 'error', error: { name: 'APIError', data: { message: 'Unauthorized', statusCode: 401 } } }]), /access denied.*401/i);
   assert.match(stopReason([{ type: 'error', error: { name: 'APIError', data: { message: 'Provider failed', statusCode: 500, responseHeaders: { 'x-request-id': 'abc429xyz' } } } }]), /API.*500/i);
+  // v1 1.19.6 logs one ERROR and retries without a JSON event; v2 emits a retry event carrying the error.
+  assert.match(stopReason([], 'timestamp=x level=ERROR run=r message="stream error" providerID=opencode error.error="AI_APICallError: Free usage limit reached."'), /quota|rate/i);
+  assert.match(stopReason([], 'timestamp=x level=ERROR run=r message="stream error" providerID=opencode error.error="AI_APICallError: socket hang up"'), /stream error/);
+  assert.equal(stopReason([], 'timestamp=x level=INFO run=r message="stream" providerID=opencode'), null);
+  assert.equal(stopReason([], 'timestamp=2026-12-10T13:52:31.429Z level=INFO run=a429b message="ok"'), null);
+  assert.match(stopReason([], 'APIError: status 429 Too Many Requests'), /quota|rate/i);
+  assert.match(stopReason([{ type: 'retry', attempt: 2, error: { type: 'provider.transport', message: 'ECONNREFUSED' } }]), /Model\/API request failed/);
 });
 
 test('a paid model runs only with an explicit budget and receives only its own provider key', async () => {
@@ -136,4 +147,129 @@ test('a paid model runs only with an explicit budget and receives only its own p
   assert.equal(env.OPENAI_API_KEY, 'k'); assert.equal(env.ANTHROPIC_API_KEY, undefined);
   assert.equal(isolatedEnvironment({ OPENAI_API_KEY: 'k' }, '/r', '/r/c.json').OPENAI_API_KEY, undefined);
   assert.equal(runCost([{ type: 'step_finish', part: { cost: 0.01 } }, { type: 'step_finish', part: {} }, { type: 'text' }]), 0.01);
+});
+
+// ---- OpenCode v2 and the permitted provider (synthetic values only) ----
+
+const fakeProvider = { name: 'Synthetic Vendor', package: '@ai-sdk/openai-compatible', settings: { baseURL: 'https://llm.synthetic-vendor.test:8443/v1', apiKey: 'sk-synthetic-0123456789abcdef' }, models: { 'Synth Model 7': { name: 'Synth Seven', capabilities: { tools: true } } } };
+const v2Options = { model: 'opencode/synthetic-free', exe: '/x/browser-bridge', bridgeHome: '/x/home', bridgePort: 4317 };
+
+test('version detection maps 1.18-1.19 to v1 and 2.4-2.5 to v2, refusing everything else', () => {
+  for (const v of ['1.18.29', '1.19.3', '1.19.5', '1.19.6']) assert.deepEqual(detectVersion(v + '\n'), { family: 'v1', version: v });
+  assert.deepEqual(detectVersion('opencode v2.4.5'), { family: 'v2', version: '2.4.5' });
+  assert.deepEqual(detectVersion('opencode v2.5.1\n'), { family: 'v2', version: '2.5.1' });
+  assert.equal(detectVersion('2.4.9').family, 'v2');
+  assert.throws(() => detectVersion('1.19.9'), /not a locally verified/);
+  for (const bad of ['1.17.0', '2.3.9', '2.6.0', '3.0.0', 'opencode', '']) assert.throws(() => detectVersion(bad), /Unsupported|Unrecognised/);
+});
+
+test('v2 config keeps only the browser MCP server and its tools, with Code Mode on, off or default', () => {
+  for (const codemode of ['on', 'off', undefined]) {
+    const config = buildConfigV2({ ...v2Options, codemode });
+    const server = config.mcp.servers.browser;
+    assert.deepEqual(Object.keys(config.mcp.servers), ['browser']);
+    assert.deepEqual(server.command, ['/x/browser-bridge', 'mcp']);
+    assert.equal(server.type, 'local'); assert.equal(server.disabled, false);
+    assert.deepEqual(server.environment, { AGENT_BROWSER_HOME: '/x/home', AGENT_BROWSER_PORT: '4317', WSLENV: 'AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w' });
+    assert.deepEqual(server.timeout, { startup: 30000, catalog: 30000, execution: 65000 });
+    assert.equal(server.codemode, codemode === undefined ? undefined : codemode === 'on');
+    assert.equal(Object.hasOwn(server, 'codemode'), codemode !== undefined);
+    const rules = config.permissions.map(r => `${r.action}:${r.resource}:${r.effect}`);
+    assert.deepEqual(rules, ['*:*:deny', 'browser_*:*:allow', ...(codemode === 'off' ? [] : ['execute:*:allow'])]);
+    assert.deepEqual(config.agents['browser-test'].permissions, config.permissions);
+    for (const name of ['build', 'plan', 'general', 'explore']) assert.equal(config.agents[name].disabled, true);
+    assert.equal(config.default_agent, 'browser-test');
+    assert.deepEqual(config.policies, [{ action: 'provider.use', resource: '*', effect: 'deny' }, { action: 'provider.use', resource: 'opencode', effect: 'allow' }]);
+    assert.equal(config.providers, undefined);
+    assert.equal(config.mcp.browser, undefined, 'no v1-shaped mcp.browser');
+  }
+  assert.throws(() => buildConfigV2({ ...v2Options, model: 'other/paid' }), /OpenCode Zen/);
+  assert.throws(() => buildConfigV2({ ...v2Options, codemode: 'maybe' }), /codemode/);
+});
+
+test('the permitted provider block is copied once from a synthetic global config in a temporary HOME', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'runner-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const path = join(home, 'opencode.json');
+  writeFileSync(path, JSON.stringify({ providers: { synthvendor: fakeProvider, other: { name: 'Other' } }, mcp: { other: { type: 'local', command: ['x'] } } }));
+  const permitted = readPermittedProvider(path, 'synthvendor/Synth Model 7');
+  assert.deepEqual(permitted, { id: 'synthvendor', block: fakeProvider });
+  const config = buildConfigV2({ ...v2Options, model: 'synthvendor/Synth Model 7', permitted, codemode: 'off' });
+  assert.deepEqual(Object.keys(config.providers), ['synthvendor']);
+  assert.deepEqual(config.providers.synthvendor, fakeProvider);
+  config.providers.synthvendor.settings.apiKey = 'changed';
+  assert.equal(fakeProvider.settings.apiKey, 'sk-synthetic-0123456789abcdef', 'the copy is independent');
+  assert.equal(config.policies[1].resource, 'synthvendor');
+  assert.throws(() => buildConfigV2({ ...v2Options, model: 'opencode/x', permitted }), /permitted provider/);
+  const missing = (() => { try { readPermittedProvider(path, 'absentvendor/m'); } catch (error) { return error.message; } })();
+  assert.match(missing, /not configured under providers/);
+  assert(!missing.includes('absentvendor'), 'refusal does not echo the id');
+  assert.throws(() => readPermittedProvider(path, 'synthvendor/absent-model'), /permitted model is not configured/);
+  writeFileSync(path, '{ // jsonc\n}');
+  assert.throws(() => readPermittedProvider(path, 'synthvendor/Synth Model 7'), /strict JSON/);
+  assert.throws(() => readPermittedProvider(join(home, 'missing.json'), 'synthvendor/Synth Model 7'), /strict JSON/);
+});
+
+test('the scrubber replaces provider id, model id, names, base URL, host and key in every encoding', () => {
+  const permitted = { id: 'synthvendor', block: fakeProvider };
+  const scrub = createScrubber(secretsFor(permitted, 'synthvendor/Synth Model 7'));
+  const raw = [
+    'model synthvendor/Synth Model 7 via https://llm.synthetic-vendor.test:8443/v1/chat with Bearer sk-synthetic-0123456789abcdef',
+    JSON.stringify({ providerID: 'SynthVendor', modelID: 'Synth Model 7', name: 'Synth Seven', vendor: 'Synthetic Vendor', host: 'llm.synthetic-vendor.test' }),
+    'encoded ' + encodeURIComponent('Synth Model 7') + ' and key prefix sk-synthet… tail abcdef',
+  ].join('\n');
+  const clean = scrub(raw);
+  for (const secret of ['synthvendor', 'Synth Model 7', 'Synth%20Model%207', 'Synth Seven', 'Synthetic Vendor', 'synthetic-vendor.test', 'sk-synthet', '0123456789abcdef', 'abcdef']) assert(!clean.toLowerCase().includes(secret.toLowerCase()), 'leaked ' + secret);
+  assert(clean.includes(ALIAS) && clean.includes('https://permitted.invalid') && clean.includes('[redacted-key]'));
+  assert.doesNotThrow(() => JSON.parse(clean.split('\n')[1]), 'JSON stays parseable');
+  assert.equal(createScrubber([])('unchanged'), 'unchanged');
+});
+
+test('v2 environment isolates HOME, TMPDIR and XDG inside the run root and inherits no credentials', () => {
+  const env = isolatedEnvironmentV2({ PATH: '/bin', HOME: '/real', TMPDIR: '/real-tmp', OPENAI_API_KEY: 'x', OPENCODE_CONFIG_CONTENT: '{}', OPENCODE_SERVER_PASSWORD: 'p' }, '/r', '/r/c.json', { permitted: true });
+  assert.equal(env.HOME, '/r/home'); assert.equal(env.TMPDIR, '/r/tmp'); assert.equal(env.XDG_DATA_HOME, '/r/data');
+  for (const key of ['OPENAI_API_KEY', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_SERVER_PASSWORD']) assert.equal(env[key], undefined);
+  assert.equal(env.OPENCODE_DISABLE_MODELS_FETCH, 'true');
+  assert.equal(isolatedEnvironmentV2({}, '/r', '/r/c.json').OPENCODE_DISABLE_MODELS_FETCH, undefined);
+  assert.throws(() => assertNeutralPath('/home/someone/projects/agent-browser/x', ['someone', 'agent-browser']), /neutral/);
+  assert.doesNotThrow(() => assertNeutralPath('/tmp/run-abc123/work', ['someone', 'agent-browser']));
+});
+
+test('resolved v2 config must be our single document, with masked secrets accepted', () => {
+  const permitted = { id: 'synthvendor', block: fakeProvider };
+  const config = buildConfigV2({ ...v2Options, model: 'synthvendor/Synth Model 7', permitted, codemode: 'on' });
+  const info = structuredClone(config); info.model = { providerID: 'synthvendor', model: 'Synth Model 7' }; info.providers.synthvendor.settings.apiKey = '***';
+  const paths = { configPath: '/r/opencode.json', configDir: '/r/config-dir' };
+  const sources = [{ type: 'directory', path: '/r/config-dir' }, { type: 'document', path: '/r/opencode.json', info }];
+  assert.doesNotThrow(() => assertResolvedConfigV2(sources, config, paths));
+  assert.throws(() => assertResolvedConfigV2([...sources, { type: 'document', path: '/home/u/.config/opencode/opencode.json', info: {} }], config, paths), /not isolated/);
+  for (const mutate of [i => { i.permissions.push({ action: 'shell', resource: '*', effect: 'allow' }); }, i => { i.mcp.servers.other = { type: 'local', command: ['x'] }; }, i => { i.plugins = ['x']; }, i => { i.providers.synthvendor.settings.baseURL = 'https://elsewhere.test'; }]) {
+    const poisoned = structuredClone(sources); mutate(poisoned[1].info);
+    assert.throws(() => assertResolvedConfigV2(poisoned, config, paths), /differs/);
+  }
+});
+
+test('effective permissions end with deny-all and browser rules; built-in trailing denies are tolerated', () => {
+  const defaults = [{ action: '*', resource: '*', effect: 'allow' }, { action: 'read', resource: '*.env', effect: 'ask' }];
+  const trailing = [{ action: 'browser', resource: '*', effect: 'deny' }, { action: 'skill', resource: 'browser', effect: 'deny' }];
+  const agents = codemode => [{ id: 'browser-test', permissions: [...defaults, ...permissionsFor(codemode), ...permissionsFor(codemode), ...trailing] }, { id: 'title', hidden: true, permissions: [] }];
+  for (const codemode of ['on', 'off', undefined]) assert.equal(effectivePermissions(agents(codemode), codemode).length, 2 + 2 * permissionsFor(codemode).length + 2);
+  const widened = agents('off'); widened[0].permissions.push({ action: 'shell', resource: '*', effect: 'allow' });
+  assert.throws(() => effectivePermissions(widened, 'off'), /widens/);
+  assert.throws(() => effectivePermissions([...agents('off'), { id: 'build', permissions: [] }], 'off'), /Unexpected active/);
+  assert.throws(() => effectivePermissions(agents('on'), 'off'), /widens/, 'execute allowed while Code Mode is off');
+  assert.throws(() => effectivePermissions(agents('off'), 'on'), /deny-all/);
+});
+
+test('v2 model catalogue evidence: Zen tiers all free; permitted model resolves alone with tools', () => {
+  const zen = { id: 'synthetic-free', modelID: 'synthetic-free', providerID: 'opencode', capabilities: { tools: true }, cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }], status: 'active' };
+  assert.equal(verifyFreeModelV2('opencode/synthetic-free', [zen]).id, 'synthetic-free');
+  for (const bad of [{ ...zen, cost: [] }, { ...zen, cost: [zen.cost[0], { input: 1, output: 0, cache: { read: 0, write: 0 } }] }, { ...zen, capabilities: { tools: false } }, { ...zen, status: 'deprecated' }]) assert.throws(() => verifyFreeModelV2('opencode/synthetic-free', [bad]));
+  assert.throws(() => verifyFreeModelV2('opencode/synthetic-free', [zen, { ...zen, providerID: 'other', id: 'o' }]), /Another provider/);
+  const permitted = { id: 'Synth Model 7', modelID: 'Synth Model 7', providerID: 'synthvendor', capabilities: { tools: true }, cost: [{ input: 1, output: 2 }] };
+  const evidence = verifyPermittedModelV2('synthvendor/Synth Model 7', [permitted]);
+  assert.deepEqual(evidence.model, ALIAS);
+  assert(!JSON.stringify(evidence).includes('synthvendor') && !JSON.stringify(evidence).includes('Synth Model'));
+  assert.throws(() => verifyPermittedModelV2('synthvendor/Synth Model 7', []), /did not resolve/);
+  assert.throws(() => verifyPermittedModelV2('synthvendor/Synth Model 7', [permitted, zen]), /Another provider/);
 });
