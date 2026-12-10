@@ -24,6 +24,16 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **도구 예산:** 테스트의 계산식(설명 + 스키마 문자 수)으로 17개 도구 합계 **8,142자**, 한도 8,500자.
 - **실행하지 않음:** 자동화의 `event` 트리거·`code` 동작, v2 설정 PATCH, 실제 가격이 있는 모델의 비용 집계, PDF의 "저장 위치 묻기" 설정.
 
+### 설치 프로그램: 사용자 수정본 보관 ([PR #72](https://github.com/jihoon22-lee/agent-browser/pull/72))
+
+- GUI와 PowerShell 설치 프로그램 모두, 사용자가 고친 소유 파일을 `<이름>.user-modified-<UTC yyyyMMdd-HHmmss>[-N]<확장자>`로 같은 폴더에 보관하고 업데이트·제거를 계속한다. 이름 바꾸기는 transaction에 기록돼 실패 시 원래 이름·내용으로 되돌린다. 패키지는 이 이름 형식의 파일을 담을 수 없다.
+- 등록 후 사용자가 고치거나 지운 `browser` MCP 항목은 건너뛰고 결과에 표시한다(`-RegisterMissing` 또는 GUI의 명시 등록으로 다시 등록). 고친 Startup 바로가기는 업데이트가 그대로 두고, 제거하거나 자동 시작을 끄면 설치 폴더로 옮겨 보관한다.
+- 시작·진단은 고친 파일 때문에 멈추지 않는다(진단은 `DIAG_MODIFIED_FILES`로 표시). 해시가 다른 `browser-bridge.exe`는 계속 실행하지 않는다.
+- CI Windows 목록에 Rust `unreadable_response` 통합 테스트를 추가했다.
+- 실제 Windows(WSL interop)에서 실행해 통과: NativeEngineTests 84 PASS(REVIEW 74 포함), SetupFlowTests 34 PASS, SetupDisplayTests 글꼴 4종(10/12.5/15/20pt) PASS와 업데이트·제거 결과 화면 캡처 육안 확인, `install.tests.ps1`(프로세스 테스트 포함, 27 cases), `jsonc.tests.ps1` 4, `diagnostics.tests.ps1` 3, `security-review.tests.ps1` 1, `runtime-cleanup.tests.ps1` 4, `package.tests.ps1` 5, Rust `unreadable_response` 2 passed(Windows exe). ManagedPathTests·NativeCoreTests·SetupDisplayTests는 CI Windows에서도 실행한다.
+- 실행하지 않음: `recovery-package.tests.ps1`(이전 패키지·WSL 필요), `wizard-data-drive.tests.ps1`(CI 전용 인자), `wsl-settings.tests.ps1`(WSL 배포판 실행 필요), ManagedRuntimeUpgradeTests·GuiSmokeTests(릴리스 검증에서 실행).
+- 관찰(기존 화면): 20pt 최종 작업 화면 캡처에서 상태 알림이 창 오른쪽 끝을 넘어 잘린다.
+
 ## v0.7.1 Windows preview — 게시 완료 (2026-12-10)
 
 [v0.7.1](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.7.1)(prerelease)를 **2026-12-10 09:08:56 UTC / 18:08:56 KST**에 게시했다. 주석 태그는 [PR #62](https://github.com/jihoon22-lee/agent-browser/pull/62)의 main 병합 커밋 **`d17a722d266ef998ab507b593a1adfc357d7bb56`**를 가리킨다.
