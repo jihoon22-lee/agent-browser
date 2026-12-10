@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Data } from "./workbench-state";
 import "./panel-tools.css";
 
@@ -39,6 +39,8 @@ type Props = {
   /** When each server last announced a changed tool list (v1 `mcp.tools.changed`). */
   toolsChanged: Record<string, number>;
   onReconnect: (name: string) => Promise<void>;
+  /** Connection revision: another folder or profile starts with no failures or confirmations from the old one. */
+  revision?: number;
 };
 
 /**
@@ -46,18 +48,23 @@ type Props = {
  * connected server starts its process again, which fails the tool calls in flight, so that one case asks first.
  * A disabled server is left to the user's configuration.
  */
-export function McpServers({ servers, toolsChanged, onReconnect }: Props) {
+export function McpServers({ servers, toolsChanged, onReconnect, revision = 0 }: Props) {
   const rows = mcpRows(servers);
   const [busy, setBusy] = useState<Record<string, true>>({});
   const [confirming, setConfirming] = useState("");
   const [failures, setFailures] = useState<Record<string, string>>({});
+  const live = useRef(revision);
+  live.current = revision;
+  // Rows are keyed by server name, which another folder can reuse for a different server.
+  useEffect(() => { setBusy({}); setConfirming(""); setFailures({}); }, [revision]);
   const reconnect = async (name: string) => {
+    const at = revision;
     setConfirming("");
     setBusy(previous => ({ ...previous, [name]: true }));
     setFailures(previous => { const next = { ...previous }; delete next[name]; return next; });
     try { await onReconnect(name); }
-    catch (error) { setFailures(previous => ({ ...previous, [name]: error instanceof Error ? error.message : String(error) })); }
-    finally { setBusy(previous => { const next = { ...previous }; delete next[name]; return next; }); }
+    catch (error) { if (live.current === at) setFailures(previous => ({ ...previous, [name]: error instanceof Error ? error.message : String(error) })); }
+    finally { if (live.current === at) setBusy(previous => { const next = { ...previous }; delete next[name]; return next; }); }
   };
   if (!rows.length) return <p className="muted mcp-empty">등록된 MCP 서버가 없습니다.</p>;
   return <ul className="mcp-list" aria-label="MCP 서버 상태">{rows.map(row => {
