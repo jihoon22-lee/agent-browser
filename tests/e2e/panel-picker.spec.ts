@@ -287,3 +287,50 @@ test("K03 a page listening on its whole window first, a sandboxed frame and a mo
   expect(await picking(page)).toBe(false);
   await page.close();
 });
+
+test("K04 the agent's input in the tab ends a running pick, reaches the page, and the notice fits the panel", async () => {
+  const setTrusted = (on: boolean) => world.adminPage.evaluate(async on => { await (globalThis as any).chrome.storage.local.set({ trustedInput: on }); }, on);
+  await createSession();
+  const page = await sitePage();
+  const operationId = await world.attach(page);
+  const snapshot: Snapshot = (await world.ok("browser_snapshot", { operationId })).data;
+  const plainRef = snapshot.frames[0]!.elements.find(element => element.name === "일반 버튼")!.ref;
+  const interrupted = panel.getByRole("status").filter({ hasText: "에이전트가 이 탭을 조작하기 시작해 요소 선택을 마쳤습니다." });
+  try {
+    // The agent's DOM click, then its trusted (debugger) click: each ends the pick first and then acts.
+    for (const trusted of [false, true]) {
+      await setTrusted(trusted);
+      await page.evaluate(() => { document.getElementById("out")!.textContent = ""; });
+      await startPick(page);
+      const clicked = await world.ok("browser_click", { operationId, ref: plainRef });
+      if (trusted) expect(clicked.verified!.trusted).toBe(true);
+      await expect(page.locator("#out")).toHaveText("일반 버튼 눌림");
+      await expect(panel.getByRole("button", { name: "요소 선택", exact: true })).toBeVisible();
+      await expect(interrupted).toBeVisible();
+      await expect.poll(() => picking(page)).toBe(false);
+      await expect.poll(() => !!sinkOf(page)).toBe(false);
+      await panel.getByRole("button", { name: "알림 닫기" }).click();
+    }
+    await startPick(page);
+    await world.ok("browser_click", { operationId, ref: plainRef });
+    await expect(interrupted).toBeVisible();
+    const check = await fit(320, ".workspace-notices, .workspace-notices .notice, .composer-tools, .composer-tools > *");
+    expect(check.overflow, "320px page overflow with the notice").toBeLessThanOrEqual(0);
+    expect(check.bad, "320px notice").toEqual([]);
+  } finally {
+    await setTrusted(false);
+    await world.ok("browser_tabs", { action: "release", operationId });
+  }
+  await page.close();
+});
+
+test("K05 a page whose CSP forbids frames still gets its sink, and the pick lands without the press", async () => {
+  await createSession();
+  const page = await world.open("picker-csp.html");
+  await page.bringToFront();
+  await startPick(page);
+  await pickAt(page, page.getByRole("button", { name: "CSP 버튼" }));
+  await expect(panel.locator(".attachments .pick-chip .pick-chip-name")).toHaveText("CSP 버튼");
+  await expect(page.locator("#out")).toHaveText("");
+  await page.close();
+});
