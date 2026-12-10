@@ -494,18 +494,46 @@ impl OperationGate {
 
     /// Closes the gate first: any later call for this operation gets CANCELLED.
     pub fn abort(&self, id: Option<&str>) -> Option<AbortedOperation> {
-        self.abort_inner(id,false).into_iter().next()
+        self.abort_inner(id,false).0.into_iter().next()
     }
 
     /// The user's Stop: one operation, or with no id every operation and open panel request.
     pub fn abort_user(&self, id: Option<&str>) -> Vec<AbortedOperation> {
+        self.abort_inner(id,true).0
+    }
+
+    /// Like `abort_user`, also reports whether any unattached panel request was cleared.
+    pub fn abort_user_with_requests(&self, id: Option<&str>) -> (Vec<AbortedOperation>, bool) {
         self.abort_inner(id,true)
     }
 
-    fn abort_inner(&self,id:Option<&str>,user:bool)->Vec<AbortedOperation> {
+    /// Reaps orphaned operations and open panel requests owned by a client that failed to reconnect.
+    pub fn abort_client(&self, client_id: &str) -> (Vec<AbortedOperation>, bool) {
+        let mut g = self.inner.lock().unwrap();
+        let before_reqs = g.requests.len();
+        g.requests.retain(|r| r.client != client_id);
+        let cleared_reqs = g.requests.len() < before_reqs;
+        let targets: Vec<String> = g.ops.iter().filter(|o| o.client_id == client_id).map(|o| o.id.clone()).collect();
+        if targets.is_empty() {
+            return (vec![], cleared_reqs);
+        }
+        let mut aborted = vec![];
+        for target in targets {
+            g.generation += 1;
+            let generation = g.generation;
+            if let Some(op) = Self::finish(&mut g, &target, OpState::Aborted) {
+                aborted.push(AbortedOperation { id: op.id, generation, client_id: op.client_id });
+            }
+        }
+        drop(g); self.resumed.notify_waiters();
+        (aborted, cleared_reqs)
+    }
+
+    fn abort_inner(&self,id:Option<&str>,user:bool)->(Vec<AbortedOperation>, bool) {
         let mut g = self.inner.lock().unwrap();
         // Without an id, the user's Stop ends everything; any other caller ends only the oldest.
         let targets: Vec<String> = g.ops.iter().filter(|o| id.is_none_or(|i| i == o.id)).take(if user || id.is_some() { usize::MAX } else { 1 }).map(|o| o.id.clone()).collect();
+        let mut cleared_reqs = false;
         if user {
             let requests: Vec<RequestTarget> = match id {
                 None => std::mem::take(&mut g.requests),
@@ -515,9 +543,10 @@ impl OperationGate {
                     g.requests = kept; stopped
                 }
             };
+            cleared_reqs = !requests.is_empty();
             for request in requests { Self::stop_client(&mut g,&request.client); }
         }
-        if targets.is_empty() { return vec![]; }
+        if targets.is_empty() { return (vec![], cleared_reqs); }
         let mut aborted = vec![];
         for target in targets {
             g.generation += 1;
@@ -525,7 +554,7 @@ impl OperationGate {
             if let Some(op) = Self::finish(&mut g, &target, OpState::Aborted) { aborted.push(AbortedOperation { id: op.id, generation, client_id: op.client_id }); }
         }
         drop(g); self.resumed.notify_waiters();
-        aborted
+        (aborted, cleared_reqs)
     }
 
     /// Every running operation, oldest first.
@@ -1079,5 +1108,24 @@ mod concurrent_tests {
         let g=OperationGate::default();
         g.begin_request("a","browser",None).unwrap();
         assert_eq!(g.begin_request("b","browser",None).unwrap_err().code,ErrorCode::BrowserBusy);
+    }
+
+    #[test]
+    fn abort_user_reports_cleared_unattached_requests_and_abort_client_reaps_orphans() {
+        let g = OperationGate::default();
+        g.begin_request("req-1", "browser-a", None).unwrap();
+        let (ops, cleared) = g.abort_user_with_requests(None);
+        assert!(ops.is_empty());
+        assert!(cleared);
+        assert!(g.bound_request().is_none());
+
+        g.begin_request("req-2", "browser-a", None).unwrap();
+        let op = g.attach_request(7, "browser-a", Some("req-2")).unwrap();
+        let (reaped, cleared_req) = g.abort_client("browser-a");
+        assert_eq!(reaped.len(), 1);
+        assert_eq!(reaped[0].id, op.id);
+        assert!(cleared_req);
+        assert!(g.all().is_empty());
+        assert!(g.bound_request().is_none());
     }
 }

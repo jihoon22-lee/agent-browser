@@ -101,10 +101,25 @@ function ensureStyles() {
 }
 
 type ProcessedState = {
+  source: string;
   ready: boolean;
   surfaces: SurfaceModel<ReactCatalogComponent>[];
   errors: string[];
 };
+
+function humanizeA2uiError(raw: string): string {
+  if (!raw) return "A2UI 카드를 렌더링하지 못했습니다.";
+  if (/Invalid .* message|validation/i.test(raw)) return "A2UI 카드 형식에 일부 오류가 있어 원문 데이터를 접어 표시합니다.";
+  if (/Catalog not found/i.test(raw)) return "지원하지 않는 A2UI 카탈로그 ID입니다.";
+  if (/Surface .* not found/i.test(raw)) return "A2UI 서피스 정의가 누락되었습니다.";
+  return raw;
+}
+
+function hasKnownRoot(surface: SurfaceModel<ReactCatalogComponent>): boolean {
+  const root = surface.componentsModel.get("root");
+  if (!root) return false;
+  return surface.catalog.components.has(root.type);
+}
 
 export const A2uiCard = memo(function A2uiCard({
   source,
@@ -119,7 +134,7 @@ export const A2uiCard = memo(function A2uiCard({
 }) {
   const [showSource, setShowSource] = useState(false);
   const [lastAction, setLastAction] = useState<{ name: string; status: "sent" | "drafted" } | null>(null);
-  const [processed, setProcessed] = useState<ProcessedState>({ ready: false, surfaces: [], errors: [] });
+  const [processed, setProcessed] = useState<ProcessedState>({ source: "", ready: false, surfaces: [], errors: [] });
   const actionRef = useRef(onAction);
   actionRef.current = onAction;
 
@@ -129,8 +144,9 @@ export const A2uiCard = memo(function A2uiCard({
 
   // Create and dispose MessageProcessor strictly inside useEffect so abandoned concurrent renders never leak processors.
   useEffect(() => {
+    if (streaming) return;
     if (!parsed || !parsed.ok) {
-      setProcessed({ ready: true, surfaces: [], errors: [] });
+      setProcessed({ source, ready: true, surfaces: [], errors: [] });
       return;
     }
     const errors: string[] = [];
@@ -164,7 +180,7 @@ export const A2uiCard = memo(function A2uiCard({
       if (msg) errors.push(msg);
     }
     let allSurfaces = Array.from(processor.model.surfacesMap.values()) as SurfaceModel<ReactCatalogComponent>[];
-    let renderable = allSurfaces.filter(surface => Boolean(surface.componentsModel.get("root")));
+    let renderable = allSurfaces.filter(hasKnownRoot);
 
     // Resilient fallback: if one malformed component rolled back createSurface, retry with only valid components.
     if (renderable.length === 0 && errors.length > 0) {
@@ -172,16 +188,16 @@ export const A2uiCard = memo(function A2uiCard({
       if (salvaged) {
         processor.processMessagesWithErrors(salvaged);
         allSurfaces = Array.from(processor.model.surfacesMap.values()) as SurfaceModel<ReactCatalogComponent>[];
-        renderable = allSurfaces.filter(surface => Boolean(surface.componentsModel.get("root")));
+        renderable = allSurfaces.filter(hasKnownRoot);
       }
     }
 
     if (allSurfaces.length > 0 && renderable.length === 0) {
-      errors.push("A2UI 서피스에 root 컴포넌트가 없어 원문으로 표시합니다.");
+      errors.push("A2UI 서피스에 표시 가능한 root 컴포넌트가 없습니다.");
     }
-    setProcessed({ ready: true, surfaces: renderable, errors: [...new Set(errors)] });
+    setProcessed({ source, ready: true, surfaces: renderable, errors: [...new Set(errors)] });
     return () => { processor.dispose(); };
-  }, [parsed]);
+  }, [parsed, source, streaming]);
 
   if (streaming) {
     return (
@@ -205,15 +221,19 @@ export const A2uiCard = memo(function A2uiCard({
         <span className="a2ui-shell-badge"><SparkleIcon size={12} /> AI 생성 UI</span>
         <CopyButton text={source} label="코드 복사" />
       </header>
-      <p className="muted a2ui-fallback-note">{reason}</p>
-      <pre><code>{source}</code></pre>
+      <p className="muted a2ui-fallback-note">{humanizeA2uiError(reason)}</p>
+      <details className="a2ui-fallback-raw">
+        <summary>원본 A2UI 데이터 보기</summary>
+        <pre><code>{source}</code></pre>
+      </details>
     </section>
   );
 
   if (!parsed || !parsed.ok) {
     return rawFallback(parsed?.error ?? "A2UI 카드를 해석하지 못했습니다.");
   }
-  if (!processed.ready) {
+  // Treat stale `processed` from an earlier source or streaming frame as not ready yet (prevents fallback flash).
+  if (!processed.ready || processed.source !== source) {
     return (
       <section className="a2ui-shell a2ui-streaming" aria-label="AI 생성 UI 준비 중">
         <header className="a2ui-shell-header">

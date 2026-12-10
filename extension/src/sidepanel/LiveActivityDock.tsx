@@ -82,7 +82,7 @@ export function deriveLivePhase(
   for (const msg of assistantTurn) {
     const created = msg.info.time?.created;
     const firstToken = msg.info.time?.firstToken;
-    if (typeof created === "number" && (startedAt === undefined || created < startedAt)) {
+    if (typeof created === "number" && created > 0 && (startedAt === undefined || created < startedAt)) {
       startedAt = created;
     }
     if (typeof created === "number" && typeof firstToken === "number" && firstToken >= created) {

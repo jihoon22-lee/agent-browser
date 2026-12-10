@@ -288,6 +288,19 @@ describe('conversations running side by side',()=>{
     expect(storage.panelBrowserRequest).toEqual(lease('one'));
   });
 });
+describe('reconciling several conversations',()=>{
+  it('ends a finished request even when another conversation cannot be read',async()=>{
+    storage.panelBrowserRequest=[lease('one'),lease('two')];
+    api.get.mockImplementation(async(path:string)=>{
+      if(path.includes('session-one'))throw new Error('read failed');
+      if(path==='/session/status')return {};
+      return path.includes('session-two')?[{info:{id:'msg-two',role:'user'}},{info:{role:'assistant',sessionID:'session-two',parentID:'msg-two',finish:'stop',time:{completed:1}}}]:[];
+    });
+    await expect(panelRequests(call,()=>true).reconcile()).rejects.toThrow('read failed');
+    expect(call).toHaveBeenCalledWith('request.end',{requestId:'two',clientId:'browser'});
+    expect(storage.panelBrowserRequest).toEqual(lease('one'));
+  });
+});
 describe('cleanup and waiting while running side by side',()=>{
   it('lets go of another conversation\'s request whose profile is gone',async()=>{
     storage.panelBrowserRequest={...lease('one'),profileId:'deleted'};
@@ -313,19 +326,19 @@ describe('OpenCode v2 runtime support', () => {
         return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (url.pathname === '/api/session/session-one/message') {
+        const list = [
+          { id: 'msg-one', type: 'user', text: 'hi', time: { created: 1 } },
+          {
+            id: 'msg-two',
+            type: 'assistant',
+            time: { created: 2, completed: 3 },
+            finish: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+          },
+        ];
+        const order = url.searchParams.get('order') || 'desc';
         return new Response(
-          JSON.stringify({
-            data: [
-              { id: 'msg-one', type: 'user', text: 'hi', time: { created: 1 } },
-              {
-                id: 'msg-two',
-                type: 'assistant',
-                time: { created: 2, completed: 3 },
-                finish: 'stop',
-                content: [{ type: 'text', text: 'done' }],
-              },
-            ],
-          }),
+          JSON.stringify({ data: order === 'desc' ? [...list].reverse() : list }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
@@ -349,5 +362,37 @@ describe('OpenCode v2 runtime support', () => {
 
     await expect(manager.cancel(lease('two'))).resolves.toEqual({ handled: true, abortSent: true });
     expect(fetchMock.mock.calls.some(([u, init]) => String(u).includes('/api/session/session-two/interrupt') && init?.method === 'POST')).toBe(true);
+  });
+
+  it('retries request.begin on exact Bridge message, forgets lease on safe BROWSER_DISCONNECTED, and reconciles orphaned idle leases', async () => {
+    let busy = 2;
+    call.mockImplementation(async (method: string) => {
+      if (method === 'request.begin' && busy-- > 0) {
+        throw Object.assign(Error('Browser selection is in progress.'), { code: 'BROWSER_BUSY' });
+      }
+      return method === 'runtime.status' ? { state: 'ready', baseUrl: 'http://127.0.0.1:4444' } : {};
+    });
+    await panelRequests(call, () => true).prepare(lease('two'), null);
+    expect(call.mock.calls.filter(([method]) => method === 'request.begin')).toHaveLength(3);
+
+    // Safe BROWSER_DISCONNECTED before sending must forget the lease instead of stranding it.
+    storage.panelBrowserRequest = undefined;
+    call.mockImplementation(async (method: string) => {
+      if (method === 'request.begin') throw Object.assign(Error('disconnected'), { code: 'BROWSER_DISCONNECTED', retry: 'safe' });
+      return method === 'runtime.status' ? { state: 'ready', baseUrl: 'http://127.0.0.1:4444' } : {};
+    });
+    await expect(panelRequests(call).prepare(lease('three'), null)).rejects.toThrow('disconnected');
+    expect(storage.panelBrowserRequest).toBeUndefined();
+
+    // Orphaned lease whose session is idle with no pending questions/permissions reconciles after grace window.
+    storage.panelBrowserRequest = { ...lease('stale'), createdAt: Date.now() - 60_000 };
+    call.mockImplementation(async (method: string) =>
+      method === 'runtime.status' ? { state: 'ready', baseUrl: 'http://127.0.0.1:4444' } : {},
+    );
+    api.get.mockImplementation(async (path: string) => (path === '/session/status' ? {} : []));
+    const ended = await panelRequests(call).reconcile();
+    expect(ended).toBe(true);
+    expect(call).toHaveBeenCalledWith('request.end', { requestId: 'stale', clientId: 'browser', abort: true });
+    expect(storage.panelBrowserRequest).toBeUndefined();
   });
 });

@@ -2,7 +2,8 @@ import type { ProcessableMessage } from "@a2ui/web_core";
 
 export const AGENT_BROWSER_CATALOG_ID = "https://agent-browser.local/catalogs/v1";
 const STANDARD_V1_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
-const V09_BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9/basic_catalog.json";
+const V09_BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";
+const V09_LEGACY_CATALOG_ID = "https://a2ui.org/specification/v0_9/basic_catalog.json";
 
 const MAX_PAYLOAD_BYTES = 120_000;
 const MAX_COMPONENTS_PER_SURFACE = 120;
@@ -105,10 +106,20 @@ const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: Record<s
   heading: { target: "Text", preset: { _headingPrefix: "### " } },
   header: { target: "Text", preset: { _headingPrefix: "### " } },
   title: { target: "Text", preset: { _headingPrefix: "### " } },
+  h1: { target: "Text", preset: { _headingPrefix: "# " } },
+  h2: { target: "Text", preset: { _headingPrefix: "## " } },
+  h3: { target: "Text", preset: { _headingPrefix: "### " } },
+  h4: { target: "Text", preset: { _headingPrefix: "#### " } },
   subtitle: { target: "Text", preset: { variant: "caption" } },
+  description: { target: "Text", preset: { variant: "caption" } },
+  caption: { target: "Text", preset: { variant: "caption" } },
   paragraph: { target: "Text" },
   markdown: { target: "Text" },
   label: { target: "Text" },
+  alert: { target: "Text" },
+  callout: { target: "Text" },
+  banner: { target: "Text" },
+  codeblock: { target: "Text" },
   vstack: { target: "Column" },
   stack: { target: "Column" },
   container: { target: "Column" },
@@ -117,13 +128,24 @@ const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: Record<s
   group: { target: "Column" },
   div: { target: "Column" },
   form: { target: "Column" },
+  dashboard: { target: "Column" },
+  panel: { target: "Column" },
+  wrapper: { target: "Column" },
+  layout: { target: "Column" },
+  footer: { target: "Column" },
+  summarycard: { target: "Card" },
   hstack: { target: "Row" },
   flex: { target: "Row" },
   grid: { target: "Row" },
+  buttongroup: { target: "Row" },
+  actions: { target: "Row" },
+  actionbutton: { target: "Button" },
   separator: { target: "Divider" },
   spacer: { target: "Divider" },
   hr: { target: "Divider" },
   metric: { target: "StatCard" },
+  metriccard: { target: "StatCard" },
+  statscard: { target: "StatCard" },
   kpi: { target: "StatCard" },
   kpicard: { target: "StatCard" },
   stat: { target: "StatCard" },
@@ -170,8 +192,18 @@ const STRICT_ALLOWED_KEYS: Record<string, Set<string>> = {
   ChoicePicker: new Set(["label", "variant", "options", "value", "displayStyle", "filterable", "weight", "@checks"]),
   Slider: new Set(["label", "min", "max", "value", "steps", "weight", "@checks"]),
   DateTimeInput: new Set(["value", "enableDate", "enableTime", "min", "max", "label", "weight", "@checks"]),
+  StatCard: new Set(["label", "value", "delta", "caption", "tone", "weight"]),
+  Badge: new Set(["text", "tone", "weight"]),
+  KeyValue: new Set(["items", "weight"]),
+  DataTable: new Set(["title", "columns", "rows", "searchable", "selectable", "actionLabel", "onSelectAction", "weight"]),
+  TabLink: new Set(["title", "tabId", "url", "subtitle", "weight"]),
+  ProgressBar: new Set(["label", "value", "max", "caption", "tone", "weight"]),
+  DiffPreview: new Set(["title", "file", "additions", "deletions", "patch", "before", "after", "weight"]),
+  ArtifactEmbed: new Set(["title", "kind", "mime", "url", "text", "filename", "caption", "weight"]),
+  StepList: new Set(["title", "steps", "weight"]),
 };
-const ENVELOPE_KEYS = new Set(["id", "component", "@catalogId", "@accessibility", "@metadata"]);
+const KNOWN_COMPONENT_NAMES = new Set(Object.keys(STRICT_ALLOWED_KEYS));
+const ENVELOPE_KEYS = new Set(["id", "component"]);
 
 export type ParsedA2uiPayload =
   | { ok: true; messages: ProcessableMessage[]; warnings: string[] }
@@ -456,6 +488,19 @@ function sanitizeComponents(
       return null;
     }
     const copy: Record<string, unknown> = { ...item };
+    // Unwrap A2UI v0.8 nested component syntax: `{ id, component: { Text: { text: ... } } }`.
+    if (isRecord(copy.component)) {
+      const entries = Object.entries(copy.component);
+      if (entries.length === 1 && entries[0]) {
+        const [v08Type, v08Props] = entries[0];
+        copy.component = v08Type;
+        if (isRecord(v08Props)) {
+          for (const [k, v] of Object.entries(v08Props)) {
+            if (!(k in copy)) copy[k] = v;
+          }
+        }
+      }
+    }
     const rawType = typeof copy.component === "string" ? copy.component.trim() : "";
 
     // Drop reserved Surface wrapper component (implicit in createSurface) and remember its child as root hint.
@@ -474,6 +519,19 @@ function sanitizeComponents(
     if (preset) {
       for (const [k, v] of Object.entries(preset)) {
         if (!(k in copy)) copy[k] = v;
+      }
+    }
+
+    // Coerce any remaining unknown component type into Column or Text so @a2ui/react never renders an empty box.
+    if (!KNOWN_COMPONENT_NAMES.has(String(copy.component ?? ""))) {
+      if ("children" in copy || "child" in copy || Array.isArray(copy.items)) {
+        copy.component = "Column";
+      } else {
+        if (!("text" in copy)) {
+          const fallbackText = copy.content ?? copy.message ?? copy.description ?? copy.label ?? copy.title ?? copy.value;
+          if (fallbackText !== undefined) copy.text = fallbackText;
+        }
+        copy.component = "Text";
       }
     }
 
@@ -501,7 +559,8 @@ function sanitizeComponents(
       delete copy.src;
     }
 
-    const allowDataImage = copy.component === "Image";
+    // ArtifactEmbed previews an inline raster image too; its own repair below repeats the same allowance.
+    const allowDataImage = copy.component === "Image" || copy.component === "ArtifactEmbed";
     const unwrappedUrl = unwrapLiteral(copy.url);
     if (typeof unwrappedUrl === "string") {
       if (!isSafeHttpOrRasterImageUrl(unwrappedUrl, allowDataImage)) {
@@ -867,15 +926,24 @@ function sanitizeComponents(
 
       case "DataTable": {
         let columns: string[] = [];
+        let columnKeys: string[] = [];
         const rawCols = copy.columns ?? copy.headers;
         if (Array.isArray(rawCols)) {
           if (rawCols.length > MAX_TABLE_COLUMNS) {
             warnings.push(`표 열 수가 상한(${MAX_TABLE_COLUMNS}개)을 넘어 일부를 생략했습니다.`);
           }
-          columns = rawCols.slice(0, MAX_TABLE_COLUMNS).map(col => {
-            if (isRecord(col)) return String(col.label ?? col.header ?? col.title ?? col.key ?? "");
-            return String(col ?? "");
-          });
+          for (const col of rawCols.slice(0, MAX_TABLE_COLUMNS)) {
+            if (isRecord(col)) {
+              const label = String(col.label ?? col.header ?? col.title ?? col.key ?? "");
+              const key = String(col.key ?? col.field ?? col.id ?? label);
+              columns.push(label);
+              columnKeys.push(key);
+            } else {
+              const s = String(col ?? "");
+              columns.push(s);
+              columnKeys.push(s);
+            }
+          }
         }
         const rawRows = Array.isArray(copy.rows) ? copy.rows : Array.isArray(copy.data) ? copy.data : [];
         if (rawRows.length > MAX_TABLE_ROWS) {
@@ -885,6 +953,7 @@ function sanitizeComponents(
         // Derive columns from object rows when columns were omitted.
         if (columns.length === 0 && boundedRows.length > 0 && isRecord(boundedRows[0])) {
           columns = Object.keys(boundedRows[0]).slice(0, MAX_TABLE_COLUMNS);
+          columnKeys = [...columns];
         }
         const toCell = (cell: unknown): string | number | boolean | null => {
           const u = unwrapLiteral(cell);
@@ -897,13 +966,19 @@ function sanitizeComponents(
             return row.slice(0, MAX_TABLE_COLUMNS).map(toCell);
           }
           if (isRecord(row)) {
-            const keys = columns.length ? columns : Object.keys(row).slice(0, MAX_TABLE_COLUMNS);
-            return keys.map(k => toCell(row[k]));
+            const keys = columnKeys.length ? columnKeys : Object.keys(row).slice(0, MAX_TABLE_COLUMNS);
+            return keys.map((k, idx) => toCell(k in row ? row[k] : columns[idx] !== undefined ? row[columns[idx]!] : undefined));
           }
           return [toCell(row)];
         });
         copy.columns = columns;
         copy.rows = normRows;
+        if (copy.searchable !== undefined && typeof copy.searchable !== "boolean") {
+          copy.searchable = coerceDynamicBoolean(copy.searchable, false) === true;
+        }
+        if (copy.selectable !== undefined && typeof copy.selectable !== "boolean") {
+          copy.selectable = coerceDynamicBoolean(copy.selectable, false) === true;
+        }
         if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
         if (copy.actionLabel !== undefined) copy.actionLabel = coerceDynamicString(copy.actionLabel, "");
         if (copy.onSelectAction !== undefined) {
@@ -948,23 +1023,31 @@ function sanitizeComponents(
         if (copy.file !== undefined || copy.path !== undefined) copy.file = coerceDynamicString(copy.file ?? copy.path, "");
         if (copy.additions !== undefined) copy.additions = coerceDynamicNumber(copy.additions, 0);
         if (copy.deletions !== undefined) copy.deletions = coerceDynamicNumber(copy.deletions, 0);
+        if (Array.isArray(copy.patch)) copy.patch = copy.patch.map(line => String(line ?? "")).join("\n");
         if (typeof copy.patch === "string") copy.patch = copy.patch.slice(0, 30_000);
+        else if (copy.patch !== undefined) delete copy.patch;
         if (typeof copy.before === "string") copy.before = copy.before.slice(0, 15_000);
+        else if (copy.before !== undefined) delete copy.before;
         if (typeof copy.after === "string") copy.after = copy.after.slice(0, 15_000);
+        else if (copy.after !== undefined) delete copy.after;
         break;
       }
 
       case "ArtifactEmbed": {
         if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
         if (copy.kind !== undefined) copy.kind = coerceDynamicString(copy.kind, "");
+        if (copy.mime !== undefined) copy.mime = coerceDynamicString(copy.mime, "");
         if (copy.filename !== undefined) copy.filename = coerceDynamicString(copy.filename, "");
         if (copy.caption !== undefined) copy.caption = coerceDynamicString(copy.caption, "");
         if (typeof copy.text === "string") copy.text = copy.text.slice(0, 16_000);
+        else if (copy.text !== undefined) delete copy.text;
         if (typeof copy.url === "string") {
           const trimmed = copy.url.trim();
           const isHttp = /^https?:\/\//i.test(trimmed);
           const isRaster = /^data:image\/(png|jpeg|webp|gif);base64,/i.test(trimmed);
           if (!isHttp && !isRaster) delete copy.url;
+        } else if (copy.url !== undefined) {
+          delete copy.url;
         }
         break;
       }
@@ -1063,6 +1146,12 @@ function sanitizeComponents(
       const topLevel = deduped.filter(c => typeof c.id === "string" && !referenced.has(c.id));
       if (topLevel.length === 1 && topLevel[0]) {
         topLevel[0].id = "root";
+      } else if (topLevel.length > 1) {
+        deduped.unshift({
+          id: "root",
+          component: "Column",
+          children: topLevel.map(c => String(c.id)),
+        });
       }
     }
   }
@@ -1245,47 +1334,159 @@ function normalizeVersion(raw: unknown): string {
   return "1.0";
 }
 
+function stripTrailingCommasAndComments(input: string): string {
+  let out = "";
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    const next = input[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < input.length && input[i] !== "\n") i++;
+      if (i < input.length) out += "\n";
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j]!)) j++;
+      if (input[j] === "}" || input[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Extracts one or more concatenated top-level JSON objects/arrays (including pretty-printed multi-object streams). */
+function extractJsonStream(text: string): unknown[] | null {
+  const cleaned = stripTrailingCommasAndComments(text);
+  const values: unknown[] = [];
+  let i = 0;
+  while (i < cleaned.length) {
+    while (i < cleaned.length && /\s/.test(cleaned[i]!)) i++;
+    if (i >= cleaned.length) break;
+    const ch = cleaned[i]!;
+    if (ch !== "{" && ch !== "[") return null;
+    const start = i;
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (; i < cleaned.length; i++) {
+      const c = cleaned[i]!;
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (c === "\\") escaped = true;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') {
+        inStr = true;
+      } else if (c === "{" || c === "[") {
+        depth++;
+      } else if (c === "}" || c === "]") {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    }
+    if (depth !== 0) return null;
+    try {
+      const val = JSON.parse(cleaned.slice(start, i));
+      if (Array.isArray(val)) values.push(...val);
+      else if (isRecord(val) && Array.isArray(val.messages)) values.push(...val.messages);
+      else values.push(val);
+    } catch {
+      return null;
+    }
+  }
+  return values.length > 0 ? values : null;
+}
+
 function normalizeMessage(
   raw: unknown,
   index: number,
   warnings: string[],
   idReg: IdRegistry,
+  defaultSurfaceId?: string,
 ): ProcessableMessage | null {
   if (!isRecord(raw)) return null;
 
-  // Support shorthand payloads that omit the `createSurface` envelope (`{ components: [...], dataModel?: {...} }`).
+  // Support A2UI v0.8 envelopes (beginRendering / surfaceUpdate / dataModelUpdate)
   let msg: Record<string, unknown>;
-  const hasEnvelope =
-    "createSurface" in raw ||
-    "updateComponents" in raw ||
-    "updateDataModel" in raw ||
-    "deleteSurface" in raw;
-  if (!hasEnvelope) {
-    if (Array.isArray(raw.components)) {
-      msg = {
-        version: "1.0",
-        createSurface: {
-          surfaceId: typeof raw.surfaceId === "string" && raw.surfaceId.trim() ? raw.surfaceId.trim() : `surface_${index}`,
-          catalogId: AGENT_BROWSER_CATALOG_ID,
-          components: raw.components,
-          ...(isRecord(raw.dataModel) ? { dataModel: raw.dataModel } : {}),
-          ...(typeof raw.root === "string" ? { root: raw.root } : {}),
-        },
-      };
-    } else if (isInlineComponent(raw)) {
-      msg = {
-        version: "1.0",
-        createSurface: {
-          surfaceId: `surface_${index}`,
-          catalogId: AGENT_BROWSER_CATALOG_ID,
-          components: [raw],
-        },
-      };
-    } else {
-      return null;
-    }
+  if (isRecord(raw.beginRendering)) {
+    const br = raw.beginRendering;
+    msg = {
+      version: "1.0",
+      createSurface: {
+        surfaceId: typeof br.surfaceId === "string" && br.surfaceId.trim() ? br.surfaceId.trim() : defaultSurfaceId ?? `surface_${index}`,
+        catalogId: typeof br.catalogId === "string" ? br.catalogId : AGENT_BROWSER_CATALOG_ID,
+        ...(typeof br.root === "string" ? { root: br.root } : {}),
+      },
+    };
+  } else if (isRecord(raw.surfaceUpdate)) {
+    const su = raw.surfaceUpdate;
+    msg = {
+      version: "1.0",
+      updateComponents: {
+        surfaceId: typeof su.surfaceId === "string" && su.surfaceId.trim() ? su.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
+        components: Array.isArray(su.components) ? su.components : [],
+      },
+    };
+  } else if (isRecord(raw.dataModelUpdate)) {
+    const dmu = raw.dataModelUpdate;
+    msg = {
+      version: "1.0",
+      updateDataModel: {
+        surfaceId: typeof dmu.surfaceId === "string" && dmu.surfaceId.trim() ? dmu.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
+        ...(typeof dmu.path === "string" ? { path: dmu.path } : {}),
+        value: "contents" in dmu ? dmu.contents : "value" in dmu ? dmu.value : dmu.data,
+      },
+    };
   } else {
-    msg = { ...raw };
+    // Support shorthand payloads that omit the `createSurface` envelope (`{ components: [...], dataModel?: {...} }`).
+    const hasEnvelope =
+      "createSurface" in raw ||
+      "updateComponents" in raw ||
+      "updateDataModel" in raw ||
+      "deleteSurface" in raw;
+    if (!hasEnvelope) {
+      if (Array.isArray(raw.components)) {
+        msg = {
+          version: "1.0",
+          createSurface: {
+            surfaceId: typeof raw.surfaceId === "string" && raw.surfaceId.trim() ? raw.surfaceId.trim() : `surface_${index}`,
+            catalogId: AGENT_BROWSER_CATALOG_ID,
+            components: raw.components,
+            ...(isRecord(raw.dataModel) ? { dataModel: raw.dataModel } : {}),
+            ...(typeof raw.root === "string" ? { root: raw.root } : {}),
+          },
+        };
+      } else if (isInlineComponent(raw)) {
+        msg = {
+          version: "1.0",
+          createSurface: {
+            surfaceId: `surface_${index}`,
+            catalogId: AGENT_BROWSER_CATALOG_ID,
+            components: [raw],
+          },
+        };
+      } else {
+        return null;
+      }
+    } else {
+      msg = { ...raw };
+    }
   }
 
   let version = normalizeVersion(msg.version);
@@ -1301,7 +1502,7 @@ function normalizeMessage(
     });
 
     let catalogId = AGENT_BROWSER_CATALOG_ID;
-    if (rawCatalogId === V09_BASIC_CATALOG_ID && version === "v0.9" && !usesCustom) {
+    if ((rawCatalogId === V09_BASIC_CATALOG_ID || rawCatalogId === V09_LEGACY_CATALOG_ID) && version === "v0.9" && !usesCustom) {
       catalogId = V09_BASIC_CATALOG_ID;
     } else if (rawCatalogId === STANDARD_V1_CATALOG_ID) {
       catalogId = STANDARD_V1_CATALOG_ID;
@@ -1315,6 +1516,7 @@ function normalizeMessage(
       surfaceId: typeof rawCs.surfaceId === "string" && rawCs.surfaceId.trim() ? rawCs.surfaceId.trim() : `surface_${index}`,
       catalogId,
     };
+    if (preferredRoot) cs._preferredRoot = preferredRoot;
     if (typeof rawCs.sendDataModel === "boolean") cs.sendDataModel = rawCs.sendDataModel;
     if (isRecord(rawCs.dataModel)) cs.dataModel = rawCs.dataModel;
     if (isRecord(rawCs.metadata)) cs.metadata = rawCs.metadata;
@@ -1336,9 +1538,10 @@ function normalizeMessage(
 
   if (isRecord(msg.updateComponents)) {
     const rawUc = msg.updateComponents;
+    const sanitized = Array.isArray(rawUc.components) ? sanitizeComponents(rawUc.components, warnings, false, idReg) : [];
     const uc: Record<string, unknown> = {
-      surfaceId: typeof rawUc.surfaceId === "string" && rawUc.surfaceId.trim() ? rawUc.surfaceId.trim() : `surface_0`,
-      components: Array.isArray(rawUc.components) ? sanitizeComponents(rawUc.components, warnings, false, idReg) : [],
+      surfaceId: typeof rawUc.surfaceId === "string" && rawUc.surfaceId.trim() ? rawUc.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
+      components: sanitized,
     };
     return { version, updateComponents: uc } as unknown as ProcessableMessage;
   }
@@ -1346,7 +1549,7 @@ function normalizeMessage(
   if (isRecord(msg.updateDataModel)) {
     const rawUd = msg.updateDataModel;
     const ud: Record<string, unknown> = {
-      surfaceId: typeof rawUd.surfaceId === "string" && rawUd.surfaceId.trim() ? rawUd.surfaceId.trim() : `surface_0`,
+      surfaceId: typeof rawUd.surfaceId === "string" && rawUd.surfaceId.trim() ? rawUd.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
       value: "value" in rawUd ? rawUd.value : rawUd.data,
     };
     if (typeof rawUd.path === "string" && rawUd.path.trim()) {
@@ -1360,7 +1563,7 @@ function normalizeMessage(
     return {
       version,
       deleteSurface: {
-        surfaceId: typeof rawDs.surfaceId === "string" && rawDs.surfaceId.trim() ? rawDs.surfaceId.trim() : `surface_0`,
+        surfaceId: typeof rawDs.surfaceId === "string" && rawDs.surfaceId.trim() ? rawDs.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
       },
     } as unknown as ProcessableMessage;
   }
@@ -1372,8 +1575,8 @@ function normalizeMessage(
  * Parses an A2UI code block payload. Accepts:
  * 1. A single JSON message object (`{"version":"1.0","createSurface":{...}}`)
  * 2. A JSON array of messages (`[{...}, {...}]`)
- * 3. JSONL (one JSON message per non-empty line)
- * 4. Shorthand `{ "components": [...], "dataModel": {...} }`
+ * 3. Concatenated pretty-printed JSON objects or JSONL (with trailing comma / comment tolerance)
+ * 4. Shorthand `{ "components": [...], "dataModel": {...} }` & A2UI v0.8 envelopes
  */
 export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   const text = raw.trim();
@@ -1391,24 +1594,115 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
     else if (isRecord(parsed) && Array.isArray(parsed.messages)) items = parsed.messages;
     else items = [parsed];
   } catch {
-    // Fallback to JSONL: one JSON object per line.
-    const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-    const parsedLines: unknown[] = [];
-    for (const line of lines) {
-      try {
-        parsedLines.push(JSON.parse(line));
-      } catch (err) {
-        return { ok: false, error: `A2UI JSON 파싱 오류: ${err instanceof Error ? err.message : String(err)}` };
+    const streamed = extractJsonStream(text);
+    if (streamed) {
+      items = streamed;
+    } else {
+      // Fallback to JSONL: one JSON object per non-empty line.
+      const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+      const parsedLines: unknown[] = [];
+      for (const line of lines) {
+        try {
+          parsedLines.push(JSON.parse(stripTrailingCommasAndComments(line)));
+        } catch (err) {
+          return { ok: false, error: `A2UI JSON 파싱 오류: ${err instanceof Error ? err.message : String(err)}` };
+        }
       }
+      items = parsedLines;
     }
-    items = parsedLines;
   }
 
   const idReg = createIdRegistry();
-  const messages: ProcessableMessage[] = [];
+  const rawNormalized: Array<Record<string, unknown>> = [];
+  let lastSurfaceId: string | undefined;
+
   for (let i = 0; i < items.length; i++) {
-    const normalized = normalizeMessage(items[i], i, warnings, idReg);
-    if (normalized) messages.push(normalized);
+    const normalized = normalizeMessage(items[i], i, warnings, idReg, lastSurfaceId) as Record<string, unknown> | null;
+    if (!normalized) continue;
+    const cs = isRecord(normalized.createSurface) ? normalized.createSurface : undefined;
+    if (cs && typeof cs.surfaceId === "string") lastSurfaceId = cs.surfaceId;
+    rawNormalized.push(normalized);
+  }
+
+  // Reconcile multi-message streams: merge updateComponents into empty createSurface (ensuring root & form bindings),
+  // synthesize missing createSurface for standalone updateComponents, deduplicate colliding surfaceIds, and drop empty updates.
+  const surfaces = new Map<string, Record<string, unknown>>();
+  const messages: ProcessableMessage[] = [];
+
+  for (const msg of rawNormalized) {
+    if (isRecord(msg.createSurface)) {
+      const cs = msg.createSurface;
+      const sid = String(cs.surfaceId ?? "surface_0");
+      const existing = surfaces.get(sid);
+      if (existing) {
+        // Merge duplicate createSurface into existing surface rather than crashing with "Surface already exists".
+        if (Array.isArray(cs.components) && cs.components.length > 0) {
+          existing.components = cs.components;
+        }
+        if (isRecord(cs.dataModel)) {
+          existing.dataModel = { ...(isRecord(existing.dataModel) ? existing.dataModel : {}), ...cs.dataModel };
+        }
+        continue;
+      }
+      surfaces.set(sid, cs);
+      messages.push(msg as unknown as ProcessableMessage);
+      continue;
+    }
+
+    if (isRecord(msg.updateComponents)) {
+      const uc = msg.updateComponents;
+      const sid = String(uc.surfaceId ?? lastSurfaceId ?? "surface_0");
+      uc.surfaceId = sid;
+      const comps = Array.isArray(uc.components) ? (uc.components as Record<string, unknown>[]) : [];
+      if (comps.length === 0) continue;
+
+      const targetSurface = surfaces.get(sid);
+      if (!targetSurface) {
+        // Standalone updateComponents without preceding createSurface -> synthesize createSurface.
+        const ensured = sanitizeComponents(comps, warnings, true, idReg);
+        const boundDataModel = autoBindFormInputs(ensured, undefined);
+        const cs: Record<string, unknown> = {
+          surfaceId: sid,
+          catalogId: AGENT_BROWSER_CATALOG_ID,
+          components: ensured,
+          ...(boundDataModel ? { dataModel: boundDataModel } : {}),
+        };
+        surfaces.set(sid, cs);
+        messages.push({ version: "1.0", createSurface: cs } as unknown as ProcessableMessage);
+        continue;
+      }
+      if (!Array.isArray(targetSurface.components) || targetSurface.components.length === 0) {
+        // Keep the separate updateComponents message (preserving JSONL stream structure) while ensuring
+        // root assignment and form auto-binding run cleanly against the surface's dataModel.
+        const preferredRoot = typeof targetSurface._preferredRoot === "string" ? targetSurface._preferredRoot : undefined;
+        const ensured = sanitizeComponents(comps, warnings, true, idReg, preferredRoot);
+        if (ensured.length > 0) {
+          uc.components = ensured;
+          const boundDataModel = autoBindFormInputs(ensured, isRecord(targetSurface.dataModel) ? targetSurface.dataModel : undefined);
+          if (boundDataModel) targetSurface.dataModel = boundDataModel;
+          messages.push(msg as unknown as ProcessableMessage);
+        }
+        continue;
+      }
+      messages.push(msg as unknown as ProcessableMessage);
+      continue;
+    }
+
+    if (isRecord(msg.updateDataModel)) {
+      const ud = msg.updateDataModel;
+      const sid = String(ud.surfaceId ?? lastSurfaceId ?? "surface_0");
+      ud.surfaceId = sid;
+      if (!surfaces.has(sid)) continue;
+      messages.push(msg as unknown as ProcessableMessage);
+      continue;
+    }
+
+    messages.push(msg as unknown as ProcessableMessage);
+  }
+
+  // Strip internal helper keys before passing to @a2ui/web_core strict validator.
+  for (const cs of surfaces.values()) {
+    delete cs._preferredRoot;
   }
 
   if (!messages.length) {

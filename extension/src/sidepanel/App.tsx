@@ -83,7 +83,7 @@ export function App() {
 
   const op = state.operation;
   const localOperation = !!clientId && !!op && op.clientId === clientId;
-  const tabKey = op ? [...new Set([...op.tabs, op.currentTab])].join(",") : "";
+  const tabKey = op ? [...new Set([...op.tabs, op.currentTab])].filter(id => Number.isInteger(id) && id > 0).join(",") : "";
   useEffect(() => {
     let active = true, revision = 0;
     setTabs([]);

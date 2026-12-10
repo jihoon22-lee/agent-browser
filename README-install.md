@@ -1,6 +1,6 @@
 # AgentBrowser 설치와 첫 연결
 
-Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. 관리자 권한이나 Node.js·Rust·Python은 필요하지 않습니다. 기존 OpenCode v1은 별도로 준비되어 있어야 하며, 설치 관리자는 OpenCode·모델·WSL을 내려받거나 기존 설정을 초기화하지 않습니다. 실제 API 계약 기준은 OpenCode **1.18.29**이며, 1.19.3에서도 같은 계약과 동작을 확인했습니다.
+Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. 관리자 권한이나 Node.js·Rust·Python은 필요하지 않습니다. 기존 OpenCode(v1 1.18~1.19 또는 v2 2.4+)는 별도로 준비되어 있어야 하며, 설치 관리자는 OpenCode·모델·WSL을 내려받거나 기존 설정을 초기화하지 않습니다. 실제 API 계약 기준은 OpenCode **1.18.29**(1.19.3에서도 같은 계약과 동작 확인)와 **2.4.5**입니다.
 
 처음 설치할 때는 **ZIP 검증 → 설치 → Chrome 확장 로드 → 페어링 → OpenCode 프로필 → 첫 작업** 순서로 진행합니다. 이미 설치했다면 [업데이트](#4-업데이트)부터 확인하세요. 실제 작업은 [사용 안내](docs/user-guide.md), 오류 코드는 [문제 해결](docs/troubleshooting.md)에 있습니다.
 
@@ -48,7 +48,7 @@ ZIP 전체를 **설치 대상과 다른 임시 폴더**에 풀고 `AgentBrowser-
 |---|---|---|
 | Windows | 기존 OpenCode exe와 Windows 작업 폴더 | Bridge가 관리 |
 | WSL | 배포판 이름, 해당 Linux 실행 파일·작업 폴더 | Bridge가 해당 프로필만 관리 |
-| 외부 서버 | OpenCode v1 주소·인증정보·작업 폴더(확장 옵션에서만) | 기존 서버 관리자 |
+| 외부 서버 | OpenCode v1·v2 주소·인증정보·작업 폴더(확장 옵션에서만) | 기존 서버 관리자 |
 
 WSL 경로는 해당 배포판 기준으로 입력합니다. Windows에 설치된 OpenCode를 사용할 때는 Windows를 선택합니다. Windows 사용자에게 WSL 설치를 요구하지 않습니다. 다른 WSL 작업을 멈추거나 배포판 전체를 재시작할 필요도 없습니다.
 
@@ -141,6 +141,6 @@ GUI 제거는 마법사의 **제거 → 다음 → 다음 → 제거**로 대상
 
 ## 검증 범위와 라이선스
 
-Windows·WSL의 실제 OpenCode 1.18.29, Windows Bridge와 격리 Chrome을 통과하는 검사는 합성 페이지·응답으로 수행합니다. 실제 모델 판단과 접근하지 않은 배포 환경의 성공을 대신하지 않습니다. 무료 모델 목록과 실제 요청 허용 여부도 별개이며 한도·인증 실패 시 유료 모델로 자동 전환하지 않습니다.
+Windows·WSL의 실제 OpenCode(1.18.29, 2.4.5), Windows Bridge와 격리 Chrome을 통과하는 검사는 합성 페이지·응답으로 수행합니다. 실제 모델 판단과 접근하지 않은 배포 환경의 성공을 대신하지 않습니다. 무료 모델 목록과 실제 요청 허용 여부도 별개이며 한도·인증 실패 시 유료 모델로 자동 전환하지 않습니다.
 
 제품은 [MIT](LICENSE)이며 제3자 고지는 `THIRD_PARTY_NOTICES`에 있습니다. 저장·전송되는 데이터와 신고 범위는 [보안 안내](SECURITY.md)를 확인하세요.

@@ -27,7 +27,7 @@
 |---|---|---|
 | 상태·버전 | `GET /api/info`, `GET /openapi.json` | JSON Content-Type 검증 필수 |
 | 위치·프로젝트 | `GET /api/location`, `GET /api/project` | `location[directory]` |
-| 세션 목록·하위 | `GET /api/session?limit&order&search&parentID&archived&directory&cursor` | `{ data, cursor: { previous, next } }` |
+| 세션 목록·하위 | `GET /api/session?limit&order&search&parentID&archived&directory&cursor` | `{ data, cursor: { previous, next } }`. 목록은 `parentID=null`(문자열)로 루트 세션만 받는다. 필터 없이는 하위 세션이 페이지를 채운다(2.4.5 실측: 루트 2·하위 3, `limit=2`에서 하위 1건 포함) |
 | 세션 생성·조회·수정·삭제 | `POST /api/session`, `GET/PATCH/DELETE /api/session/{id}` | 생성 body에 `location: { directory }`, `PATCH`에 `archived` |
 | 활성 세션 | `GET /api/session/active` | `{ data: { [id]: { type: "running" } } }`, 없으면 idle |
 | 메시지 전송 | `POST /api/session/{id}/prompt` | `{ id?, text, files?, agents?, skills?, metadata?, delivery?: "steer"\|"queue", resume? }` (`additionalProperties: false`) |
@@ -39,7 +39,7 @@
 | 분기·압축 | `POST /api/session/{id}/fork`, `POST /api/session/{id}/compact` | `fork` body `{ before? }`, `compact` body `{ id?, delivery? }` |
 | 되돌리기 | `POST /api/session/{id}/revert/stage`, `POST /revert/commit`, `DELETE /revert` | 3단계 스테이징 되돌리기 |
 | Diff·VCS | `GET /api/session/{id}/diff`, `GET /api/vcs`, `GET /api/vcs/status`, `GET /api/vcs/diff` | 턴 단위 diff + Git 브랜치·상태 |
-| 커맨드·스킬·셸 | `GET /api/command`, `POST /api/session/{id}/command`, `GET /api/skill`, `POST /api/experimental/session/{id}/skill`, `POST /api/session/{id}/shell` | 스킬 1급 활성화 지원 |
+| 커맨드·스킬·셸 | `GET /api/command`, `POST /api/session/{id}/command`, `GET /api/skill`, `POST /api/experimental/session/{id}/skill`, `POST /api/session/{id}/shell` | 스킬 1급 활성화 지원. `session.shell.started`·`session.shell.ended` 이벤트는 `data: { sessionID, shell: { id, status, command, exit, ... } }`이고 종료 이벤트에만 `data.output: { output, cursor, size, truncated }`가 붙는다. 메시지 ID는 없다(2.4.5 실측) |
 | 모델·프로바이더 | `GET /api/provider`, `GET /api/model`, `GET /api/model/default` | `Model.Capabilities`: `tools`, `input: string[]`, `output: string[]`, `variants: Model.Variant[]` |
 | MCP 상태 | `GET /api/mcp` | `{ location, data: Mcp.Server[] }` |
 | 폼(구 질문) | `GET /api/form`, `GET/POST /api/session/{id}/form`, `POST /form/{fid}/reply`, `DELETE /form/{fid}` | v1 `/question` 제거 → 6종 필드 + `when` 조건부 분기 |

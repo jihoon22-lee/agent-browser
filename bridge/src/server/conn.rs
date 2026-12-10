@@ -232,6 +232,21 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             }
             state.registry.unregister(conn);
             state.broadcast_status();
+            // If this browser profile does not reconnect within the grace period, reap any orphaned
+            // operations/requests so another profile or restarted worker is not permanently blocked.
+            let orphan_state = state.clone();
+            let orphan_client = hello.client_id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                // A browser that reconnected and dropped again is judged by the timer of that later disconnect.
+                if orphan_state.registry.stayed_away_since(&orphan_client, conn) {
+                    let (aborted, cleared) = orphan_state.ops.abort_client(&orphan_client);
+                    if !aborted.is_empty() || cleared {
+                        tracing::info!(client_id = %orphan_client, ops = aborted.len(), cleared_requests = cleared, "reaped orphaned browser state after disconnect");
+                        orphan_state.broadcast_status();
+                    }
+                }
+            });
         }
         Role::Mcp => {
             let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()) };
@@ -537,16 +552,26 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
     // Dropping pending cancels only commands belonging to this socket.
 }
 
+const EXTENSION_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+
 async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::UnboundedReceiver<String>, state: &Arc<ServerState>, conn: ConnId) {
     let (replies, mut pending) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
+    let idle = tokio::time::sleep(EXTENSION_IDLE_TIMEOUT);
+    tokio::pin!(idle);
     loop {
         tokio::select! {
+            () = &mut idle => {
+                tracing::warn!(conn, "closing idle extension connection after missing heartbeats");
+                let _ = ws.close(None).await;
+                break;
+            }
             Some(reply) = pending.recv() => { if !send(ws,&reply).await { break; } }
             out = outbound.recv() => {
                 let Some(text) = out else { break };
                 if ws.send(Message::text(text)).await.is_err() { break; }
             }
             frame = ws.next() => {
+                idle.as_mut().reset(tokio::time::Instant::now() + EXTENSION_IDLE_TIMEOUT);
                 let text = match frame {
                     Some(Ok(Message::Text(t))) => t,
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -672,11 +697,12 @@ async fn extension_request(state: &ServerState, id: String, method: &str, params
         }
         "operation.abort" => {
             let operation_id = params.get("operationId").and_then(Value::as_str);
-            let aborted = state.ops.abort_user(operation_id);
+            let (aborted, cleared_requests) = state.ops.abort_user_with_requests(operation_id);
             // The closed operation's owner receives cancellation, never a later selection.
             for op in &aborted { state.registry.notify_for(&op.client_id, "browser.cancel", json!({ "operationId": op.id, "generation": op.generation })); }
             match aborted.first() {
                 Some(op) => { state.broadcast_status(); Envelope::ok(id, json!({ "aborted": true, "operationId": op.id })) }
+                None if cleared_requests => { state.broadcast_status(); Envelope::ok(id, json!({ "aborted": true, "operationId": Value::Null })) }
                 None => Envelope::ok(id, json!({ "aborted": false, "operationId": Value::Null })),
             }
         }

@@ -65,12 +65,12 @@ function BatchStepsPreview({ steps, completed }: { steps: Data[]; completed?: nu
     </ol>
   );
 }
-function ToolCard({ part, onOpenFile }: { part: Data; onOpenFile?: (part: Data) => void }) {
+function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; autoExpandError?: boolean; onOpenFile?: (part: Data) => void }) {
   const state = part.state ?? {}, raw = state.status === "error" ? state.error ?? state.output : state.output ?? state.error, outcome = toolOutcome(raw);
   const status = outcome?.ok === false ? "error" : state.status;
-  const [open, setOpen] = useState(status === "error");
-  // A call that fails after its card was drawn opens just like one that arrived failed.
-  useEffect(() => { if (status === "error") setOpen(true); }, [status]);
+  const [open, setOpen] = useState(status === "error" && autoExpandError);
+  // Auto-open a newly failed call ONLY when it isn't already superseded by a later completed step.
+  useEffect(() => { if (status === "error" && autoExpandError) setOpen(true); }, [status, autoExpandError]);
   const hint = (typeof state.progress?.message === "string" && state.progress.message) || toolHint(state.input) || (state.streaming && typeof state.raw === "string" ? state.raw.trim().slice(0, 64) : "");
   const duration = formatDuration(state.time?.start, state.time?.end);
   const pct = typeof state.progress?.percent === "number" ? Math.max(0, Math.min(100, Math.round(state.progress.percent))) : undefined;
@@ -116,12 +116,33 @@ function toolHint(input: unknown): string {
   return "";
 }
 const hasText = (part: Data) => typeof part.text === "string" && part.text.trim() !== "" && !part.synthetic && !part.ignored;
+function parseA2uiActionText(text: string): Data | null {
+  const trimmed = text.trim();
+  const header = /^\[A2UI 액션:\s*([^\]]+)\](?:\r?\n([\s\S]*))?$/.exec(trimmed);
+  if (!header) return null;
+  const actionName = header[1]!.trim();
+  const body = (header[2] ?? "").trim();
+  let context: Record<string, unknown> | undefined;
+  let summary = "";
+  const jsonFence = /```json\s*\r?\n([\s\S]*?)\r?\n```/.exec(body);
+  if (jsonFence) {
+    try {
+      const parsed = JSON.parse(jsonFence[1]!);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) context = parsed as Record<string, unknown>;
+    } catch { /* ignore malformed echo */ }
+    summary = body.replace(jsonFence[0], "").trim();
+  } else {
+    summary = body;
+  }
+  return { source: "a2ui", actionName, ...(context ? { context } : {}), ...(summary ? { summary } : {}) };
+}
+
 function renderPart(
   part: Data,
-  options: { user: boolean; enableA2ui?: boolean; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void },
+  options: { user: boolean; enableA2ui?: boolean; isStreaming?: boolean; autoExpandError?: boolean; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void },
 ): ReactNode {
   switch (part.type) {
-    case "text": return hasText(part) ? <SafeMarkdown text={part.text} enableA2ui={!options.user && options.enableA2ui !== false} onA2uiAction={options.onA2uiAction} /> : null;
+    case "text": return hasText(part) ? <SafeMarkdown text={part.text} enableA2ui={!options.user && options.enableA2ui !== false} isStreaming={options.isStreaming} onA2uiAction={options.onA2uiAction} /> : null;
     case "reasoning": {
       if (!hasText(part)) return null;
       const duration = formatDuration(part.time?.start, part.time?.end);
@@ -129,14 +150,14 @@ function renderPart(
       return (
         <details className="reasoning">
           <summary>
-            <span className="reasoning-head"><SparkleIcon size={12} /> <span>추론 과정</span>{duration && <small className="reasoning-duration">{duration}</small>}</span>
-            {snippet && <small className="reasoning-preview">{snippet}</small>}
+            <span className="reasoning-head"><SparkleIcon size={12} /><span>추론 과정</span>{duration && <small className="reasoning-duration">{duration}</small>}</span>
+            {snippet && <small className="reasoning-preview" title={snippet}>{snippet}</small>}
           </summary>
           <SafeMarkdown text={part.text} />
         </details>
       );
     }
-    case "tool": return <ToolCard part={part} onOpenFile={options.onOpenFile} />;
+    case "tool": return <ToolCard part={part} autoExpandError={options.autoExpandError} onOpenFile={options.onOpenFile} />;
     case "file": return <FileResult part={part} onOpenFile={options.onOpenFile} />;
     case "subtask": return <details className="subtask-card" open><summary><StepsIcon size={12} /> 하위 작업 · <span className="chip">{part.agent}</span></summary><p>{part.description}</p><SafeMarkdown text={part.prompt ?? ""} /></details>;
     case "agent": return <span className="chip">@{part.name}</span>;
@@ -153,15 +174,19 @@ export function hasVisibleContent(message: UiMessage): boolean {
 }
 export const messageText = (message: UiMessage) => message.parts.filter(part => part.type === "text" && !part.synthetic && !part.ignored).map(part => String(part.text ?? "")).join("\n");
 const time = (message: UiMessage) => message.info.time?.created ? new Date(message.info.time.created).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
-type CardProps = { message: UiMessage; continued?: boolean; enableA2ui?: boolean; onFork: (messageID: string) => void; onRevert: (messageID: string) => void; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void; retryText?: string; onRetry?: (text: string) => void };
+type CardProps = { message: UiMessage; continued?: boolean; enableA2ui?: boolean; isStreaming?: boolean; onFork: (messageID: string) => void; onRevert: (messageID: string) => void; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void; retryText?: string; onRetry?: (text: string) => void };
 /** Assistant steps of one reply share a header (`continued`); fork and revert belong to the user's prompt. */
-export const MessageCard = memo(function MessageCard({ message, continued, enableA2ui = true, onFork, onRevert, onOpenFile, onA2uiAction, retryText, onRetry }: CardProps) {
+export const MessageCard = memo(function MessageCard({ message, continued, enableA2ui = true, isStreaming = false, onFork, onRevert, onOpenFile, onA2uiAction, retryText, onRetry }: CardProps) {
   const user = message.info.role === "user";
   const [confirmRevert, setConfirmRevert] = useState(false);
   const rendered: Array<{ key: string | number; type: string; node: ReactNode }> = [];
   for (let index = 0; index < message.parts.length; index++) {
     const part = message.parts[index]!;
-    const node = renderPart(part, { user, enableA2ui, onOpenFile, onA2uiAction });
+    // If a later completed tool or visible text exists in this message, keep earlier recovered tool errors collapsed.
+    const hasLaterRecovery = part.type === "tool" && message.parts.slice(index + 1).some(later =>
+      (later.type === "tool" && later.state?.status === "completed") || (later.type === "text" && hasText(later)),
+    );
+    const node = renderPart(part, { user, enableA2ui, isStreaming, autoExpandError: !hasLaterRecovery, onOpenFile, onA2uiAction });
     if (node !== null) rendered.push({ key: part.id ?? index, type: part.type, node });
   }
   // Group consecutive tool parts visually into a connected step rail.
@@ -186,7 +211,9 @@ export const MessageCard = memo(function MessageCard({ message, continued, enabl
     ? (firstTokenAt - createdAt < 1000 ? `첫 토큰 ${Math.round(firstTokenAt - createdAt)}ms` : `첫 토큰 ${((firstTokenAt - createdAt) / 1000).toFixed(1)}초`)
     : "";
   const totalDurLabel = !user && ttftLabel ? formatDuration(createdAt, completedAt) : "";
-  const a2uiMeta = user && message.info.metadata?.source === "a2ui" ? (message.info.metadata as Data) : null;
+  const a2uiMeta = user
+    ? (message.info.metadata?.source === "a2ui" ? (message.info.metadata as Data) : parseA2uiActionText(messageText(message)))
+    : null;
   return <article className={`message ${user ? "user" : "assistant"}${continued ? " continued" : ""}${a2uiMeta ? " a2ui-action-msg" : ""}`} data-message-id={message.info.id}>
     {!continued && <header><strong className={user ? undefined : "assistant-name"}>{!user && <SparkleIcon size={12} />}{user ? "나" : message.info.agent ?? "OpenCode"}</strong><time>{time(message)}</time>
       {ttftLabel && <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">{ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}</small>}

@@ -61,7 +61,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
   return attachmentFor(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
 },advanced,downloadTracker,recovery);
-let lastStatus: ConnStatus = { state: "disconnected" };
+let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
 let liveOperations: LiveOperation[] = [], waiting = false;
 function ownOperations(clientId: unknown = ownClientId) { return typeof clientId === "string" ? liveOperations.filter(op => op.clientId === clientId) : []; }
@@ -186,7 +186,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     void ready.then(()=>{
       const op=ownOperations().find(op=>op.id===msg.operationId);
       if(!op){sendResponse({ok:false});return;}
-      const tabId=op.currentTab!;
+      const tabId=op.currentTab;
+      if(typeof tabId!=='number'||tabId<=0){sendResponse({ok:true,result:{dialog:null,inputRecoveryRequired:false}});return;}
       return recovery.status(tabId).then(status=>sendResponse({ok:true,result:{dialog:advanced.pending(tabId),inputRecoveryRequired:status.required}}),()=>sendResponse({ok:false}));
     });
     return true;
@@ -228,7 +229,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "bridge" && ["status.get", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.save", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run"].includes(msg.method)) {
     const work=()=>conn.request(msg.method, msg.params ?? {}).then(async r => {
-      if(msg.method==='profile.delete')await requests.removeProfile(msg.params?.profileId);
+      if((msg.method==='profile.delete'||msg.method==='runtime.stop')&&typeof msg.params?.profileId==='string')await requests.removeProfile(msg.params.profileId);
       return r;
     });
     const profileId=msg.method==='profile.save'?msg.params?.profile?.id:msg.params?.profileId;

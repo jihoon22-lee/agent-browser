@@ -550,14 +550,14 @@ PR #30 리뷰 지적([discussion](https://github.com/jihoon22-lee/agent-browser/
 
 ---
 
-## 실측 환경 (2026-10-11 기준, 이후 WSL OpenCode 1.19.3도 확인)
+## 실측 환경 (2026-10-11 기준, OpenCode 행은 2026-12-10 갱신)
 
 | 항목 | 값 |
 |---|---|
 | WSL | Ubuntu 26.04.1 LTS, kernel 6.18.33.2-microsoft-standard-WSL2, NAT 네트워킹. WSL PATH에 Windows 경로 없음 → `/mnt/c/...` 절대 경로 |
 | Windows | Windows 11 `10.0.26200.9457` AMD64, PowerShell 5.1(pwsh 없음), node·git 있음, Rust 없음 |
 | Chrome | 154.0.8037.99 |
-| OpenCode | WSL `~/.opencode/bin/opencode` 1.18.29. Windows 검증용 portable 1.18.29는 `AgentBrowser-dev/opencode/1.18.29` |
+| OpenCode | WSL `~/.opencode/bin/opencode`는 2026-12-10 현재 2.4.5(v2 계약 기준). v1 계약은 1.18.29 기준이며 1.19.3·1.19.6에서도 확인했다 |
 | WSL 툴체인 | node 24.18.0, pnpm 9.15.9, rustc 1.98.1/1.97.1, cargo-xwin, target `x86_64-pc-windows-msvc` |
 
 ## 알려진 제한
@@ -565,8 +565,7 @@ PR #30 리뷰 지적([discussion](https://github.com/jihoon22-lee/agent-browser/
 - 인증: Extension·MCP는 토큰을 전송하지 않는 HMAC-SHA256 상호 인증을 쓴다. 구형 인증 클라이언트와 호환되지 않으므로 Bridge와 Extension을 함께 갱신한다.
 - 지원하지 않는 대상: Chrome 내부 페이지·OS 대화상자 및 닫힌 Shadow DOM/canvas의 구조화된 DOM 읽기. 고급 기능의 화면 좌표 조작과 전체·영역 캡처는 위 지원 조건을 따른다.
 - 고치지 않고 남긴 작은 결함(계획 6 판단): 늦은 이동 감시 중 Bridge 연결이 끊긴 클릭의 결과 재조회, 고급 기능 off 경로의 신뢰 클릭 좌표 왕복 뒤 재확인, 긴 같은 이름 첨부의 지시문 표시, 탐색 재표시의 드문 경합.
-- Clippy의 기존 스타일/복잡도 경고가 남아 있다.
-- v0.3.1 작업 중 GitHub Dependabot 경고가 10건(high 4/medium 6)으로 늘었다. 모두 undici 8.11.2와 @vitest/mocker 4.1.11이다. `pnpm why -r`로 jsdom/Vitest의 개발 테스트 의존성임을 다시 확인했고, 최종 ZIP의 파일 목록과 고지 inventory에는 포함되지 않는다. 테스트 도구 업데이트는 미처리이며 이번 패치에 포함된 런타임 보안 수정으로 보고하지 않는다.
+- GitHub Dependabot 경고(2026-12-10 조회): `zod`(고친 판은 4.6.6뿐)가 열려 있다. `@a2ui/react`·`@a2ui/web_core`는 0.16.1과 0.17.0 모두 `zod ^3.25.76`을 요구하고, zod 4.6.6으로 올린 [PR #61](https://github.com/jihoon22-lee/agent-browser/pull/61)은 A2UI 테스트 5건이 실패하므로 A2UI가 zod 4를 지원할 때까지 올리지 않는다. 테스트 전용 `ws`는 v0.7.1에서 8.23.0으로 올렸다.
 
 ## 참고 사항
 

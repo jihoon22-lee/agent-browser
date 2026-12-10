@@ -60,7 +60,7 @@ export const DELTA_EVENT_TYPES = new Set([
 ]);
 
 /** Whether a message fetched from the server is exactly what the view already holds. */
-export function sameMessage(held: UiMessage | undefined, fetched: UiMessage): boolean {
+export function sameMessage(held: UiMessage | undefined, fetched: UiMessage, opts?: { ignoreParentID?: boolean }): boolean {
   if (!held) return false;
   const fetchedParts = byId(fetched.parts ?? []);
   // Fast-path structural checks avoid serializing multi-MB base64 attachments when messages obviously differ.
@@ -78,6 +78,11 @@ export function sameMessage(held: UiMessage | undefined, fetched: UiMessage): bo
     if (a.state?.status !== b.state?.status) return false;
     if (typeof a.state?.output === "string" && typeof b.state?.output === "string" && a.state.output.length !== b.state.output.length) return false;
   }
+  if (opts?.ignoreParentID) {
+    const heldNorm = { ...held, info: { ...held.info, parentID: "" } };
+    const fetchedNorm = { ...fetched, info: { ...fetched.info, parentID: "" }, parts: fetchedParts };
+    return JSON.stringify(heldNorm) === JSON.stringify(fetchedNorm);
+  }
   return JSON.stringify(held) === JSON.stringify({ ...fetched, parts: fetchedParts });
 }
 
@@ -93,6 +98,10 @@ function upsertAssistant(state: WorkbenchState, sessionID: string, messageID: st
   mutate(message);
   list[index] = message;
   return { ...state, messages: { ...state.messages, [sessionID]: list } };
+}
+
+function shellEndedText(status: unknown, exit: unknown): string {
+  return `셸 명령이 종료되었습니다 (상태: ${status ?? "error"}${exit !== undefined ? `, 코드 ${exit}` : ""})`;
 }
 
 function upsertPart(parts: Data[], id: string, create: () => Data, update: (part: Data) => Data): Data[] {
@@ -149,8 +158,18 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (action.type === "jobs") {
     return { ...state, jobs: { ...state.jobs, [action.sessionID]: byId((action.jobs as Data[]).filter(j => typeof j?.id === "string")) } };
   }
-  if (action.type === "pending") return { ...state, questions: byId(action.questions), permissions: byId(action.permissions) };
-  if (action.type === "statuses") return { ...state, statuses: action.statuses };
+  // A list that could not be read (undefined) leaves the requests already on screen alone.
+  if (action.type === "pending") return { ...state, questions: action.questions ? byId(action.questions) : state.questions, permissions: action.permissions ? byId(action.permissions) : state.permissions };
+  if (action.type === "statuses") {
+    let compactions = state.compactions;
+    for (const [sid, comp] of Object.entries(state.compactions)) {
+      if (comp.status === "running" && action.statuses?.[sid]?.type === "idle") {
+        if (compactions === state.compactions) compactions = { ...state.compactions };
+        delete compactions[sid];
+      }
+    }
+    return { ...state, statuses: action.statuses, compactions };
+  }
   if (action.type === "clear-error") {
     const errors = { ...state.errors };
     if (action.sessionID) delete errors[action.sessionID];
@@ -167,8 +186,20 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     const errors = { ...state.errors }; if (p.status?.type === "busy") delete errors[p.sessionID];
     return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: p.status } };
   }
-  if (event.type === "session.idle") return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
-  if (event.type === "session.error") return { ...next, errors: { ...state.errors, [p.sessionID ?? "global"]: String(p.error?.data?.message ?? p.error?.message ?? p.error?.name ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000) } };
+  if (event.type === "session.idle") {
+    const compactions = state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, compactions, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
+  }
+  if (event.type === "session.error") {
+    const sid = p.sessionID ?? "global";
+    const isRetryable = p.error?.data?.isRetryable === true || p.error?.isRetryable === true;
+    const statuses = typeof p.sessionID === "string" && !isRetryable && ["busy", "retry"].includes(state.statuses[p.sessionID]?.type)
+      ? { ...state.statuses, [p.sessionID]: { type: "idle" } }
+      : state.statuses;
+    return { ...next, statuses, errors: { ...state.errors, [sid]: String(p.error?.data?.message ?? p.error?.message ?? p.error?.name ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000) } };
+  }
   if (event.type === "question.asked") return { ...next, questions: byId([...state.questions, p]) };
   if (event.type === "permission.asked") return { ...next, permissions: byId([...state.permissions, normalizePermission(p)]) };
   if (["question.replied", "question.rejected"].includes(event.type)) return { ...next, questions: state.questions.filter(q => q.id !== p.requestID) };
@@ -188,11 +219,17 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: { type: "busy" } } };
   }
   if ((event.type === "session.execution.succeeded" || event.type === "session.execution.interrupted") && typeof p.sessionID === "string") {
-    return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
+    const compactions = state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, compactions, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } } };
   }
   if (event.type === "session.execution.failed" && typeof p.sessionID === "string") {
     const msg = String(p.error?.message ?? p.error?.type ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000);
-    return { ...next, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } }, errors: { ...state.errors, [p.sessionID]: msg } };
+    const compactions = state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, compactions, statuses: { ...state.statuses, [p.sessionID]: { type: "idle" } }, errors: { ...state.errors, [p.sessionID]: msg } };
   }
   if (event.type === "session.retry.scheduled" && typeof p.sessionID === "string") {
     return {
@@ -243,7 +280,14 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (event.type === "experimental.job.updated") {
     const info = p.info ?? p.job;
     if (info && typeof info.id === "string" && typeof info.sessionID === "string") {
-      return { ...next, jobs: { ...state.jobs, [info.sessionID]: byId([...(state.jobs[info.sessionID] ?? []), info]) } };
+      const jobs: Record<string, Data[]> = { ...state.jobs, [info.sessionID]: byId([...(state.jobs[info.sessionID] ?? []), info]) };
+      // Also update descendant copies tracked under parent sessions (loaded via listJobs(parentId, descendants=true)).
+      for (const [sid, list] of Object.entries(state.jobs)) {
+        if (sid !== info.sessionID && list.some(item => item.id === info.id)) {
+          jobs[sid] = byId([...list, info]);
+        }
+      }
+      return { ...next, jobs };
     }
   }
 
@@ -254,7 +298,10 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
 
   if (v2Sid && v2Mid) {
     if (event.type === "session.step.started") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
+      const clearedRetry = next.statuses[v2Sid]?.type === "retry"
+        ? { ...next, statuses: { ...next.statuses, [v2Sid]: { type: "busy" } } }
+        : next;
+      return upsertAssistant(clearedRetry, v2Sid, v2Mid, m => {
         m.info = {
           ...m.info,
           agent: p.agent ?? m.info.agent,
@@ -266,7 +313,10 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       });
     }
     if (event.type === "session.step.first-token") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
+      const clearedRetry = next.statuses[v2Sid]?.type === "retry"
+        ? { ...next, statuses: { ...next.statuses, [v2Sid]: { type: "busy" } } }
+        : next;
+      return upsertAssistant(clearedRetry, v2Sid, v2Mid, m => {
         m.info.time = { ...m.info.time, firstToken: ts };
       });
     }
@@ -451,6 +501,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (v2Sid && event.type === "session.skill.activated" && typeof p.id === "string") {
     const skillMsgId = `skill_${event.id ?? p.id}`;
     return upsertAssistant(next, v2Sid, skillMsgId, m => {
+      m.info = { ...m.info, v2Type: "skill" };
       upsertPart(
         m.parts,
         `${skillMsgId}:skill`,
@@ -458,6 +509,55 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
         part => part,
       );
     });
+  }
+  if (v2Sid && (event.type === "session.shell.started" || event.type === "session.shell.ended")) {
+    // The server sends the command under `shell` ({ id, status, command, exit, ... }) and its output beside it.
+    const shell: Data = p.shell && typeof p.shell === "object" && !Array.isArray(p.shell) ? p.shell : {};
+    const shellID = typeof shell.id === "string" ? shell.id : typeof p.shellID === "string" ? p.shellID : "";
+    const command = shell.command ?? p.command, shellStatus = shell.status ?? p.status, exit = shell.exit ?? p.exit;
+    // A card already loaded from the message list carries the server's message ID; the event names only the shell.
+    const loaded = shellID ? (next.messages[v2Sid] ?? []).find(m => m.parts.some(part => part.type === "tool" && part.callID === shellID)) : undefined;
+    const shellMsgId = typeof p.messageID === "string" ? p.messageID : loaded ? String(loaded.info.id) : shellID ? `shell_${shellID}` : "";
+    if (shellMsgId) {
+      const isEnd = event.type === "session.shell.ended";
+      const status = !isEnd ? "running" : shellStatus === "exited" && (exit === undefined || exit === 0) ? "completed" : "error";
+      return upsertAssistant(next, v2Sid, shellMsgId, m => {
+        // The event is the only notice of the end: without a completion time the card would count as still streaming.
+        m.info = { ...m.info, v2Type: "shell", agent: "shell", ...(isEnd ? { time: { ...(m.info.time ?? {}), completed: ts } } : {}) };
+        upsertPart(
+          m.parts,
+          `${shellMsgId}:shell`,
+          () => ({
+            id: `${shellMsgId}:shell`,
+            callID: shellID || shellMsgId,
+            sessionID: v2Sid,
+            messageID: shellMsgId,
+            type: "tool",
+            tool: "bash",
+            state: {
+              status,
+              input: { command: String(command ?? "") },
+              output: String(p.output?.output ?? ""),
+              ...(status === "error" ? { error: shellEndedText(shellStatus, exit) } : {}),
+              title: String(command ?? ""),
+              metadata: shell.metadata ?? p.metadata ?? {},
+              time: { start: ts, ...(isEnd ? { end: ts } : {}) },
+            },
+          }),
+          part => ({
+            ...part,
+            state: {
+              ...(part.state ?? {}),
+              status,
+              ...(command ? { input: { command: String(command) }, title: String(command) } : {}),
+              ...(p.output?.output !== undefined ? { output: String(p.output.output) } : {}),
+              ...(status === "error" ? { error: shellEndedText(shellStatus, exit) } : {}),
+              time: { start: part.state?.time?.start ?? ts, ...(isEnd ? { end: ts } : {}) },
+            },
+          }),
+        );
+      });
+    }
   }
 
   // --- v1 message & part events ---
@@ -532,6 +632,46 @@ export async function filePart(file: File): Promise<Data> {
   return { type: "file", mime: file.type || "application/octet-stream", filename: file.name, url };
 }
 export const textFilePart = (name: string, text: string) => filePart(new File([text], name, { type: "text/plain" }));
+/**
+ * Reads what a resync needs first. Each read stands alone: a pending list or the status map that
+ * fails is left out and its error returned, so the rest of the resync (messages included) still runs.
+ */
+export async function readPendingAndStatuses(api: {
+  listPendingQuestions: () => Promise<Data[]>;
+  listPendingPermissions: () => Promise<Data[]>;
+  getSessionStatuses: () => Promise<Data>;
+}): Promise<{ questions?: Data[]; permissions?: Data[]; statuses?: Data; error?: unknown }> {
+  const [questions, permissions, statuses] = await Promise.allSettled([
+    api.listPendingQuestions(),
+    api.listPendingPermissions(),
+    api.getSessionStatuses(),
+  ]);
+  const failed = [questions, permissions, statuses].find((result): result is PromiseRejectedResult => result.status === "rejected");
+  return {
+    ...(questions.status === "fulfilled" ? { questions: questions.value } : {}),
+    ...(permissions.status === "fulfilled" ? { permissions: permissions.value } : {}),
+    ...(statuses.status === "fulfilled" ? { statuses: statuses.value } : {}),
+    ...(failed ? { error: failed.reason } : {}),
+  };
+}
+/** A session list that pages by cursor can be reloaded this far in one refresh (20 pages of 50). */
+export const MAX_SESSION_PAGES = 20;
+/**
+ * Loads the first `pages` pages of a cursor-paged session list as one list, so the sessions a user
+ * brought in with "more" are still there after a refresh. Stops at the last page.
+ */
+export async function loadSessionPages(
+  list: (cursor?: string) => Promise<{ sessions: Data[]; nextCursor: string | null; hasMore: boolean }>,
+  pages: number,
+): Promise<{ sessions: Data[]; nextCursor: string | null; hasMore: boolean }> {
+  let page = await list();
+  const sessions = new Map<unknown, Data>(page.sessions.map(session => [session.id, session]));
+  for (let loaded = 1; loaded < Math.min(pages, MAX_SESSION_PAGES) && page.nextCursor; loaded++) {
+    page = await list(page.nextCursor);
+    for (const session of page.sessions) if (!sessions.has(session.id)) sessions.set(session.id, session);
+  }
+  return { sessions: [...sessions.values()], nextCursor: page.nextCursor, hasMore: page.hasMore };
+}
 export async function respondOnce(inflight: Set<string>, id: string, list: () => Promise<unknown[]>, submit: () => Promise<unknown>): Promise<boolean> {
   if (inflight.has(id)) return false;
   inflight.add(id);

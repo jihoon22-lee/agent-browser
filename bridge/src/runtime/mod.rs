@@ -248,7 +248,9 @@ impl Manager {
             if tokio::time::Instant::now() >= deadline { break; }
             tokio::time::sleep(Duration::from_millis(if profile.kind == Kind::Wsl {1500} else {400})).await;
         }
-        self.stop_inner(profile).await?;
+        if let Err(err) = self.stop_inner(profile).await {
+            tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed");
+        }
         if exited { return Err(failure(with_last_check("OpenCode exited before its server became ready. Check the executable/version, port, directory, and environment.",last_check.reason()))); }
         Err(failure(with_last_check("OpenCode HTTP and browser MCP did not become ready within 60 seconds. Check the executable/version, port, WSL localhost forwarding, directory, and environment.",last_check.reason())))
     }
@@ -475,6 +477,7 @@ impl Manager {
                     record.version = Some(found.version);
                     record.api_version = Some(found.api_version);
                     record.capabilities = Some(found.capabilities);
+                    let _ = self.persist_changed(&record);
                     if browser_mcp(&profile,&record).await.is_ok() { return Ok(info(&profile,&record,"ready",false,&self.home)); }
                     let mut value=info(&profile,&record,"error",false,&self.home);
                     value["httpReady"]=json!(true);
@@ -698,7 +701,9 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     }
     command.envs(env).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     #[cfg(windows)] { command.creation_flags(0x08000000); }
-    match tokio::time::timeout(Duration::from_secs(8),limited_stdout(command,4096)).await {
+    // Cold WSL boot can exceed 8s; align WSL version probe timeout with WSL_PROBE_TIMEOUT (15s+).
+    let probe_timeout = if profile.kind == Kind::Wsl { Duration::from_secs(18) } else { Duration::from_secs(8) };
+    match tokio::time::timeout(probe_timeout,limited_stdout(command,4096)).await {
         Ok(Some(output)) => parse_cli_version(&output),
         _ => None,
     }

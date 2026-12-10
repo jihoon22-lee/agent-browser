@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { Data } from "./workbench-state";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
+import { ChevronIcon } from "./Icons";
 
 export function relativeTime(value: number | undefined, now = Date.now()): string {
   if (!value) return "";
@@ -49,13 +50,13 @@ export const SessionTree = memo(function SessionTree({ sessions, selectedId, sta
     const children = childIndex[session.id], busy = ["busy", "retry"].includes(statuses[session.id]?.type);
     const otherDirectory = session.directory && session.directory !== directory ? session.directory : "";
     return <li key={session.id}><div className={`session-row ${session.id === selectedId ? "selected" : ""}`}>
-      {children?.length || open ? <button className="tree-toggle" aria-label={`${session.title} 하위 세션 ${open ? "접기" : "펼치기"}`} aria-expanded={open} aria-controls={childId} onClick={() => void toggle(session.id)}>{open ? "⌄" : "›"}</button> : <span className="tree-spacer" aria-hidden="true" />}
+      {children?.length || open ? <button className="tree-toggle" aria-label={`${session.title} 하위 세션 ${open ? "접기" : "펼치기"}`} aria-expanded={open} aria-controls={childId} onClick={() => void toggle(session.id)}><ChevronIcon size={13} className={open ? "rotated" : undefined} /></button> : <span className="tree-spacer" aria-hidden="true" />}
       {renamingId === session.id
         ? <div className="session-open renaming"><RenameField initial={session.title} onSubmit={title => { onRenameEnd(); onRename(session, title); }} onCancel={onRenameEnd} /></div>
         : <button className={`session-open ${session.id === selectedId ? "selected" : ""}`} aria-current={session.id === selectedId ? "true" : undefined} title={busy ? "실행 중인 작업에 연결" : session.parentID ? "하위 세션 열기" : "저장된 대화 열기"} onClick={() => onSelect(session)}>
-          <strong>{session.title}</strong>
+          <strong title={session.title}>{session.title}</strong>
           <small>{busy && <span className="running-dot">실행 중 · </span>}{relativeTime(session.time?.updated)}{children?.length ? ` · 하위 ${children.length}` : ""}</small>
-          {otherDirectory && <small className="session-directory">{otherDirectory}</small>}
+          {otherDirectory && <small className="session-directory" title={otherDirectory}>{otherDirectory}</small>}
         </button>}
       <SessionMenu label={`${session.title} 세션 작업`} actions={actions(session)} />
     </div>{open && <div id={childId} className="session-children">

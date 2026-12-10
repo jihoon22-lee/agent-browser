@@ -103,3 +103,32 @@ it('starts the automatic capture synchronously, before any wait, so it sees the 
   void resolveRequestTarget(null);
   expect(getLastFocused).toHaveBeenCalledTimes(1);
 });
+it('handles v2 trailing skill/synthetic messages, steered follow-ups, turnIdle markers, and server-assigned command IDs', () => {
+  const lease = { sessionId: 's', messageId: 'm1', createdAt: 100 };
+  // Trailing skill message without time.completed must not block completion of m1.
+  expect(completedRequest(lease, [
+    { info: { id: 'm1', role: 'user', sessionID: 's', time: { created: 100 } } },
+    { info: { id: 'a1', role: 'assistant', sessionID: 's', parentID: 'm1', finish: 'stop', time: { created: 110, completed: 150 } } },
+    { info: { id: 'sk1', role: 'assistant', v2Type: 'skill', sessionID: 's', parentID: 'm1', time: { created: 160 } } },
+  ])).toBe(true);
+
+  // Steered/queued follow-up shifts lastUserId to m2 after m1's assistant ended with tool-calls.
+  expect(completedRequest(lease, [
+    { info: { id: 'm1', role: 'user', sessionID: 's', time: { created: 100 } } },
+    { info: { id: 'a1', role: 'assistant', sessionID: 's', parentID: 'm1', finish: 'tool-calls', time: { created: 110, completed: 130 } } },
+    { info: { id: 'm2', role: 'user', sessionID: 's', time: { created: 140 } } },
+    { info: { id: 'a2', role: 'assistant', sessionID: 's', parentID: 'm2', finish: 'stop', time: { created: 150, completed: 190 } } },
+  ])).toBe(true);
+
+  // Interrupted v2 turn annotated with turnIdle settles completion even when last step was tool-calls.
+  expect(completedRequest(lease, [
+    { info: { id: 'm1', role: 'user', sessionID: 's', time: { created: 100 } } },
+    { info: { id: 'a1', role: 'assistant', sessionID: 's', parentID: 'm1', finish: 'tool-calls', time: { created: 110, completed: 130 }, turnIdle: { outcome: 'interrupted', at: 140 } } },
+  ])).toBe(true);
+
+  // v2 /command creates a server-assigned user message ID after lease.createdAt.
+  expect(completedRequest({ sessionId: 's', messageId: 'client_cmd_id', createdAt: 100, command: true }, [
+    { info: { id: 'srv_u1', role: 'user', sessionID: 's', time: { created: 105 } } },
+    { info: { id: 'srv_a1', role: 'assistant', sessionID: 's', parentID: 'srv_u1', finish: 'stop', time: { created: 110, completed: 150 } } },
+  ])).toBe(true);
+});

@@ -75,3 +75,33 @@ it("displays tool execution duration, closes revert confirm on Escape, and offer
   await act(async () => { confirmBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(host.querySelector(".inline-confirm")).toBeNull();
 });
+
+it("renders metadata-less [A2UI 액션: ...] user text as a collapsible chip and keeps recovered earlier tool errors collapsed", async () => {
+  await act(async () => root.render(createElement(MessageCard, {
+    message: {
+      info: { id: "msg-a2ui-v1", role: "user" },
+      parts: [{ id: "p1", type: "text", text: '[A2UI 액션: apply_filter]\n```json\n{"category":"books"}\n```' }],
+    },
+    onFork: vi.fn(),
+    onRevert: vi.fn(),
+  })));
+  expect(host.querySelector(".a2ui-action-chip")).not.toBeNull();
+  expect(host.querySelector(".a2ui-action-chip summary")?.textContent).toContain("apply_filter");
+
+  // First tool failed, second tool succeeded + final text -> first errored tool stays collapsed to avoid clutter
+  await act(async () => root.render(createElement(MessageCard, {
+    message: {
+      info: { id: "msg-recovered", role: "assistant" },
+      parts: [
+        { id: "t1", type: "tool", tool: "browser_click", state: { status: "error", error: "stale element", input: { ref: "e1" } } },
+        { id: "t2", type: "tool", tool: "browser_snapshot", state: { status: "completed", output: "ok", input: {} } },
+        { id: "txt", type: "text", text: "다시 시도해서 완료했습니다." },
+      ],
+    },
+    onFork: vi.fn(),
+    onRevert: vi.fn(),
+  })));
+  const cards = host.querySelectorAll<HTMLDetailsElement>(".tool-card");
+  expect(cards[0]!.open).toBe(false);
+  expect(cards[0]!.className).toContain("error");
+});

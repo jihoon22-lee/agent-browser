@@ -26,8 +26,8 @@ v0.4.3부터 오류 원문 끝에 `Last check:` 뒤로 마지막으로 실패한
 
 | `Last check:` 뒤 문구 | 확인할 항목 |
 |---|---|
-| `OpenCode health returned HTTP 401`, `Managed OpenCode must require Basic authentication` | 실행 파일이 OpenCode 1.x 서버인지, 같은 포트를 다른 서버가 쓰고 있지 않은지 확인합니다. |
-| `Only OpenCode v1 is supported`, `The server does not expose the required OpenCode v1 APIs` | OpenCode v1(1.x) 실행 파일을 지정합니다. |
+| `OpenCode health returned HTTP 401`, `Managed OpenCode must require Basic authentication` | 실행 파일이 OpenCode 서버(1.x 또는 2.x)인지, 같은 포트를 다른 서버가 쓰고 있지 않은지 확인합니다. |
+| `Only OpenCode v1 and v2 are supported`, `The server does not expose the required OpenCode v1 APIs`(또는 `v2 APIs`) | OpenCode 1.18~1.19 또는 2.4 이상 실행 파일을 지정합니다. |
 | `OpenCode HTTP is available but browser MCP is not connected…` | 브라우저 MCP 등록과 WSL interop, Bridge 실행 파일 경로를 확인합니다. |
 | `OpenCode is not reachable` | 서버가 그 포트에서 응답하지 않았습니다. 실행 파일·작업 폴더·환경 변수를 확인합니다. |
 

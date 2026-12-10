@@ -1,6 +1,6 @@
 # AgentBrowser
 
-기존 OpenCode v1 에이전트로 Windows Chrome을 읽고 조작하고, Chrome 사이드 패널에서 작업을 지시·확인·중단하는 도구입니다.
+기존 OpenCode(v1·v2) 에이전트로 Windows Chrome을 읽고 조작하고, Chrome 사이드 패널에서 작업을 지시·확인·중단하는 도구입니다.
 Windows 네이티브와 WSL OpenCode 모두 같은 Windows Bridge를 사용합니다.
 
 ## 처음 사용하기
@@ -12,7 +12,7 @@ Windows 네이티브와 WSL OpenCode 모두 같은 Windows Bridge를 사용합�
 
 설치만 마쳤다면 **Chrome 확장 로드 → 토큰 페어링 → 패널의 실행 환경 선택 → 새 세션** 순서로 진행합니다.
 실행할 버튼과 명령은 [설치·첫 연결 안내](README-install.md)와 [사용 안내](docs/user-guide.md)에 있습니다.
-기존 OpenCode v1 설치는 필요하지만 Node.js·Rust·Python은 제품 실행에 필요하지 않습니다.
+기존 OpenCode 설치는 필요하지만 Node.js·Rust·Python은 제품 실행에 필요하지 않습니다.
 
 | 필요한 정보 | 문서 |
 |---|---|
@@ -25,14 +25,14 @@ Windows 네이티브와 WSL OpenCode 모두 같은 Windows Bridge를 사용합�
 
 ## 지원 범위
 
-- Windows x64 Bridge, Chrome MV3 확장, 기존 OpenCode v1. 실제 계약 기준은 **1.18.29**입니다.
+- Windows x64 Bridge, Chrome MV3 확장, 기존 OpenCode v1(1.18~1.19) 또는 v2(2.4+). 서버 버전을 감지해 맞는 API를 씁니다. 실제 계약 기준은 **1.18.29**와 **2.4.5**입니다.
 - 탭·페이지 읽기/조작, 작업 탭 고정, 중단과 타임라인, Windows/WSL 자동 실행.
 - 세션·모델·에이전트·스트리밍, 질문·권한, 파일/브라우저 참조, 사용량·압축·diff·내보내기.
 - 사용자 영역 설치, Startup 등록, 수동 업데이트와 소유 파일·프로세스만 제거.
 
 현재는 시험 배포입니다. 결정적 브라우저·API·설치 검증과 실제 모델 판단은 구분합니다.
 실제 모델 작업 수행과 배포 대상 환경은 사용자 검증 대상으로 남아 있습니다. 닫힌 Shadow DOM·canvas 내부·OS 대화상자·대화형 터미널은 지원하지 않습니다.
-세부 호환성은 [OpenCode v1 지원표](docs/opencode-v1-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
+세부 호환성은 [OpenCode v1 지원표](docs/opencode-v1-compatibility.md)와 [OpenCode v2 지원표](docs/opencode-v2-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
 
 ## 개발·검증·배포
 

@@ -33,14 +33,24 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** Parse SSE incrementally; no replay is assumed. State must be re-fetched on reconnect. */
-export async function* parseSse(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<OpenCodeEvent> {
+export async function* parseSse(stream: ReadableStream<Uint8Array>, signal?: AbortSignal, readTimeoutMs?: number): AsyncGenerator<OpenCodeEvent> {
   const reader = stream.getReader(), decoder = new TextDecoder();
   let buffer = "", data: string[] = [], id: string | undefined, eventBytes = 0;
-  const cancel = () => { void reader.cancel().catch(() => {}); };
+  let timedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const armIdle = () => {
+    if (!readTimeoutMs || readTimeoutMs <= 0) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { timedOut = true; void reader.cancel().catch(() => {}); }, readTimeoutMs);
+  };
+  const cancel = () => { clearTimeout(idleTimer); void reader.cancel().catch(() => {}); };
   signal?.addEventListener("abort", cancel, { once: true });
+  armIdle();
   try {
     while (!aborted(signal)) {
       const { done, value } = await reader.read();
+      if (timedOut) throw new Error("OpenCode 이벤트 스트림 응답이 지연되어 다시 연결합니다.");
+      armIdle();
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       if (buffer.length + eventBytes > 16 * 1024 * 1024) throw new Error("OpenCode 이벤트가 크기 제한을 초과했습니다.");
       let newline: number;
@@ -55,8 +65,10 @@ export async function* parseSse(stream: ReadableStream<Uint8Array>, signal?: Abo
               try { parsed = JSON.parse(payload); } catch { parsed = undefined; }
               if (parsed && typeof parsed === "object" && typeof (parsed as OpenCodeEvent).type === "string") {
                 const event = parsed as OpenCodeEvent;
-                if (!event.properties || typeof event.properties !== "object" || Array.isArray(event.properties)) throw new Error("OpenCode 이벤트 형식이 올바르지 않습니다.");
-                yield { ...event, ...(event.id === undefined && id ? { id } : {}) };
+                const properties = event.properties && typeof event.properties === "object" && !Array.isArray(event.properties)
+                  ? event.properties
+                  : {};
+                yield { ...event, properties, ...(event.id === undefined && id ? { id } : {}) };
               }
             }
           }
@@ -68,6 +80,7 @@ export async function* parseSse(stream: ReadableStream<Uint8Array>, signal?: Abo
       if (done) break; // An unterminated event is incomplete and must not be dispatched.
     }
   } finally {
+    clearTimeout(idleTimer);
     signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -79,7 +92,7 @@ export class OpenCodeV1Client {
   readonly directory: string;
   readonly baseUrl: string;
   private readonly authorization?: string;
-  constructor(connection: Connection, private readonly fetcher: Fetch = (input, init) => globalThis.fetch(input, init), private readonly options: { retryDelayMs?: number; connectTimeoutMs?: number } = {}) {
+  constructor(connection: Connection, private readonly fetcher: Fetch = (input, init) => globalThis.fetch(input, init), private readonly options: { retryDelayMs?: number; connectTimeoutMs?: number; readTimeoutMs?: number } = {}) {
     const url = new URL(connection.baseUrl);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("OpenCode 서버 주소는 인증정보가 없는 HTTP(S) origin이어야 합니다.");
     this.baseUrl = url.origin;
@@ -148,8 +161,9 @@ export class OpenCodeV1Client {
         }
         if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("OpenCode 이벤트 스트림을 열 수 없습니다.");
         onConnection(true); retry = 0;
-        for await (const event of parseSse(response.body, signal)) {
+        for await (const event of parseSse(response.body, signal, this.options.readTimeoutMs ?? 65_000)) {
           if (signal.aborted) break;
+          if (event.type === "server.connected") seen.clear();
           if (event.id && seen.has(event.id)) continue;
           if (event.id) { seen.add(event.id); if (seen.size > 2048) seen.delete(seen.values().next().value!); }
           onEvent(event);

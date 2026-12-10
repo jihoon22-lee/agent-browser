@@ -5,9 +5,15 @@ export type SessionAction = { label: string; run: () => void; confirm?: string }
 
 /** Per-session actions stay behind one button so rows and the conversation title remain readable. */
 export function SessionMenu({ label, actions }: { label: string; actions: SessionAction[] }) {
-  const [open, setOpen] = useState(false), [confirming, setConfirming] = useState<SessionAction>();
+  const [open, setOpen] = useState(false), [flipUp, setFlipUp] = useState(false), [confirming, setConfirming] = useState<SessionAction>();
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const close = (refocus = false) => { setOpen(false); setConfirming(undefined); if (refocus) trigger.current?.focus(); };
+  const toggleOpen = () => {
+    if (open) { close(); return; }
+    const rect = trigger.current?.getBoundingClientRect();
+    setFlipUp(Boolean(rect && typeof window !== "undefined" && window.innerHeight - rect.bottom < 180));
+    setOpen(true);
+  };
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close(); };
@@ -37,8 +43,8 @@ export function SessionMenu({ label, actions }: { label: string; actions: Sessio
     }
   };
   return <div className="session-menu" ref={root} onKeyDown={menuKeys}>
-    <button ref={trigger} type="button" className="quiet session-menu-trigger" aria-label={label} aria-expanded={open} aria-haspopup="true" onClick={() => open ? close() : setOpen(true)}>⋯</button>
-    {open && <div className="session-menu-popover" role="group" aria-label={label}>
+    <button ref={trigger} type="button" className="quiet session-menu-trigger" aria-label={label} aria-expanded={open} aria-haspopup="true" onClick={toggleOpen}>⋯</button>
+    {open && <div className={`session-menu-popover${flipUp ? " flip-up" : ""}`} role="group" aria-label={label}>
       {confirming ? <>
         <p>{confirming.confirm}</p>
         <button type="button" className="stop" onClick={() => { const action = confirming; close(); action.run(); }}>{confirming.label} 확인</button>

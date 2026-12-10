@@ -209,4 +209,17 @@ describe("LiveActivityDock", () => {
     await act(async () => host.querySelector<HTMLButtonElement>(".job-chip [aria-label^='백그라운드 작업 취소']")!.click());
     expect(onCancelJob).toHaveBeenCalledWith("job_1");
   });
+
+  it("ignores v1 placeholder created: 0 timestamps when computing startedAt", () => {
+    const phase = deriveLivePhase(
+      [
+        { info: { id: "u1", role: "user", time: { created: 5000 } }, parts: [{ type: "text", text: "hi" }] },
+        { info: { id: "a1", role: "assistant", time: { created: 0 } }, parts: [{ type: "text", text: "hello" }] },
+        { info: { id: "a2", role: "assistant", time: { created: 5100 } }, parts: [{ type: "text", text: "world" }] },
+      ],
+      { type: "busy" },
+      null,
+    );
+    expect(phase.startedAt).toBe(5100);
+  });
 });

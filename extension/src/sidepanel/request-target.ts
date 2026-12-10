@@ -1,6 +1,6 @@
 import { isWeb } from '../background/tabs';
 export type RequestTarget = { tabId: number; windowId: number };
-export type RequestLease = { requestId: string; messageId: string; sessionId: string; profileId: string; directory: string; vision?: {model:string;image:'supported'|'unsupported'|'unknown';toolcall:boolean} };
+export type RequestLease = { requestId: string; messageId: string; sessionId: string; profileId: string; directory: string; createdAt?: number; command?: boolean; vision?: {model:string;image:'supported'|'unsupported'|'unknown';toolcall:boolean} };
 type LeaseScope = Pick<RequestLease, 'profileId' | 'directory' | 'sessionId'>;
 /** Open panel requests in storage. One request is stored as before; several as a list. */
 export function storedLeases(value: unknown): RequestLease[] {
@@ -50,8 +50,42 @@ function uploadNote(files:string[],skipped:string[]) {
   return (files.length?` Attached files you may upload with browser_upload: ${fileList(files)}.`:'')+
     (skipped.length?` Too large or too many to upload: ${fileList(skipped)}.`:'');
 }
-export function completedRequest(lease:Pick<RequestLease,'messageId'|'sessionId'>,messages:Array<{info:Record<string,any>;parts?:unknown[]}>):boolean {
-  const info=messages.filter(({info})=>info.role==='assistant'&&info.sessionID===lease.sessionId&&info.parentID===lease.messageId).at(-1)?.info;
-  return !!info && typeof info.time?.completed==='number' &&
-    (!!info.error || !['tool-calls','unknown'].includes(info.finish));
+const isRealAssistant = (info: Record<string, any>) =>
+  info.role === 'assistant' && (!info.v2Type || info.v2Type === 'assistant');
+
+export function completedRequest(
+  lease: Pick<RequestLease, 'messageId' | 'sessionId' | 'createdAt' | 'command'>,
+  messages: Array<{ info: Record<string, any>; parts?: unknown[] }>,
+): boolean {
+  const sessionMessages = messages.filter(({ info }) => info?.sessionID === lease.sessionId);
+  if (!sessionMessages.length) return false;
+
+  // Locate the submitted user turn. For v2 /command (where the server ignores client messageID),
+  // match the first user message created at/after lease.createdAt (with small clock skew margin).
+  let turnStart = sessionMessages.findIndex(({ info }) => info.role === 'user' && info.id === lease.messageId);
+  if (turnStart < 0 && lease.command && typeof lease.createdAt === 'number') {
+    turnStart = sessionMessages.findIndex(
+      ({ info }) => info.role === 'user' && typeof info.time?.created === 'number' && info.time.created >= lease.createdAt! - 5_000,
+    );
+  }
+
+  let turnMessages: Array<{ info: Record<string, any>; parts?: unknown[] }>;
+  if (turnStart >= 0) {
+    // Include everything after the submitted user turn so v2 steer/queue follow-ups and
+    // trailing idle/skill markers from the same execution are evaluated together.
+    turnMessages = sessionMessages.slice(turnStart);
+  } else {
+    // Fallback for fixtures/v1 slices that omit the user message and only include assistant steps.
+    turnMessages = sessionMessages.filter(({ info }) => info.parentID === lease.messageId);
+  }
+
+  if (!turnMessages.length) return false;
+
+  // Authoritative OpenCode v2 `{ type: "idle", outcome }` settlement marker attached to the last visible message.
+  const tail = turnMessages.at(-1)?.info;
+  if (tail?.turnIdle && typeof tail.turnIdle.outcome === 'string') return true;
+
+  const lastAssistant = turnMessages.filter(({ info }) => isRealAssistant(info)).at(-1)?.info;
+  return !!lastAssistant && typeof lastAssistant.time?.completed === 'number' &&
+    (!!lastAssistant.error || !['tool-calls', 'unknown'].includes(lastAssistant.finish));
 }
