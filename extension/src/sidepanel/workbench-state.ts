@@ -13,8 +13,12 @@ export type WorkbenchState = {
   compactions: Record<string, CompactionState>;
   inbox: Record<string, Data[]>;
   jobs: Record<string, Data[]>;
+  /** Paged sessions only (v2): the cursor of the next older page, null at the start; `paged` once older pages are held. */
+  history: Record<string, MessageHistory>;
 };
+export type MessageHistory = { cursor: string | null; paged: boolean; ended?: boolean };
 export const initialWorkbench: WorkbenchState = {
+  history: {},
   messages: {},
   questions: [],
   permissions: [],
@@ -127,10 +131,31 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       const message = { ...m, parts: byId(m.parts) }, old = previous.get(m.info?.id);
       return old && sameMessage(old, message) ? old : message;
     });
-    return { ...state, messages: { ...state.messages, [action.sessionID]: next } };
+    // A paged session's snapshot is only its newest page. Older pages the user loaded stay in front of it
+    // while the page still meets what is held; otherwise paging starts over from this snapshot.
+    if (action.older === undefined) return { ...state, messages: { ...state.messages, [action.sessionID]: next } };
+    const held = state.messages[action.sessionID] ?? [], history = state.history[action.sessionID];
+    const meet = next.length ? held.findIndex(message => message.info.id === next[0]!.info.id) : -1;
+    const fresh = new Set(next.map((message: UiMessage) => message.info.id));
+    const keep = history?.paged && meet >= 0 ? held.slice(0, meet).filter(message => !fresh.has(message.info.id)) : [];
+    const nextHistory: MessageHistory = keep.length ? history! : { cursor: action.older ?? null, paged: false };
+    return { ...state, messages: { ...state.messages, [action.sessionID]: [...keep, ...next] }, history: { ...state.history, [action.sessionID]: nextHistory } };
+  }
+  if (action.type === "older-messages") {
+    // A page asked for from a cursor the newest snapshot has since replaced belongs to a history no longer shown.
+    if (typeof action.from === "string" && state.history[action.sessionID]?.cursor !== action.from) return state;
+    const held = state.messages[action.sessionID] ?? [], have = new Set(held.map(message => message.info.id));
+    const older = (action.messages as UiMessage[]).filter(message => !have.has(message.info.id)).map(message => ({ ...message, parts: byId(message.parts) }));
+    const cursor = typeof action.cursor === "string" && action.cursor ? action.cursor : null;
+    return {
+      ...state,
+      messages: { ...state.messages, [action.sessionID]: [...older, ...held] },
+      history: { ...state.history, [action.sessionID]: { cursor, paged: true, ...(cursor ? {} : { ended: true }) } },
+    };
   }
   if (action.type === "forget") {
-    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions }, inbox = { ...state.inbox }, jobs = { ...state.jobs };
+    const messages = { ...state.messages }, statuses = { ...state.statuses }, errors = { ...state.errors }, compactions = { ...state.compactions }, inbox = { ...state.inbox }, jobs = { ...state.jobs }, history = { ...state.history };
+    delete history[action.sessionID];
     delete messages[action.sessionID];
     delete statuses[action.sessionID];
     delete errors[action.sessionID];
@@ -145,6 +170,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       compactions,
       inbox,
       jobs,
+      history,
       questions: state.questions.filter(q => q.sessionID !== action.sessionID),
       permissions: state.permissions.filter(p => p.sessionID !== action.sessionID),
     };
@@ -694,6 +720,30 @@ export function download(name: string, content: string, mime = "text/plain") {
   link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export const csv = (rows: unknown[][]) => rows.map(row => row.map(value => '"' + String(value ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n");
+
+/** A slash command this panel sent, with the user messages that already existed when it was sent. */
+export type SentCommand = { messageID: string; name: string; arguments: string; before: string[]; after?: string };
+/** What a command's message is told apart from: the user messages held when it was sent, and the last message then. */
+export const commandBaseline = (messages: UiMessage[]) => messages.filter(message => message.info.role === "user").map(message => String(message.info.id));
+export const commandAnchor = (messages: UiMessage[]) => messages.length ? String(messages.at(-1)!.info.id) : undefined;
+/**
+ * Which user message each command produced. No server marks a command message: v1 keeps the client's
+ * message ID, v2 ignores it and stores only the expanded template. So v2 takes the first new user message
+ * after the last message held when the command was sent (older pages loaded later go in front of that
+ * anchor and never count); a message's text is never read for a slash.
+ */
+export function commandMessageLabels(sent: SentCommand[], messages: UiMessage[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const entry of sent) {
+    const known = new Set(entry.before);
+    const anchor = entry.after === undefined ? -1 : messages.findIndex(message => message.info.id === entry.after);
+    // The anchor is gone (reverted or out of the window): nothing proves which message is the command's.
+    const users = entry.after !== undefined && anchor < 0 ? [] : messages.filter((message, index) => message.info.role === "user" && index > anchor);
+    const match = messages.find(message => message.info.role === "user" && message.info.id === entry.messageID) ?? users.find(message => !known.has(String(message.info.id)) && !labels.has(String(message.info.id)));
+    if (match) labels.set(String(match.info.id), `/${entry.name}${entry.arguments.trim() ? ` ${entry.arguments.trim()}` : ""}`);
+  }
+  return labels;
+}
 
 export function activeMention(text: string): string | undefined {
   const match = /(?:^|\s)@(?:"([^"]*)"?|([^\s]*))$/.exec(text);

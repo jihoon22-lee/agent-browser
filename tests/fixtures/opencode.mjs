@@ -49,7 +49,10 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
     state.questions.push(request); emit('question.asked', request); return request;
   };
   const addPermission = id => {
-    const request = { id: next('per'), sessionID: id, permission: 'bash', patterns: ['echo 합성'], always: ['echo *'], metadata: { command: 'echo 합성', description: '합성 권한 요청' } };
+    // Real v1 shape: `tool` names the asking call ({messageID, callID}); that call is a running tool part.
+    const messageID = next('msg'), callID = next('call'), now = Date.now();
+    saveMessage({ info: { id: messageID, sessionID: id, role: 'assistant', time: { created: now } }, parts: [{ id: next('prt'), sessionID: id, messageID, type: 'tool', callID, tool: 'bash', state: { status: 'running', input: { command: 'echo 합성', description: '합성 권한 요청' }, time: { start: now } } }] });
+    const request = { id: next('per'), sessionID: id, permission: 'bash', patterns: ['echo 합성'], always: ['echo *'], metadata: { command: 'echo 합성', description: '합성 권한 요청' }, tool: { messageID, callID } };
     state.permissions.push(request); emit('permission.asked', request); return request;
   };
   const server = createServer(async (req, res) => {

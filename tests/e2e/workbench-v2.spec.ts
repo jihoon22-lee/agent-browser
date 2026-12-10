@@ -98,6 +98,21 @@ test("V2-01 auto-detects v2.4.5, streams reasoning/tool/markdown, switches model
   await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   await expect(panel.getByText(/입력 24 · 출력 11 · 추론 3/).first()).toBeVisible();
+
+  // Another client changes the selection; the panel learns it from session.model.selected / session.agent.selected
+  // and so selects its own choice again on the next send instead of trusting its stale cache.
+  const auth = { Authorization: "Basic " + Buffer.from(`${api.username}:${api.password}`).toString("base64"), "Content-Type": "application/json" };
+  const external = (path: string, body: unknown) => fetch(`${api.origin}/api/session/${id}/${path}?directory=${encodeURIComponent(api.directory)}`, { method: "POST", headers: auth, body: JSON.stringify(body) });
+  expect((await external("model", { model: { providerID: "fixture", id: "fixture", variant: "brief" } })).ok).toBe(true);
+  expect((await external("agent", { agent: "plan" })).ok).toBe(true);
+  const selections = () => api.state.requests.filter((r) => r.path === `/api/session/${id}/model` || r.path === `/api/session/${id}/agent`).length;
+  const afterExternal = selections();
+  await panel.waitForTimeout(500); // let the two selection events reach the panel's event stream
+  await panel.keyboard.press("Escape");
+  await send("다른 클라이언트가 바꾼 뒤 보내기");
+  await expect.poll(selections).toBe(afterExternal + 2);
+  expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/model`)?.body?.model).toEqual({ providerID: "fixture", id: "fixture", variant: "deep" });
+  expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/agent`)?.body).toEqual({ agent: "custom-v2" });
 });
 
 test("V2-02 pending v2 Form and Permission survive panel closure and submit once", async () => {
@@ -125,6 +140,8 @@ test("V2-02 pending v2 Form and Permission survive panel closure and submit once
 
   const permCard = panel.getByRole("article", { name: "권한 요청", exact: true });
   await expect(permCard).toContainText("echo 합성v2");
+  // Real v2 requests name the asking tool call only in `source`; the card resolves it from the loaded messages.
+  await expect(permCard.locator(".permission-origin")).toHaveText("요청한 도구: shell · echo 합성v2");
   await permCard.getByRole("button", { name: "한 번 허용" }).click();
   await expect(permCard).toHaveCount(0);
   expect(api.state.replies.filter((r) => r.id === permission.id)).toEqual([
@@ -161,6 +178,170 @@ test("V2-03 v2 revert staging + commit/cancel, fork, command, and shell work end
   await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("/command-v2 한글 v2 인수");
   await panel.getByRole("button", { name: "보내기", exact: true }).click();
   await expect(panel.getByText("합성 v2 커맨드 실행 결과").first()).toBeVisible();
+  // The server stores only the expanded template; the panel marks the message its command produced.
+  const commandMessage = panel.locator("article.message.user", { hasText: "v2 한글 v2 인수" });
+  await expect(commandMessage.locator(".command-badge")).toHaveText("/command-v2 한글 v2 인수");
+  await expect(panel.locator(".command-badge")).toHaveCount(1);
+});
+
+test("V2-12 a custom command loaded after the panel's list still runs; an unknown one is refused with the draft kept and no lease", async () => {
+  // Real 2.4.5/2.5.1 list only the built-ins right after a location boots and announce the rest with command.updated;
+  // here the panel misses that event, so its list stays short while the server already knows the command.
+  api.state.commandLoad = { delayMs: 1_000, announce: false };
+  try {
+    await panel.close();
+    await openPanel();
+    const id = await createSession();
+    const composer = panel.getByRole("textbox", { name: "메시지", exact: true });
+    const lease = () => panel.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? null);
+    const auth = { Authorization: "Basic " + Buffer.from(`${api.username}:${api.password}`).toString("base64") };
+    const serverLists = async () => ((await (await fetch(`${api.origin}/api/command?directory=${encodeURIComponent(api.directory)}`, { headers: auth })).json()).data as { name: string }[]).map((c) => c.name);
+    await expect.poll(serverLists, { timeout: 5_000 }).toContain("file-v2");
+    await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+    await panel.getByText("커맨드·스킬·MCP", { exact: true }).click();
+    await expect(panel.locator(".command-list button", { hasText: "/init" })).toBeVisible();
+    await expect(panel.locator(".command-list button", { hasText: "/file-v2" })).toHaveCount(0);
+    await panel.keyboard.press("Escape");
+
+    await composer.fill("/file-v2 목록 밖 인수");
+    await panel.getByRole("button", { name: "보내기", exact: true }).click();
+    await expect(panel.getByText("합성 v2 커맨드 실행 결과").first()).toBeVisible();
+    expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/command`)?.body).toMatchObject({ name: "file-v2", text: "목록 밖 인수" });
+    await expect(panel.locator("article.message.user", { hasText: "파일 커맨드 목록 밖 인수" }).locator(".command-badge")).toHaveText("/file-v2 목록 밖 인수");
+    await expect.poll(lease).toBeNull();
+
+    // A name the fresh list lacks too is refused before anything is sent or leased; the draft stays.
+    await panel.evaluate(() => {
+      const runtime = (globalThis as any).chrome.runtime, original = runtime.sendMessage.bind(runtime);
+      (globalThis as any).leaseLog = [];
+      runtime.sendMessage = (message: any, ...rest: unknown[]) => {
+        if (String(message?.kind).startsWith("request-")) (globalThis as any).leaseLog.push(message.kind);
+        return original(message, ...rest);
+      };
+    });
+    const commandPosts = () => api.state.requests.filter((r) => r.path === `/api/session/${id}/command`).length;
+    const postsBefore = commandPosts();
+    await composer.fill("/nosuchcmd 없는 인수");
+    await panel.getByRole("button", { name: "보내기", exact: true }).click();
+    await expect(panel.getByText("서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.")).toBeVisible();
+    await expect(composer).toHaveValue("/nosuchcmd 없는 인수");
+    expect(commandPosts()).toBe(postsBefore);
+    expect(await panel.evaluate(() => (globalThis as any).leaseLog)).not.toContain("request-prepare");
+    expect(await lease()).toBeNull();
+    await expect(panel.locator(".command-badge")).toHaveCount(1);
+
+    // The refused command recorded no label, so the next prompt is not marked as a command.
+    await send("실패 뒤 일반 메시지");
+    await expect(panel.locator("article.message.user", { hasText: "실패 뒤 일반 메시지" }).locator(".command-badge")).toHaveCount(0);
+    await expect(panel.locator(".command-badge")).toHaveCount(1);
+  } finally {
+    api.state.commandLoad = null;
+  }
+});
+
+for (const [label, delay] of [["", 0], [" when the log replay lands after the snapshot", 1_500]] as const) test(`V2-10 a reply streaming across an event-stream reconnect is shown once${label}`, async () => {
+  api.state.logReplayDelayMs = delay;
+  const id = await createSession();
+  const mid = "msg_reconnect_stream";
+  const now = Date.now();
+  api.state.active.add(id);
+  api.emit("session.execution.started", { sessionID: id }, id);
+  api.emit("session.step.started", { sessionID: id, assistantMessageID: mid, agent: "build", model: { providerID: "fixture", id: "fixture" }, started: now }, id);
+  api.emit("session.text.started", { sessionID: id, assistantMessageID: mid, ordinal: 0 }, id);
+  api.emit("session.text.delta", { sessionID: id, assistantMessageID: mid, ordinal: 0, delta: "첫 조각 " }, id);
+  const reply = panel.locator(`article.message.assistant[data-message-id="${mid}"]`);
+  await expect(reply).toContainText("첫 조각");
+  // Cut both streams mid-answer; the server goes on writing while the panel is away.
+  api.disconnectEvents();
+  api.emit("session.text.delta", { sessionID: id, assistantMessageID: mid, ordinal: 0, delta: "둘째 조각" }, id);
+  api.saveMessage(id, { id: mid, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: now }, content: [{ type: "text", text: "첫 조각 둘째 조각" }] });
+  await expect(reply).toContainText("첫 조각 둘째 조각");
+  // Still streaming: no end event has come, so nothing self-heals the text. Hold the check for a while.
+  for (let i = 0; i < 10 + delay / 300; i++) {
+    await panel.waitForTimeout(300);
+    await expect(reply.locator(".markdown, p").first()).not.toContainText("둘째 조각둘째 조각");
+    expect(await reply.innerText()).not.toMatch(/둘째 조각[\s\S]*둘째 조각/);
+  }
+  // The durable log was followed again from the last sequence seen, so the missed delta was replayed.
+  const logPath = `/api/experimental/session/${id}/log`;
+  expect(api.state.requests.filter((r) => r.path === logPath && r.query.follow === "true").map((r) => Number(r.query.after)).some((after) => after > 0)).toBe(true);
+  api.emit("session.text.ended", { sessionID: id, assistantMessageID: mid, ordinal: 0, text: "첫 조각 둘째 조각" }, id);
+  api.state.active.delete(id);
+  api.emit("session.execution.succeeded", { sessionID: id }, id);
+  api.state.logReplayDelayMs = 0;
+});
+
+test("V2-11 a session longer than one page loads older history on demand and shows the server's session totals", async () => {
+  const long = api.session({ title: "긴 기록 세션" });
+  // 400 stored messages: the newest page (200) holds turns 101-200, the next page turns 1-100, then an empty page.
+  for (let n = 1; n <= 200; n++) {
+    const id4 = String(n).padStart(4, "0");
+    api.saveMessage(long.id, { id: `msg_${id4}a`, type: "user", text: `기록 ${n}번 질문`, time: { created: 1_000 + n * 2 } });
+    api.saveMessage(long.id, { id: `msg_${id4}b`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: 1_001 + n * 2, completed: 1_001 + n * 2 }, finish: "stop", tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0, content: [{ type: "text", text: `기록 ${n}번 답` }] });
+  }
+  // The server's own sum over the whole session, far beyond what the newest page adds up to.
+  Object.assign(api.state.sessions.find((s) => s.id === long.id)!, { tokens: { input: 99_999, output: 4_321, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 1.25 });
+  await panel.getByRole("tab", { name: "세션", exact: true }).click();
+  await panel.getByRole("button", { name: /긴 기록 세션/ }).first().click();
+  await expect(panel.getByText("기록 200번 답", { exact: true })).toBeVisible();
+  await expect(panel.getByText("기록 101번 질문", { exact: true })).toBeAttached();
+  await expect(panel.getByText("기록 100번 질문", { exact: true })).toHaveCount(0);
+
+  const messageRequests = () => api.state.requests.filter((r) => r.method === "GET" && r.path === `/api/session/${long.id}/message`).map((r) => r.query);
+  const more = panel.getByRole("button", { name: "이전 기록 불러오기", exact: true });
+  const viewport = panel.getByLabel("대화 메시지", { exact: true });
+  await viewport.evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+  await more.click();
+  await expect(panel.getByText("기록 1번 질문", { exact: true })).toBeAttached();
+  // The reader's place is kept: the first message they saw is still where it was, not pushed off by the page.
+  expect(await viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  const older = messageRequests().filter((q) => q.cursor);
+  expect(older).toHaveLength(1);
+  expect(Object.keys(older[0]!).sort()).toEqual(["cursor", "limit"]);
+  expect(older[0]!.limit).toBe("200");
+  expect(messageRequests().some((q) => !q.cursor && q.order === "desc" && q.limit === "200")).toBe(true);
+
+  // A failed page says so and the control stays for another try.
+  const store = api.state.messages.get(long.id)!;
+  const oldest = store.shift()!;
+  await more.click();
+  await expect(panel.getByRole("alert").filter({ hasText: "이전 기록을 불러오지 못했습니다." })).toBeVisible();
+  store.unshift(oldest);
+  await more.click();
+  // That full page still had a next cursor; the page after it is empty: the end, without asking again.
+  await expect(panel.getByText("대화의 처음입니다.", { exact: true })).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await expect(panel.getByRole("alert").filter({ hasText: "이전 기록을 불러오지 못했습니다." })).toHaveCount(0);
+  const asked = messageRequests().filter((q) => q.cursor).length;
+  await panel.waitForTimeout(500);
+  expect(messageRequests().filter((q) => q.cursor).length).toBe(asked);
+
+  // A new turn refreshes the newest page; the older history stays.
+  await send("긴 기록 이어서");
+  await expect(panel.getByText("기록 1번 질문", { exact: true })).toBeAttached();
+
+  // The usage panel shows the server's session totals, not a sum of the loaded messages.
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await panel.getByText("사용량·컨텍스트", { exact: true }).click();
+  const total = panel.locator("dl.usage dt", { hasText: "세션 누적" }).locator("xpath=following-sibling::dd[1]");
+  // 99,999 stored on the session plus the 24 of the turn just sent (the usage event carries the running sum).
+  await expect(total).toContainText("입력 100,023 · 출력 4,332");
+  await expect(total).toContainText("비용 $1.25");
+});
+
+test("V2-09 a failed compaction reads as failed in the message list and the usage panel", async () => {
+  const id = await createSession();
+  await send("압축 실패 확인용 메시지");
+  api.state.failNextCompaction = true;
+  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await panel.getByText("사용량·컨텍스트", { exact: true }).click();
+  await panel.getByRole("button", { name: "지금 컨텍스트 압축", exact: true }).click();
+  await expect.poll(() => api.state.requests.some((r) => r.method === "POST" && r.path === `/api/session/${id}/compact`)).toBe(true);
+  const usage = panel.locator("dl.usage");
+  await expect(usage.locator("dt", { hasText: "압축" }).locator("xpath=following-sibling::dd[1]")).toHaveText("실패");
+  await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
+  await expect(panel.getByText("컨텍스트 압축 · 실패", { exact: true })).toBeVisible();
+  await expect(panel.getByText("컨텍스트 압축 중", { exact: true })).toHaveCount(0);
 });
 
 test("V2-04 reconnect restores missed v2 messages without leaking another session", async () => {
@@ -299,6 +480,10 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
   await panel.getByRole("button", { name: "즉시 반영", exact: true }).click();
   api.addJob(id, { title: "백그라운드 테스트", kind: "shell", status: "running" });
   await expect(panel.getByLabel("백그라운드 작업", { exact: true })).toBeVisible();
+  // Ledger §12: a changed agent says, in visible text beside the pickers, when it applies.
+  await panel.getByRole("combobox", { name: "에이전트", exact: true }).selectOption("plan");
+  const applies = panel.locator(".composer-apply");
+  await expect(applies).toHaveText("다음 메시지부터 적용");
 
   for (const theme of ["latte", "mocha"] as const) {
     await panel.getByRole("button", { name: "화면 테마 선택", exact: true }).click();
@@ -309,6 +494,9 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
       const check = await renderedContrast();
       expect(check.overflow, `${theme}@${width}px overflow`).toBeLessThanOrEqual(0);
       expect(check.failures, `${theme}@${width}px contrast`).toEqual([]);
+      await expect(applies).toBeVisible();
+      const fits = await applies.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= document.documentElement.clientWidth);
+      expect(fits, `${theme}@${width}px apply note fits`).toBe(true);
       const shot = info.outputPath(`v2-rich-${theme}-${width}.png`);
       await panel.screenshot({ path: shot, fullPage: false });
       await info.attach(`v2-rich-${theme}-${width}`, { path: shot, contentType: "image/png" });

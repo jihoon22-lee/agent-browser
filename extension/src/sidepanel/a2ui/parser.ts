@@ -1576,8 +1576,11 @@ function normalizeMessage(
       return CUSTOM_COMPONENT_NAMES.has(type);
     });
 
+    // v0.9 createSurface has no `components` key: a model that labels its single-message envelope v0.9 but carries the
+    // components inline is using the v1.0 shape, so it takes the v1.0 path below instead of failing v0.9 validation.
+    const carriesInline = (Array.isArray(rawCs.components) && rawCs.components.length > 0) || isInlineComponent(rawCs.root);
     let catalogId = AGENT_BROWSER_CATALOG_ID;
-    if ((rawCatalogId === V09_BASIC_CATALOG_ID || rawCatalogId === V09_LEGACY_CATALOG_ID) && version === "v0.9" && !usesCustom) {
+    if ((rawCatalogId === V09_BASIC_CATALOG_ID || rawCatalogId === V09_LEGACY_CATALOG_ID) && version === "v0.9" && !usesCustom && !carriesInline) {
       catalogId = V09_BASIC_CATALOG_ID;
     } else if (rawCatalogId === STANDARD_V1_CATALOG_ID) {
       catalogId = STANDARD_V1_CATALOG_ID;
@@ -1650,6 +1653,20 @@ function normalizeMessage(
   }
 
   return null;
+}
+
+/**
+ * The inverse of `toV1Bindings` for a v0.9 surface: the form auto-binding writes v1.0 `{ "@path": p }` / `{ "@call": f }`,
+ * which a v0.9 surface reads as `{ path: p }` / `{ call: f }`. Run only after `exceedsNestingDepth`.
+ */
+function toV09Bindings(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toV09Bindings);
+  if (!isRecord(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    out[key === "@path" ? "path" : key === "@call" ? "call" : key] = toV09Bindings(item);
+  }
+  return out;
 }
 
 /** Child component IDs a component references: the same slots the root detection in `sanitizeComponents` reads. */
@@ -1862,6 +1879,10 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   // synthesize missing createSurface for standalone updateComponents, deduplicate colliding surfaceIds, and drop empty updates.
   const surfaces = new Map<string, Record<string, unknown>>();
   const messages: ProcessableMessage[] = [];
+  // v0.9 createSurface has no `dataModel` key: its model travels in an updateDataModel message instead.
+  const v09Models = new Map<string, Record<string, unknown>>();
+  const v09ModelMessage = (sid: string, value: Record<string, unknown>) =>
+    ({ version: "v0.9", updateDataModel: { surfaceId: sid, path: "/", value } }) as unknown as ProcessableMessage;
 
   for (const msg of rawNormalized) {
     if (isRecord(msg.createSurface)) {
@@ -1880,6 +1901,11 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
       }
       surfaces.set(sid, cs);
       messages.push(msg as unknown as ProcessableMessage);
+      if (msg.version === "v0.9" && isRecord(cs.dataModel)) {
+        v09Models.set(sid, cs.dataModel);
+        delete cs.dataModel;
+        messages.push(v09ModelMessage(sid, v09Models.get(sid)!));
+      }
       continue;
     }
 
@@ -1912,8 +1938,16 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
         const ensured = sanitizeComponents(comps, warnings, true, idReg, preferredRoot);
         if (ensured.length > 0) {
           uc.components = ensured;
-          const boundDataModel = autoBindFormInputs(ensured, isRecord(targetSurface.dataModel) ? targetSurface.dataModel : undefined);
-          if (boundDataModel) targetSurface.dataModel = boundDataModel;
+          if (msg.version === "v0.9") {
+            const boundDataModel = autoBindFormInputs(ensured, v09Models.get(sid));
+            if (boundDataModel && boundDataModel !== v09Models.get(sid)) {
+              v09Models.set(sid, boundDataModel);
+              messages.push(v09ModelMessage(sid, boundDataModel));
+            }
+          } else {
+            const boundDataModel = autoBindFormInputs(ensured, isRecord(targetSurface.dataModel) ? targetSurface.dataModel : undefined);
+            if (boundDataModel) targetSurface.dataModel = boundDataModel;
+          }
           messages.push(msg as unknown as ProcessableMessage);
         }
         continue;
@@ -1943,6 +1977,20 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
     return { ok: false, error: "유효한 A2UI 메시지(createSurface / updateComponents / updateDataModel)가 없습니다." };
   }
 
+  // A v0.9 label on a surface that was created as v1.0 (inline components) would mismatch its later messages: follow the surface.
+  const surfaceVersion = new Map<string, unknown>();
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (isRecord(msg.createSurface)) surfaceVersion.set(String(msg.createSurface.surfaceId), msg.version);
+  }
+  for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (isRecord(msg.createSurface) || msg.version !== "v0.9") continue;
+    const body = isRecord(msg.updateComponents) ? msg.updateComponents
+      : isRecord(msg.updateDataModel) ? msg.updateDataModel
+      : isRecord(msg.deleteSurface) ? msg.deleteSurface
+      : undefined;
+    if (body && surfaceVersion.get(String(body.surfaceId)) === "1.0") msg.version = "1.0";
+  }
+
   // A surface's tree can span createSurface and later updateComponents messages: bound it as a whole.
   const componentsBySurface = new Map<string, Array<Record<string, unknown>>>();
   for (const msg of messages as unknown as Array<Record<string, unknown>>) {
@@ -1961,6 +2009,9 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
     return { ok: false, error: DEPTH_REJECTED_ERROR };
   }
   for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    if (msg.version === "v0.9" && isRecord(msg.updateComponents) && Array.isArray(msg.updateComponents.components)) {
+      msg.updateComponents.components = msg.updateComponents.components.map(comp => toV09Bindings(comp));
+    }
     if (msg.version !== "1.0") continue;
     const body = isRecord(msg.createSurface) ? msg.createSurface : isRecord(msg.updateComponents) ? msg.updateComponents : undefined;
     if (body && Array.isArray(body.components)) body.components = body.components.map(comp => toV1Bindings(comp));

@@ -20,10 +20,27 @@ export function QuestionCard({ request, onReply, onReplyForm }: { request: Data;
     {question.custom !== false && <label>직접 답변<input value={custom[index] ?? ""} onChange={event => { setCustom(previous => previous.map((value, i) => i === index ? event.target.value : value)); if (!question.multiple) setAnswers(previous => previous.map((value, i) => i === index ? [] : value)); }} /></label>}
   </fieldset>)}<div className="toolbar"><button className="primary" disabled={busy || answers.some((answer, i) => !answer.length && !custom[i]?.trim())} onClick={() => void submit()}>답변 제출</button><button disabled={busy} onClick={() => void submit(true)}>질문 취소</button></div></article>;
 }
-export function PermissionCard({ request, onReply }: { request: Data; onReply: (request: Data, reply: "once" | "always" | "reject") => Promise<void> }) {
+export type PermissionOrigin = { tool?: string; detail?: string; callID?: string };
+/**
+ * The tool call that asked for a permission. v2 names it in `source` ({type:"tool", messageID, id});
+ * v1 in `tool` ({messageID, callID}). Neither names an MCP server or command apart from the tool itself,
+ * so only the loaded tool part's name and its target are shown; an unloaded call is named by its ID.
+ */
+export function permissionOrigin(request: Data, messages: UiMessage[]): PermissionOrigin | undefined {
+  const source = request.source?.type === "tool" ? { messageID: request.source.messageID, callID: request.source.id } : request.tool && typeof request.tool === "object" ? { messageID: request.tool.messageID, callID: request.tool.callID } : undefined;
+  if (typeof source?.callID !== "string" || !source.callID) return undefined;
+  const message = messages.find(item => item.info.id === source.messageID);
+  const part = message?.parts.find(item => item.type === "tool" && (item.callID === source.callID || item.id === source.callID));
+  if (!part) return { callID: source.callID };
+  const input = part.state?.input && typeof part.state.input === "object" ? part.state.input as Data : {};
+  const target = ["command", "url", "filePath", "path", "pattern", "query"].map(key => input[key]).find(value => typeof value === "string" && value.trim());
+  return { tool: String(part.tool ?? ""), ...(target ? { detail: String(target).slice(0, 200) } : {}) };
+}
+export function PermissionCard({ request, onReply, origin }: { request: Data; onReply: (request: Data, reply: "once" | "always" | "reject") => Promise<void>; origin?: PermissionOrigin }) {
   const [busy, setBusy] = useState(false);
   const answer = async (reply: "once" | "always" | "reject") => { if (busy) return; setBusy(true); try { await onReply(request, reply); } finally { setBusy(false); } };
-  return <article className="request-card permission-card" aria-label="권한 요청"><h3><AlertIcon size={14} /> 권한 확인 · {request.permission}</h3><p>요청 대상</p><ul>{(request.patterns ?? []).map((pattern: string) => <li key={pattern}><code>{pattern}</code></li>)}</ul><details><summary>도구·명령과 세부 범위</summary><pre>{JSON.stringify({ tool: request.tool, metadata: request.metadata }, null, 2)}</pre></details>
+  const originText = origin?.tool ? `요청한 도구: ${toolLabel(origin.tool) ? `${toolLabel(origin.tool)} (${origin.tool})` : origin.tool}${origin.detail ? ` · ${origin.detail}` : ""}` : origin?.callID ? `요청한 도구 호출: ${origin.callID}` : "";
+  return <article className="request-card permission-card" aria-label="권한 요청"><h3><AlertIcon size={14} /> 권한 확인 · {request.permission}</h3>{originText && <p className="permission-origin">{originText}</p>}{typeof request.message === "string" && request.message.trim() && <p className="permission-message">{request.message}</p>}<p>요청 대상</p><ul>{(request.patterns ?? []).map((pattern: string) => <li key={pattern}><code>{pattern}</code></li>)}</ul><details><summary>도구·명령과 세부 범위</summary><pre>{JSON.stringify({ tool: request.tool ?? request.source, metadata: request.metadata }, null, 2)}</pre></details>
     <div className="toolbar"><button className="primary" disabled={busy} onClick={() => void answer("once")}>한 번 허용</button><button disabled={busy} onClick={() => void answer("always")}>이 규칙 기억</button><button disabled={busy} onClick={() => void answer("reject")}>거부</button></div><small>기억할 범위: {(request.always ?? []).join(", ") || "서버가 정의한 요청 범위"}. OpenCode 정책의 always 응답이며 모든 작업의 영구 허용이 아닙니다.</small></article>;
 }
 function safeDownloadName(name: unknown): string {
@@ -174,9 +191,9 @@ export function hasVisibleContent(message: UiMessage): boolean {
 }
 export const messageText = (message: UiMessage) => message.parts.filter(part => part.type === "text" && !part.synthetic && !part.ignored).map(part => String(part.text ?? "")).join("\n");
 const time = (message: UiMessage) => message.info.time?.created ? new Date(message.info.time.created).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
-type CardProps = { message: UiMessage; continued?: boolean; enableA2ui?: boolean; isStreaming?: boolean; onFork: (messageID: string) => void; onRevert: (messageID: string) => void; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void; retryText?: string; onRetry?: (text: string) => void };
+type CardProps = { message: UiMessage; continued?: boolean; enableA2ui?: boolean; isStreaming?: boolean; onFork: (messageID: string) => void; onRevert: (messageID: string) => void; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void; retryText?: string; onRetry?: (text: string) => void; commandLabel?: string };
 /** Assistant steps of one reply share a header (`continued`); fork and revert belong to the user's prompt. */
-export const MessageCard = memo(function MessageCard({ message, continued, enableA2ui = true, isStreaming = false, onFork, onRevert, onOpenFile, onA2uiAction, retryText, onRetry }: CardProps) {
+export const MessageCard = memo(function MessageCard({ message, continued, enableA2ui = true, isStreaming = false, onFork, onRevert, onOpenFile, onA2uiAction, retryText, onRetry, commandLabel }: CardProps) {
   const user = message.info.role === "user";
   const [confirmRevert, setConfirmRevert] = useState(false);
   const rendered: Array<{ key: string | number; type: string; node: ReactNode }> = [];
@@ -215,7 +232,7 @@ export const MessageCard = memo(function MessageCard({ message, continued, enabl
     ? (message.info.metadata?.source === "a2ui" ? (message.info.metadata as Data) : parseA2uiActionText(messageText(message)))
     : null;
   return <article className={`message ${user ? "user" : "assistant"}${continued ? " continued" : ""}${a2uiMeta ? " a2ui-action-msg" : ""}`} data-message-id={message.info.id}>
-    {!continued && <header><strong className={user ? undefined : "assistant-name"}>{!user && <SparkleIcon size={12} />}{user ? "나" : message.info.agent ?? "OpenCode"}</strong><time>{time(message)}</time>
+    {!continued && <header><strong className={user ? undefined : "assistant-name"}>{!user && <SparkleIcon size={12} />}{user ? "나" : message.info.agent ?? "OpenCode"}</strong>{user && commandLabel && <span className="command-badge" title="이 패널에서 보낸 커맨드">{commandLabel}</span>}<time>{time(message)}</time>
       {ttftLabel && <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">{ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}</small>}
       {user && <span className="message-actions"><button onClick={() => onFork(message.info.id)}>여기서 분기</button><button onClick={() => setConfirmRevert(true)}>이전으로 되돌리기</button></span>}</header>}
     {confirmRevert && <div className="inline-confirm" role="group" aria-label="되돌리기 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setConfirmRevert(false); } }}><p>이 메시지 이전으로 대화·서버 파일 변경을 되돌릴까요? 이미 완료된 웹사이트 작업은 되돌리지 않습니다.</p><div className="toolbar"><button className="stop" onClick={() => { setConfirmRevert(false); onRevert(message.info.id); }}>되돌리기 확인</button><button autoFocus onClick={() => setConfirmRevert(false)}>취소</button></div></div>}
