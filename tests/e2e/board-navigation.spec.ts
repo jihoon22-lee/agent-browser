@@ -184,13 +184,16 @@ test('B10 rechecks an earlier iframe edited during a later close check',async()=
   const created=await world.ok('browser_tabs',{operationId,action:'new',url:world.fixture.base+'/close-race.html'});
   closeNewTab={snapshotError:created.data?.snapshotError??null,frames:created.data?.snapshot?.frames?.map((f:any)=>({frameId:f.frameId,elements:f.elements?.length,error:f.error}))??null};
   const owned=world.context.pages().find(p=>p.url().endsWith('/close-race.html'))!;
-  // The operation opens its tab in the background, where Chrome may not paint the iframes yet;
-  // visibility is a rendering check, so look at the tab first. The product's snapshot above already read both frames.
   await owned.bringToFront();
-  closePhase='first-frame-visible';
-  await expect(owned.frameLocator('iframe').first().locator('input').first()).toBeVisible();
-  closePhase='last-frame-visible';
-  await expect(owned.frameLocator('iframe').last().locator('input').first()).toBeVisible();
+  // The extension opened this tab, so Playwright attaches to it while its iframes are still loading. An iframe that
+  // commits during that attach gets no Playwright utility world, and a frame locator then waits for one with no
+  // deadline: the first check of expect() is not bounded by the expect timeout. Read the frames in their main world,
+  // which Chrome always reports. The product's snapshot above already read both frames.
+  const draft=async(mark:string)=>(await owned.frames().find(f=>f.url().includes(mark))?.evaluate(()=>document.querySelector('input')?.value))??null;
+  closePhase='first-frame-ready';
+  await expect.poll(()=>draft('earlier=1')).toBe('');
+  closePhase='last-frame-ready';
+  await expect.poll(()=>draft('later=1')).toBe('');
   closePhase='snapshot';
   const before=await snapshot(operationId),tabId=await world.tabId(owned);
   const worker=world.context.serviceWorkers()[0];
@@ -225,12 +228,12 @@ test('B10 rechecks an earlier iframe edited during a later close check',async()=
     expect(result.executed).toBe('no');
     expect(evidence.methods).not.toContain('close');
     expect(owned.isClosed()).toBe(false);
-    await expect(owned.frameLocator('iframe').first().locator('input').first()).toHaveValue('Unsaved during preflight');
+    await expect.poll(()=>draft('earlier=1')).toBe('Unsaved during preflight');
     closePhase='snapshot-after-dirty-close';
     const after=await snapshot(operationId);
     expect(after.frames.map((f:any)=>f.documentId)).toEqual(before.frames.map((f:any)=>f.documentId));
     // An unchanged clean multi-frame page still closes in one bounded attempt.
-    await owned.frameLocator('iframe').first().locator('input').first().evaluate((el:HTMLInputElement)=>{el.value=el.defaultValue;});
+    await owned.frames().find(f=>f.url().includes('earlier=1'))!.evaluate(()=>{const el=document.querySelector('input')!;el.value=el.defaultValue;});
     closePhase='clean-close';
     await world.ok('browser_tabs',{operationId,action:'close'});
     expect(owned.isClosed()).toBe(true);
