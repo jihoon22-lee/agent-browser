@@ -63,6 +63,28 @@ describe("parseA2uiBlock", () => {
     }
   });
 
+  it("repairs raw control characters inside strings and block comments without touching string contents", () => {
+    const textOf = (source: string) => {
+      const parsed = parseA2uiBlock(source);
+      expect(parsed.ok).toBe(true);
+      return parsed.ok ? (parsed.messages[0] as any).createSurface.components.find((c: any) => c.id === "root").text : undefined;
+    };
+    const wrap = (inner: string) => `{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Text",${inner}}]}}`;
+    // Raw newline, tab and carriage return inside a string literal.
+    expect(textOf(wrap('"text":"첫 줄\n둘째\t줄\r끝"'))).toBe("첫 줄\n둘째\t줄\r끝");
+    // Other control characters and a backslash followed by a raw newline.
+    expect(textOf(wrap('"text":"a\u0001b\\\nc"'))).toBe("a\u0001b\nc");
+    // Block comments outside strings, including before a trailing comma's closer.
+    expect(textOf(wrap('/* 설명 */ "text": /* 값 */ "본문" /* 끝 */'))).toBe("본문");
+    expect(textOf(wrap('"text":"x", /* 남은 */'))).toBe("x");
+    expect(textOf(wrap('"text":"x", // 남은\n'))).toBe("x");
+    // Comment markers and escaped quotes inside a string survive, even when a repair is needed elsewhere.
+    expect(textOf(wrap('"text":"https://a.test/x /* no */ \\"q // r\\" end"\n/* c */'))).toBe('https://a.test/x /* no */ "q // r" end');
+    expect(textOf(wrap('"text":"줄\n바꿈 // 유지 /* 유지 */"'))).toBe("줄\n바꿈 // 유지 /* 유지 */");
+    // An unterminated block comment fails cleanly.
+    expect(parseA2uiBlock(wrap('"text":"x" /* 열린 주석')).ok).toBe(false);
+  });
+
   it("rejects empty, malformed, and oversized payloads cleanly", () => {
     expect(parseA2uiBlock("").ok).toBe(false);
     expect(parseA2uiBlock("{broken json").ok).toBe(false);

@@ -1334,13 +1334,62 @@ function normalizeVersion(raw: unknown): string {
   return "1.0";
 }
 
+const CONTROL_ESCAPES: Record<string, string> = { "\n": "n", "\r": "r", "\t": "t", "\b": "b", "\f": "f" };
+
+/** Escape body (without the backslash) for a raw control character found inside a JSON string literal. */
+function controlEscapeBody(ch: string): string {
+  return CONTROL_ESCAPES[ch] ?? `u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+}
+
+/**
+ * Repairs model-written near-JSON without interpreting it: escapes raw control characters inside string
+ * literals, removes `//` and `/* *\/` comments outside strings, then drops trailing commas.
+ */
 function stripTrailingCommasAndComments(input: string): string {
-  let out = "";
+  let uncommented = "";
   let inStr = false;
   let escaped = false;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]!;
     const next = input[i + 1];
+    if (inStr) {
+      if (ch < " ") {
+        // A raw control character is invalid inside a JSON string; keep it as its escape.
+        uncommented += escaped ? controlEscapeBody(ch) : `\\${controlEscapeBody(ch)}`;
+        escaped = false;
+        continue;
+      }
+      uncommented += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      uncommented += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < input.length && input[i] !== "\n") i++;
+      if (i < input.length) uncommented += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = input.indexOf("*/", i + 2);
+      if (end < 0) break;
+      uncommented += " ";
+      i = end + 1;
+      continue;
+    }
+    uncommented += ch;
+  }
+
+  let out = "";
+  inStr = false;
+  escaped = false;
+  for (let i = 0; i < uncommented.length; i++) {
+    const ch = uncommented[i]!;
     if (inStr) {
       out += ch;
       if (escaped) escaped = false;
@@ -1353,15 +1402,10 @@ function stripTrailingCommasAndComments(input: string): string {
       out += ch;
       continue;
     }
-    if (ch === "/" && next === "/") {
-      while (i < input.length && input[i] !== "\n") i++;
-      if (i < input.length) out += "\n";
-      continue;
-    }
     if (ch === ",") {
       let j = i + 1;
-      while (j < input.length && /\s/.test(input[j]!)) j++;
-      if (input[j] === "}" || input[j] === "]") continue;
+      while (j < uncommented.length && /\s/.test(uncommented[j]!)) j++;
+      if (uncommented[j] === "}" || uncommented[j] === "]") continue;
     }
     out += ch;
   }
