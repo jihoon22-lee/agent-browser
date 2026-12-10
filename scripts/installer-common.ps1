@@ -743,7 +743,7 @@ function Start-OwnedBridge($State, $Transaction=$null) {
     if ($existing) { $null = Stop-OwnedBridge $State $Transaction }
     $expectedExe = Get-FullPath $State.CurrentExe
     Assert-OwnedBridgeExe $State
-    $started =(Invoke-BridgeCapture $State @('start','--port',[string]$State.Port)) | ConvertFrom-Json
+    $started = (Invoke-BridgeCapture $State @('start','--port',[string]$State.Port)) | ConvertFrom-Json
     if ($started.running -ne $true -or [int]$started.port -ne [int]$State.Port -or (Get-FullPath $started.home) -ne (Get-FullPath $State.DataDir) -or [int]$started.pid -le 0) { throw 'Bridge start did not confirm the requested home and port.' }
     $pidFile = Join-Path $State.DataDir 'serve.pid'
     if (-not (Test-Path -LiteralPath $pidFile) -or [int](Read-Utf8Text $pidFile).Trim() -ne [int]$started.pid) { throw 'Bridge startup PID does not match serve.pid.' }
