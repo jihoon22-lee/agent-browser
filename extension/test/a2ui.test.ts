@@ -1,6 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { AGENT_BROWSER_CATALOG_ID, parseA2uiBlock } from "../src/sidepanel/a2ui/parser";
+import { MAX_GLOBAL_DEPTH, MessageProcessor } from "@a2ui/web_core";
+import { A2UI_MAX_NESTING_DEPTH, AGENT_BROWSER_CATALOG_ID, parseA2uiBlock } from "../src/sidepanel/a2ui/parser";
 import { safeV09Catalog } from "../src/sidepanel/a2ui/catalog";
 import { A2uiCard, formatA2uiActionMessage } from "../src/sidepanel/a2ui/A2uiCard";
 import { SafeMarkdown } from "../src/sidepanel/SafeMarkdown";
@@ -739,5 +740,143 @@ describe("A2uiCard & SafeMarkdown integration", () => {
     await act(async () => root.render(createElement(A2uiCard, { source: v08, markdownRenderer: plainMd })));
     expect(host.querySelector(".a2ui-fallback")).toBeNull();
     expect(host.textContent).toContain("v0.8 텍스트");
+  });
+});
+
+describe("A2UI 0.17.0 / v1.0 conformance", () => {
+  const surface = (components: unknown[], extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ version: "1.0", createSurface: { surfaceId: "s", catalogId: AGENT_BROWSER_CATALOG_ID, components, ...extra } });
+  const componentsOf = (parsed: ReturnType<typeof parseA2uiBlock>) =>
+    parsed.ok ? ((parsed.messages[0] as any).createSurface.components as Array<Record<string, any>>) : [];
+  /** Longest root-to-leaf path through child references, following each reference once per path. */
+  const treeDepth = (components: Array<Record<string, any>>): number => {
+    const byId = new Map(components.map(c => [c.id, c]));
+    const refs = (c: Record<string, any>): string[] => [
+      ...(Array.isArray(c.children) ? c.children : []),
+      ...[c.child, c.content, c.trigger].filter((v): v is string => typeof v === "string"),
+      ...(Array.isArray(c.tabs) ? c.tabs.map((t: any) => t.child) : []),
+    ];
+    let max = 0;
+    const stack: Array<[string, number, Set<string>]> = [["root", 0, new Set(["root"])]];
+    while (stack.length) {
+      const [id, depth, path] = stack.pop()!;
+      max = Math.max(max, depth);
+      for (const child of refs(byId.get(id) ?? {})) {
+        if (!byId.has(child) || path.has(child)) continue;
+        stack.push([child, depth + 1, new Set([...path, child])]);
+      }
+    }
+    return max;
+  };
+
+  it("uses the library's MAX_GLOBAL_DEPTH (50) as the nesting limit", () => {
+    expect(MAX_GLOBAL_DEPTH).toBe(50);
+    expect(A2UI_MAX_NESTING_DEPTH).toBe(MAX_GLOBAL_DEPTH);
+  });
+
+  it("truncates a flat component chain deeper than the limit with a visible notice", async () => {
+    const chain: Array<Record<string, unknown>> = Array.from({ length: 119 }, (_, i) => ({ id: i ? `c${i}` : "root", component: "Column", children: [`c${i + 1}`] }));
+    chain.push({ id: "c119", component: "Text", text: "가장 깊은 잎" });
+    const parsed = parseA2uiBlock(surface(chain));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    const comps = componentsOf(parsed);
+    expect(treeDepth(comps)).toBe(MAX_GLOBAL_DEPTH);
+    expect(comps.find(c => c.id === "c50")).toMatchObject({ component: "Text" });
+
+    const source = surface(chain);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.querySelector(".a2ui-warning-note")?.textContent).toContain("중첩 깊이가 상한(50단계)");
+    expect(host.querySelectorAll("a2ui-basic-column").length).toBe(MAX_GLOBAL_DEPTH);
+    expect(host.textContent).not.toContain("가장 깊은 잎");
+  });
+
+  it("keeps a tree exactly at the limit untouched and warns about nothing", () => {
+    const chain: Array<Record<string, unknown>> = Array.from({ length: 50 }, (_, i) => ({ id: i ? `c${i}` : "root", component: "Column", children: [`c${i + 1}`] }));
+    chain.push({ id: "c50", component: "Text", text: "잎" });
+    const parsed = parseA2uiBlock(surface(chain));
+    expect(parsed.ok && parsed.warnings).toEqual([]);
+    expect(treeDepth(componentsOf(parsed))).toBe(50);
+    expect(componentsOf(parsed).find(c => c.id === "c50")).toMatchObject({ component: "Text", text: "잎" });
+  });
+
+  it("truncates deep single-child slots (Card, Modal, Button, Tabs) and diamond-shared subtrees too", () => {
+    const comps: Array<Record<string, unknown>> = [];
+    const kinds = ["Card", "Modal", "Button", "Tabs"];
+    for (let i = 0; i < 70; i++) {
+      const id = i ? `n${i}` : "root", next = `n${i + 1}`, kind = kinds[i % kinds.length];
+      if (kind === "Card") comps.push({ id, component: "Card", child: next });
+      if (kind === "Modal") comps.push({ id, component: "Modal", trigger: "open_txt", content: next });
+      if (kind === "Button") comps.push({ id, component: "Button", child: next, action: { event: { name: "b" } } });
+      if (kind === "Tabs") comps.push({ id, component: "Tabs", tabs: [{ title: "탭", child: next }] });
+    }
+    comps.push({ id: "n70", component: "Text", text: "끝" }, { id: "open_txt", component: "Text", text: "열기" });
+    const parsed = parseA2uiBlock(surface(comps));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.ok && parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
+
+    // Two parents share one deep subtree: the longer path decides where it is cut.
+    const diamond: Array<Record<string, unknown>> = [
+      { id: "root", component: "Column", children: ["short", "c1"] },
+      { id: "short", component: "Column", children: ["shared"] },
+    ];
+    for (let i = 1; i < 45; i++) diamond.push({ id: `c${i}`, component: "Column", children: [`c${i + 1}`] });
+    diamond.push({ id: "c45", component: "Column", children: ["shared"] });
+    for (let i = 0; i < 20; i++) diamond.push({ id: i ? `s${i}` : "shared", component: "Column", children: [`s${i + 1}`] });
+    diamond.push({ id: "s20", component: "Text", text: "공유 잎" });
+    const parsedDiamond = parseA2uiBlock(surface(diamond));
+    expect(treeDepth(componentsOf(parsedDiamond))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
+  });
+
+  it("flattens inline trees up to the limit and says so when it drops deeper inline levels", () => {
+    const N = 3000;
+    const inline = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root",' +
+      '"component":"Column","children":[{'.repeat(N) + '"component":"Text","text":"leaf"' + "}]".repeat(N) + "}]}}";
+    const parsed = parseA2uiBlock(inline);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
+  });
+
+  it("rejects data nested deeper than the limit with a notice instead of overflowing the stack", async () => {
+    const deepContext = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","context":{"v":' +
+      "[".repeat(20_000) + "1" + "]".repeat(20_000) + '}}}},{"id":"t","component":"Text","text":"go"}]}}';
+    const deepModel = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"hi"}],"dataModel":' +
+      '{"a":'.repeat(15_000) + '"x"' + "}".repeat(15_000) + "}}";
+    for (const source of [deepContext, deepModel]) {
+      const parsed = parseA2uiBlock(source);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) expect(parsed.error).toContain("중첩 깊이가 상한(50단계)");
+      await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("중첩 깊이가 상한(50단계)");
+      expect(host.textContent).not.toContain("call stack");
+    }
+  });
+
+  it("shows a Korean notice instead of crashing the message list when processing throws", async () => {
+    const spy = vi.spyOn(MessageProcessor.prototype, "processMessagesWithErrors").mockImplementation(() => {
+      throw new RangeError("Maximum call stack size exceeded");
+    });
+    try {
+      const source = surface([{ id: "root", component: "Text", text: "안녕" }]);
+      await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("중첩 깊이");
+      expect(host.textContent).not.toContain("call stack");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps rendering a component cycle once, as before", async () => {
+    const source = surface([{ id: "root", component: "Column", children: ["a"] }, { id: "a", component: "Column", children: ["root", "t"] }, { id: "t", component: "Text", text: "순환" }]);
+    const parsed = parseA2uiBlock(source);
+    expect(parsed.ok && parsed.warnings).toEqual([]);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.textContent).toContain("순환");
   });
 });

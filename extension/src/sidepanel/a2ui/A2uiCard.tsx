@@ -3,7 +3,7 @@ import { A2uiSurface, MarkdownComponentContext, type ReactCatalogComponent } fro
 import { MessageProcessor, type ActionPayload, type ProcessableMessage, type SurfaceModel } from "@a2ui/web_core";
 import { injectBasicCatalogStyles } from "@a2ui/web_core/catalogs/basic/v1";
 import { A2UI_CATALOGS } from "./catalog";
-import { parseA2uiBlock } from "./parser";
+import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, type ParsedA2uiPayload } from "./parser";
 import { CopyButton } from "../CopyButton";
 import { SparkleIcon } from "../Icons";
 
@@ -109,6 +109,7 @@ type ProcessedState = {
 
 function humanizeA2uiError(raw: string): string {
   if (!raw) return "A2UI 카드를 렌더링하지 못했습니다.";
+  if (/call stack|recursion limit|logical depth/i.test(raw)) return `A2UI 카드의 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 표시하지 않습니다.`;
   if (/Invalid .* message|validation/i.test(raw)) return "A2UI 카드 형식에 일부 오류가 있어 원문 데이터를 접어 표시합니다.";
   if (/Catalog not found/i.test(raw)) return "지원하지 않는 A2UI 카탈로그 ID입니다.";
   if (/Surface .* not found/i.test(raw)) return "A2UI 서피스 정의가 누락되었습니다.";
@@ -140,7 +141,15 @@ export const A2uiCard = memo(function A2uiCard({
 
   useEffect(() => { ensureStyles(); }, []);
 
-  const parsed = useMemo(() => (streaming ? null : parseA2uiBlock(source)), [source, streaming]);
+  // The error boundary below wraps only the rendered surface: a throw here would take down the whole message list.
+  const parsed = useMemo((): ParsedA2uiPayload | null => {
+    if (streaming) return null;
+    try {
+      return parseA2uiBlock(source);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [source, streaming]);
 
   // Create and dispose MessageProcessor strictly inside useEffect so abandoned concurrent renders never leak processors.
   useEffect(() => {
@@ -174,7 +183,15 @@ export const A2uiCard = memo(function A2uiCard({
         },
       },
     );
-    const outErrors = processor.processMessagesWithErrors(parsed.messages);
+    const process = (messages: ProcessableMessage[]) => {
+      try {
+        return processor.processMessagesWithErrors(messages);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+        return [];
+      }
+    };
+    const outErrors = process(parsed.messages);
     for (const err of outErrors) {
       const msg = (err as { error?: { message?: string } })?.error?.message;
       if (msg) errors.push(msg);
@@ -184,9 +201,14 @@ export const A2uiCard = memo(function A2uiCard({
 
     // Resilient fallback: if one malformed component rolled back createSurface, retry with only valid components.
     if (renderable.length === 0 && errors.length > 0) {
-      const salvaged = isolateValidComponents(parsed.messages);
+      let salvaged: ProcessableMessage[] | null = null;
+      try {
+        salvaged = isolateValidComponents(parsed.messages);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
       if (salvaged) {
-        processor.processMessagesWithErrors(salvaged);
+        process(salvaged);
         allSurfaces = Array.from(processor.model.surfacesMap.values()) as SurfaceModel<ReactCatalogComponent>[];
         renderable = allSurfaces.filter(hasKnownRoot);
       }
