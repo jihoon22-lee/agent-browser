@@ -43,7 +43,8 @@ function killGroup(child, signal) {
 function cleanupSync() {
   for (const child of live) killGroup(child, 'SIGKILL');
   live.clear();
-  if (tempRoot) { rmSync(tempRoot, { recursive: true, force: true }); tempRoot = null; }
+  // Retries cover a just-killed child that is still closing files inside the root.
+  if (tempRoot) { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); tempRoot = null; }
 }
 process.on('exit', cleanupSync);
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.on(signal, () => { cleanupSync(); process.exit(code); });
@@ -225,7 +226,9 @@ async function main() {
 
   // OpenCode puts its working directory and temp folder into the model's system prompt.
   tempRoot = await mkdtemp(join(tmpdir(), 'run-'));
-  assertNeutralPath(tempRoot, [userInfo().username, homedir(), 'agent-browser', 'agentbrowser', fileURLToPath(new URL('../..', import.meta.url))]);
+  // Enforced for the permitted provider, whose requests must carry no user or project names. (Zen runs keep
+  // working with a Windows %TEMP% under the user profile.)
+  if (permitted) assertNeutralPath(tempRoot, [userInfo().username, homedir(), 'agent-browser', 'agentbrowser', fileURLToPath(new URL('../..', import.meta.url))]);
   const workspace = join(tempRoot, 'work');
   const configPath = join(tempRoot, 'opencode.json');
   await mkdir(workspace, { recursive: true, mode: 0o700 });

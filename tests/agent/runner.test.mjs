@@ -131,6 +131,8 @@ test('provider access denial and generic API failures retain an actionable stop 
   assert.match(stopReason([], 'timestamp=x level=ERROR run=r message="stream error" providerID=opencode error.error="AI_APICallError: Free usage limit reached."'), /quota|rate/i);
   assert.match(stopReason([], 'timestamp=x level=ERROR run=r message="stream error" providerID=opencode error.error="AI_APICallError: socket hang up"'), /stream error/);
   assert.equal(stopReason([], 'timestamp=x level=INFO run=r message="stream" providerID=opencode'), null);
+  assert.equal(stopReason([], 'timestamp=2026-12-10T13:52:31.429Z level=INFO run=a429b message="ok"'), null);
+  assert.match(stopReason([], 'APIError: status 429 Too Many Requests'), /quota|rate/i);
   assert.match(stopReason([{ type: 'retry', attempt: 2, error: { type: 'provider.transport', message: 'ECONNREFUSED' } }]), /Model\/API request failed/);
 });
 

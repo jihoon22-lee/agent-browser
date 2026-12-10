@@ -144,7 +144,7 @@ export function isolatedEnvironmentV2(base, root, config, { permitted = false } 
 /** Path fragments that must not reach the model's system prompt (it includes the working directory). */
 export function assertNeutralPath(path, markers) {
   const lower = String(path).toLowerCase();
-  for (const marker of markers) if (marker && marker.length >= 3 && lower.includes(marker.toLowerCase())) throw new Error('The run directory is not neutral; set TMPDIR to a neutral folder');
+  for (const marker of markers) if (marker && marker.length >= 3 && lower.includes(marker.toLowerCase())) throw new Error('The run directory is not neutral; set TMPDIR (Windows: TEMP) to a neutral folder');
 }
 
 const masked = (actual, expected) => {

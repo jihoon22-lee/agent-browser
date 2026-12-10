@@ -209,7 +209,8 @@ export function stopReason(events, stderr = '', paid = false) {
     return 'OpenCode reported an error; further runs stopped';
   }
   if (/FreeTierError|free tier can only be used/i.test(stderr)) return 'Zen free-tier access denied; further runs stopped';
-  if (/quota|rate[ _-]?limit|usage limit|429|insufficient.{0,20}credit|payment required/i.test(stderr)) return 'Model quota/rate limit or billing error; further runs stopped';
+  // A bare 429 would also match log timestamps such as .429Z; require a status context.
+  if (/quota|rate[ _-]?limit|usage limit|(?:status|HTTP|code)\D{0,3}429\b|insufficient.{0,20}credit|payment required/i.test(stderr)) return 'Model quota/rate limit or billing error; further runs stopped';
   // v1 retries a failed model stream silently (no JSON event); its ERROR log line is the only signal.
   if (/level=ERROR[^\n]*message="stream error"/.test(stderr)) return 'Model/API stream error reported by OpenCode; further runs stopped';
   return null;
