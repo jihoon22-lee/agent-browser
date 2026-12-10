@@ -25,7 +25,13 @@ WSL 설치본이 **1.19.3**으로 자동 갱신되어 같은 방식(격리 설�
 - **프로젝트:** `GET /project` 항목은 `{id, worktree, vcs, time, sandboxes}`. `?directory=` 또는 `x-opencode-directory` 헤더로 세션을 그 폴더에 만들고 거른다. git이 아닌 폴더는 `{id:"global", worktree:"/"}`가 된다.
 - **MCP 상태:** `GET /mcp` → `{name:{status, error?}}`. `POST /mcp/{name}/connect`는 연결된 서버도 다시 띄우고, 죽은 프로세스를 되살린다. 프로세스가 죽으면 `failed`로 남는다. 이벤트는 `mcp.tools.changed {server}`뿐이며 연결·해제에는 이벤트가 없다.
 - **VCS:** `GET /vcs?directory=` → `{branch, default_branch}`. 브랜치를 바꿔도 `vcs.branch.updated`가 오지 않았고 `/instance/dispose` 전까지 이전 값이 남았다.
-- 측정 중 서버 전체가 77–110초 멈추는 일이 네 번 있었다(로그에 "background dependency install failed"). 원인은 확인하지 못했다.
+- 측정 중 서버 전체가 77–110초 멈추는 일이 네 번 있었다(로그에 "background dependency install failed"). 이 측정에서는 원인을 확인하지 못했고, 첫 시작 정지는 아래 절에서 따로 측정했다.
+
+### 첫 시작 응답 정지 (1.19.6 실측, 2026-12-11)
+
+비어 있는 설정 폴더로 1.19.x를 처음 시작하면 시작 약 8초 뒤부터 약 75초 동안 서버가 HTTP 요청에 응답하지 않는다. 이 동안 주 스레드가 CPU를 약 100% 쓰고 로그에는 오류나 경고가 남지 않으며, 끝나면 저절로 정상으로 돌아온다. 1.19.6에서 측정했고 1.19.5에서도 같은 증상을 확인했다. 원인은 OpenCode가 프로세스 안에서 `@opencode-ai/plugin`과 그 의존성을 설정 폴더에 npm으로 설치하는 작업이다. 설치 중에 설정 폴더에 `node_modules`가 생기고 npm 레지스트리로 나가는 연결이 열려 있었다. 스택 추적이 아니라 이 관찰과 `node_modules`가 있을 때 정지가 없는 대조로 추정한 것이다. `node_modules`가 이미 있는 설정 폴더로 다시 시작하면 정지하지 않았고, `node_modules`와 npm 캐시를 지우면 다시 정지했다. `OPENCODE_DISABLE_LSP_DOWNLOAD`, `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_DEFAULT_PLUGINS`는 어느 것도 정지를 없애지 못했다. 격리된 임시 환경에서 측정했고 사용자의 전역 OpenCode 설정은 건드리지 않았다.
+
+이 제품에서는 새 설정 폴더로 OpenCode를 처음 시작할 때 1분이 넘게 응답이 없는 것처럼 보일 수 있다. 이후 시작은 정상이다. OpenCode 쪽 동작이므로 제품은 이를 우회하지 않는다.
 
 ## 확인된 서버 특성
 

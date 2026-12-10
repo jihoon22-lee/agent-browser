@@ -155,6 +155,10 @@ WSL interop이 막혀 있거나 Windows에서 WSL localhost로 접근할 수 없
 
 **이미 실행 중인 서버**는 서버 관리자가 먼저 실행해야 합니다. 주소는 서버 루트의 HTTP(S) 주소를 사용하고 `/api` 등 경로 접두사, 쿼리 문자열, 주소 안의 인증정보를 넣지 않습니다. 401 또는 403이 나면 오류가 OpenCode 서버 인증에서 나온 것인지 모델 공급자에서 나온 것인지 먼저 구분합니다.
 
+### OpenCode 1.19.x를 처음 시작한 직후 1분가량 응답이 없음
+
+설정 폴더가 비어 있는 상태에서 OpenCode 1.19.x를 처음 시작하면 OpenCode가 `@opencode-ai/plugin` 패키지를 설치하는 동안 서버가 약 75초 응답하지 않을 수 있습니다. AgentBrowser의 문제가 아니며 첫 시작이 끝날 때까지 기다리면 됩니다. 같은 설정 폴더로 다시 시작할 때는 나타나지 않았습니다. 측정 내용은 [OpenCode v1 호환성](./opencode-v1-compatibility.md#첫-시작-응답-정지-1196-실측-2026-12-11)을 참고하세요.
+
 ## 5. 브라우저 MCP·Bridge 포트 변경 문제
 
 대화는 가능하지만 브라우저 도구가 없거나 **browser MCP is unavailable or not connected**가 나오면 **대화 → 작업 도구 → 커맨드·스킬·MCP**와 연결 진단을 확인합니다.
