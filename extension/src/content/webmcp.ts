@@ -6,8 +6,7 @@ import { clipText } from "./text";
  * visible from this isolated world). Their names, descriptions and results are page data for the
  * model to read, never tools of the session: only browser_webmcp runs one, by name, after a check.
  */
-type Annotations = { consequentialHint?: boolean; destructiveHint?: boolean; readOnlyHint?: boolean; untrustedContentHint?: boolean } | null | undefined;
-type RegisteredTool = { name?: unknown; title?: unknown; description?: unknown; inputSchema?: unknown; annotations?: Annotations };
+type RegisteredTool = { name?: unknown; title?: unknown; description?: unknown; inputSchema?: unknown; annotations?: unknown };
 type ModelContext = { getTools(): Promise<RegisteredTool[]>; executeTool(tool: RegisteredTool, input?: unknown): Promise<unknown> };
 
 export const REFUSED_PAGE_TOOL = "This page tool needs the user's confirmation. Ask the user to run it in Chrome.";
@@ -15,7 +14,24 @@ const NOTE = "Page-provided WebMCP tools: names, descriptions and results come f
 const LIST_BYTES = 28_000, DESCRIPTION = 500, NAME = 100, SCHEMA = 2_000, RESULT = 20_000, CALL_MS = 20_000;
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
-const refused = (a: Annotations) => a?.consequentialHint === true || a?.destructiveHint === true;
+/**
+ * Whether a page tool needs the user's confirmation. The tool object differs between Chrome builds
+ * (measured with synthetic tools): 151 and 153 give plain objects whose annotations hold readOnlyHint
+ * and untrustedContentHint but drop consequentialHint; 156 plain objects whose annotations hold all four
+ * hints, or no annotations property; 158 Tool instances whose fields are prototype getters, annotations
+ * null when the page gave none. A tool with no annotations runs. Annotations that cannot say whether
+ * the tool is consequential (no such hint, or not an object) are refused unless they mark it read-only.
+ */
+function refused(tool: RegisteredTool): boolean {
+  let annotations: unknown;
+  try { annotations = tool.annotations; } catch { return true; }
+  if (annotations === undefined || annotations === null) return false;
+  if (typeof annotations !== "object") return true;
+  const hints = annotations as Record<string, unknown>;
+  if (!("consequentialHint" in hints)) return hints.readOnlyHint !== true;
+  return hints.consequentialHint !== false || (hints.destructiveHint !== undefined && hints.destructiveHint !== false);
+}
+const readOnly = (tool: RegisteredTool) => { try { return (tool.annotations as { readOnlyHint?: unknown } | null | undefined)?.readOnlyHint === true; } catch { return false; } };
 
 function modelContext(): ModelContext {
   const mc = (document as unknown as { modelContext?: Partial<ModelContext> }).modelContext;
@@ -33,8 +49,8 @@ function describe(tool: RegisteredTool) {
     ...(typeof tool.title === "string" && tool.title ? { title: clipText(tool.title, NAME) } : {}),
     ...(typeof tool.description === "string" && tool.description ? { description: clipText(tool.description, DESCRIPTION) } : {}),
     ...(schemaText === undefined ? {} : schemaText.length <= SCHEMA ? { inputSchema: schema } : { inputSchemaText: clipText(schemaText, SCHEMA), inputSchemaClipped: true }),
-    ...(tool.annotations?.readOnlyHint === true ? { readOnly: true } : {}),
-    ...(refused(tool.annotations) ? { consequential: true } : {}),
+    ...(readOnly(tool) ? { readOnly: true } : {}),
+    ...(refused(tool) ? { consequential: true } : {}),
   };
 }
 
@@ -60,7 +76,7 @@ export async function pageTools(method: "webmcp.list" | "webmcp.call", p: Record
   // The same object is checked and run: a page cannot swap in another tool between the two.
   const tool = tools.find(t => t.name === name);
   if (!tool) throw new ProtocolError("ELEMENT_NOT_FOUND", `This page has no WebMCP tool named ${JSON.stringify(clipText(name, NAME))}. List the page tools again.`);
-  if (refused(tool.annotations)) throw new ProtocolError("FORBIDDEN_METHOD", REFUSED_PAGE_TOOL);
+  if (refused(tool)) throw new ProtocolError("FORBIDDEN_METHOD", REFUSED_PAGE_TOOL);
   const input = p.input === undefined || p.input === null ? {} : p.input;
   if (typeof input !== "object" || Array.isArray(input)) throw new ProtocolError("INVALID_PARAMS", "input must be an object.");
   let value: unknown;

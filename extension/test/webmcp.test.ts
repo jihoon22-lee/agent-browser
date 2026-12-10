@@ -67,6 +67,55 @@ it('refuses a consequential or destructive page tool without running it', async 
   expect(run).not.toHaveBeenCalled();
 });
 
+describe('reads the consequential hint from each tool shape Chrome has exposed', () => {
+  // Measured with --enable-blink-features=WebMCP on synthetic tools (registerTool with annotations
+  // {consequentialHint: true}, and without annotations).
+  const refusedNames = async (tools: unknown[]) => {
+    const run = context(tools as Tool[]);
+    const refused: string[] = [];
+    for (const tool of tools as Array<{ name: string }>)
+      await pageTools('webmcp.call', { name: tool.name }).catch((e: any) => { if (e.message === REFUSED_PAGE_TOOL) refused.push(tool.name); });
+    const listed: any = await pageTools('webmcp.list', {});
+    return { refused, listedConsequential: listed.tools.filter((t: any) => t.consequential).map((t: any) => t.name), ran: run.mock.calls.map(c => (c[0] as any).name) };
+  };
+  it('Chromium 156: plain objects, annotations with all four hints, or no annotations property', async () => {
+    const result = await refusedNames([
+      { name: 'plain', description: 'd', origin: 'https://example.test', title: '', window: null },
+      { name: 'flagged', description: 'd', annotations: { consequentialHint: true, debugging: false, readOnlyHint: false, untrustedContentHint: false } },
+      { name: 'cleared', description: 'd', annotations: { consequentialHint: false, debugging: false, readOnlyHint: false, untrustedContentHint: false } },
+    ]);
+    expect(result).toEqual({ refused: ['flagged'], listedConsequential: ['flagged'], ran: ['plain', 'cleared'] });
+  });
+  it('Chrome 158: Tool instances whose fields are prototype getters, annotations null when none', async () => {
+    class ChromeTool {
+      #fields: Record<string, unknown>;
+      constructor(fields: Record<string, unknown>) { this.#fields = fields; }
+      get name() { return this.#fields.name; }
+      get description() { return 'd'; }
+      get title() { return ''; }
+      get inputSchema() { return null; }
+      get annotations() { return this.#fields.annotations ?? null; }
+    }
+    const tools = [new ChromeTool({ name: 'plain' }), new ChromeTool({ name: 'flagged', annotations: { consequentialHint: true, debugging: false, readOnlyHint: false, untrustedContentHint: false } })];
+    expect(Object.keys(tools[1]!)).toEqual([]);
+    expect(await refusedNames(tools)).toEqual({ refused: ['flagged'], listedConsequential: ['flagged'], ran: ['plain'] });
+  });
+  it('Chromium 151 and 153: annotations without consequentialHint cannot say, so only a read-only one runs', async () => {
+    const result = await refusedNames([
+      { name: 'plain', description: 'd' },
+      { name: 'unsaid', description: 'd', annotations: { readOnlyHint: false, untrustedContentHint: false } },
+      { name: 'reader', description: 'd', annotations: { readOnlyHint: true, untrustedContentHint: false } },
+    ]);
+    expect(result).toEqual({ refused: ['unsaid'], listedConsequential: ['unsaid'], ran: ['plain', 'reader'] });
+  });
+  it('an annotations value it cannot read is refused', async () => {
+    const throwing = { name: 'throwing', description: 'd', get annotations(): unknown { throw new Error('synthetic'); } };
+    const result = await refusedNames([{ name: 'text', description: 'd', annotations: '{"consequentialHint":true}' }, throwing, { name: 'truthy', description: 'd', annotations: { consequentialHint: 1 } }]);
+    expect(result.refused).toEqual(['text', 'throwing', 'truthy']);
+    expect(result.ran).toEqual([]);
+  });
+});
+
 it('reports an unknown tool, a failing tool and a tool that does not answer', async () => {
   context(notes);
   await expect(pageTools('webmcp.call', { name: 'missing' })).rejects.toMatchObject({ code: 'ELEMENT_NOT_FOUND' });

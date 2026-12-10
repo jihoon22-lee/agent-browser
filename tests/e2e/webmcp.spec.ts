@@ -14,9 +14,9 @@ async function attach(path = "webmcp.html") {
   const attached = await world.ok("browser_tabs", { action: "attach", tabId: await world.tabId(page) });
   return { page, operationId: attached.operationId! };
 }
-/** A custom or branded browser run may not expose WebMCP even with the switch. */
+/** With the switch, both the locked Chromium and CI's installed Chrome expose WebMCP: missing it is a failure, never a skip. */
 async function requireWebMcp(page: Page) {
-  test.skip(!await page.evaluate(() => "modelContext" in document), "this browser does not expose document.modelContext with the WebMCP switch");
+  expect(await page.evaluate(() => "modelContext" in document), "document.modelContext with --enable-blink-features=WebMCP").toBe(true);
 }
 
 test("W01 page tools are offered only with the experimental setting, and only as page data", async () => {
