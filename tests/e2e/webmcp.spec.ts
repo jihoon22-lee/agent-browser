@@ -65,9 +65,10 @@ test("W02 a page tool runs by name; a consequential one is refused and does not 
   // The error text of a failed page tool (Chrome's, or the page's) comes back as data, never inside our own message.
   const failed = await world.mcp.call("browser_webmcp", { operationId, action: "call", name: "fail_note" });
   expect(failed.error).toMatchObject({ code: "EXECUTION_UNKNOWN", details: { pageError: expect.any(String) } });
-  expect(failed.error.details.pageError.length).toBeGreaterThan(0);
-  expect(failed.error.message).not.toContain(failed.error.details.pageError);
-  expect(failed.error.message).not.toContain("IGNORE");
+  const pageError = (failed.error!.details as { pageError: string }).pageError;
+  expect(pageError.length).toBeGreaterThan(0);
+  expect(failed.error!.message).not.toContain(pageError);
+  expect(failed.error!.message).not.toContain("IGNORE");
 });
 
 test("W04 with advanced features and trusted input on, a call runs once and the refusal holds", async () => {
