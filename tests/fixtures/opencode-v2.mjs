@@ -315,7 +315,8 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (path === '/api/agent') return send({ data: agents });
       if (path === '/api/command') return send({ data: commands });
       if (path === '/api/skill') return send({ data: skills });
-      if (path === '/api/mcp') return send({ data: [{ name: 'browser', status: { type: 'connected' } }] });
+      // Real 2.4.5: data:[{name, status:{status:"connected"|"pending"|"disabled"|"failed"|"needs_auth", error?}}].
+      if (path === '/api/mcp') return send({ location: { directory }, data: [{ name: 'browser', status: { status: 'connected' } }] });
       if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
