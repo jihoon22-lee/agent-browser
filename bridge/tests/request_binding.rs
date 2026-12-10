@@ -383,3 +383,245 @@ async fn a_request_the_extension_or_the_user_ended_cannot_be_begun_again() {
     let resumed = begin("req-2").await;
     assert_eq!(err_code(&resumed), Some(agent_browser_bridge::rpc::ErrorCode::OperationInvalid), "{resumed:?}");
 }
+
+// ---- OpenCode v2: the MCP client names the calling session on every tool call ----
+
+/// Fake OpenCode v2: `/api/session/active` and `/api/session/{id}` from the shared value
+/// `{"active":{id:{"type":…}},"parents":{child:parent}}`. Returns its base URL and the paths asked.
+async fn fake_opencode_v2(world: Arc<Mutex<Value>>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 4096];
+            let read = stream.read(&mut buffer).await.unwrap();
+            let head = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
+            log.lock().unwrap().push(path.clone());
+            let world = world.lock().unwrap().clone();
+            let (status, body) = match path.strip_prefix("/api/session/") {
+                Some("active") => ("200 OK", json!({"data": world["active"]}).to_string()),
+                Some(id) if world["missing"].as_array().is_some_and(|missing| missing.contains(&json!(id))) => ("404 Not Found", json!({"name":"SessionNotFoundError"}).to_string()),
+                Some(id) => {
+                    let mut info = json!({"id": id, "time": {"created": 1, "updated": 1}});
+                    if let Some(parent) = world["parents"][id].as_str() { info["parentID"] = json!(parent); }
+                    ("200 OK", json!({"data": info}).to_string())
+                }
+                None => ("404 Not Found", "{}".to_string()),
+            };
+            let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    (base, asked)
+}
+
+struct V2 { _home: tempfile::TempDir, _serve: agent_browser_bridge::server::ServeHandle, port: u16, token: String, world: Arc<Mutex<Value>>, asked: Arc<Mutex<Vec<String>>>, ext: Ext }
+
+/// A Bridge with one v2 runtime launch `rid-v2` of profile `p`; no panel request is open yet.
+/// `grace` also bounds how long a closed MCP link may stay away.
+async fn setup_v2(grace: std::time::Duration) -> V2 {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = agent_browser_bridge::config::load_or_init(home.path()).unwrap();
+    let options = agent_browser_bridge::server::ServeOptions { home: home.path().to_path_buf(), port: 0 };
+    let serve = agent_browser_bridge::server::start_with_disconnect_grace(options, grace).await.unwrap();
+    let world = Arc::new(Mutex::new(json!({"active": {}, "parents": {}})));
+    let (base, asked) = fake_opencode_v2(world.clone()).await;
+    agent_browser_bridge::runtime::Manager::new(home.path().into(), serve.port)
+        .record_v2_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-v2", &base);
+    let ext = Ext::connect(serve.port, &cfg.token, false).await;
+    let port = serve.port;
+    V2 { _home: home, _serve: serve, port, token: cfg.token, world, asked, ext }
+}
+
+impl V2 {
+    async fn begin(&self, request: &str, session: &str, tab: i64, concurrent: bool) -> Envelope {
+        self.ext.request("request.begin", json!({"requestId":request,"clientId":"cli-1","tabId":tab,"profileId":"p","sessionId":session,"directory":DIR,"concurrent":concurrent})).await
+    }
+    /// A proxy of the v2 launch; its folder is not the request's, as when OpenCode runs one proxy for every folder.
+    async fn proxy(&self) -> Ws {
+        let mut ws = ws_connect(self.port, "/mcp-proxy", None).await.unwrap();
+        hello_with(&mut ws, "mcp", &self.token, "mcp-v2", json!({"cwd": "C:\\elsewhere", "runtimeId": "rid-v2"})).await;
+        ws
+    }
+    fn parent_lookups(&self) -> usize { self.asked.lock().unwrap().iter().filter(|path| *path != "/api/session/active").count() }
+}
+
+async fn tool_as(ws: &mut Ws, session: &str, name: &str, args: Value) -> Value {
+    let res = call(ws, "tool.call", json!({"name": name, "arguments": args, "sessionId": session})).await;
+    let Envelope::Res { ok: true, result: Some(r), .. } = res else { panic!("{res:?}") };
+    r
+}
+
+const LONG: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[tokio::test]
+async fn a_call_naming_the_request_session_is_bound_without_asking_the_runtime() {
+    let f = setup_v2(LONG).await;
+    assert!(matches!(f.begin("req", "ses_panel", 11, false).await, Envelope::Res { ok: true, .. }));
+    // Another conversation is working in the same runtime: without a session this would not bind.
+    *f.world.lock().unwrap() = json!({"active": {"ses_panel":{"type":"busy"},"ses_cli":{"type":"busy"}}, "parents": {}});
+    let mut mcp = f.proxy().await;
+    let read = tool_as(&mut mcp, "ses_panel", "browser_snapshot", json!({})).await;
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(f.ext.seen.lock().unwrap().iter().find(|(m, _)| m == "browser.tabs.get").unwrap().1["tabId"], 11, "the request's tab is attached");
+    assert!(f.asked.lock().unwrap().is_empty(), "the session itself decides: {:?}", f.asked.lock().unwrap());
+}
+
+#[tokio::test]
+async fn a_session_that_owns_no_request_is_never_bound_by_elimination() {
+    let f = setup_v2(LONG).await;
+    assert!(matches!(f.begin("req", "ses_panel", 11, false).await, Envelope::Res { ok: true, .. }));
+    let mut mcp = f.proxy().await;
+    let before = f.ext.methods().len();
+    // The only open request is not this session's, and this session has no parent.
+    let read = tool_as(&mut mcp, "ses_cli", "browser_snapshot", json!({})).await;
+    assert_eq!(read["error"]["code"], "OPERATION_REQUIRED", "{read}");
+    let attached = tool_as(&mut mcp, "ses_cli", "browser_tabs", json!({"action":"attach"})).await;
+    assert_eq!(attached["error"]["code"], "BROWSER_BUSY", "{attached}");
+    assert!(message(&attached).contains("another conversation") && !message(&attached).contains("requestId"), "{attached}");
+    assert_eq!(f.ext.methods().len(), before, "no browser command ran");
+    // A session the runtime does not have is as foreign.
+    *f.world.lock().unwrap() = json!({"active": {}, "parents": {}, "missing": ["ses_gone"]});
+    let gone = tool_as(&mut mcp, "ses_gone", "browser_tabs", json!({"action":"attach"})).await;
+    assert_eq!(gone["error"]["code"], "BROWSER_BUSY", "{gone}");
+    // A caller that names no session keeps the old advice.
+    let nameless = tool(&mut mcp, "browser_tabs", json!({"action":"attach"})).await;
+    assert!(message(&nameless).contains("Missing requestId"), "{nameless}");
+}
+
+#[tokio::test]
+async fn a_sub_session_is_bound_to_the_request_of_the_conversation_that_started_it() {
+    let f = setup_v2(LONG).await;
+    assert!(matches!(f.begin("req", "ses_panel", 11, false).await, Envelope::Res { ok: true, .. }));
+    *f.world.lock().unwrap() = json!({"active": {}, "parents": {"ses_grandchild":"ses_child","ses_child":"ses_panel"}});
+    let mut mcp = f.proxy().await;
+    let read = tool_as(&mut mcp, "ses_grandchild", "browser_snapshot", json!({})).await;
+    assert_eq!(read["ok"], true, "{read}");
+    let lookups = f.parent_lookups();
+    assert!(lookups >= 2, "the parents were read from the runtime: {:?}", f.asked.lock().unwrap());
+    let again = tool_as(&mut mcp, "ses_grandchild", "browser_snapshot", json!({})).await;
+    assert_eq!((again["ok"].clone(), again["operationId"].clone()), (json!(true), read["operationId"].clone()), "{again}");
+    assert_eq!(f.parent_lookups(), lookups, "a session's parent never changes: it is read once");
+}
+
+#[tokio::test]
+async fn unknown_parents_leave_the_call_unbound() {
+    let f = setup_v2(LONG).await;
+    assert!(matches!(f.begin("req", "ses_panel", 11, false).await, Envelope::Res { ok: true, .. }));
+    let mut mcp = f.proxy().await;
+    // A profile whose OpenCode is not running cannot say whose sub-session this is.
+    let other = f.ext.request("request.end", json!({"requestId":"req","clientId":"cli-1"})).await;
+    assert!(matches!(other, Envelope::Res { ok: true, .. }));
+    let begun = f.ext.request("request.begin", json!({"requestId":"req-x","clientId":"cli-1","tabId":11,"profileId":"p-stopped","sessionId":"ses_panel","directory":DIR})).await;
+    assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
+    let mut nameless_runtime = ws_connect(f.port, "/mcp-proxy", None).await.unwrap();
+    hello_with(&mut nameless_runtime, "mcp", &f.token, "mcp-ext", json!({"cwd": DIR})).await;
+    let attached = tool_as(&mut nameless_runtime, "ses_child", "browser_tabs", json!({"action":"attach"})).await;
+    assert!(message(&attached).contains("Missing requestId"), "not certain, so the old advice stands: {attached}");
+    // The launch's own proxy belongs to another profile than this request: never bound to it.
+    let wrong_profile = tool_as(&mut mcp, "ses_panel", "browser_tabs", json!({"action":"attach"})).await;
+    assert_eq!(wrong_profile["error"]["code"], "BROWSER_BUSY", "{wrong_profile}");
+    // A proxy outside any launch that names the request's own session is that conversation.
+    let direct = tool_as(&mut nameless_runtime, "ses_panel", "browser_snapshot", json!({})).await;
+    assert_eq!(direct["ok"], true, "{direct}");
+}
+
+#[tokio::test]
+async fn requests_running_beside_each_other_bind_each_session_to_its_own() {
+    let f = setup_v2(LONG).await;
+    assert!(matches!(f.begin("req-a", "ses_a", 11, true).await, Envelope::Res { ok: true, .. }));
+    assert!(matches!(f.begin("req-b", "ses_b", 12, true).await, Envelope::Res { ok: true, .. }));
+    let mut mcp = f.proxy().await;
+    let (a, b) = (tool_as(&mut mcp, "ses_a", "browser_snapshot", json!({})).await, tool_as(&mut mcp, "ses_b", "browser_snapshot", json!({})).await);
+    assert_eq!((a["ok"].clone(), b["ok"].clone()), (json!(true), json!(true)), "{a} {b}");
+    assert_ne!(a["operationId"], b["operationId"]);
+    let tabs: Vec<Value> = f.ext.seen.lock().unwrap().iter().filter(|(m, _)| m == "browser.tabs.get").map(|(_, p)| p["tabId"].clone()).collect();
+    assert_eq!(tabs, vec![json!(11), json!(12)], "each conversation got its own request's tab");
+    let again = tool_as(&mut mcp, "ses_a", "browser_snapshot", json!({})).await;
+    assert_eq!(again["operationId"], a["operationId"], "{again}");
+    // Without a session nothing is guessed between them, as before.
+    let nameless = tool(&mut mcp, "browser_snapshot", json!({})).await;
+    assert_eq!(nameless["error"]["code"], "OPERATION_REQUIRED", "{nameless}");
+}
+
+// ---- Operations started outside a panel request ----
+
+#[tokio::test]
+async fn an_operation_outside_the_panel_ends_when_its_link_closes() {
+    let f = setup_v2(std::time::Duration::from_millis(200)).await;
+    let mut mcp = f.proxy().await;
+    let attached = tool(&mut mcp, "browser_tabs", json!({"action":"attach","tabId":11})).await;
+    assert_eq!(attached["ok"], true, "{attached}");
+    let blocked = f.begin("req", "ses_panel", 11, false).await;
+    assert_eq!(err_code(&blocked), Some(agent_browser_bridge::rpc::ErrorCode::BrowserBusy), "it holds the browser while its client is there: {blocked:?}");
+    drop(mcp);
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let begun = f.begin("req", "ses_panel", 11, false).await;
+    assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
+}
+
+#[tokio::test]
+async fn an_operation_taken_up_by_another_link_survives_the_first_one_closing() {
+    let f = setup_v2(std::time::Duration::from_millis(300)).await;
+    let mut first = f.proxy().await;
+    let attached = tool(&mut first, "browser_tabs", json!({"action":"attach","tabId":11})).await;
+    assert_eq!(attached["ok"], true, "{attached}");
+    drop(first);
+    let mut second = f.proxy().await;
+    let read = tool(&mut second, "browser_snapshot", json!({"operationId": attached["operationId"]})).await;
+    assert_eq!(read["ok"], true, "{read}");
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let still = tool(&mut second, "browser_snapshot", json!({"operationId": attached["operationId"]})).await;
+    assert_eq!(still["ok"], true, "the client came back on a new link: {still}");
+}
+
+#[tokio::test]
+async fn a_finished_conversation_outside_the_panel_no_longer_holds_the_browser() {
+    let f = setup_v2(LONG).await;
+    *f.world.lock().unwrap() = json!({"active": {"ses_cli":{"type":"busy"}}, "parents": {}});
+    let mut mcp = f.proxy().await;
+    let attached = tool_as(&mut mcp, "ses_cli", "browser_tabs", json!({"action":"attach","tabId":11})).await;
+    assert_eq!(attached["ok"], true, "{attached}");
+    let blocked = f.begin("req", "ses_panel", 11, false).await;
+    assert_eq!(err_code(&blocked), Some(agent_browser_bridge::rpc::ErrorCode::BrowserBusy), "its conversation is still working: {blocked:?}");
+    let other = tool_as(&mut mcp, "ses_other", "browser_tabs", json!({"action":"attach","tabId":12})).await;
+    assert_eq!(other["error"]["code"], "BROWSER_BUSY", "{other}");
+    assert!(message(&other).contains("Another browser operation is running"), "{other}");
+    let own = tool_as(&mut mcp, "ses_cli", "browser_tabs", json!({"action":"attach","tabId":12})).await;
+    assert_eq!((own["error"]["code"].clone(), own["error"]["details"]["operationId"].clone()), (json!("BROWSER_BUSY"), attached["operationId"].clone()), "{own}");
+    assert!(message(&own).contains("This conversation already has a browser operation"), "{own}");
+    // The conversation finished without releasing the browser.
+    *f.world.lock().unwrap() = json!({"active": {}, "parents": {}});
+    let other = tool_as(&mut mcp, "ses_other", "browser_tabs", json!({"action":"attach","tabId":12})).await;
+    assert_eq!(other["ok"], true, "another conversation may start: {other}");
+    let late = tool_as(&mut mcp, "ses_cli", "browser_snapshot", json!({"operationId": attached["operationId"]})).await;
+    assert_eq!(late["error"]["code"], "CANCELLED", "{late}");
+    // The second conversation idles too: the panel gets the browser.
+    let begun = f.begin("req", "ses_panel", 11, false).await;
+    assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
+}
+
+#[tokio::test]
+async fn a_finished_sub_session_under_a_working_conversation_keeps_its_operation() {
+    let f = setup_v2(LONG).await;
+    *f.world.lock().unwrap() = json!({"active": {"ses_root":{"type":"busy"}}, "parents": {"ses_sub":"ses_root"}});
+    let mut mcp = f.proxy().await;
+    let attached = tool_as(&mut mcp, "ses_sub", "browser_tabs", json!({"action":"attach","tabId":11})).await;
+    assert_eq!(attached["ok"], true, "{attached}");
+    let blocked = f.begin("req", "ses_panel", 11, false).await;
+    assert_eq!(err_code(&blocked), Some(agent_browser_bridge::rpc::ErrorCode::BrowserBusy), "{blocked:?}");
+    let still = tool_as(&mut mcp, "ses_sub", "browser_snapshot", json!({"operationId": attached["operationId"]})).await;
+    assert_eq!(still["ok"], true, "{still}");
+    // A caller that names no session is only ended by its link.
+    let f = setup_v2(LONG).await;
+    let mut mcp = f.proxy().await;
+    let attached = tool(&mut mcp, "browser_tabs", json!({"action":"attach","tabId":11})).await;
+    assert_eq!(attached["ok"], true, "{attached}");
+    let blocked = f.begin("req", "ses_panel", 11, false).await;
+    assert_eq!(err_code(&blocked), Some(agent_browser_bridge::rpc::ErrorCode::BrowserBusy), "{blocked:?}");
+    assert!(f.asked.lock().unwrap().is_empty(), "nothing to ask the runtime about");
+}

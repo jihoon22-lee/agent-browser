@@ -28,6 +28,16 @@ pub struct Operation {
     pub target_epoch: u64,
     #[serde(skip)]
     pub input_connection: Option<String>,
+    /// The MCP connection that last called this operation. An operation outside the panel
+    /// ends when that link is gone and nothing else has used it since (handoff §11).
+    #[serde(skip)]
+    pub caller_connection: Option<String>,
+    /// The OpenCode session that made this operation and the runtime launch it runs in,
+    /// when the MCP client reported them (OpenCode v2 names the session on every call).
+    #[serde(skip)]
+    pub session: Option<String>,
+    #[serde(skip)]
+    pub runtime: Option<String>,
     /// The panel request this operation works for; None for a call outside the panel.
     #[serde(skip)]
     pub request: Option<String>,
@@ -173,9 +183,49 @@ impl OperationGate {
             Some(session)=>g.requests.iter().find(|r| r.scope.as_ref().is_some_and(|scope| scope.session==session))?,
             None=>{ let [r]=g.requests.as_slice() else { return None }; if r.overlapped { return None; } r }
         };
+        Self::binding_of(&g,r)
+    }
+
+    /// The open scoped request with this id, as it is now: a binding is checked again after any wait.
+    pub fn request_binding(&self, id: &str) -> Option<BoundRequest> {
+        let g=self.inner.lock().unwrap();
+        g.request(id).and_then(|r| Self::binding_of(&g,r))
+    }
+
+    /// Every open panel request whose runtime session the panel named.
+    pub fn scoped_requests(&self) -> Vec<BoundRequest> {
+        let g=self.inner.lock().unwrap();
+        g.requests.iter().filter_map(|r| Self::binding_of(&g,r)).collect()
+    }
+
+    fn binding_of(g:&GateInner, r:&RequestTarget) -> Option<BoundRequest> {
         let scope=r.scope.clone()?;
         let operation=g.request_op(r).filter(|o| o.state==OpState::Active).map(|o| o.id.clone());
         Some(BoundRequest{id:r.id.clone(),client:r.client.clone(),tab:r.tab,scope,operation})
+    }
+
+    /// Records who is using an operation: the MCP connection of this call and, once, the
+    /// session and runtime launch its client reported.
+    pub fn note_caller(&self, id: &str, connection: Option<&str>, session: Option<&str>, runtime: Option<&str>) {
+        let mut g=self.inner.lock().unwrap();
+        let Some(op)=g.op_mut(id) else { return };
+        if let Some(connection)=connection { op.caller_connection=Some(connection.into()); }
+        if op.session.is_none() && let Some(session)=session { op.session=Some(session.into()); op.runtime=runtime.map(String::from); }
+    }
+
+    /// Running operations outside every panel request: nothing but their caller ends them.
+    pub fn outside_requests(&self) -> Vec<Operation> {
+        self.inner.lock().unwrap().ops.iter().filter(|op| op.request.is_none()).cloned().collect()
+    }
+
+    /// Whether this operation still runs outside every panel request with the same last caller.
+    pub fn left_by(&self, id: &str, connection: &str) -> bool {
+        self.inner.lock().unwrap().op(id).is_some_and(|op| op.request.is_none() && op.caller_connection.as_deref()==Some(connection))
+    }
+
+    /// Whether this operation still runs outside every panel request for the same session.
+    pub fn held_by_session(&self, id: &str, session: &str) -> bool {
+        self.inner.lock().unwrap().op(id).is_some_and(|op| op.request.is_none() && op.session.as_deref()==Some(session))
     }
 
     fn request_matches(g:&GateInner,id:Option<&str>,client:&str)->Result<(),RpcError> {
@@ -259,7 +309,7 @@ impl OperationGate {
             client_id: client_id.to_string(),
             state: OpState::Active,
             current_tab_closed: tab_id.is_none(),
-            needs_observation:false,paused:false,handed_back:false,target_epoch:0,input_connection:None,
+            needs_observation:false,paused:false,handed_back:false,target_epoch:0,input_connection:None,caller_connection:None,session:None,runtime:None,
             request: request_id.map(String::from),
             owned_tabs: tab_id.into_iter().collect(), closed_tabs: HashSet::new(), recent_tabs: tab_id.into_iter().collect(),
         };

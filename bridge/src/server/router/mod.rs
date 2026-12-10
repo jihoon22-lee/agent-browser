@@ -7,7 +7,7 @@ pub use validate::validate;
 use batch::run_batch;
 use tabs::{add_open_tabs, run_tabs};
 use validate::{check_url, invalid, summarize, timeout_for, validate_action, without_null_options};
-use super::{conn::ServerState, now_ms, registry::{CommandClass, QueuedCommand}, timeline::TimelineEntry};
+use super::{binding::Binding, conn::ServerState, now_ms, registry::{CommandClass, QueuedCommand}, timeline::TimelineEntry};
 use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use serde::Serialize;
@@ -81,7 +81,9 @@ impl ToolOutcome {
 
 /// Who is calling: a managed runtime's proxy names its launch id and OpenCode directory.
 #[derive(Clone, Debug, Default)]
-pub struct Caller { pub runtime_id: Option<String>, pub cwd: Option<String>, pub connection_id: Option<String> }
+pub struct Caller { pub runtime_id: Option<String>, pub cwd: Option<String>, pub connection_id: Option<String>,
+    /// The OpenCode session making this call, when its MCP client names it (v2 does on every call).
+    pub session: Option<String> }
 
 pub async fn call_tool(state: &ServerState, name: &str, args: Value) -> ToolOutcome {
     call_tool_as(state, &Caller::default(), name, args).await
@@ -127,7 +129,13 @@ async fn bind_arguments(state: &ServerState, caller: &Caller, name: &str, args: 
     let page_tool = OPERATION_TOOLS.contains(&name);
     let wants_operation = omitted("operationId") && (page_tool || (tabs && matches!(action, Some("switch" | "close" | "release"))));
     if !wants_request && !wants_operation { return Ok((args.clone(), false)); }
-    let Some(bound) = super::binding::resolve(state, caller).await else { return Ok((args.clone(), false)); };
+    let bound = match super::binding::find(state, caller).await {
+        Binding::Bound(bound) => bound,
+        // Its session is known and owns no open request: "copy the requestId" would be wrong advice.
+        Binding::Foreign if wants_request => return Err(Box::new(ToolOutcome::rejected(name, None, RpcError::new(ErrorCode::BrowserBusy, Retry::Never,
+            "The browser is working for a request from another conversation, and no browser action ran. Wait until that request finishes, or ask the user to stop it in the side panel.")))),
+        Binding::Foreign | Binding::Unbound => return Ok((args.clone(), false)),
+    };
     let mut args = if args.is_object() { args.clone() } else { json!({}) };
     if wants_request {
         // A request that already has an operation adds new tabs to it, as an explicit caller would.
@@ -141,7 +149,7 @@ async fn bind_arguments(state: &ServerState, caller: &Caller, name: &str, args: 
             let mut attached = Box::pin(run_with(state, caller, "browser_tabs", &json!({"action":"attach","requestId":bound.id}), !read)).await;
             // A concurrent id-less call may have attached first: join the operation it made.
             if attached.error.as_ref().is_some_and(|error| error.code == ErrorCode::BrowserBusy)
-                && let Some(operation) = state.ops.bound_request().filter(|now| now.id == bound.id).and_then(|now| now.operation)
+                && let Some(operation) = state.ops.request_binding(&bound.id).and_then(|now| now.operation)
             {
                 // A write joining it has not seen the page either: hold it like a first write.
                 if tools::class_of(name, &args) == CommandClass::Write {
@@ -199,6 +207,10 @@ pub(super) async fn run_with_budget(state: &ServerState, caller: &Caller, name: 
     }
     let (bound_args, implicit) = match bind_arguments(state, caller, name, args).await { Ok(bound) => bound, Err(failed) => return *failed };
     let args = &bound_args;
+    // A call about to start an operation first ends the ones conversations left behind.
+    if name == "browser_tabs" && matches!(args["action"].as_str(), Some("attach" | "new")) && args.get("operationId").is_none() {
+        super::abandoned::release_idle(state, caller.session.as_deref()).await;
+    }
     let operation_id = args["operationId"].as_str();
     if needs_operation && operation_id.is_none() {
         return operation_required(name);
@@ -221,6 +233,14 @@ pub(super) async fn run_with_budget(state: &ServerState, caller: &Caller, name: 
         run_operation_tool(state, caller, name, args, &def.schema, budget).await
     };
     let creates = name == "browser_tabs" && (args["action"] == "attach" || (args["action"] == "new" && args.get("operationId").is_none()));
+    // The conversation that already holds the browser is told to carry on, not to wait for itself.
+    if creates && let Some(session) = caller.session.as_deref() && let Some(error) = outcome.error.as_mut()
+        && error.code == ErrorCode::BrowserBusy
+        && error.details["operationId"].as_str().is_some_and(|held| state.ops.held_by_session(held, session))
+    {
+        error.message = "This conversation already has a browser operation. Continue with its operationId (action=new or switch for another tab), or release it first.".into();
+    }
+    if let Some(id) = outcome.operation_id.as_deref() { state.ops.note_caller(id, caller.connection_id.as_deref(), caller.session.as_deref(), caller.runtime_id.as_deref()); }
     if creates && outcome.ok && let (Some(id),Some(conn))=(outcome.operation_id.as_deref(),caller.connection_id.as_deref()){state.ops.pin_input_connection(id,conn);}
     let mut created = CreatedOperation { state, id: if creates && outcome.ok { outcome.operation_id.clone() } else { None } };
     if follow_up {
@@ -541,7 +561,7 @@ mod tests {
     async fn an_unbound_caller_still_needs_an_operation_id() {
         let home = tempfile::tempdir().unwrap();
         let state = ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap());
-        let outcome = call_tool_as(&state, &Caller { runtime_id: Some("rid".into()), cwd: Some("/w".into()), connection_id: None }, "browser_snapshot", json!({})).await;
+        let outcome = call_tool_as(&state, &Caller { runtime_id: Some("rid".into()), cwd: Some("/w".into()), connection_id: None, session: None }, "browser_snapshot", json!({})).await;
         assert_eq!(outcome.error.as_ref().map(|e| e.code), Some(ErrorCode::OperationRequired));
         assert!(!outcome.created_operation);
     }

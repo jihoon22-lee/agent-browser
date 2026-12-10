@@ -210,14 +210,48 @@ async fn tools_list_works_without_any_serve_and_calls_report_disconnected() {
     assert!(started.elapsed() < std::time::Duration::from_secs(20), "the call waited longer than one start attempt: {:?}", started.elapsed());
 }
 
+/// OpenCode v2 names the calling session in `_meta` on every `tools/call` (measured on 2.4.5 and
+/// 2.5.1, with and without `initialize`). The proxy passes it on, so an id-less call is tied to
+/// that session's panel request; without it the same call is told to supply ids.
+#[tokio::test]
+async fn the_session_a_client_names_reaches_the_bridge_in_both_protocol_generations() {
+    let (home, serve, cfg) = common::start_test_serve().await;
+    let begin = |generation: &str| json!({"requestId":format!("req-{generation}"),"clientId":"cancel-fixture","tabId":if generation == "initialize" { 42 } else { 43 },"profileId":"p","sessionId":format!("ses_{generation}"),"directory":"C:\\w","concurrent":true});
+    let (_browser, _seen) = browser_with_requests(serve.port, &cfg.token, false, vec![begin("initialize"), begin("discover")]).await;
+    let outcome = |reply: &Value| serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let modern = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"0"}});
+    for generation in ["initialize", "discover"] {
+        let mut m = spawn_mcp(home.path(), serve.port).await;
+        let mut meta = json!({});
+        if generation == "initialize" { m.init().await; } else { meta = modern.clone(); }
+        let attach = |id: u32, meta: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"attach"},"_meta":meta}});
+        m.send(attach(10, meta.clone())).await;
+        let nameless = outcome(&m.recv_within(25).await);
+        assert!(nameless["error"]["message"].as_str().unwrap().contains("Missing requestId"), "{generation}: {nameless}");
+        meta["ai.opencode/sessionID"] = json!(format!("ses_{generation}"));
+        m.send(attach(11, meta)).await;
+        let named = outcome(&m.recv().await);
+        assert_eq!(named["ok"], true, "{generation}: {named}");
+        assert!(named["operationId"].is_string(), "{generation}: {named}");
+    }
+}
+
 fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
 
 // Synthetic extension only: no browser or model is involved.
 async fn cancellation_browser(port: u16, token: &str, delay_attach: bool) -> (tokio::task::JoinHandle<()>, tokio::sync::mpsc::UnboundedReceiver<(String, Value)>) {
+    browser_with_requests(port, token, delay_attach, vec![]).await
+}
+/// The same synthetic extension, after it has begun these panel requests.
+async fn browser_with_requests(port: u16, token: &str, delay_attach: bool, requests: Vec<Value>) -> (tokio::task::JoinHandle<()>, tokio::sync::mpsc::UnboundedReceiver<(String, Value)>) {
     use futures_util::{SinkExt, StreamExt};
     use agent_browser_bridge::rpc::{Envelope, parse_envelope};
     let mut ws = common::ws_connect(port, "/extension", Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")).await.unwrap();
     common::hello(&mut ws, "extension", token, "cancel-fixture").await;
+    for request in requests {
+        let begun = common::call(&mut ws, "request.begin", request).await;
+        assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
+    }
     let (seen, rx) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
         let (mut write, mut read) = ws.split();
@@ -229,7 +263,7 @@ async fn cancellation_browser(port: u16, token: &str, delay_attach: bool) -> (to
                 if let Ok(Envelope::Req {id, method, params, ..}) = parse_envelope(&text) {
                     let _ = seen.send((method.clone(), params.clone()));
                     let delay = method == "browser.wait" || (delay_attach && method == "browser.tabs.get");
-                    let value = if method == "browser.tabs.get" { json!({"tabId":42}) } else { json!({"executed":false}) };
+                    let value = if method == "browser.tabs.get" { json!({"tabId": params["tabId"].as_i64().unwrap_or(42)}) } else { json!({"executed":false}) };
                     let replies = replies.clone();
                     tokio::spawn(async move { if delay { tokio::time::sleep(std::time::Duration::from_millis(400)).await; } let _ = replies.send(Envelope::ok(id,value)); });
                 }

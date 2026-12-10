@@ -175,7 +175,20 @@ Extension 관리 RPC `request.begin {requestId, clientId, tabId?, profileId?, se
 - 그 런타임의 프로필이 요청의 `profileId`와 같고, 프록시 `cwd`가 요청 `directory`와 같다. OpenCode가 디렉터리 문자열로 인스턴스를 나누므로 드라이브 문자 대소문자와 구분자·끝 구분자만 무시하고 나머지는 그대로 비교한다. WSL은 `\\wsl.localhost\<배포판>\…`·`\\wsl$\…`를 Linux 경로로, `/mnt/<드라이브>/…` 폴더의 드라이브 경로(`C:\…`)를 `/mnt/c/…`로 바꿔 비교한다.
 - Bridge가 그 런타임의 `GET /session/status?directory=<directory>`를 직접 조회했을 때 idle이 아닌 세션(busy·retry·알 수 없는 새 상태)이 요청 세션뿐이다. 응답이 객체가 아니면 결합하지 않는다. 프로필·폴더가 맞지 않는 프록시는 이 조회 없이 거부한다. 같은 서버에 붙은 CLI 세션이나 다른 패널 세션이 작업 중이면 결합하지 않는다.
 
-`null`로 보낸 ID는 생략한 것으로 본다. 동시에 들어온 첫 호출들은 먼저 만들어진 작업을 함께 쓴다. 결합되면 `browser_tabs` attach/new의 `requestId`, switch/close/release와 페이지 도구의 `operationId`를 채운다. 페이지 도구인데 요청에 작업이 아직 없으면 캡처된 탭에 attach한 뒤 실행한다. 이 암묵 attach는 일반 attach와 같은 snapshot·쓰기 안전 규칙을 따르고, 호출이 취소되면 새 작업을 해제한다. 암묵 attach가 필요했던 호출이 쓰기 도구(navigate·click·fill·select·press·scroll)이면 실행하지 않고 attach 결과(snapshot·openTabs)를 `STALE_ELEMENT`(retry safe, executed no)로 돌려준다. 모델이 보지 않은 페이지에 쓰지 않기 위해서다. 요청에 작업이 이미 있으면 ID 없는 `new`는 그 작업에 탭을 추가한다. 조건이 하나라도 어긋나면 인수를 바꾸지 않으므로 기존 오류(`OPERATION_REQUIRED`, "Missing requestId…", 끝난 요청, 정지 후 30초 차단)가 그대로 난다. 외부 서버 프로필과 사용자가 직접 등록한 CLI MCP는 `runtimeId`가 없어 항상 명시 ID를 쓴다.
+**세션을 밝힌 호출(OpenCode v2).** OpenCode v2는 모든 `tools/call`의 `_meta["ai.opencode/sessionID"]`에 호출한 세션을 적는다(2.4.5·2.5.1 실측. `initialize`와 `server/discover` 양쪽, Code Mode 포함. v1 1.19.6은 보내지 않는다). MCP 프록시는 이를 `tool.call`의 선택 필드 `sessionId`(128자 이하 영숫자·`_`·`-`)로 넘기고, Bridge는 위 세 조건 대신 다음 규칙을 쓴다.
+- 그 세션이 연 범위 있는 요청이 있으면 그 요청에 결합한다. 런타임은 조회하지 않는다. 프록시에 `runtimeId`가 있으면 현재 기동이어야 하고 그 프로필이 요청의 `profileId`와 같아야 한다. `runtimeId`가 없는 프록시(외부 서버 프로필)도 세션이 요청의 세션과 같으면 결합한다.
+- 없으면 요청 프로필의 OpenCode에 `GET /api/session/{id}`를 보내 `parentID`를 따라 올라가고(최대 8단계, 한 번 읽은 부모는 기억) 상위 세션의 요청에 결합한다. 하위 에이전트 세션의 호출이 그 대화의 요청에 묶이는 경로다. `fork`는 따라가지 않는다.
+- 열린 어느 요청의 세션도 아니라고 확인되면 결합하지 않는다. 이때 ID 없는 attach/new는 "Missing requestId…" 대신 `BROWSER_BUSY`("다른 대화의 요청이 브라우저를 쓰는 중")로 끝난다. 요청이 하나뿐이라는 이유로 묶지 않는다.
+- 상위 세션을 확인하지 못하면(조회 실패, 실행 중이 아닌 프로필) 결합하지 않고 기존 오류가 난다.
+- 나란히 실행 중인 요청들도 세션으로 각자 결합된다. 세션 없는 호출은 지금처럼 겹친 요청에 결합하지 않는다.
+
+`null`로 보낸 ID는 생략한 것으로 본다. 동시에 들어온 첫 호출들은 먼저 만들어진 작업을 함께 쓴다. 결합되면 `browser_tabs` attach/new의 `requestId`, switch/close/release와 페이지 도구의 `operationId`를 채운다. 페이지 도구인데 요청에 작업이 아직 없으면 캡처된 탭에 attach한 뒤 실행한다. 이 암묵 attach는 일반 attach와 같은 snapshot·쓰기 안전 규칙을 따르고, 호출이 취소되면 새 작업을 해제한다. 암묵 attach가 필요했던 호출이 쓰기 도구(navigate·click·fill·select·press·scroll)이면 실행하지 않고 attach 결과(snapshot·openTabs)를 `STALE_ELEMENT`(retry safe, executed no)로 돌려준다. 모델이 보지 않은 페이지에 쓰지 않기 위해서다. 요청에 작업이 이미 있으면 ID 없는 `new`는 그 작업에 탭을 추가한다. 조건이 하나라도 어긋나면 인수를 바꾸지 않으므로 기존 오류(`OPERATION_REQUIRED`, "Missing requestId…", 끝난 요청, 정지 후 30초 차단)가 그대로 난다. 외부 서버 프로필과 사용자가 직접 등록한 CLI MCP는 `runtimeId`가 없으므로, 세션을 밝히지 않는 한 항상 명시 ID를 쓴다.
+
+**패널 밖 작업의 해제.** 요청 없이 만든 작업(CLI·TUI, 예약 실행)은 끝내 줄 요청이 없다. `browser_tabs release`와 사용자 Stop 외에 Bridge가 다음 두 경우에 끝낸다. 브라우저에는 `browser.cancel`을 보내고, 그 작업의 이후 호출은 `CANCELLED`다.
+- 그 작업을 마지막으로 호출한 MCP 연결이 닫힌 뒤 10초 동안 다른 연결이 그 작업을 쓰지 않았을 때. 프록시는 종료하거나 Bridge가 다시 시작할 때만 연결을 잃는다.
+- 새 패널 요청(`request.begin`)이나 작업을 새로 만드는 attach/new가 들어왔고, 작업을 만든 세션과 그 상위 세션이 모두 그 런타임의 `GET /api/session/active`에 없을 때. 관리 런타임의 프록시가 세션을 밝힌 작업에만 적용한다. 확인이 3초 안에 끝나지 않으면 이번에는 건너뛴다.
+
+세션을 밝히지 않는 클라이언트(v1 포함)의 작업은 연결이 닫힐 때만 끝난다. 자기 작업을 가진 세션이 다시 attach하면 `BROWSER_BUSY`의 `details.operationId`와 함께 그 작업으로 계속하라고 안내한다.
 
 `request.end {requestId, clientId, abort?:boolean}`는 정확히 일치하는 예약을 끝내고 content 명령을 취소한다. 정상 완료는 Released, 사용자 Stop(`abort:true`)은 Aborted로 남겨 이전 operation 호출에 CANCELLED를 반환한다. Stop 후 같은 client의 requestId 없는 attach/new는 30초 동안 CANCELLED이며, 명시적인 새 사용자 requestId는 즉시 사용할 수 있다. 이 유한한 중단 표시가 Bridge 재시작이나 30초 이후까지 모든 늦은 호출을 막는다고 보장하지 않는다. MCP tool.cancel/응답 전송 실패의 operation abort는 예약과 캡처한 기본 탭을 유지한다. Extension의 operation.abort는 사용자 중단으로 예약도 끝낸다.
 

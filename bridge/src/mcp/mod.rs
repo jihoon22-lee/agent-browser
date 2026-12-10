@@ -11,6 +11,10 @@ use rmcp::{
 };
 use std::sync::Arc;
 
+/// The `_meta` key under which OpenCode v2 names the session that makes a tool call
+/// (measured on 2.4.5 and 2.5.1; v1 sends only a progress token).
+const SESSION_META: &str = "ai.opencode/sessionID";
+
 pub(crate) const MAX_TOOL_TEXT_BYTES: usize = 40_000;
 
 /// OpenCode replaces a one-line tool result above its output limit with a "saved to file"
@@ -93,9 +97,12 @@ impl ServerHandler for BridgeMcp {
 
     async fn call_tool(&self, req: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
         let args = serde_json::Value::Object(req.arguments.unwrap_or_default());
+        // OpenCode v2 names the calling session in the request's `_meta`; v1 and other clients do not.
+        let session = [Some(&context.meta), req.meta.as_ref()].into_iter().flatten()
+            .find_map(|meta| meta.get(SESSION_META).and_then(serde_json::Value::as_str)).map(String::from);
         let mut outcome = self
             .client
-            .call_tool_cancellable(&req.name, args, context.ct.cancelled())
+            .call_tool_cancellable(&req.name, args, session.as_deref(), context.ct.cancelled())
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let mut ok = outcome["ok"].as_bool().unwrap_or(false);

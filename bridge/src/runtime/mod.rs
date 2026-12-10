@@ -472,10 +472,12 @@ impl Manager {
     }
     /// Integration tests: store a profile and a runtime record owned by this test process.
     #[doc(hidden)]
-    pub fn record_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
+    pub fn record_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) { self.record_for_tests(profile, instance, base_url, None) }
+    pub fn record_v2_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) { self.record_for_tests(profile, instance, base_url, Some(ApiVersion::V2)) }
+    fn record_for_tests(&self, profile: Value, instance: &str, base_url: &str, api_version: Option<ApiVersion>) {
         let profile: Profile = serde_json::from_value(profile).expect("test profile");
         let identity = process::identity(std::process::id()).expect("test process identity");
-        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
         self.store.update(|config| { config.profiles.insert(profile.id.clone(), profile); Ok(()) }).expect("store test profile");
         self.persist(&record).expect("store test runtime");
     }
@@ -506,6 +508,42 @@ impl Manager {
         if !response.status().is_success() { return Err(failure("The runtime refused the session status request")); }
         let json = limited_json(response, 1 << 20).await?;
         if is_v2 { busy_from_v2(&json) } else { busy_from(&json) }
+    }
+
+    /// The parent of a session on a profile's OpenCode v2: `None` for a root session, and for a
+    /// session that server does not have. v1 never names the calling session, so it is not asked.
+    pub async fn session_parent(&self, profile_id: &str, session: &str) -> Result<Option<String>, RpcError> {
+        let (base, username, password) = {
+            let config = self.store.read()?;
+            match config.runtimes.get(profile_id) {
+                Some(record) if record.api_version == Some(ApiVersion::V2) => (record.base_url.clone(), Some(record.username.clone()), Some(record.password.clone())),
+                Some(_) => return Err(failure("This runtime does not report session parents")),
+                None => {
+                    let profile = config.profiles.get(profile_id).ok_or_else(|| invalid("Unknown runtime profile"))?;
+                    if profile.kind != Kind::External { return Err(failure("This profile's OpenCode is not running")); }
+                    (profile.external_url()?.to_string(), profile.username.clone(), profile.password.clone())
+                }
+            }
+        };
+        let mut url = reqwest::Url::parse(&base).map_err(|_| failure("Invalid managed runtime URL"))?;
+        // The id comes from an MCP client: it travels as one path segment, never as raw text.
+        url.path_segments_mut().map_err(|_| failure("Invalid managed runtime URL"))?.pop_if_empty().extend(["api", "session", session]);
+        let mut request = http_client(&base)?.get(url);
+        if let Some(password) = password.filter(|value| !value.is_empty()) { request = request.basic_auth(username.unwrap_or_else(|| "opencode".into()), Some(password)); }
+        let response = request.send().await.map_err(|_| failure("Cannot read the session from the runtime"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
+        if !response.status().is_success() { return Err(failure("The runtime refused the session request")); }
+        let json = limited_json(response, 1 << 20).await?;
+        let info = json.get("data").filter(|data| data.is_object()).ok_or_else(|| failure("The runtime's session reply is not a session"))?;
+        Ok(info["parentID"].as_str().filter(|parent| !parent.is_empty()).map(String::from))
+    }
+
+    /// Sessions that are not idle on the v2 runtime launched as `instance`, in any directory.
+    pub async fn active_sessions(&self, instance: &str) -> Result<(String, Vec<String>), RpcError> {
+        let runtime = self.runtime_of(instance)?;
+        if runtime.record.api_version != Some(ApiVersion::V2) { return Err(failure("This runtime does not list active sessions")); }
+        let busy = self.busy_in(&runtime, "").await?;
+        Ok((runtime.profile_id, busy))
     }
 
     /// Busy sessions of one OpenCode directory on the runtime launched as `instance`.
