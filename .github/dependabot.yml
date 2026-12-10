@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Dependencies stay pinned to exact verified versions, so version updates are off (limit 0). This entry
+  # exists for its ignore rule, which also applies to security updates.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      # @a2ui/react and @a2ui/web_core 0.17.0 require zod ^3.25.76; zod 4 fails the A2UI tests.
+      - dependency-name: zod
+        versions: [">=4"]
