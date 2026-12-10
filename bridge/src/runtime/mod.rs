@@ -350,7 +350,9 @@ impl Manager {
         }
         if api == ApiVersion::V2 {
             let servers = mcp.entry("servers").or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT.mcp.servers must be an object"))?;
-            servers.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false}));
+            // Native tools, not Code Mode: there OpenCode describes a server named `browser` as its own desktop-app
+            // browser and hides the tool schemas (2.4.5 and 2.5.1).
+            servers.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":false}));
         } else {
             mcp.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"enabled":true}));
         }
@@ -1197,6 +1199,23 @@ mod tests {
         assert_eq!(value["mcp"]["servers"]["other"]["type"], "local");
         assert_eq!(value["mcp"]["servers"]["browser"]["disabled"], false);
         assert_eq!(value["mcp"]["servers"]["browser"]["environment"]["AGENT_BROWSER_PORT"], "54321");
+    }
+
+    #[test]
+    fn v2_overlay_offers_the_browser_tools_natively_rather_than_through_code_mode() {
+        // In Code Mode, OpenCode 2.4.5 and 2.5.1 describe a server named `browser` with the text of their own
+        // desktop-app browser (`browser.tabs.open({ url })`) and show none of its tool schemas.
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::new(home.path().into(), 54321);
+        let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":"/fixture","executable":"/fixture/opencode"})).unwrap();
+        let mut env = BTreeMap::new();
+        manager.overlay_for(&profile, &mut env, ApiVersion::V2).unwrap();
+        let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        assert_eq!(value["mcp"]["servers"]["browser"]["codemode"], false);
+        let mut v1 = BTreeMap::new();
+        manager.overlay_for(&profile, &mut v1, ApiVersion::V1).unwrap();
+        let value: Value = serde_json::from_str(&v1["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        assert!(value["mcp"]["browser"].get("codemode").is_none(), "v1 has no Code Mode option");
     }
 
     fn native_record(launcher: Identity) -> RuntimeRecord {

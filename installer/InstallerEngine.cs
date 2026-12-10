@@ -155,7 +155,8 @@ namespace AgentBrowser.Installer {
                 if(!exe.StartsWith("/")) throw new IOException("WSL executable path conversion failed.");
                 environment.Add("WSLENV","AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w");
             } else if(registration.Kind!="windows") throw new IOException("Select Windows or WSL.");
-            if(registration.Schema=="v2") return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"disabled",false},{"environment",environment}};
+            // Native tools, not Code Mode: there OpenCode v2 describes a server named `browser` as its own desktop-app browser.
+            if(registration.Schema=="v2") return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"disabled",false},{"codemode",false},{"environment",environment}};
             return new Dictionary<string,object>{{"type","local"},{"command",new [] {exe,"mcp"}},{"enabled",true},{"environment",environment}};
         }
         public static InstallPlan Prepare(SetupOptions options) {
