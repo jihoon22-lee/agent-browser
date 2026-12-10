@@ -238,7 +238,8 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             let orphan_client = hello.client_id.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(45)).await;
-                if !orphan_state.registry.has_client(&orphan_client) {
+                // A browser that reconnected and dropped again is judged by the timer of that later disconnect.
+                if orphan_state.registry.stayed_away_since(&orphan_client, conn) {
                     let (aborted, cleared) = orphan_state.ops.abort_client(&orphan_client);
                     if !aborted.is_empty() || cleared {
                         tracing::info!(client_id = %orphan_client, ops = aborted.len(), cleared_requests = cleared, "reaped orphaned browser state after disconnect");

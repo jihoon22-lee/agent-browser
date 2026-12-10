@@ -41,7 +41,11 @@ pub(crate) fn bounded_text(name: &str, outcome: &serde_json::Value) -> (String, 
         serde_json::json!({
             "ok": ok, "tool": name, "operationId": outcome["operationId"], "delivered": outcome["delivered"],
             "executed": executed, "verified": serde_json::Value::Null,
-            "data": {"omitted": true, "bytes": text.len(), "note": "The action ran, but its result exceeded the output limit. Do not repeat it; call browser_snapshot with a smaller maxChars to see the page."},
+            "data": {"omitted": true, "bytes": text.len(), "note": if executed == "yes" {
+                "The action ran, but its result exceeded the output limit. Do not repeat it; call browser_snapshot with a smaller maxChars to see the page."
+            } else {
+                "The action may have run; its result exceeded the output limit. Do not repeat it before checking: call browser_snapshot with a smaller maxChars to see what the page shows now."
+            }},
             "error": outcome["error"]["code"].as_str().map(|code| serde_json::json!({"code": code, "message": "See data.note", "retry": "unsafe"})),
         })
     };
@@ -170,5 +174,18 @@ mod tests {
         assert!(ok);
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(parsed["data"]["note"].as_str().unwrap().contains("Do not repeat"));
+    }
+    #[test]
+    fn an_action_of_unknown_outcome_is_not_said_to_have_run() {
+        let unknown = serde_json::json!({"ok":false,"tool":"browser_click","operationId":"op-1","delivered":true,"executed":"unknown",
+            "error":{"code":"EXECUTION_UNKNOWN","message":"x","retry":"unsafe"},"data":{"result":"가".repeat(20_000)}});
+        let (text, ok) = bounded_text("browser_click", &unknown);
+        assert!(!ok);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["executed"], "unknown");
+        let note = parsed["data"]["note"].as_str().unwrap();
+        assert!(!note.contains("The action ran"), "{note}");
+        assert!(note.contains("may have run") && note.contains("Do not repeat"), "{note}");
+        assert_eq!(parsed["error"]["code"], "EXECUTION_UNKNOWN");
     }
 }

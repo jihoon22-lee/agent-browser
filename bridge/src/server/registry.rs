@@ -18,6 +18,8 @@ pub struct Registry { inner: Mutex<Inner> }
 struct Inner {
     next: ConnId,
     conns: HashMap<ConnId, Conn>,
+    /// The newest connection each browser has made, kept after it closes.
+    newest: HashMap<String, ConnId>,
     selected: Option<String>,
     pending: HashMap<String, Pending>,
 }
@@ -62,7 +64,7 @@ impl Drop for QueuedCommand<'_> {
 
 impl Registry {
     pub fn new(selected: Option<String>) -> Self {
-        Self { inner: Mutex::new(Inner { next: 1, conns: HashMap::new(), selected, pending: HashMap::new() }) }
+        Self { inner: Mutex::new(Inner { next: 1, conns: HashMap::new(), newest: HashMap::new(), selected, pending: HashMap::new() }) }
     }
 
     pub fn register(&self, client_id: &str, tx: UnboundedSender<String>) -> ConnId {
@@ -70,6 +72,7 @@ impl Registry {
         let id = g.next;
         g.next += 1;
         g.conns.insert(id, Conn { client_id: client_id.into(), tx });
+        g.newest.insert(client_id.into(), id);
         if g.selected.is_none() && g.conns.len() == 1 {
             g.selected = Some(client_id.into());
         }
@@ -90,6 +93,13 @@ impl Registry {
     pub fn selected_client(&self) -> Option<String> { self.inner.lock().unwrap().selected.clone() }
     pub fn client_id_of(&self, conn: ConnId) -> Option<String> {
         self.inner.lock().unwrap().conns.get(&conn).map(|c| c.client_id.clone())
+    }
+
+    /// True while the browser has stayed away since `conn` closed: it is not connected and has made no
+    /// later connection. A later connection gets its own grace period when it closes.
+    pub fn stayed_away_since(&self, client_id: &str, conn: ConnId) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.newest.get(client_id) == Some(&conn) && !g.conns.values().any(|c| c.client_id == client_id)
     }
 
     pub fn has_client(&self, client_id: &str) -> bool {
@@ -212,6 +222,21 @@ mod tests {
     use std::time::Duration;
 
     fn reg() -> Registry { Registry::new(None) }
+
+    #[test]
+    fn a_reconnect_gives_the_browser_a_new_grace_period() {
+        let r = reg();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let first = r.register("cli-1", tx.clone());
+        r.unregister(first);
+        assert!(r.stayed_away_since("cli-1", first));
+        let second = r.register("cli-1", tx.clone());
+        assert!(!r.stayed_away_since("cli-1", first), "the browser is connected again");
+        r.unregister(second);
+        assert!(!r.stayed_away_since("cli-1", first), "the timer of the first disconnect must not reap right after a second one");
+        assert!(r.stayed_away_since("cli-1", second));
+        assert!(!r.stayed_away_since("cli-2", second), "another browser is not concerned");
+    }
 
     #[tokio::test]
     async fn single_connection_is_auto_selected_and_answers() {
