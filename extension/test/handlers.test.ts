@@ -668,6 +668,36 @@ it('reports a click that navigated the document as executed, not unknown', async
     await expect(h(request('browser.click', { ref }))).resolves.toMatchObject({ executed: true, verified: { navigated: true, urlChanged: true } });
 });
 
+it.each(['browser.click', 'browser.press'])('%s that never reached the page is not reported as executed when the tab navigated anyway', async (method) => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    const ref = await firstRef(h);
+    const original = w.api.sendToFrame;
+    let delivered = 0;
+    w.api.sendToFrame = async (tabId, frame, msg: any) => {
+        if (msg.kind === 'cmd' && ['click', 'press'].includes(msg.method)) {
+            // The document went away before Chrome delivered the command (an unrelated navigation).
+            w.frames.set(1, [{ frameId: 0, documentId: 'doc-after', url: 'https://example.test/next' }]);
+            throw Error('Could not establish connection. Receiving end does not exist.');
+        }
+        if (msg.kind === 'cmd') delivered++;
+        return original(tabId, frame, msg);
+    };
+    const outcome = h(request(method, { ref, ...(method === 'browser.press' ? { key: 'Enter' } : {}) }));
+    await expect(outcome).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+    expect(delivered).toBe(0);
+});
+
+it('a command that never reached an unchanged document is reported as not executed', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    const ref = await firstRef(h);
+    const original = w.api.sendToFrame;
+    w.api.sendToFrame = async (tabId, frame, msg: any) => {
+        if (msg.kind === 'cmd' && msg.method === 'click') throw Error('Could not establish connection. Receiving end does not exist.');
+        return original(tabId, frame, msg);
+    };
+    await expect(h(request('browser.click', { ref }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', details: { executed: false } });
+});
+
 it('keeps an unknown outcome when the document did not change', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     const ref = await firstRef(h);
@@ -1178,4 +1208,69 @@ describe('a page that stops answering', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(h.isRunning(1, 'dlg-req', 'browser.click')).toBe(false);
   });
+});
+
+describe('a tab Chrome discarded (Memory Saver)', () => {
+    const discard = (w: ReturnType<typeof world>) => { Object.assign(w.tabs.get(1)!, { discarded: true, status: 'unloaded' }); w.frames.set(1, []); };
+    it('a read reloads the tab once and reads the new document', async () => {
+        const w = world(), tab = w.tabs.get(1)!;
+        let reloads = 0;
+        discard(w);
+        w.api.tabsReload = async id => {
+            reloads++;
+            Object.assign(tab, { discarded: false, status: 'loading' });
+            setTimeout(() => {
+                Object.assign(tab, { status: 'complete' });
+                w.frames.set(1, [{ frameId: 0, documentId: 'doc-reloaded', url: tab.url! }]);
+                for (const fn of w.updates) fn(id, { status: 'complete' }, { ...tab });
+            }, 20);
+        };
+        const h = createHandlers(w.api, memorySessionStore());
+        const result: any = await h(request('browser.snapshot'));
+        expect(reloads).toBe(1);
+        expect(result.frames[0].elements).toHaveLength(1);
+    });
+    it('a write is not run and asks for a fresh snapshot, without reloading', async () => {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        const ref = await firstRef(h);
+        let reloads = 0;
+        discard(w);
+        w.api.tabsReload = async () => { reloads++; };
+        await expect(h(request('browser.click', { ref }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+        expect(reloads).toBe(0);
+        expect(w.sent.filter(s => s.msg.kind === 'cmd' && s.msg.method === 'click')).toEqual([]);
+    });
+    it('a write without a ref also asks for a fresh snapshot', async () => {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        await firstRef(h);
+        discard(w);
+        await expect(h(request('browser.scroll', { direction: 'down' }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+        expect(w.sent.filter(s => s.msg.kind === 'cmd' && s.msg.method === 'scroll')).toEqual([]);
+    });
+    // Going to an address or reloading loads a page into the tab, which is all a snapshot would do first.
+    it.each([
+        ['goto', { url: 'https://example.test/next' }, 'https://example.test/next'],
+        ['reload', { action: 'reload' }, 'https://example.test/1'],
+    ] as const)('%s loads the unloaded tab instead of asking for a snapshot', async (_action, params, url) => {
+        const w = world(), tab = w.tabs.get(1)!, h = createHandlers(w.api, memorySessionStore());
+        discard(w);
+        const load = (next: string) => {
+            Object.assign(tab, { url: next, discarded: false, status: 'loading' });
+            setTimeout(() => {
+                Object.assign(tab, { status: 'complete' });
+                w.frames.set(1, [{ frameId: 0, documentId: 'doc-loaded', url: next }]);
+                for (const fn of w.updates) fn(1, { status: 'complete' }, { ...tab });
+            }, 20);
+        };
+        w.api.tabsUpdate = async (_id, p) => { load(String(p.url)); return { ...tab }; };
+        w.api.tabsReload = async () => { load(tab.url!); };
+        await expect(h(request('browser.navigate', params))).resolves.toMatchObject({ executed: true, verified: { url } });
+    });
+    it.each(['back', 'forward'])('%s is not run and asks for a fresh snapshot', async action => {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        discard(w);
+        w.api.tabsGoBack = vi.fn(); w.api.tabsGoForward = vi.fn();
+        await expect(h(request('browser.navigate', { action }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+        expect(w.api.tabsGoBack).not.toHaveBeenCalled(); expect(w.api.tabsGoForward).not.toHaveBeenCalled();
+    });
 });
