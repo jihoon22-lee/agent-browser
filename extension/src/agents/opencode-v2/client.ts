@@ -69,6 +69,8 @@ function relativePath(path: string): string {
   return path;
 }
 
+const NO_AUTOMATION_FOLDER = "작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다. 실행 설정에서 작업 디렉터리를 정하면 그 폴더의 자동화를 보여 줍니다.";
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunk = 0x8000;
@@ -821,7 +823,9 @@ export class OpenCodeV2Adapter implements AgentClient {
   // Automations (2.4.5/2.5.1, measured): the endpoints take no location; the list is narrowed to the project of the
   // panel's folder. A prompt automation without `to` continues `sessionID`. No automation event exists.
   async listAutomations(): Promise<AutomationInfo[]> {
-    const res = await this.request<{ data?: unknown }>("GET", "/api/experimental/automation", { query: this.directory ? { directory: this.directory } : undefined });
+    // Without `directory` the server lists every project's automations, not this folder's.
+    if (!this.directory) throw new Error(NO_AUTOMATION_FOLDER);
+    const res = await this.request<{ data?: unknown }>("GET", "/api/experimental/automation", { query: { directory: this.directory } });
     return Array.isArray(res?.data) ? res.data.filter((item): item is AutomationInfo => typeof item?.id === "string" && typeof item?.name === "string") : [];
   }
 

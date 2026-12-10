@@ -97,6 +97,31 @@ describe("MCP status rows", () => {
     expect(row("broken").querySelector("[role=alert]")?.textContent).toContain("404");
   });
 
+  it("forgets a failed reconnect and an open confirmation when the connection changes (another folder or profile)", async () => {
+    let fail = true;
+    const onReconnect = vi.fn(async () => { if (fail) throw new Error("old folder failure"); });
+    const servers = { broken: { status: "failed" }, browser: { status: "connected" } };
+    const draw = (revision: number) => act(async () => root.render(createElement(McpServers, { servers, toolsChanged: {}, onReconnect, revision })));
+    await draw(1);
+    await act(async () => buttonIn(row("broken"), "다시 연결")!.click());
+    await act(async () => buttonIn(row("browser"), "다시 연결")!.click());
+    expect(row("broken").querySelector("[role=alert]")?.textContent).toContain("old folder failure");
+    expect(row("browser").textContent).toContain("프로세스를 다시 시작");
+    // A same-named server in the new folder starts clean.
+    await draw(2);
+    expect(row("broken").querySelector("[role=alert]")).toBeNull();
+    expect(row("browser").textContent).not.toContain("프로세스를 다시 시작");
+    // A reconnect from the old connection that fails late is not shown under the new one.
+    let reject!: (error: Error) => void;
+    onReconnect.mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+    await act(async () => buttonIn(row("broken"), "다시 연결")!.click());
+    await draw(3);
+    await act(async () => reject(new Error("late failure")));
+    expect(row("broken").querySelector("[role=alert]")).toBeNull();
+    expect(buttonIn(row("broken"), "다시 연결")!.disabled).toBe(false);
+    fail = false;
+  });
+
   it("says when no server is registered", async () => {
     await act(async () => root.render(createElement(McpServers, { servers: {}, toolsChanged: {}, onReconnect: async () => {} })));
     expect(host.textContent).toContain("등록된 MCP 서버가 없습니다");
