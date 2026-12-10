@@ -90,6 +90,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState(""), [modelSearch, setModelSearch] = useState(""), [modelTools, setModelTools] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
+  // A model, variant or agent picked here goes with the next message (ledger §12): said in visible text until it is sent.
+  const [selectionPending, setSelectionPending] = useState(false);
   // Commands this panel sent, per session: no server marks the user message a command produced.
   const [sentCommands, setSentCommands] = useState<Record<string, SentCommand[]>>({});
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
@@ -229,7 +231,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     ro.observe(el);
     return () => ro.disconnect();
   }, [view, drawer]);
-  useEffect(() => { followMessages.current = true; lastScrollTop.current = 0; setShowJumpToBottom(false); setRenaming(null); }, [wb.sessionId]);
+  useEffect(() => { followMessages.current = true; lastScrollTop.current = 0; setShowJumpToBottom(false); setRenaming(null); setSelectionPending(false); }, [wb.sessionId, wb.profileId]);
   useEffect(() => {
     const key = `${wb.profileId}:${wb.sessionId}`;
     if (selectedControls.current.key !== key) selectedControls.current = { key, dirty: false };
@@ -435,7 +437,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           ...(opts?.metadata ? { metadata: opts.metadata } : {}),
         });
       }
-      if (canSubmit()) { wb.watchResponse(); if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) { setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {}); } setNotice(""); await wb.resync(); }
+      if (canSubmit()) { setSelectionPending(false); wb.watchResponse(); if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) { setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {}); } setNotice(""); await wb.resync(); }
     } catch (error) {
       // Only explicit admission failures prove the mutation was not accepted.
       // Transport failures and 5xx retain the token until completion or Stop.
@@ -657,7 +659,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     for (const entry of byProvider) result.push(entry);
     return result;
   }, [filteredModels, favorites]);
-  const choose = (update: () => void) => { selectedControls.current.dirty = true; update(); };
+  const choose = (update: () => void) => { selectedControls.current.dirty = true; setSelectionPending(true); update(); };
   const modelsPanel = <div className="composer-settings">
       <div className="composer-selectors">
         <select ref={modelSelect} aria-label="모델" className="model-select" title={model ? `${model.providerName} · ${model.name ?? model.id}\n${capability}\n다음 메시지부터 적용` : "사용할 모델을 선택하세요"} value={modelKey} onChange={event => choose(() => { setModelKey(event.target.value); setVariant(""); })}><option value="">모델 선택</option>{modelGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map(item => <option key={modelKeyOf(item)} value={modelKeyOf(item)}>{item.name ?? item.id}{label === FAVORITE_MODELS ? ` · ${item.providerName}` : ""}</option>)}</optgroup>)}</select>
@@ -665,6 +667,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         <select aria-label="에이전트" title="에이전트" value={agent} onChange={event => choose(() => setAgent(event.target.value))}><option value="">기본 에이전트</option>{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>
         <button type="button" className="quiet icon-button" aria-label="모델 검색·즐겨찾기" aria-expanded={modelTools} title="모델 검색·즐겨찾기" onClick={() => { if (modelTools) setModelSearch(""); setModelTools(!modelTools); }}>☆</button>
       </div>
+      {selectionPending && <p className="composer-apply" role="status">다음 메시지부터 적용</p>}
       {modelTools && <div className="model-search"><input aria-label="모델 검색" placeholder="모델 검색" value={modelSearch} onChange={event => setModelSearch(event.target.value)} /><button type="button" disabled={!modelKey} onClick={() => { const next = favorites.includes(modelKey) ? favorites.filter(key => key !== modelKey) : [...favorites, modelKey]; setFavorites(next); void chrome.storage.local.set({ modelFavorites: next }); }}>{favorites.includes(modelKey) ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button></div>}
       <p className="composer-capability" title={`${capability} · 다음 메시지부터 적용`}>{capability}</p>
       {!models.length && <p className="composer-warning">이 환경에 연결·설정된 모델이 없습니다. 기존 OpenCode의 provider 설정을 확인하세요.</p>}

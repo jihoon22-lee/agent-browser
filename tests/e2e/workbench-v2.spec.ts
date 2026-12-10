@@ -320,6 +320,10 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
   await panel.getByRole("button", { name: "즉시 반영", exact: true }).click();
   api.addJob(id, { title: "백그라운드 테스트", kind: "shell", status: "running" });
   await expect(panel.getByLabel("백그라운드 작업", { exact: true })).toBeVisible();
+  // Ledger §12: a changed agent says, in visible text beside the pickers, when it applies.
+  await panel.getByRole("combobox", { name: "에이전트", exact: true }).selectOption("plan");
+  const applies = panel.locator(".composer-apply");
+  await expect(applies).toHaveText("다음 메시지부터 적용");
 
   for (const theme of ["latte", "mocha"] as const) {
     await panel.getByRole("button", { name: "화면 테마 선택", exact: true }).click();
@@ -330,6 +334,9 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
       const check = await renderedContrast();
       expect(check.overflow, `${theme}@${width}px overflow`).toBeLessThanOrEqual(0);
       expect(check.failures, `${theme}@${width}px contrast`).toEqual([]);
+      await expect(applies).toBeVisible();
+      const fits = await applies.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= document.documentElement.clientWidth);
+      expect(fits, `${theme}@${width}px apply note fits`).toBe(true);
       const shot = info.outputPath(`v2-rich-${theme}-${width}.png`);
       await panel.screenshot({ path: shot, fullPage: false });
       await info.attach(`v2-rich-${theme}-${width}`, { path: shot, contentType: "image/png" });

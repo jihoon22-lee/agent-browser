@@ -595,6 +595,7 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .model-search { display: flex; gap: 5px; margin-top: 5px; }
 .model-search > input { flex: 1; min-width: 80px !important; width: 100px !important; margin: 0 !important; padding: 4px 8px !important; }
 .composer-capability { margin: 4px 2px 0; font-size: 11px; line-height: 1.35; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-apply { margin: 4px 2px 0; font-size: 11px; line-height: 1.35; color: var(--accent); font-weight: 600; white-space: nowrap; }
 .composer-warning { margin: 5px 0 0; font-size: 12px; line-height: 1.5; color: var(--danger); }
 
 /* Motion (strictly respecting prefers-reduced-motion; never transition background-color so theme switches stay instant) */

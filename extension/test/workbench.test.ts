@@ -1318,3 +1318,21 @@ describe("work target picker", () => {
     expect(runtime.mock.calls.map(([m]) => m).find(m => m.kind === "browser-context")).toMatchObject({ reference: "current-tab", tabId: 55 });
   });
 });
+
+it("ledger §12: a model or agent change says in visible text that it applies from the next message", async () => {
+  (chrome as any).windows = { getLastFocused: vi.fn(async () => ({ id: 4, focused: true, tabs: [{ id: 31, active: true, url: "https://mail.test" }] })) };
+  const runtime = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>, original = runtime.getMockImplementation() as (message: any) => Promise<any>;
+  runtime.mockImplementation(async (message: any) => message.kind === "request-prepare" ? { ok: true, result: { system: "ctx" } } : original(message));
+  await render();
+  const applies = () => host.querySelector(".composer-apply");
+  expect(applies()).toBeNull();
+  const agent = host.querySelector<HTMLSelectElement>('select[aria-label="에이전트"]')!;
+  await act(async () => { agent.value = ""; agent.dispatchEvent(new Event("change", { bubbles: true })); });
+  // Visible text beside the selectors, not only a tooltip.
+  expect(applies()?.textContent).toBe("다음 메시지부터 적용");
+  expect(applies()?.closest(".composer-settings")).not.toBeNull();
+  await draftValue("변경 후 첫 요청");
+  await act(async () => button("보내기").click());
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  expect(applies()).toBeNull();
+});
