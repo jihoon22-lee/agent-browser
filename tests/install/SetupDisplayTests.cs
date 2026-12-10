@@ -21,24 +21,29 @@ namespace AgentBrowser.Installer {
         }
         // A visible label or text box must lie inside its parent's client area and inside the window's: the part
         // outside is cut off. Inside a scrolling panel the content may run past the bottom (the panel scrolls),
-        // but never past the right edge.
+        // but never past the right edge, unless the screen is too narrow for the window: then the panel shows a
+        // horizontal scrollbar and the text is reached by scrolling.
         static readonly List<string> OutOfBounds = new List<string>();
-        static void CheckBounds(Control root, string where) { CheckBounds(root, root, where, false); }
-        static void CheckBounds(Control root, Control parent, string where, bool scrolled) {
+        static bool ScrollsSideways(Control panel) {
+            var scroll = panel as ScrollableControl; var form = panel.FindForm();
+            return scroll != null && scroll.AutoScroll && scroll.HorizontalScroll.Visible && form != null && form.Width >= Screen.FromControl(form).WorkingArea.Width;
+        }
+        static void CheckBounds(Control root, string where) { CheckBounds(root, root, where, false, ScrollsSideways(root)); }
+        static void CheckBounds(Control root, Control parent, string where, bool scrolled, bool sideways) {
             foreach (Control control in parent.Controls) {
                 if (!control.Visible) continue;
                 if ((control is Label || control is TextBoxBase) && control.Width > 2 && control.Height > 2) {
                     var inParent = control.Bounds; var client = parent.ClientRectangle;
                     var scroll = parent as ScrollableControl;
                     bool scrolls = scroll != null && scroll.AutoScroll;
-                    if (inParent.Left < -1 || inParent.Right > client.Right + 1 || (!scrolls && (inParent.Top < -1 || inParent.Bottom > client.Bottom + 1)))
+                    if ((!ScrollsSideways(parent) && (inParent.Left < -1 || inParent.Right > client.Right + 1)) || (!scrolls && (inParent.Top < -1 || inParent.Bottom > client.Bottom + 1)))
                         OutOfBounds.Add(where + ": " + Describe(control) + " bounds=" + inParent + " outside parent " + Describe(parent) + " client=" + client);
                     var inRoot = root.RectangleToClient(control.Parent.RectangleToScreen(control.Bounds));
-                    if (inRoot.Left < -1 || inRoot.Right > root.ClientSize.Width + 1 || (!scrolled && !scrolls && (inRoot.Top < -1 || inRoot.Bottom > root.ClientSize.Height + 1)))
+                    if ((!sideways && (inRoot.Left < -1 || inRoot.Right > root.ClientSize.Width + 1)) || (!scrolled && !scrolls && (inRoot.Top < -1 || inRoot.Bottom > root.ClientSize.Height + 1)))
                         OutOfBounds.Add(where + ": " + Describe(control) + " rect=" + inRoot + " outside the window client=" + root.ClientRectangle);
                 }
                 var own = control as ScrollableControl;
-                CheckBounds(root, control, where, scrolled || (own != null && own.AutoScroll));
+                CheckBounds(root, control, where, scrolled || (own != null && own.AutoScroll), sideways || ScrollsSideways(control));
             }
         }
         // Sibling controls must not cover each other: the one added first is on top and hides the other's text.
