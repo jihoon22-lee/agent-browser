@@ -169,6 +169,38 @@ test("V2-03 v2 revert staging + commit/cancel, fork, command, and shell work end
   await expect(panel.locator(".command-badge")).toHaveCount(1);
 });
 
+for (const [label, delay] of [["", 0], [" when the log replay lands after the snapshot", 1_500]] as const) test(`V2-10 a reply streaming across an event-stream reconnect is shown once${label}`, async () => {
+  api.state.logReplayDelayMs = delay;
+  const id = await createSession();
+  const mid = "msg_reconnect_stream";
+  const now = Date.now();
+  api.state.active.add(id);
+  api.emit("session.execution.started", { sessionID: id }, id);
+  api.emit("session.step.started", { sessionID: id, assistantMessageID: mid, agent: "build", model: { providerID: "fixture", id: "fixture" }, started: now }, id);
+  api.emit("session.text.started", { sessionID: id, assistantMessageID: mid, ordinal: 0 }, id);
+  api.emit("session.text.delta", { sessionID: id, assistantMessageID: mid, ordinal: 0, delta: "첫 조각 " }, id);
+  const reply = panel.locator(`article.message.assistant[data-message-id="${mid}"]`);
+  await expect(reply).toContainText("첫 조각");
+  // Cut both streams mid-answer; the server goes on writing while the panel is away.
+  api.disconnectEvents();
+  api.emit("session.text.delta", { sessionID: id, assistantMessageID: mid, ordinal: 0, delta: "둘째 조각" }, id);
+  api.saveMessage(id, { id: mid, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: now }, content: [{ type: "text", text: "첫 조각 둘째 조각" }] });
+  await expect(reply).toContainText("첫 조각 둘째 조각");
+  // Still streaming: no end event has come, so nothing self-heals the text. Hold the check for a while.
+  for (let i = 0; i < 10 + delay / 300; i++) {
+    await panel.waitForTimeout(300);
+    await expect(reply.locator(".markdown, p").first()).not.toContainText("둘째 조각둘째 조각");
+    expect(await reply.innerText()).not.toMatch(/둘째 조각[\s\S]*둘째 조각/);
+  }
+  // The durable log was followed again from the last sequence seen, so the missed delta was replayed.
+  const logPath = `/api/experimental/session/${id}/log`;
+  expect(api.state.requests.filter((r) => r.path === logPath && r.query.follow === "true").map((r) => Number(r.query.after)).some((after) => after > 0)).toBe(true);
+  api.emit("session.text.ended", { sessionID: id, assistantMessageID: mid, ordinal: 0, text: "첫 조각 둘째 조각" }, id);
+  api.state.active.delete(id);
+  api.emit("session.execution.succeeded", { sessionID: id }, id);
+  api.state.logReplayDelayMs = 0;
+});
+
 test("V2-09 a failed compaction reads as failed in the message list and the usage panel", async () => {
   const id = await createSession();
   await send("압축 실패 확인용 메시지");

@@ -619,9 +619,14 @@ export function useWorkbench() {
     // On first open of a session (afterSeq === 0), skip replaying historical events before `log.synced`
     // because authoritative hydration already happens via listMessages()/resync().
     let initialHydrating = afterSeq === 0;
+    // Until `log.synced`, a follow from a later sequence replays what this panel may already hold: the
+    // snapshot that a reconnect fetched can include the text those deltas carry, and appending them again
+    // would show it twice. Replayed deltas are dropped; once synced, one message refresh takes their text.
+    let replaying = true;
     durableSyncedRef.current = false;
     setDurableSynced(false);
     const markDisconnected = () => {
+      replaying = true;
       if (revision === epoch.current) {
         durableSyncedRef.current = false;
         setDurableSynced(false);
@@ -637,17 +642,23 @@ export function useWorkbench() {
           if (event.durable.seq > prev) lastSeqBySession.current.set(event.durable.aggregateID, event.durable.seq);
         }
         if (initialHydrating) return;
+        if (replaying && DELTA_EVENT_TYPES.has(event.type)) {
+          // Still record the ID: the same event may arrive again on the live stream.
+          if (event.id) seenEventIds.current.add(event.id);
+          return;
+        }
         streamEventHandler.current(event);
       },
       seq => {
         if (revision !== epoch.current || controller.signal.aborted) return;
         const prev = lastSeqBySession.current.get(sessionId) ?? 0;
         if (seq > prev) lastSeqBySession.current.set(sessionId, seq);
-        const wasInitial = initialHydrating;
+        const wasInitial = initialHydrating, wasReplaying = replaying;
         initialHydrating = false;
+        replaying = false;
         durableSyncedRef.current = true;
         setDurableSynced(true);
-        if (wasInitial && selected.current === sessionId) {
+        if ((wasInitial || wasReplaying) && selected.current === sessionId) {
           clearTimeout(refreshTimer.current);
           refreshTimer.current = setTimeout(() => void resync(false, false), 60);
         }

@@ -24,6 +24,7 @@ export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number }): 
     usageLimits: Record<string, any>;
     modelsCalled: number;
     failNextCompaction: boolean;
+    logReplayDelayMs: number;
   };
   session(body?: { title?: string; parentID?: string; model?: unknown; agent?: string }): V2FixtureSession;
   emit(type: string, data: Record<string, unknown>, sessionID?: string): unknown;

@@ -45,6 +45,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     seqBySession: new Map(),
     modelsCalled: 0,
     failNextCompaction: false,
+    logReplayDelayMs: 0,
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -437,6 +438,12 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const history = (state.eventLog.get(sid) || []).filter((e) => (e.durable?.seq ?? 0) > after);
         if (follow) {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          // A slow log read: the replay reaches the panel after its message snapshot.
+          if (state.logReplayDelayMs > 0) {
+            res.write(': replay pending\n\n');
+            await new Promise((resolve) => setTimeout(resolve, state.logReplayDelayMs));
+            if (res.writableEnded || res.destroyed) return;
+          }
           for (const ev of history) res.write('data: ' + JSON.stringify(ev) + '\n\n');
           res.write('data: ' + JSON.stringify({ id: next('evt'), created: Date.now(), type: 'log.synced', data: { sessionID: sid } }) + '\n\n');
           let set = logStreams.get(sid);

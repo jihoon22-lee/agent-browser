@@ -639,6 +639,30 @@ test("W21 @a2ui/react streams skeleton, renders custom & basic catalog, enforces
   expect(plainReq.body.system).not.toContain("Interactive A2UI cards are enabled");
 });
 
+test("W23 v1: a reply streaming across an event-stream reconnect is shown once", async () => {
+  const id = await createSession();
+  const messageID = "msg_v1_reconnect", partID = "prt_v1_reconnect", now = Date.now();
+  const info = { id: messageID, parentID: "", sessionID: id, role: "assistant", time: { created: now }, agent: "build", mode: "build", modelID: "fixture", providerID: "fixture", path: { cwd: api.directory, root: api.directory }, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } };
+  const part = { id: partID, sessionID: id, messageID, type: "text", text: "" };
+  api.state.statuses[id] = { type: "busy" }; api.emit("session.status", { sessionID: id, status: { type: "busy" } });
+  api.saveMessage({ info, parts: [part] });
+  api.emit("message.part.delta", { sessionID: id, messageID, partID, field: "text", delta: "첫 조각 " });
+  const reply = panel.locator(`article.message.assistant[data-message-id="${messageID}"]`);
+  await expect(reply).toContainText("첫 조각");
+  api.disconnectEvents();
+  // Written while the panel is away; v1 does not replay it, the reconnect snapshot carries it.
+  part.text = "첫 조각 둘째 조각";
+  api.saveMessage({ info, parts: [part] });
+  await expect(reply).toContainText("첫 조각 둘째 조각");
+  api.emit("message.part.delta", { sessionID: id, messageID, partID, field: "text", delta: " 셋째" });
+  await expect(reply).toContainText("첫 조각 둘째 조각 셋째");
+  for (let i = 0; i < 8; i++) {
+    await panel.waitForTimeout(300);
+    expect(await reply.innerText()).not.toMatch(/둘째 조각[\s\S]*둘째 조각|셋째[\s\S]*셋째/);
+  }
+  api.state.statuses[id] = { type: "idle" }; api.emit("session.status", { sessionID: id, status: { type: "idle" } });
+});
+
 test("W22 v1: a slash command submitted while a run is in progress is refused at once, like a plain prompt", async () => {
   const id = await createSession(), composer = panel.getByRole("textbox", { name: "메시지", exact: true });
   const posts = (path: string) => api.state.requests.filter(item => item.method === "POST" && item.path === `/session/${id}/${path}`).length;
