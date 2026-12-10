@@ -26,6 +26,12 @@ $empty = Edit-BrowserMcp -Text '{}' -Entry $entry
 Assert ((ConvertFrom-Json (Get-JsonMinified $empty.Text)).mcp.browser.enabled) 'Missing MCP object not created'
 $changed = $edit.Text.Replace('browser-bridge.exe','different.exe')
 Assert-Throws { Edit-BrowserMcp -Text $changed -Entry $entry -ExpectedEntryHash $edit.EntryHash } 'User modified browser entry must conflict'
+# Setup and uninstall skip only these two conflicts, and tell them apart without reading the message.
+function Get-ConflictKind([scriptblock]$Action) { try { $null = & $Action; return 'none' } catch { $kind = Get-McpConflictKind $_; if ($kind) { return $kind }; return 'other' } }
+Assert ((Get-ConflictKind { Edit-BrowserMcp -Text $changed -Entry $entry -ExpectedEntryHash $edit.EntryHash }) -eq 'modified') 'A modified entry is not marked as modified'
+Assert ((Get-ConflictKind { Edit-BrowserMcp -Text $changed -Remove -ExpectedEntryHash $edit.EntryHash }) -eq 'modified') 'A modified entry on removal is not marked as modified'
+Assert ((Get-ConflictKind { Edit-BrowserMcp -Text '{}' -Entry $entry -ExpectedEntryHash $edit.EntryHash }) -eq 'removed') 'A removed entry is not marked as removed'
+Assert ((Get-ConflictKind { Edit-BrowserMcp -Text '{not json}' -Entry $entry -ExpectedEntryHash $edit.EntryHash }) -eq 'other') 'Invalid JSON was marked as a skippable conflict'
 Write-Output 'PASS JSONC merge, preservation, ownership and conflicts'
 
 $noted = '{' + "`r`n" + '  "mcp": { "browser": { // user note' + "`r`n" + '    "type": "local" }, "other": {"type":"local","command":["other.exe"]} }' + "`r`n" + '}'
