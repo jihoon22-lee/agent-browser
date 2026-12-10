@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { OpenCodeApiError } from "../agents/opencode-v1/client";
 import { createAgentClient } from "../agents/factory";
-import type { AgentClient, ApiVersion, RuntimeCapabilities } from "../agents/types";
+import type { AgentClient, ApiVersion, RuntimeCapabilities, VcsInfo } from "../agents/types";
 import { DELTA_EVENT_TYPES, MAX_SESSION_PAGES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, loadSessionPages, operationBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
 import { extractToolText } from "../agents/opencode-v2/normalize";
 import { bridgeUnavailable } from "./error-text";
@@ -10,6 +10,8 @@ import { bridgeUnavailable } from "./error-text";
 const OFFLINE_RECOVERY_MS = 5_000;
 const FULL_POLL_EVERY = 5;
 const STREAM_LOST = "OpenCode 서버와 연결이 끊겼습니다. 서버 상태를 확인한 뒤 다시 시도하세요.";
+// Measured on v2: the first GET /api/vcs after a location boots is empty and the branch is there about 3 s later.
+const VCS_RETRY_MS = 3_000;
 const SERVER_STOPPED = "설정에서 이 실행 환경의 서버를 중지했습니다. 다시 사용하려면 [다시 시도]를 누르세요.";
 
 export function useWorkbench() {
@@ -25,7 +27,9 @@ export function useWorkbench() {
   const [catalog, setCatalog] = useState<Data>({ all: [], connected: [], default: {} });
   const [agents, setAgents] = useState<Data[]>([]), [commands, setCommands] = useState<Data[]>([]), [skills, setSkills] = useState<Data[]>([]);
   const [todos, setTodos] = useState<Data[]>([]), [children, setChildren] = useState<Data[]>([]), [diff, setDiff] = useState<Data[]>([]), [mcp, setMcp] = useState<Data>({});
-  const [vcs, setVcs] = useState<{ branch?: string; status?: Data[] } | null>(null);
+  // When each MCP server last announced a changed tool list (v1 `mcp.tools.changed`; v1 sends nothing on connect).
+  const [mcpToolsChanged, setMcpToolsChanged] = useState<Record<string, number>>({});
+  const [vcs, setVcs] = useState<VcsInfo | null>(null);
   const [usageLimits, setUsageLimits] = useState<Data | null>(null);
   const [savedPermissions, setSavedPermissions] = useState<Data[]>([]);
   const [artifacts, setArtifacts] = useState<Data[]>([]);
@@ -83,6 +87,20 @@ export function useWorkbench() {
   const streamEventHandler = useRef<(event: Data) => void>(() => {});
   const captureScope = useCallback(() => { const revision = epoch.current, selection = selectionRevision.current; return () => revision === epoch.current && selection === selectionRevision.current; }, []);
   const fail = useCallback((value: unknown) => setError(value instanceof Error ? value.message : String(value), codeOf(value)), [setError]);
+  // The folder's branch. `retryEmpty` reads once more VCS_RETRY_MS after an empty answer (v2 right after boot).
+  // The newest read wins over a slower earlier one; a reconnect discards both and the pending re-read.
+  const vcsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), vcsRead = useRef(0);
+  const readVcs = useCallback(async (retryEmpty = false): Promise<void> => {
+    const api = client.current, revision = epoch.current, read = ++vcsRead.current;
+    if (!api?.getVcsInfo) return;
+    const next = await api.getVcsInfo().catch(() => null);
+    if (revision !== epoch.current || read !== vcsRead.current) return;
+    setVcs(next);
+    if (retryEmpty && !next?.branch) {
+      clearTimeout(vcsTimer.current);
+      vcsTimer.current = setTimeout(() => { vcsTimer.current = undefined; if (revision === epoch.current) void readVcs(); }, VCS_RETRY_MS);
+    }
+  }, []);
   const mergeSessions = (items: Data[]) => setKnownSessions(previous => { const next = { ...previous }; for (const item of items) if (typeof item?.id === "string" && !deletedSessions.current.has(item.id)) next[item.id] = item; return next; });
   const refreshSessions = useCallback(async (search?: string, appendCursor?: string | null) => {
     const api = client.current, revision = epoch.current; if (!api) return;
@@ -337,21 +355,26 @@ export function useWorkbench() {
     }
   }, [sessionId, selectedStatus, resync]);
   useEffect(() => {
-    const restore = () => { if (document.visibilityState !== "hidden" && client.current && selected.current) void resync(false); };
+    const restore = () => {
+      if (document.visibilityState === "hidden" || !client.current) return;
+      if (selected.current) void resync(false);
+      // v1 sends no branch event, so its badge is read again whenever the panel comes back.
+      if (client.current.apiVersion === "v1") void readVcs();
+    };
     document.addEventListener("visibilitychange", restore); window.addEventListener("focus", restore);
     return () => { document.removeEventListener("visibilitychange", restore); window.removeEventListener("focus", restore); };
-  }, [resync]);
+  }, [resync, readVcs]);
   const connect = useCallback(async (id: string, workdir?: string, restoreId?: string, automatic = false) => {
     let restored = restoreId ?? (id !== currentProfile.current ? recentSessions.current.get(id) : undefined) ?? "";
     if (currentProfile.current && selected.current) recentSessions.current.set(currentProfile.current, selected.current);
-    const revision = ++epoch.current; stream.current?.abort(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearDeltas(); syncing.current = false; buffered.current = [];
+    const revision = ++epoch.current; stream.current?.abort(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearTimeout(vcsTimer.current); clearDeltas(); syncing.current = false; buffered.current = [];
     bindings.current.clear();
     clearTimeout(offlineTimer.current); offlineTimer.current = undefined; streamOnline.current = false; if (!automatic) autoRecovered.current = false;
     setLoading(true); setConnected(false); setError(""); setProfileId(id); currentProfile.current = id;
     sessionQuery.current = { search: "", limit: 50, cursor: null, pages: 1 }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
     lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
-    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
+    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setMcpToolsChanged({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
@@ -382,11 +405,12 @@ export function useWorkbench() {
       capabilitiesRef.current = api.capabilities;
       setDirectory(actualDirectory);
       setRuntime({ profileId: id, state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
+      if (api.apiVersion === "v1") void readVcs();
       void api.detectCapabilities().then(caps => {
         if (revision !== epoch.current) return;
         setCapabilities(caps);
         if (api.apiVersion === "v2") {
-          if (caps.vcs && api.getVcsInfo) void api.getVcsInfo().then(next => { if (revision === epoch.current) setVcs(next); }).catch(() => {});
+          if (caps.vcs) void readVcs(true);
           if (caps.usageLimits && api.getUsageLimits) void api.getUsageLimits().then(next => { if (revision === epoch.current) setUsageLimits(next); }).catch(() => {});
           if (caps.savedPermissions && api.listSavedPermissions) void api.listSavedPermissions().then(next => { if (revision === epoch.current) setSavedPermissions(next); }).catch(() => {});
           const sid = selected.current;
@@ -395,6 +419,8 @@ export function useWorkbench() {
           if (sid && caps.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }).catch(() => {});
+      // Keys the Bridge does not report (automation) come from the server's spec later; the reads above never wait.
+      if (api.detectPanelCapabilities) void api.detectPanelCapabilities().then(() => { if (revision === epoch.current) setCapabilities(api.capabilities); }).catch(() => {});
       const controller = new AbortController(); stream.current = controller;
       const recover = (reason: unknown) => {
         if (revision !== epoch.current || controller.signal.aborted) return;
@@ -503,7 +529,12 @@ export function useWorkbench() {
           refreshTimer.current = setTimeout(() => void resync(false, false), 150);
         }
         if (event.type === "todo.updated" && properties.sessionID === selected.current && Array.isArray(properties.todos)) setTodos(properties.todos);
-        if (event.type === "mcp.status.changed") void api.getMcpStatus().then(next => { if (revision === epoch.current) setMcp(next); }).catch(() => {});
+        // v2 announces status changes; v1 announces only a changed tool list, which also follows a (re)connect.
+        if (event.type === "mcp.status.changed" || event.type === "mcp.tools.changed") void api.getMcpStatus().then(next => { if (revision === epoch.current) setMcp(next); }).catch(() => {});
+        if (event.type === "mcp.tools.changed" && typeof properties.server === "string" && properties.server) {
+          const server = properties.server, at = Date.now();
+          setMcpToolsChanged(previous => ({ ...previous, [server]: at }));
+        }
         if (event.type === "provider.updated" || event.type === "model.updated") void api.getProviderCatalog().then(next => { if (revision === epoch.current) setCatalog(next); }).catch(() => {});
         if (event.type === "agent.updated") void api.getAgents().then(next => { if (revision === epoch.current) setAgents(next); }).catch(() => {});
         if (event.type === "command.updated") void api.getCommands().then(next => { if (revision === epoch.current) setCommands(next); }).catch(() => {});
@@ -516,7 +547,7 @@ export function useWorkbench() {
                 ? properties.branch.current
                 : undefined;
           setVcs(previous => (nextBranch ? { ...(previous ?? {}), branch: nextBranch } : previous));
-          if (api.getVcsInfo) void api.getVcsInfo().then(next => { if (revision === epoch.current) setVcs(next); }).catch(() => {});
+          void readVcs();
         }
         if (event.type === "session.permissions" && api.listSavedPermissions && capabilitiesRef.current.savedPermissions) {
           void api.listSavedPermissions().then(next => { if (revision === epoch.current) setSavedPermissions(next); }).catch(() => {});
@@ -549,12 +580,14 @@ export function useWorkbench() {
       if (!syncedOnOnline) await resync();
     } catch (value) { if (revision === epoch.current) fail(value); }
     finally { if (revision === epoch.current) setLoading(false); }
-  }, [resync, refreshSessions, updateSession, patchSession, removeSession, invalidateChildren, clearDeltas]);
+  }, [resync, refreshSessions, updateSession, patchSession, removeSession, invalidateChildren, clearDeltas, readVcs]);
   reconnect.current = connect;
   const selectSession = useCallback(async (session: Data) => {
     const rev = ++selectionRevision.current, ep = epoch.current;
     if (session.directory && session.directory !== client.current?.directory) { await connect(currentProfile.current, session.directory, session.id); return; }
     mergeSessions([session]); selected.current = session.id; setSessionId(session.id); setTodos([]); setChildren([]); setDiff([]); setError("");
+    // v1 sends no branch event, so its badge is read again with each session switch.
+    if (client.current?.apiVersion === "v1") void readVcs();
     if (rev !== selectionRevision.current || ep !== epoch.current) return;
     await chrome.storage.local.set({ [`recentSession:${currentProfile.current}`]: session.id });
     if (rev !== selectionRevision.current || ep !== epoch.current) return;
@@ -565,7 +598,7 @@ export function useWorkbench() {
     }
     if (rev !== selectionRevision.current || ep !== epoch.current) return;
     await resync();
-  }, [connect, resync]);
+  }, [connect, resync, readVcs]);
   useEffect(() => {
     let active = true, loadRevision = 0;
     const load = async (changedId?: string) => {
@@ -598,7 +631,7 @@ export function useWorkbench() {
       if (message.kind === "profiles-changed") void load(message.profileId);
     };
     chrome.runtime.onMessage.addListener(listener);
-    return () => { active = false; epoch.current++; stream.current?.abort(); clearDeltas(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearTimeout(offlineTimer.current); chrome.runtime.onMessage.removeListener(listener); };
+    return () => { active = false; epoch.current++; stream.current?.abort(); clearDeltas(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearTimeout(offlineTimer.current); clearTimeout(vcsTimer.current); chrome.runtime.onMessage.removeListener(listener); };
   }, [connect, clearDeltas]);
   // Which panel session owns a browser operation: its session ID, "other" for a different runtime, or undefined if unproven.
   const operationOwner = useCallback((operationId: string): string | undefined => {
@@ -689,6 +722,19 @@ export function useWorkbench() {
     setCommands(next);
     return next;
   }, []);
+  // v1 sends no event for a (re)connect and v2's events may lag, so the status is read again here either way;
+  // a refused connect still refreshes the row (a dead server stays `failed`) before the error is shown.
+  const reconnectMcp = useCallback(async (name: string) => {
+    const api = client.current, revision = epoch.current;
+    if (!api) throw new Error("먼저 실행 환경을 연결하세요.");
+    try { await api.connectMcp(name); }
+    finally {
+      if (revision === epoch.current) {
+        const next = await api.getMcpStatus().catch(() => undefined);
+        if (next && revision === epoch.current) setMcp(next);
+      }
+    }
+  }, []);
   const refreshUsageLimits = useCallback(async () => {
     const api = client.current, revision = epoch.current;
     if (!api?.getUsageLimits) return;
@@ -715,5 +761,5 @@ export function useWorkbench() {
     }
   }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }

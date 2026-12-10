@@ -48,18 +48,26 @@ try {
     $root=Assert-InstallRoot $InstallDir
     $state=Read-InstallState $root
     if(-not $state){Write-Output 'DIAG_NOT_INSTALLED: Run diagnose.cmd from the installed AgentBrowser folder.';exit 1}
-    Assert-OwnedFiles $root $state
+    # Files changed after installation are a finding, not a failure. Only install-relative names are shown.
+    $check=Get-OwnedFileCheck $root $state
+    if(@($check.Modified).Count){Write-Output ('DIAG_MODIFIED_FILES: '+@($check.Modified).Count+' installed file(s) differ from the installed package: '+((@($check.Modified)|ForEach-Object{[string]$_.Path}) -join ', ')+'. The next update keeps them under new names and restores the package files.')}
+    if($check.StartupModified){Write-Output 'DIAG_STARTUP_MODIFIED: The Startup shortcut was changed after installation. Updates leave it as it is.'}
     # A verified package can diagnose an older installation even when updating
     # is blocked by its retained runtime. Keep its data home and port unchanged.
+    $packageVerified=$false
     if(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'package-manifest.json')) {
         $failureCode='DIAG_PACKAGE_UNVERIFIED'
         $package=Read-VerifiedPackage $PSScriptRoot
         $state.CurrentExe=Join-Path $PSScriptRoot 'browser-bridge.exe'
         $state.Version=$package.Version
+        $packageVerified=$true
+    } else {
+        # The installed Bridge runs only when it is the exact owned executable.
+        Assert-OwnedBridgeExe $state
     }
     $failureCode='DIAG_QUERY_FAILED'
     Write-Output 'Collecting diagnostics (up to 3 minutes)...'
-    $doctor=(Invoke-BridgeCapture $state @('doctor','--json') -TimeoutMs 180000) | ConvertFrom-Json
+    $doctor=(Invoke-BridgeCapture $state @('doctor','--json') -TimeoutMs 180000 -PackageVerified:$packageVerified) | ConvertFrom-Json
     $report=ConvertTo-SafeDiagnostic $doctor ([string]$state.Version)
     $text=$report | ConvertTo-Json -Depth 8
     $reportPath=Join-Path $state.DataDir 'diagnostic-report.json'

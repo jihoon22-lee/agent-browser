@@ -79,7 +79,10 @@ namespace AgentBrowser.Installer {
             new KeyValuePair<string,string>("Bridge installation must be on a Windows local disk","네트워크 경로에는 설치할 수 없습니다. 로컬 드라이브의 폴더를 선택하세요."),
             new KeyValuePair<string,string>("Bridge installation requires a writable Windows local disk","네트워크 드라이브에는 설치할 수 없습니다. 로컬 드라이브의 폴더를 선택하세요."),
             new KeyValuePair<string,string>("Installation ownership marker is invalid","선택한 폴더의 설치 기록이 손상됐거나 다른 프로그램의 것입니다. 다른 폴더를 선택하거나 diagnose.cmd 결과를 확인하세요."),
-            new KeyValuePair<string,string>("An installed file was modified","설치된 파일이 수정되어 그대로 보존했습니다. 파일을 원래대로 되돌리거나 새 폴더에 설치하세요."),
+            new KeyValuePair<string,string>("An installed file was modified","Chrome 확장 파일이 수정되어 연결을 진행하지 않았습니다. [업데이트]를 실행하면 수정본은 이름을 바꿔 보관하고 원래 파일로 복구합니다."),
+            new KeyValuePair<string,string>("A directory blocks an installed file","설치 파일 자리에 폴더가 있어 진행하지 않았습니다. 그 폴더를 다른 곳으로 옮긴 뒤 다시 시도하세요."),
+            new KeyValuePair<string,string>("A directory blocks the Startup shortcut","자동 실행 바로 가기 자리에 폴더가 있어 진행하지 않았습니다. 그 폴더를 다른 곳으로 옮긴 뒤 다시 시도하세요."),
+            new KeyValuePair<string,string>("No free name was found to keep a modified file","수정한 파일을 보관할 이름을 찾지 못했습니다. 설치 폴더의 *.user-modified-* 파일을 정리한 뒤 다시 시도하세요."),
             new KeyValuePair<string,string>("No owned installation was found","이 폴더에서 AgentBrowser 설치를 찾지 못했습니다. [설치]를 선택하거나 기존 설치 폴더를 고르세요."),
             new KeyValuePair<string,string>("Extract the package outside the destination","압축은 설치 폴더가 아닌 다른 폴더에 풀어 주세요."),
             new KeyValuePair<string,string>("An unowned file blocks installation","설치 폴더에 AgentBrowser가 만들지 않은 파일이 있습니다. 빈 폴더를 선택하세요."),
@@ -102,7 +105,6 @@ namespace AgentBrowser.Installer {
             new KeyValuePair<string,string>("Settings are being edited; no settings were overwritten","OpenCode 설정 파일이 다른 프로그램에서 편집 중이어서 덮어쓰지 않았습니다. 닫은 뒤 다시 시도하세요."),
             new KeyValuePair<string,string>("The selected command did not finish","실행한 명령이 제한 시간 안에 끝나지 않았습니다. WSL 또는 OpenCode 상태를 확인하세요."),
             new KeyValuePair<string,string>("A .cmd launcher path cannot contain cmd metacharacters","실행 파일 경로에 특수문자(&, |, <, >, ^, %, ! 등)가 포함되어 실행할 수 없습니다."),
-            new KeyValuePair<string,string>("The Startup shortcut changed; it was preserved","자동 실행 바로 가기가 수정되어 그대로 보존했습니다."),
             new KeyValuePair<string,string>("The selected WSL settings path and distribution do not match","선택한 WSL 설정 파일 경로와 WSL 배포판 이름이 일치하지 않습니다."),
         };
         public static string Message(Exception error) {

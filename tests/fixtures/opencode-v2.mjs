@@ -50,6 +50,20 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     // custom commands appear `delayMs` later and `command.updated` announces them (unless `announce` is false,
     // standing in for a panel that subscribed after the event). Set it to start a fresh "boot".
     commandLoad: null,
+    // Real 2.4.5/2.5.1 MCP (measured): GET /api/mcp data:[{name, status:{status, error?}}]; POST .../connect answers 204,
+    // restarts a connected server's process and announces each change with mcp.status.changed {server}. A server whose
+    // process died stays `failed` on its own. `mcpBroken` names servers whose process cannot start.
+    mcp: [{ name: 'browser', status: { status: 'connected' } }],
+    mcpBroken: new Set(),
+    mcpConnects: [],
+    // Opt-in, as real 2.4.5/2.5.1 boot a location (measured): the first GET /api/vcs is empty and the branch is there
+    // about 3 s later. This many upcoming reads answer {branch:{}}.
+    vcsEmptyReads: 0,
+    // Real 2.4.5/2.5.1 automations (measured): create {name, sessionID, trigger: every (1 minute or more) | cron | at,
+    // action: {type:"prompt", prompt, to?}}; without `to` the prompt goes to `sessionID`. No automation event exists, so
+    // a client re-reads. `automationRuns` logs run-now calls; the fixture never calls a model for them.
+    automations: [],
+    automationRuns: [],
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -299,6 +313,58 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     return job;
   };
 
+  // /api/experimental/automation in the measured 2.4.5/2.5.1 shapes: {data: Automation.Info} answers, DELETE 204, and
+  // InvalidRequestError/SessionNotFoundError/AutomationNotFoundError bodies. Error messages are synthetic.
+  const DURATION = /^(\d+)\s*(second|minute|hour|day)s?$/;
+  const durationMs = (text) => { const match = DURATION.exec(String(text ?? '').trim()); return match ? Number(match[1]) * { second: 1e3, minute: 6e4, hour: 36e5, day: 864e5 }[match[2]] : NaN; };
+  const dueAt = (trigger, now = Date.now()) => trigger.type === 'every' ? now + durationMs(trigger.every) : trigger.type === 'at' ? (Number.isNaN(Date.parse(trigger.at)) ? now + 600_000 : Date.parse(trigger.at)) : now + 60_000;
+  function automationRoute(method, path, url, body, send, res) {
+    const invalid = (message, field) => send({ _tag: 'InvalidRequestError', message, kind: 'Body', ...(field ? { field } : {}) }, 400);
+    if (path === '/api/experimental/automation' && method === 'GET') {
+      const sessionID = url.searchParams.get('sessionID'), dir = url.searchParams.get('directory');
+      return send({ data: state.automations.filter((item) => (!sessionID || item.sessionID === sessionID) && (!dir || item.directory === dir)) });
+    }
+    if (path === '/api/experimental/automation' && method === 'POST') {
+      const allowed = ['sessionID', 'directory', 'name', 'trigger', 'action', 'expires'];
+      const extra = Object.keys(body).find((key) => !allowed.includes(key));
+      if (extra) return invalid('Unexpected key\n  at ["' + extra + '"]', extra);
+      if (typeof body.name !== 'string' || !body.name) return invalid('Expected a non-empty string\n  at ["name"]', 'name');
+      const trigger = body.trigger ?? {};
+      if (trigger.type === 'every') { if (!(durationMs(trigger.every) >= 60_000)) return invalid('every must be at least 1 minute', 'trigger'); }
+      else if (trigger.type === 'cron') { if (typeof trigger.cron !== 'string' || trigger.cron.trim().split(/\s+/).length < 5) return invalid('Invalid cron expression', 'trigger'); }
+      else if (trigger.type === 'at') { if (typeof trigger.at !== 'string' || !trigger.at) return invalid('Expected a time\n  at ["trigger"]["at"]', 'trigger'); }
+      else return invalid('Expected an at, every or cron trigger', 'trigger');
+      const action = body.action ?? {};
+      if (action.type !== 'prompt' || typeof action.prompt !== 'string' || !action.prompt) return invalid('Expected a prompt action', 'action');
+      const session = body.sessionID === undefined ? undefined : state.sessions.find((item) => item.id === body.sessionID);
+      if (body.sessionID !== undefined && !session) return send({ _tag: 'SessionNotFoundError', sessionID: body.sessionID, message: 'Session not found: ' + body.sessionID }, 404);
+      const now = Date.now();
+      const info = {
+        id: next('aut'), name: body.name, projectID: 'synthetic', ...(session ? { sessionID: session.id } : {}),
+        directory: session?.location?.directory ?? body.directory ?? '/synthetic/home', trigger, tz: trigger.tz ?? 'UTC',
+        action: { type: 'prompt', prompt: action.prompt, to: action.to ?? (session ? { session: session.id } : undefined) },
+        status: 'active', nextDueAt: dueAt(trigger, now), runCount: 0, time: { created: now, updated: now },
+      };
+      state.automations.push(info);
+      return send({ data: info });
+    }
+    const match = /^\/api\/experimental\/automation\/([^/]+)(?:\/(pause|resume|run))?$/.exec(path);
+    const info = match && state.automations.find((item) => item.id === match[1]);
+    if (!info) return send({ _tag: 'AutomationNotFoundError', automationID: match?.[1], message: 'Automation not found: ' + (match?.[1] ?? path) }, 404);
+    const now = Date.now(), action = match[2];
+    if (!action && method === 'GET') return send({ data: info });
+    if (!action && method === 'DELETE') { state.automations = state.automations.filter((item) => item !== info); res.writeHead(204); res.end(); return; }
+    if (method !== 'POST' || !action) return send({ _tag: 'InvalidRequestError', message: 'Method not allowed' }, 405);
+    if (action === 'pause') { info.status = 'paused'; delete info.nextDueAt; }
+    if (action === 'resume') { info.status = 'active'; info.nextDueAt = dueAt(info.trigger, now); }
+    if (action === 'run') {
+      state.automationRuns.push(info.id);
+      Object.assign(info, { runCount: info.runCount + 1, lastRunAt: now, lastOutcome: 'fired', lastOutput: '합성 자동화 실행 결과: 예약된 지시를 대상 세션에 보냈습니다.' });
+    }
+    info.time = { ...info.time, updated: now };
+    return send({ data: info });
+  }
+
   const server = createServer(async (req, res) => {
     const origin = req.headers.origin;
     if (origin?.startsWith('chrome-extension://')) {
@@ -359,14 +425,33 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
       if (path === '/api/skill') return send({ data: skills });
       // Real 2.4.5: data:[{name, status:{status:"connected"|"pending"|"disabled"|"failed"|"needs_auth", error?}}].
-      if (path === '/api/mcp') return send({ location: { directory }, data: [{ name: 'browser', status: { status: 'connected' } }] });
-      if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
+      if (path === '/api/mcp') return send({ location: { directory }, data: state.mcp });
+      const mcpConnect = /^\/api\/experimental\/mcp\/([^/]+)\/connect$/.exec(path);
+      if (mcpConnect && req.method === 'POST') {
+        const server = state.mcp.find((item) => item.name === mcpConnect[1]);
+        if (!server) return send({ _tag: 'McpServerNotFoundError', name: mcpConnect[1], message: 'MCP server not found: ' + mcpConnect[1] }, 404);
+        state.mcpConnects.push(server.name);
+        server.status = { status: 'pending' };
+        emit('mcp.status.changed', { server: server.name });
+        schedule(() => {
+          server.status = state.mcpBroken.has(server.name) ? { status: 'failed', error: 'MCP error -32000: Connection closed' } : { status: 'connected' };
+          emit('mcp.status.changed', { server: server.name });
+        });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (path === '/api/vcs') {
+        if (state.vcsEmptyReads > 0) { state.vcsEmptyReads--; return send({ location: { directory }, data: { branch: {} } }); }
+        return send({ location: { directory }, data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
+      }
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
       if (path === '/api/experimental/artifacts') {
         const sid = url.searchParams.get('sessionID');
         return send({ data: sid ? (state.artifacts.get(sid) || []) : [] });
       }
+      if (path === '/api/experimental/automation' || path.startsWith('/api/experimental/automation/')) return automationRoute(req.method, path, url, body, send, res);
 
       if (path === '/api/event') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
