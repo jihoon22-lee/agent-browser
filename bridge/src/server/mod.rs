@@ -1,6 +1,7 @@
 pub mod conn;
 mod abandoned;
 pub mod binding;
+pub mod confirm;
 pub mod operation;
 pub mod registry;
 pub mod router;

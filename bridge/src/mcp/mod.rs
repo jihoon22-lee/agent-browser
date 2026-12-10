@@ -3,7 +3,8 @@ pub mod tools;
 
 use rmcp::{
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ElicitRequest, ElicitRequestParams,
+        ElicitationSchema, Implementation, InputRequest, InputRequests, InputRequiredResult, InputResponses, ListToolsResult,
         PaginatedRequestParams, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
     },
     service::{NotificationContext, RequestContext, SubscriptionContext},
@@ -17,6 +18,37 @@ use tokio::sync::watch;
 const SESSION_META: &str = "ai.opencode/sessionID";
 
 pub(crate) const MAX_TOOL_TEXT_BYTES: usize = 40_000;
+
+/// The key of the one question asked when a refused action can be confirmed by the user.
+const CONFIRM_KEY: &str = "confirm";
+
+/// A 2026-07-28 client that shows forms can be asked to confirm a refused action and then calls
+/// again with the answer (input-required retry). Older generations are never asked.
+fn asks_user(context: &RequestContext<RoleServer>) -> bool {
+    let modern = context.protocol_version().is_some_and(|version| version.to_string().as_str() >= "2026-07-28");
+    // An empty elicitation capability means forms (the generation before modes were named).
+    let forms = context.client_capabilities().and_then(|caps| caps.elicitation).is_some_and(|e| e.form.is_some() || e.url.is_none());
+    modern && forms
+}
+
+/// Only an explicit acceptance with `confirm: true` counts. A decline, a cancel, `false`, a missing
+/// answer or anything else is not one.
+fn accepted(responses: Option<&InputResponses>) -> bool {
+    responses.and_then(|responses| responses.get(CONFIRM_KEY))
+        .is_some_and(|answer| answer["action"] == "accept" && answer["content"][CONFIRM_KEY] == true)
+}
+
+/// Asks the user the Bridge's question; the client calls again with the answer and `handle`.
+fn ask(handle: &str, message: &str) -> InputRequiredResult {
+    let schema = ElicitationSchema::builder()
+        .required_bool_property(CONFIRM_KEY, |field| field.title("진행 허용"))
+        .build()
+        .expect("a one-field boolean schema is valid");
+    let form = ElicitRequestParams::FormElicitationParams { meta: None, message: message.to_string(), requested_schema: schema };
+    let mut requests = InputRequests::new();
+    requests.insert(CONFIRM_KEY.into(), InputRequest::Elicitation(ElicitRequest::new(form)));
+    InputRequiredResult::new(Some(requests), Some(handle.to_string()))
+}
 
 /// OpenCode replaces a one-line tool result above its output limit with a "saved to file"
 /// notice, so the model would see no data at all. Shrink it without inviting a repeated write.
@@ -173,11 +205,22 @@ impl ServerHandler for BridgeMcp {
         // OpenCode v2 names the calling session in the request's `_meta`; v1 and other clients do not.
         let session = [Some(&context.meta), req.meta.as_ref()].into_iter().flatten()
             .find_map(|meta| meta.get(SESSION_META).and_then(serde_json::Value::as_str)).map(String::from);
+        // A retry after the user answered carries the handle back; it is never asked again.
+        let confirmation = req.request_state.as_deref()
+            .map(|handle| serde_json::json!({"handle": handle, "accepted": accepted(req.input_responses.as_ref())}));
+        let meta = client::CallMeta { session, elicit: confirmation.is_none() && asks_user(&context), confirmation };
         let mut outcome = self
             .client
-            .call_tool_cancellable(&req.name, args, session.as_deref(), context.ct.cancelled())
+            .call_tool_cancellable(&req.name, args, &meta, context.ct.cancelled())
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        // Serve's offer is taken out of every result: the model never sees the handle.
+        let offer = outcome.as_object_mut().and_then(|outcome| outcome.remove("confirmation"));
+        if meta.elicit && let Some(offer) = offer
+            && let (Some(handle), Some(message)) = (offer["handle"].as_str(), offer["message"].as_str())
+        {
+            return Ok(ask(handle, message).into());
+        }
         let mut ok = outcome["ok"].as_bool().unwrap_or(false);
         let mut content = vec![];
         if ok && req.name == "browser_screenshot" {

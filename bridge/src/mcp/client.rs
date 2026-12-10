@@ -257,6 +257,17 @@ impl Drop for Flight<'_> {
     fn drop(&mut self) { if self.lane > 0 { let mut routes = self.lanes.routes.lock().unwrap(); routes.inflight[self.lane - 1] = routes.inflight[self.lane - 1].saturating_sub(1); } }
 }
 
+/// What the MCP client said about a call besides its arguments.
+#[derive(Debug, Default, Clone)]
+pub struct CallMeta {
+    /// The OpenCode session that made the call, if the client named one.
+    pub session: Option<String>,
+    /// The client can ask its user to confirm a refused action.
+    pub elicit: bool,
+    /// The user's answer to an earlier offer: `{handle, accepted}`.
+    pub confirmation: Option<Value>,
+}
+
 pub struct ServeClient {
     port: u16,
     exe: PathBuf,
@@ -481,13 +492,13 @@ impl ServeClient {
 
     /// Returns the `ToolOutcome` JSON produced by serve, or one built locally when serve cannot be reached.
     pub async fn call_tool(&self, name: &str, args: Value) -> anyhow::Result<Value> {
-        self.call_tool_cancellable(name, args, None, std::future::pending()).await
+        self.call_tool_cancellable(name, args, &CallMeta::default(), std::future::pending()).await
     }
 
-    /// `session` is the OpenCode session the MCP client named for this call, if it named one.
-    pub async fn call_tool_cancellable(&self, name: &str, args: Value, session: Option<&str>, cancel: impl std::future::Future<Output = ()> + Send) -> anyhow::Result<Value> {
+    pub async fn call_tool_cancellable(&self, name: &str, args: Value, meta: &CallMeta, cancel: impl std::future::Future<Output = ()> + Send) -> anyhow::Result<Value> {
         tokio::pin!(cancel);
         let class = tools::class_of(name, &args);
+        let session = meta.session.as_deref();
         let lane = self.lanes.lane_for(&args, session);
         let _flight = self.lanes.enter(lane);
         let mut conn = tokio::select! {
@@ -497,6 +508,8 @@ impl ServeClient {
         };
         let mut params = json!({ "name": name, "arguments": args });
         if let Some(session) = session { params["sessionId"] = json!(session); }
+        if meta.elicit { params["elicit"] = json!(true); }
+        if let Some(confirmation) = meta.confirmation.as_ref() { params["confirmation"] = confirmation.clone(); }
         let req = Envelope::req("tool.call", params);
         let req_text = req.to_text();
 
@@ -669,7 +682,7 @@ mod auth_tests {
             polls += 1;
             if polls == 3 { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
         });
-        let outcome = client.call_tool_cancellable("browser_click",json!({"ref":"e1","operationId":"fixture"}),None,cancel).await.unwrap();
+        let outcome = client.call_tool_cancellable("browser_click",json!({"ref":"e1","operationId":"fixture"}),&CallMeta::default(),cancel).await.unwrap();
         assert_eq!(outcome["error"]["code"],"CANCELLED");
         assert_eq!(outcome["delivered"],false); assert_eq!(outcome["executed"],"no");
         assert!(tokio::time::timeout(Duration::from_millis(30),peer.next()).await.is_err(),"Neither tool.call nor tool.cancel should be sent");
@@ -774,7 +787,7 @@ mod auth_tests {
             assert!(tokio::time::timeout(Duration::from_secs(1),ws.next()).await.is_ok());
         });
         let client = ServeClient {port,exe:PathBuf::new(),home:PathBuf::new(),token:std::sync::Mutex::new("fixture".into()),conn:tokio::sync::Mutex::new(None),spawn_lock:tokio::sync::Mutex::new(()),last_error:std::sync::Mutex::new(None),start_failed_at:std::sync::Mutex::new(None),lanes:Lanes::default()};
-        let outcome = tokio::time::timeout(Duration::from_secs(1), client.call_tool_cancellable("browser_tabs",json!({"action":"list"}),None,async {let _ = cancel.await;})).await.unwrap().unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(1), client.call_tool_cancellable("browser_tabs",json!({"action":"list"}),&CallMeta::default(),async {let _ = cancel.await;})).await.unwrap().unwrap();
         assert_eq!(outcome["error"]["code"],"CANCELLED"); assert_eq!(outcome["delivered"],false);
         fake.await.unwrap();
     }

@@ -281,6 +281,17 @@ it('reports a pending question or permission of the saved request session only',
   await expect(panelRequests(call).attention()).resolves.toEqual({ waiting: false });
 });
 
+it("reports the Bridge's own question about a browser action, which belongs to no conversation", async () => {
+  await panelRequests(call).prepare(lease('one'), { tabId: 11, windowId: 1 });
+  const form = { id: 'frm_1', kind: 'form', sessionID: 'global', metadata: { kind: 'mcp-elicitation', server: 'browser', message: 'm' }, fields: [{ key: 'confirm', type: 'boolean' }] };
+  const lists = (questions: unknown[]) => api.get.mockImplementation(async (path: string) => path === '/question' ? questions : []);
+  lists([form]);
+  await expect(panelRequests(call).attention()).resolves.toEqual({ waiting: true, kind: 'question' });
+  lists([{ ...form, metadata: { ...form.metadata, server: 'probe' } }]);
+  await expect(panelRequests(call).attention()).resolves.toEqual({ waiting: false });
+  api.get.mockImplementation(async () => []);
+});
+
 it('treats an unreachable runtime as nothing to report', async () => {
   await panelRequests(call).prepare(lease('one'), { tabId: 11, windowId: 1 });
   call.mockImplementation(async (method: string) => { if (method === 'runtime.status') throw Error('offline'); return {}; });
