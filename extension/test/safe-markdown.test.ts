@@ -63,3 +63,15 @@ it("keeps ordered list numbers across blank lines and blocks placed between the 
   // A number too large to be a list position is not passed to the browser.
   expect(renderToStaticMarkup(createElement(SafeMarkdown, { text: "12345678901. 항목" }))).toContain("<ol><li>항목</li></ol>");
 });
+
+it("closes an a2ui fence by fence syntax alone, even after a line with an odd number of quotes", () => {
+  const unbalanced = '```a2ui\n{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"5" 화면"}]}}\n```\n\n뒤 문단';
+  const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: unbalanced, enableA2ui: true, isStreaming: true }));
+  expect(html).not.toContain("구성 중…");
+  expect(html).toContain("<p>뒤 문단</p>");
+  // The closing fence at the end of a JSON line is found even when that line's quotes do not balance.
+  const inlineClose = '```a2ui\n{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Text","text":"a \\"b"}]}}\n{"note": "\\"}```\n\n다음 문단';
+  const inline = renderToStaticMarkup(createElement(SafeMarkdown, { text: inlineClose, enableA2ui: true, isStreaming: true }));
+  expect(inline).not.toContain("구성 중…");
+  expect(inline).toContain("<p>다음 문단</p>");
+});

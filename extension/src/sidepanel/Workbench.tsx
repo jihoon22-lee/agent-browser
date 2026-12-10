@@ -533,7 +533,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           void send(formatted, { metadata, delivery: "steer" });
           return "sent";
         }
-        setDraft(formatted);
+        // Keep what the user was typing; the action goes after it so both are sent together.
+        setDraft(value => value.trim() ? `${value.trimEnd()}\n\n${formatted}` : formatted);
         composer.current?.focus();
         setNotice("응답이 진행 중입니다. 완료 후 보낼 수 있도록 입력란에 채웠습니다.");
         return "drafted";

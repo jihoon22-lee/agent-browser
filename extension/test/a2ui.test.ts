@@ -63,6 +63,81 @@ describe("parseA2uiBlock", () => {
     }
   });
 
+  it("repairs raw control characters inside strings and block comments without touching string contents", () => {
+    const textOf = (source: string) => {
+      const parsed = parseA2uiBlock(source);
+      expect(parsed.ok).toBe(true);
+      return parsed.ok ? (parsed.messages[0] as any).createSurface.components.find((c: any) => c.id === "root").text : undefined;
+    };
+    const wrap = (inner: string) => `{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Text",${inner}}]}}`;
+    // Raw newline, tab and carriage return inside a string literal.
+    expect(textOf(wrap('"text":"첫 줄\n둘째\t줄\r끝"'))).toBe("첫 줄\n둘째\t줄\r끝");
+    // Other control characters and a backslash followed by a raw newline.
+    expect(textOf(wrap('"text":"a\u0001b\\\nc"'))).toBe("a\u0001b\nc");
+    // Block comments outside strings, including before a trailing comma's closer.
+    expect(textOf(wrap('/* 설명 */ "text": /* 값 */ "본문" /* 끝 */'))).toBe("본문");
+    expect(textOf(wrap('"text":"x", /* 남은 */'))).toBe("x");
+    expect(textOf(wrap('"text":"x", // 남은\n'))).toBe("x");
+    // Comment markers and escaped quotes inside a string survive, even when a repair is needed elsewhere.
+    expect(textOf(wrap('"text":"https://a.test/x /* no */ \\"q // r\\" end"\n/* c */'))).toBe('https://a.test/x /* no */ "q // r" end');
+    expect(textOf(wrap('"text":"줄\n바꿈 // 유지 /* 유지 */"'))).toBe("줄\n바꿈 // 유지 /* 유지 */");
+    // An unterminated block comment fails cleanly.
+    expect(parseA2uiBlock(wrap('"text":"x" /* 열린 주석')).ok).toBe(false);
+  });
+
+  it("ignores updateDataModel messages without a value and keeps the surface renderable", async () => {
+    const source = [
+      JSON.stringify({ version: "1.0", createSurface: { surfaceId: "dm", components: [{ id: "root", component: "Text", text: { "@path": "/msg" } }], dataModel: { msg: "초기 값" } } }),
+      JSON.stringify({ version: "1.0", updateDataModel: { surfaceId: "dm", path: "/msg" } }),
+      JSON.stringify({ version: "1.0", updateDataModel: { surfaceId: "dm" } }),
+      JSON.stringify({ dataModelUpdate: { surfaceId: "dm", path: "/msg" } }),
+    ].join("\n");
+    const parsed = parseA2uiBlock(source);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      const updates = parsed.messages.filter((m: any) => m.updateDataModel);
+      expect(updates.every((m: any) => m.updateDataModel.value !== undefined)).toBe(true);
+      expect(parsed.warnings.some(w => w.includes("updateDataModel"))).toBe(true);
+    }
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.textContent).toContain("초기 값");
+  });
+
+  it("keeps a top-level array of bare components in one surface while message arrays keep their surfaceIds", () => {
+    const surfacesOf = (value: unknown) => {
+      const parsed = parseA2uiBlock(JSON.stringify(value));
+      expect(parsed.ok).toBe(true);
+      return parsed.ok ? parsed.messages.filter((m: any) => m.createSurface).map((m: any) => m.createSurface) : [];
+    };
+    const bare = surfacesOf([
+      { id: "root", component: "Card", child: "body" },
+      { id: "body", component: "Column", children: ["t1", "t2"] },
+      { id: "t1", component: "Text", text: "첫째" },
+      { id: "t2", component: "Text", text: "둘째" },
+    ]);
+    expect(bare).toHaveLength(1);
+    const byId = new Map(bare[0].components.map((c: any) => [c.id, c]));
+    expect((byId.get("root") as any).component).toBe("Card");
+    expect((byId.get("root") as any).child).toBe("body");
+    expect((byId.get("body") as any).children).toEqual(["t1", "t2"]);
+
+    // Control: bare components that repeat an id are separate snippets and keep one surface each.
+    expect(surfacesOf([
+      { id: "root", component: "Text", text: "A" },
+      { id: "root", component: "Text", text: "B" },
+    ]).map((s: any) => s.components[0].text)).toEqual(["A", "B"]);
+    // Controls: two messages with different surfaceIds stay two surfaces; create + update of one surface stay one.
+    expect(surfacesOf([
+      { version: "1.0", createSurface: { surfaceId: "a", components: [{ id: "root", component: "Text", text: "A" }] } },
+      { version: "1.0", createSurface: { surfaceId: "b", components: [{ id: "root", component: "Text", text: "B" }] } },
+    ]).map((s: any) => s.surfaceId)).toEqual(["a", "b"]);
+    expect(surfacesOf([
+      { version: "1.0", createSurface: { surfaceId: "a" } },
+      { version: "1.0", updateComponents: { surfaceId: "a", components: [{ id: "root", component: "Text", text: "A" }] } },
+    ]).map((s: any) => s.surfaceId)).toEqual(["a"]);
+  });
+
   it("rejects empty, malformed, and oversized payloads cleanly", () => {
     expect(parseA2uiBlock("").ok).toBe(false);
     expect(parseA2uiBlock("{broken json").ok).toBe(false);
@@ -258,6 +333,74 @@ describe("parseA2uiBlock", () => {
       const goBtn = cs.components.find((c: any) => c.id === "go");
       expect(goBtn.action.event.context).toEqual({ note: { "@path": "/_form/note" } });
     }
+  });
+
+  it("auto-binds form inputs to action paths by name before position and only pairs by position when unambiguous", () => {
+    const bind = (inputs: Array<Record<string, unknown>>, context: Record<string, unknown>) => {
+      const parsed = parseA2uiBlock(JSON.stringify({
+        version: "1.0",
+        createSurface: {
+          surfaceId: "bind",
+          components: [
+            { id: "root", component: "Column", children: [...inputs.map(input => input.id), "go"] },
+            ...inputs,
+            { id: "go", component: "Button", label: "보내기", action: { event: { name: "submit", context } } },
+          ],
+        },
+      }));
+      expect(parsed.ok).toBe(true);
+      const cs = parsed.ok ? (parsed.messages[0] as any).createSurface : undefined;
+      const pathOf = (id: string) => cs.components.find((c: any) => c.id === id).value["@path"];
+      return { cs, pathOf, context: cs.components.find((c: any) => c.id === "go").action.event.context };
+    };
+
+    // Reordered: the fields are declared in a different order than the inputs; labels name them.
+    const reordered = bind(
+      [{ id: "f1", component: "TextField", label: "Name", value: "홍길동" }, { id: "f2", component: "TextField", label: "Email", value: "a@b.test" }],
+      { email: { "@path": "/email" }, name: { "@path": "/name" } },
+    );
+    expect(reordered.pathOf("f1")).toBe("/name");
+    expect(reordered.pathOf("f2")).toBe("/email");
+    expect(reordered.cs.dataModel).toEqual({ name: "홍길동", email: "a@b.test" });
+
+    // Extra field: the single input matches the second field by name, not the first by position.
+    const extraField = bind(
+      [{ id: "x", component: "TextField", label: "memo", value: "" }],
+      { title: { "@path": "/title" }, memo: { "@path": "/memo" } },
+    );
+    expect(extraField.pathOf("x")).toBe("/memo");
+
+    // Extra field with no name match: ambiguous, so the input is not guessed onto /title and still reaches the action.
+    const extraFieldUnnamed = bind(
+      [{ id: "x", component: "TextField", label: "메모", value: "v" }],
+      { title: { "@path": "/title" }, memo: { "@path": "/memo" } },
+    );
+    expect(extraFieldUnnamed.pathOf("x")).toBe("/_form/x");
+    expect(extraFieldUnnamed.context).toEqual({ title: { "@path": "/title" }, memo: { "@path": "/memo" }, x: { "@path": "/_form/x" } });
+
+    // Extra input: the first input is extra; the second one names the only field.
+    const extraInput = bind(
+      [{ id: "nick", component: "TextField", label: "별명", value: "" }, { id: "y", component: "TextField", label: "name", value: "" }],
+      { name: { "@path": "/name" } },
+    );
+    expect(extraInput.pathOf("y")).toBe("/name");
+    expect(extraInput.pathOf("nick")).toBe("/_form/nick");
+
+    // Extra input with no name match: no positional guess.
+    const extraInputUnnamed = bind(
+      [{ id: "p", component: "TextField", label: "하나", value: "" }, { id: "q", component: "TextField", label: "둘", value: "" }],
+      { name: { "@path": "/name" } },
+    );
+    expect(extraInputUnnamed.pathOf("p")).toBe("/_form/p");
+    expect(extraInputUnnamed.pathOf("q")).toBe("/_form/q");
+
+    // Same count and nothing matched by name: position is unambiguous.
+    const positional = bind(
+      [{ id: "p", component: "TextField", label: "하나", value: "1" }, { id: "q", component: "TextField", label: "둘", value: "2" }],
+      { first: { "@path": "/first" }, second: { "@path": "/second" } },
+    );
+    expect(positional.pathOf("p")).toBe("/first");
+    expect(positional.pathOf("q")).toBe("/second");
   });
 });
 

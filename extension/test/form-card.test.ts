@@ -118,6 +118,37 @@ describe("FormCard unified v2 Form renderer", () => {
     });
   });
 
+  it("matches numeric `when` values against a number typed into a number field", async () => {
+    const request = {
+      id: "frm_num",
+      sessionID: "ses_1",
+      title: "수량 폼",
+      fields: [
+        { key: "count", type: "integer", title: "개수" },
+        { key: "detail", type: "string", title: "세 개일 때 설명", when: [{ key: "count", op: "eq", value: 3 }] },
+        { key: "other", type: "string", title: "세 개가 아닐 때", when: [{ key: "count", op: "neq", value: 3 }] },
+      ],
+    };
+    await act(async () => root.render(createElement(FormCard, { request, onReplyForm: vi.fn(async () => {}) })));
+    const typeCount = async (text: string) => {
+      const input = host.querySelector<HTMLInputElement>("input[type=number]")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    expect(host.textContent).not.toContain("세 개일 때 설명");
+    expect(host.textContent).toContain("세 개가 아닐 때");
+    await typeCount("3");
+    expect(host.textContent).toContain("세 개일 때 설명");
+    expect(host.textContent).not.toContain("세 개가 아닐 때");
+    await typeCount("4");
+    expect(host.textContent).not.toContain("세 개일 때 설명");
+    // An empty number field never equals 0.
+    expect(evaluateFormWhen([{ key: "count", op: "eq", value: 0 }], { count: "" })).toBe(false);
+    expect(evaluateFormWhen([{ key: "count", op: "eq", value: 0 }], { count: "0" })).toBe(true);
+  });
+
   it("omits hidden conditional fields from submitted payload", async () => {
     const onReplyForm = vi.fn(async () => {});
     const request = {

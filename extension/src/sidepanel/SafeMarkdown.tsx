@@ -58,18 +58,6 @@ function looksLikeA2uiJsonEnvelope(code: string): boolean {
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false;
   return /"(?:createSurface|updateComponents|beginRendering|surfaceUpdate)"\s*:/.test(trimmed);
 }
-function advanceJsonStringState(line: string, state: { inString: boolean; escaped: boolean }) {
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (state.inString) {
-      if (state.escaped) state.escaped = false;
-      else if (ch === "\\") state.escaped = true;
-      else if (ch === '"') state.inString = false;
-    } else if (ch === '"') {
-      state.inString = true;
-    }
-  }
-}
 function PlainA2uiMarkdown({ markdown }: { markdown: string }) {
   return <SafeMarkdown text={markdown} />;
 }
@@ -113,21 +101,20 @@ export const SafeMarkdown = memo(function SafeMarkdown({
         const closeRe = new RegExp(`^\\s*\\${fenceChar}{${fenceLen},}\\s*$`);
         const inlineCloseRe = new RegExp(`([}\\]]\\s*)\\${fenceChar}{${fenceLen},}\\s*$`);
         const code: string[] = [];
-        const jsonState = { inString: false, escaped: false };
         let closed = false;
+        // A closing fence is recognised by fence syntax alone; quotes in the fenced content never hide it.
         while (++i < lines.length) {
           const current = lines[i]!;
-          if ((!a2uiFence || !jsonState.inString) && closeRe.test(current)) {
+          if (closeRe.test(current)) {
             closed = true;
             break;
           }
-          if (a2uiFence && !jsonState.inString && inlineCloseRe.test(current)) {
+          if (a2uiFence && inlineCloseRe.test(current)) {
             code.push(current.replace(inlineCloseRe, "$1"));
             closed = true;
             break;
           }
           code.push(current);
-          if (a2uiFence) advanceJsonStringState(current, jsonState);
         }
         const joined = code.join("\n");
         const isJsonA2ui = enableA2ui && closed && /^json$/i.test(language) && looksLikeA2uiJsonEnvelope(joined);

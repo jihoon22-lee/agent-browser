@@ -1261,27 +1261,37 @@ function autoBindFormInputs(
   const usedPaths = new Set<string>(boundPaths);
   const assigned = new Map<Record<string, unknown>, string>();
 
-  // Pass 1: Match unbound input IDs against orphan action path leaf segments or context keys.
-  for (const comp of unboundInputs) {
-    const idLower = typeof comp.id === "string" ? comp.id.toLowerCase() : "";
-    if (!idLower) continue;
-    const matched = actionPathOrder.find(p => {
-      if (usedPaths.has(p)) return false;
-      const leaf = p.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "";
-      if (leaf === idLower) return true;
-      return actionPathMeta.get(p)?.has(idLower) ?? false;
-    });
-    if (matched) {
-      assigned.set(comp, matched);
-      usedPaths.add(matched);
+  // Pass 1: Match unbound input IDs, then labels, against orphan action path leaf segments or context keys.
+  const nameKey = (raw: unknown) => (typeof raw === "string" ? raw.trim().toLowerCase().replace(/[\s_-]+/g, "") : "");
+  const pathNames = new Map<string, Set<string>>();
+  for (const p of actionPathOrder) {
+    const names = new Set([...(actionPathMeta.get(p) ?? [])].map(nameKey));
+    names.add(nameKey(p.split("/").filter(Boolean).at(-1)));
+    names.delete("");
+    pathNames.set(p, names);
+  }
+  for (const key of ["id", "label"] as const) {
+    for (const comp of unboundInputs) {
+      const name = nameKey(comp[key]);
+      if (!name || assigned.has(comp)) continue;
+      const matched = actionPathOrder.find(p => !usedPaths.has(p) && pathNames.get(p)!.has(name));
+      if (matched) {
+        assigned.set(comp, matched);
+        usedPaths.add(matched);
+      }
     }
   }
 
-  // Pass 2: Pair remaining unbound inputs with remaining orphan action paths in order, else `/_form/<id>`.
+  // Pass 2: Pair the rest by position only when that is unambiguous: the same number of inputs and orphan paths
+  // remain, and either nothing was matched by name or exactly one of each is left. Otherwise bind `/_form/<id>`.
+  const remainingInputs = unboundInputs.filter(comp => !assigned.has(comp));
+  const remainingOrphans = actionPathOrder.filter(p => !usedPaths.has(p));
+  const positional = remainingInputs.length === remainingOrphans.length &&
+    (assigned.size === 0 || remainingInputs.length === 1);
   const fallbackBindings: Array<{ key: string; path: string }> = [];
   for (const comp of unboundInputs) {
     if (assigned.has(comp)) continue;
-    const nextOrphan = actionPathOrder.find(p => !usedPaths.has(p));
+    const nextOrphan = positional ? remainingOrphans.find(p => !usedPaths.has(p)) : undefined;
     if (nextOrphan) {
       assigned.set(comp, nextOrphan);
       usedPaths.add(nextOrphan);
@@ -1302,8 +1312,10 @@ function autoBindFormInputs(
     comp.value = { "@path": boundPath };
   }
 
-  // If a Button has an empty/omitted context and the surface has unreferenced fallback form fields, attach them.
+  // If a Button has an empty/omitted context, or references action paths that could not be matched to an input,
+  // attach the unreferenced fallback form fields so the user's input still reaches the action.
   if (fallbackBindings.length > 0) {
+    const unmatchedOrphans = new Set(remainingOrphans.filter(p => !usedPaths.has(p)));
     for (const comp of records) {
       if (comp.component !== "Button" || !isRecord(comp.action) || !isRecord(comp.action.event)) continue;
       const ev = comp.action.event;
@@ -1314,6 +1326,10 @@ function autoBindFormInputs(
           nextCtx[item.key] = { "@path": item.path };
         }
         ev.context = nextCtx;
+      } else if (Object.values(existingCtx).some(v => unmatchedOrphans.has(extractBindingPath(v) ?? ""))) {
+        for (const item of fallbackBindings) {
+          if (!(item.key in existingCtx)) existingCtx[item.key] = { "@path": item.path };
+        }
       }
     }
   }
@@ -1334,13 +1350,62 @@ function normalizeVersion(raw: unknown): string {
   return "1.0";
 }
 
+const CONTROL_ESCAPES: Record<string, string> = { "\n": "n", "\r": "r", "\t": "t", "\b": "b", "\f": "f" };
+
+/** Escape body (without the backslash) for a raw control character found inside a JSON string literal. */
+function controlEscapeBody(ch: string): string {
+  return CONTROL_ESCAPES[ch] ?? `u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+}
+
+/**
+ * Repairs model-written near-JSON without interpreting it: escapes raw control characters inside string
+ * literals, removes `//` and `/* *\/` comments outside strings, then drops trailing commas.
+ */
 function stripTrailingCommasAndComments(input: string): string {
-  let out = "";
+  let uncommented = "";
   let inStr = false;
   let escaped = false;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]!;
     const next = input[i + 1];
+    if (inStr) {
+      if (ch < " ") {
+        // A raw control character is invalid inside a JSON string; keep it as its escape.
+        uncommented += escaped ? controlEscapeBody(ch) : `\\${controlEscapeBody(ch)}`;
+        escaped = false;
+        continue;
+      }
+      uncommented += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      uncommented += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < input.length && input[i] !== "\n") i++;
+      if (i < input.length) uncommented += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = input.indexOf("*/", i + 2);
+      if (end < 0) break;
+      uncommented += " ";
+      i = end + 1;
+      continue;
+    }
+    uncommented += ch;
+  }
+
+  let out = "";
+  inStr = false;
+  escaped = false;
+  for (let i = 0; i < uncommented.length; i++) {
+    const ch = uncommented[i]!;
     if (inStr) {
       out += ch;
       if (escaped) escaped = false;
@@ -1353,15 +1418,10 @@ function stripTrailingCommasAndComments(input: string): string {
       out += ch;
       continue;
     }
-    if (ch === "/" && next === "/") {
-      while (i < input.length && input[i] !== "\n") i++;
-      if (i < input.length) out += "\n";
-      continue;
-    }
     if (ch === ",") {
       let j = i + 1;
-      while (j < input.length && /\s/.test(input[j]!)) j++;
-      if (input[j] === "}" || input[j] === "]") continue;
+      while (j < uncommented.length && /\s/.test(uncommented[j]!)) j++;
+      if (uncommented[j] === "}" || uncommented[j] === "]") continue;
     }
     out += ch;
   }
@@ -1548,9 +1608,15 @@ function normalizeMessage(
 
   if (isRecord(msg.updateDataModel)) {
     const rawUd = msg.updateDataModel;
+    const value = "value" in rawUd ? rawUd.value : rawUd.data;
+    // `value` is required in A2UI v1.0; applying an update without one would clear the bound data.
+    if (value === undefined) {
+      warnings.push("값이 없는 데이터 모델 갱신(updateDataModel)을 무시했습니다.");
+      return null;
+    }
     const ud: Record<string, unknown> = {
       surfaceId: typeof rawUd.surfaceId === "string" && rawUd.surfaceId.trim() ? rawUd.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
-      value: "value" in rawUd ? rawUd.value : rawUd.data,
+      value,
     };
     if (typeof rawUd.path === "string" && rawUd.path.trim()) {
       ud.path = rawUd.path.startsWith("/") ? rawUd.path : `/${rawUd.path}`;
@@ -1611,6 +1677,33 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
       items = parsedLines;
     }
   }
+
+  // A run of bare components (no message envelope) is one component list for one surface: children refer to
+  // siblings by id. Group each run so it is not split into one surface per component.
+  const grouped: unknown[] = [];
+  let bareRun: unknown[] | undefined;
+  const bareRuns = new Set<unknown>();
+  for (const item of items) {
+    if (isInlineComponent(item)) {
+      if (!bareRun) {
+        bareRun = [];
+        const group = { components: bareRun };
+        bareRuns.add(group);
+        grouped.push(group);
+      }
+      bareRun.push(item);
+    } else {
+      bareRun = undefined;
+      grouped.push(item);
+    }
+  }
+  // Repeated ids mean the components are separate snippets, not one tree: keep one surface per component.
+  items = grouped.flatMap(item => {
+    const run = bareRuns.has(item) ? (item as { components: unknown[] }).components : undefined;
+    if (!run || run.length < 2) return [item];
+    const ids = run.map(c => (isRecord(c) && typeof c.id === "string" ? c.id : undefined)).filter((id): id is string => id !== undefined);
+    return new Set(ids).size === ids.length ? [item] : run;
+  });
 
   const idReg = createIdRegistry();
   const rawNormalized: Array<Record<string, unknown>> = [];

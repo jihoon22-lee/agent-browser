@@ -316,6 +316,16 @@ test('R24 large values and tables stay bounded with usable continuations',async(
  const first=await world.ok('browser_extract',{operationId,kind:'table',ref:table.ref,maxChars:500});expect(JSON.stringify(first).length).toBeLessThan(1800);expect(first.data.nextOffset).toBeGreaterThan(0);
  const next=await world.ok('browser_extract',{operationId,kind:'table',ref:table.ref,maxChars:500,offset:first.data.nextOffset});expect(next.data.rows[0][0]).toBe(`Row ${first.data.nextOffset}`);
 });
+test('R24b a 200,000-cell table pages with rowspans carried across page boundaries',async()=>{
+ const {page,operationId}=await setup('index.html');
+ await page.evaluate(()=>{const cell=(r:number)=>r%5===0?`<td rowspan="2">S${r}</td>`:r%5===1?'':`<td>A${r}</td>`;
+  document.body.innerHTML='<table><thead><tr>'+Array.from({length:10},(_,c)=>`<th>H${c}</th>`).join('')+'</tr></thead><tbody>'+Array.from({length:20_500},(_,r)=>`<tr>${cell(r)}${Array.from({length:9},(_,c)=>`<td>${r}.${c}</td>`).join('')}</tr>`).join('')+'</tbody></table>';});
+ const row=(r:number)=>[r%5===0?`S${r}`:r%5===1?`S${r-1}`:`A${r}`,...Array.from({length:9},(_,c)=>`${r}.${c}`)];
+ const first=await world.ok('browser_extract',{operationId,kind:'table',maxChars:4000});
+ expect(first.data).toMatchObject({rowCount:20_500,colCount:10,offset:0});expect(first.data.rows[0]).toEqual(row(0));expect(first.data.nextOffset).toBe(first.data.rows.length);
+ const inside=await world.ok('browser_extract',{operationId,kind:'table',maxChars:4000,offset:12_346});expect(inside.data.rows[0]).toEqual(row(12_346));
+ const tail=await world.ok('browser_extract',{operationId,kind:'table',maxChars:4000,offset:20_498});expect(tail.data.rows).toEqual([row(20_498),row(20_499)]);expect(tail.data.nextOffset).toBe(null);
+});
 test('R26 actual worker termination during a write preserves its in-flight tombstone',async()=>{
  const {operationId,snap}=await setup('submit-once.html');
  await world.context.serviceWorkers()[0].evaluate(()=>{
