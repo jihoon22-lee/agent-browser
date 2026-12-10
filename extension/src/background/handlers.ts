@@ -54,6 +54,8 @@ const OUT_OF_TIME = 'The page did not answer before this request ran out of time
 const OUT_OF_TIME_WRITE = 'No reply before this request ran out of time; the action may or may not have happened. Take a new browser_snapshot before repeating anything.';
 /** Nothing reached the page: the request spent its time waiting (behind another write, or on Chrome). */
 const spent = () => new ProtocolError('TIMEOUT', 'This request ran out of time before it reached the page; nothing was done. Take a new browser_snapshot before trying again.', 'safe', { reason: 'deadline' });
+/** chrome.tabs.sendMessage found no receiver in the target document, so nothing ran there. */
+const undelivered = (e: unknown) => /Receiving end does not exist/i.test(e instanceof Error ? e.message : String(e));
 const unanswered = (e: unknown) => ['page-unresponsive', 'deadline'].includes(String((asError(e).details as { reason?: unknown } | undefined)?.reason));
 /** Rejects when the content script has not replied within `ms`. The reply itself may still arrive later.
  * When `extend` returns true (e.g. a modal dialog is open), the deadline pauses until it clears. */
@@ -179,6 +181,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             tabs?.dispose();
             if (e instanceof ProtocolError && e.code !== 'EXECUTION_UNKNOWN' && e.code !== 'TIMEOUT')
                 throw e;
+            // Chrome found no listener in that document: the command was never delivered, so a
+            // navigation seen now was not caused by it (a lost reply after delivery is a different error).
+            if (!(e instanceof ProtocolError) && undelivered(e))
+                throw new ProtocolError('STALE_ELEMENT', 'The page changed before the command reached it; nothing was done. Take a fresh snapshot.', 'safe', { executed: false });
             // An upload's change handler may submit or navigate too.
             if ((tracksTabs || run.req.method === 'browser.upload') && await navigatedAway(tabId, frame, run.sourceTopDocument))
                 return { executed: true, verified: { navigated: true, urlChanged: true } };

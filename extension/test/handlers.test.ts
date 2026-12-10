@@ -668,6 +668,36 @@ it('reports a click that navigated the document as executed, not unknown', async
     await expect(h(request('browser.click', { ref }))).resolves.toMatchObject({ executed: true, verified: { navigated: true, urlChanged: true } });
 });
 
+it.each(['browser.click', 'browser.press'])('%s that never reached the page is not reported as executed when the tab navigated anyway', async (method) => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    const ref = await firstRef(h);
+    const original = w.api.sendToFrame;
+    let delivered = 0;
+    w.api.sendToFrame = async (tabId, frame, msg: any) => {
+        if (msg.kind === 'cmd' && ['click', 'press'].includes(msg.method)) {
+            // The document went away before Chrome delivered the command (an unrelated navigation).
+            w.frames.set(1, [{ frameId: 0, documentId: 'doc-after', url: 'https://example.test/next' }]);
+            throw Error('Could not establish connection. Receiving end does not exist.');
+        }
+        if (msg.kind === 'cmd') delivered++;
+        return original(tabId, frame, msg);
+    };
+    const outcome = h(request(method, { ref, ...(method === 'browser.press' ? { key: 'Enter' } : {}) }));
+    await expect(outcome).rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe', details: { executed: false } });
+    expect(delivered).toBe(0);
+});
+
+it('a command that never reached an unchanged document is reported as not executed', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    const ref = await firstRef(h);
+    const original = w.api.sendToFrame;
+    w.api.sendToFrame = async (tabId, frame, msg: any) => {
+        if (msg.kind === 'cmd' && msg.method === 'click') throw Error('Could not establish connection. Receiving end does not exist.');
+        return original(tabId, frame, msg);
+    };
+    await expect(h(request('browser.click', { ref }))).rejects.toMatchObject({ code: 'STALE_ELEMENT', details: { executed: false } });
+});
+
 it('keeps an unknown outcome when the document did not change', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     const ref = await firstRef(h);
