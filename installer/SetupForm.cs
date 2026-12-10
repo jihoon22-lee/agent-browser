@@ -210,6 +210,8 @@ namespace AgentBrowser.Installer {
             foreach(var button in new[]{cancel,prepare,apply,back}){button.Margin=new Padding(6,0,6,0);navigation.Controls.Add(button);}
             footer.Controls.Add(navigation);footerLine.Dock=DockStyle.Top;footerLine.BringToFront();
             status.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;heading.Anchor=steps.Anchor=stepBar.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+            // A window made narrower (or wider again) decides anew whether every step name fits.
+            stepBar.SizeChanged+=delegate{RenderSteps();};
             FontChanged+=delegate{ReplaceFont(heading,ref headingFont,new Font(Font.FontFamily,Font.Size*1.8F,FontStyle.Bold));ReplaceFont(complete,ref completeFont,new Font(Font.FontFamily,Font.Size*1.6F,FontStyle.Bold));ReplaceFont(check,ref doneMarkFont,new Font("Segoe UI Symbol",Font.Size*3.2F));ReplaceFont(pairingCode,ref pairingCodeFont,PairingCodeFontFor(Font));RenderSteps();};
             body.Name="PageViewport";body.Size=new Size(ClientSize.Width,ClientSize.Height-header.Height-bottom.Height);body.Dock=DockStyle.Fill;body.AutoScroll=true;
             foreach(var panel in panels){panel.Location=new Point(32,20);panel.MinimumSize=new Size(656,0);body.Controls.Add(panel);panel.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;panel.SizeChanged+=delegate{FitViewport();};}
@@ -249,18 +251,27 @@ namespace AgentBrowser.Installer {
         }
         /// The step a wizard page belongs to. Pages 0-3 (welcome to installing) are one step.
         internal static int StepOf(int page,bool uninstall){return uninstall?(page==7?1:0):(page<=3?0:page-3);}
+        /// A step's label: its number (a check once done) and name. Shortened, only the current step keeps its name.
+        internal static string StepText(int step,int current,string name,bool shortened){string mark=step<current?"✓":(step+1).ToString();return shortened&&step!=current?mark:mark+" "+name;}
         void RenderSteps(){
             bool uninstall=operation.SelectedIndex==2;var names=uninstall?RemoveSteps:InstallSteps;int current=StepOf(page,uninstall);
             var bold=new Font(Font,FontStyle.Bold);
             stepBar.SuspendLayout();
             while(stepBar.Controls.Count>0){var old=stepBar.Controls[0];stepBar.Controls.RemoveAt(0);old.Dispose();}
+            var labels=new List<Label>();
             for(int i=0;i<names.Length;i++){
                 if(i>0)stepBar.Controls.Add(new Label{Text="›",AutoSize=true,ForeColor=Muted,Margin=new Padding(0,0,6,0)});
-                var step=new Label{Text=(i<current?"✓ ":(i+1)+" ")+names[i],AutoSize=true,ForeColor=i==current?Accent:i<current?Notice.Good:Muted,Margin=new Padding(0,0,6,0)};
+                var step=new Label{Text=StepText(i,current,names[i],false),AutoSize=true,ForeColor=i==current?Accent:i<current?Notice.Good:Muted,Margin=new Padding(0,0,6,0)};
                 if(i==current)step.Font=bold;
-                stepBar.Controls.Add(step);
+                stepBar.Controls.Add(step);labels.Add(step);
             }
             stepBar.ResumeLayout(true);
+            // A large font or a narrow window cannot fit every name on the one line: the other steps keep only their mark.
+            if(labels[labels.Count-1].Right>stepBar.ClientSize.Width){
+                stepBar.SuspendLayout();
+                for(int i=0;i<labels.Count;i++)labels[i].Text=StepText(i,current,names[i],true);
+                stepBar.ResumeLayout(true);
+            }
             if(stepBold!=null)stepBold.Dispose();stepBold=bold;
             // One sentence for screen readers instead of five fragments.
             stepBar.AccessibleName=names.Length+"단계 중 "+(current+1)+"단계: "+names[current];

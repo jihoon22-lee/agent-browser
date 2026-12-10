@@ -62,13 +62,18 @@ namespace AgentBrowser.Installer {
             if (found[0].Height < needed.Height || found[0].Width < needed.Width)
                 throw new Exception("Clipped button: " + name + " required=" + needed + " actual=" + found[0].Size);
         }
-        // The step bar is one line: every step name must fit inside it at any font size.
-        static void CheckStepBar(Form form) {
+        // The step bar is one line: every step must fit inside it at any font size, and the current step always
+        // shows its name. At the design size every step shows its name; a larger font or a narrower window
+        // shortens only the other steps to their number or check.
+        static void CheckStepBar(Form form, bool fullNames) {
             var found = form.Controls.Find("StepBar", true);
             if (found.Length != 1) throw new Exception("Step bar missing");
-            foreach (Control step in found[0].Controls)
+            foreach (Control step in found[0].Controls) {
                 if (step.Right > found[0].ClientSize.Width || step.Bottom > found[0].ClientSize.Height)
                     throw new Exception("Clipped step: " + step.Text + " bounds=" + step.Bounds + " bar=" + found[0].ClientSize);
+                if (step.Text == "›") continue;
+                if ((step.Font.Bold || fullNames) && !step.Text.Contains(" ")) throw new Exception("Step without its name: " + step.Text + " bar=" + found[0].ClientSize);
+            }
             if (found[0].Controls.Count == 0) throw new Exception("Step bar is empty");
         }
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
@@ -98,7 +103,7 @@ namespace AgentBrowser.Installer {
                         Application.DoEvents();
                         foreach (int page in new [] {0,1,2,3,4,5,6,7}) {
                             typeof(SetupForm).GetMethod("SetPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {page});
-                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt page " + page);CheckBounds(form, size + "pt page " + page);
+                            Application.DoEvents();Check(form);CheckStepBar(form, size == 10F);CheckOverlap(form, size + "pt page " + page);CheckBounds(form, size + "pt page " + page);
                             // At the design size every page fits: scrollbars are for small screens only.
                             if (size == 10F) {
                                 var viewport = (ScrollableControl)form.Controls.Find("PageViewport", true)[0];
@@ -124,7 +129,7 @@ namespace AgentBrowser.Installer {
                             ((ComboBox)form.Controls.Find("Operation", true)[0]).SelectedIndex = removal ? 2 : 1;
                             typeof(SetupForm).GetMethod("ShowResult", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {text, removal});
                             ((Notice)form.Controls.Find("Status", true)[0]).Text = removal ? "제거 완료." : "업데이트 완료. [다음]을 누르면 연결 확인을 이어서 진행합니다.";
-                            Application.DoEvents();Check(form);CheckStepBar(form);CheckOverlap(form, size + "pt " + (removal ? "removal" : "update") + " result");CheckBounds(form, size + "pt " + (removal ? "removal" : "update") + " result");
+                            Application.DoEvents();Check(form);CheckStepBar(form, size == 10F);CheckOverlap(form, size + "pt " + (removal ? "removal" : "update") + " result");CheckBounds(form, size + "pt " + (removal ? "removal" : "update") + " result");
                             var shown = (TextBox)form.Controls.Find("ChangePreview", true)[0];
                             if (!shown.Visible || !shown.Text.Contains("보관했습니다") || !shown.Text.Contains("건너뛴 항목")) throw new Exception("Result page does not show kept and skipped items");
                             Capture(form, Path.Combine(args[0], "font-" + size + "-" + (removal ? "removal" : "update") + "-result.png"));
@@ -171,6 +176,9 @@ namespace AgentBrowser.Installer {
                         form.ClientSize=new Size(720,520);form.PerformLayout();Application.DoEvents();
                         var next=form.Controls.Find("Cancel",true)[0];
                         if(!next.Visible||!form.ClientRectangle.Contains(form.RectangleToClient(next.RectangleToScreen(next.ClientRectangle))))throw new Exception("Navigation clipped on a small window: client="+form.ClientRectangle+" button="+form.RectangleToClient(next.RectangleToScreen(next.ClientRectangle))+" visible="+next.Visible+" parent="+next.Parent.Bounds+" footer="+next.Parent.Parent.Bounds+" bottom="+next.Parent.Parent.Parent.Bounds);
+                        // The narrowest window the form allows still shows the steps on one line, the current one by name.
+                        form.Width=form.MinimumSize.Width;form.PerformLayout();Application.DoEvents();CheckStepBar(form, false);
+                        form.Width=form.MinimumSize.Width+400;form.PerformLayout();Application.DoEvents();CheckStepBar(form, size == 10F);
                         form.Close();Console.WriteLine("PASS setup pages, advanced settings and small-window navigation at " + size + "pt");
                     }
                 }
