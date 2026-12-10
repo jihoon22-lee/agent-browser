@@ -240,6 +240,36 @@ async fn concurrent_profiles_reserve_distinct_ports_and_changed_bridge_port_refu
     assert_eq!(still_running["state"],"ready"); assert_eq!(stopped["errors"],json!([]));
 }
 
+/// OpenCode calls the browser MCP connected as soon as the proxy answers it. Inside the resident
+/// Bridge a runtime is ready only once that proxy has also linked to this Bridge.
+#[cfg(unix)]
+#[tokio::test(flavor="multi_thread",worker_threads=4)]
+async fn a_runtime_inside_the_bridge_is_ready_only_after_its_mcp_proxy_linked() {
+    use std::{os::unix::fs::PermissionsExt,sync::Arc,time::Duration};
+    let home = tempfile::tempdir().unwrap(); let executable = home.path().join("fixture-opencode.cjs");
+    let node = std::process::Command::new("node").args(["-p","process.execPath"]).output().unwrap(); assert!(node.status.success()); let node = String::from_utf8(node.stdout).unwrap();
+    std::fs::write(&executable,format!("#!{}\n{}",node.trim(),include_str!("fixtures/opencode-server.cjs"))).unwrap(); std::fs::set_permissions(&executable,std::fs::Permissions::from_mode(0o700)).unwrap();
+    let links = Arc::new(agent_browser_bridge::runtime::Links::default());
+    let manager = Arc::new(Manager::new(home.path().into(),54361).with_links(links.clone()));
+    let profile: Profile = serde_json::from_value(json!({"id":"linked","name":"linked","kind":"windows","directory":home.path(),"executable":executable,"env":{"AGENT_BROWSER_FIXTURE_LOG":home.path().join("linked.jsonl")}})).unwrap();
+    manager.save(profile,false).unwrap();
+    let starting = manager.clone();
+    let start = tokio::spawn(async move { starting.ensure("linked","chrome-extension://abcdefghijklmnopabcdefghijklmnop").await });
+    // The fixture answers health and reports the browser MCP connected at once; no proxy has linked.
+    let instance = loop {
+        let stored: serde_json::Value = std::fs::read(home.path().join("runtime.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        if let Some(instance) = stored["runtimes"]["linked"]["instance"].as_str() { break instance.to_string(); }
+        assert!(!start.is_finished(),"start ended before it recorded a launch");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!start.is_finished(),"the runtime was reported ready before its MCP proxy reached the Bridge");
+    let _proxy = links.enter(&instance);
+    let outcome = tokio::time::timeout(Duration::from_secs(20),start).await.expect("ready after the link").unwrap();
+    let stopped = manager.stop_all().await.unwrap();
+    assert_eq!(runtime_fixture::outcome(Ok(outcome))["state"],"ready"); assert_eq!(stopped["errors"],json!([]));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn runtime_fixture_records_bind_failure_and_stderr_without_authentication_secrets() {

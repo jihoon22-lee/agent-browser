@@ -56,6 +56,8 @@ const PAIRING_MAX_FAILURES: u32 = 5;
 
 pub struct ServerState {
     pub runtime: crate::runtime::Manager,
+    /// Shared with `runtime`, which holds a start until the launched proxy appears here.
+    pub mcp_links: std::sync::Arc<crate::runtime::Links>,
     pub home: std::path::PathBuf,
     pub cfg: tokio::sync::Mutex<Config>,
     pub registry: Registry,
@@ -76,8 +78,10 @@ impl ServerState {
     }
     pub fn new_with_port(home: std::path::PathBuf, cfg: Config, port: u16) -> Self {
         let registry = Registry::new(cfg.selected_client_id.clone());
+        let mcp_links = std::sync::Arc::new(crate::runtime::Links::default());
         Self {
-            runtime: crate::runtime::Manager::new(home.clone(),port),
+            runtime: crate::runtime::Manager::new(home.clone(),port).with_links(mcp_links.clone()),
+            mcp_links,
             home,
             cfg: tokio::sync::Mutex::new(cfg),
             registry,
@@ -251,6 +255,7 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
         Role::Mcp => {
             let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()) };
             if send_hello_ok(&mut ws, hello_id, &connection_id, false, &hello.client_id).await {
+                let _linked = hello.runtime_id.as_deref().map(|instance| state.mcp_links.enter(instance));
                 serve_mcp(&mut ws, &state, &caller).await;
             }
         }

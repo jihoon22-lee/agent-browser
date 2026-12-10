@@ -268,25 +268,22 @@ impl ServeClient {
         if index == 0 { &self.conn } else { &self.lanes.extra[index - 1] }
     }
     pub async fn connected(&self) -> bool { self.conn.lock().await.is_some() }
+    /// Reads the pairing token only; the link to serve opens on the first call or in `warm_up`.
+    pub fn new(home: &Path, port: u16, exe: &Path) -> anyhow::Result<ServeClient> {
+        let cfg = config::load_or_init(home)?;
+        Ok(ServeClient { exe: exe.to_path_buf(), ..Self::ephemeral(home, port, cfg.token) })
+    }
+    /// Opens the shared link ahead of the first tool call, starting serve when nothing answers.
+    /// A failure is kept for the next call to report.
+    pub async fn warm_up(&self) {
+        let mut conn = self.conn.lock().await;
+        self.ensure_connected(&mut conn).await;
+    }
     /// Never fails because serve is unreachable: `tools/list` must work without it, and a failed
     /// start is reported by each tool call instead.
     pub async fn connect_or_start(home: &Path, port: u16, exe: &Path) -> anyhow::Result<ServeClient> {
-        let cfg = config::load_or_init(home)?;
-        let client = ServeClient {
-            port,
-            exe: exe.to_path_buf(),
-            home: home.to_path_buf(),
-            token: std::sync::Mutex::new(cfg.token),
-            conn: tokio::sync::Mutex::new(None),
-            spawn_lock: tokio::sync::Mutex::new(()),
-            last_error: std::sync::Mutex::new(None),
-            start_failed_at: std::sync::Mutex::new(None),
-            lanes: Lanes::default(),
-        };
-        {
-            let mut conn = client.conn.lock().await;
-            client.ensure_connected(&mut conn).await;
-        }
+        let client = Self::new(home, port, exe)?;
+        client.warm_up().await;
         Ok(client)
     }
 

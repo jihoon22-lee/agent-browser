@@ -56,9 +56,30 @@ pub struct RuntimeSessions { pub profile_id: String, pub wsl: bool, pub busy: Ve
 /// A managed runtime found by its launch id.
 pub struct RuntimeRef { pub profile_id: String, pub wsl: bool, record: RuntimeRecord }
 
+/// The MCP proxies linked to this Bridge right now, counted by the runtime launch that started them.
+#[derive(Default)]
+pub struct Links(std::sync::Mutex<BTreeMap<String, usize>>);
+/// One linked proxy; the link ends when this is dropped.
+pub struct Linked { links: Arc<Links>, instance: String }
+impl Links {
+    pub fn enter(self: &Arc<Self>, instance: &str) -> Linked {
+        *self.0.lock().unwrap().entry(instance.into()).or_default() += 1;
+        Linked { links: self.clone(), instance: instance.into() }
+    }
+    pub fn has(&self, instance: &str) -> bool { self.0.lock().unwrap().contains_key(instance) }
+}
+impl Drop for Linked {
+    fn drop(&mut self) {
+        let mut links = self.links.0.lock().unwrap();
+        if let Some(count) = links.get_mut(&self.instance) { *count -= 1; if *count == 0 { links.remove(&self.instance); } }
+    }
+}
+
 pub struct Manager {
     home: PathBuf,
     port: u16,
+    /// Set inside the resident Bridge, which sees the proxies; the CLI cannot and does not judge the link.
+    links: Option<Arc<Links>>,
     store: Store,
     locks: std::sync::Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     verified_docs: DocCache,
@@ -68,7 +89,8 @@ pub struct Manager {
 }
 
 impl Manager {
-    pub fn new(home: PathBuf, port: u16) -> Self { let home = crate::config::absolute_home(home); Self { store: Store::new(home.clone()), home, port, locks: Default::default(), verified_docs: Default::default(), busy_wait: Duration::ZERO } }
+    pub fn new(home: PathBuf, port: u16) -> Self { let home = crate::config::absolute_home(home); Self { store: Store::new(home.clone()), home, port, links: None, locks: Default::default(), verified_docs: Default::default(), busy_wait: Duration::ZERO } }
+    pub fn with_links(mut self, links: Arc<Links>) -> Self { self.links = Some(links); self }
     pub fn waiting_for_busy_profiles(mut self, wait: Duration) -> Self { self.busy_wait = wait; self }
     fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> { self.locks.lock().unwrap().entry(id.into()).or_default().clone() }
     fn reserve_port(&self, profile: &str, requested: Option<u16>) -> Result<ReservedPort<'_>,RpcError> {
@@ -229,6 +251,8 @@ impl Manager {
                         record.capabilities = Some(found.capabilities);
                         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                         match tokio::time::timeout(remaining,browser_mcp(profile,&record)).await {
+                            // The proxy answers OpenCode before it has reached this Bridge; a tool call needs both.
+                            Ok(Ok(())) if self.links.as_ref().is_some_and(|links| !links.has(&record.instance)) => last_check.failed(Check::Mcp,MCP_UNLINKED.into()),
                             Ok(Ok(())) => {
                                 self.persist(&record)?;
                                 tracing::info!(profile_id = %profile.id, api_version = ?record.api_version, "OpenCode HTTP and browser MCP ready");
