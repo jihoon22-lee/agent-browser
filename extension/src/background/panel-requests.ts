@@ -97,8 +97,13 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     const data=await chrome.storage.local.get([KEY,'clientId']);
     if(typeof data.clientId!=='string')return false;
     const saved=storedLeases(data[KEY]).filter(lease=>!scope||sameLeaseScope(lease,scope));
-    let ended=false;
-    for(const lease of saved)if(await observeOne(lease,data.clientId))ended=true;
+    let ended=false,failure:unknown,failed=false;
+    // One conversation that cannot be read must not keep the finished requests of the others open.
+    for(const lease of saved){
+      try { if(await observeOne(lease,data.clientId))ended=true; }
+      catch(error) { if(!failed){failed=true;failure=error;} }
+    }
+    if(failed)throw failure;
     return ended;
   }
   async function observeOne(saved:RequestLease,clientId:string) {

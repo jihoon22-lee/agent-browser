@@ -288,6 +288,19 @@ describe('conversations running side by side',()=>{
     expect(storage.panelBrowserRequest).toEqual(lease('one'));
   });
 });
+describe('reconciling several conversations',()=>{
+  it('ends a finished request even when another conversation cannot be read',async()=>{
+    storage.panelBrowserRequest=[lease('one'),lease('two')];
+    api.get.mockImplementation(async(path:string)=>{
+      if(path.includes('session-one'))throw new Error('read failed');
+      if(path==='/session/status')return {};
+      return path.includes('session-two')?[{info:{id:'msg-two',role:'user'}},{info:{role:'assistant',sessionID:'session-two',parentID:'msg-two',finish:'stop',time:{completed:1}}}]:[];
+    });
+    await expect(panelRequests(call,()=>true).reconcile()).rejects.toThrow('read failed');
+    expect(call).toHaveBeenCalledWith('request.end',{requestId:'two',clientId:'browser'});
+    expect(storage.panelBrowserRequest).toEqual(lease('one'));
+  });
+});
 describe('cleanup and waiting while running side by side',()=>{
   it('lets go of another conversation\'s request whose profile is gone',async()=>{
     storage.panelBrowserRequest={...lease('one'),profileId:'deleted'};
