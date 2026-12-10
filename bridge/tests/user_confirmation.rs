@@ -151,13 +151,26 @@ async fn a_declined_answer_gets_the_same_refusal_and_runs_nothing() {
     assert_eq!(declined, without_offer(&refused), "the model sees exactly the refusal it would have seen");
     assert_eq!(f.browser.sent("browser.tabs.close").len(), 1, "a declined close is never sent again");
 
-    // The handle was spent: an accept now is a new call that may not ask again.
+    // The handle was spent: a later accept confirms nothing, runs nothing and asks nothing.
     let again = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close"}), "ses_a", json!({"confirmation": {"handle": handle, "accepted": true}})).await;
     assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["executed"], "no", "{again}");
     assert!(again.get("confirmation").is_none(), "one round only: {again}");
-    let closes = f.browser.sent("browser.tabs.close");
-    assert_eq!(closes.len(), 2);
-    assert!(closes[1].get("userConfirmed").is_none() && closes[1].get("mayConfirm").is_none(), "{}", closes[1]);
+    assert_eq!(f.browser.sent("browser.tabs.close").len(), 1, "an answer without its offer never runs the call");
+}
+
+#[tokio::test]
+async fn an_accept_after_the_current_tab_changed_closes_nothing() {
+    let mut f = setup().await;
+    attach(&mut f).await;
+    let refused = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close"}), "ses_a", json!({"elicit": true})).await;
+    let handle = refused["confirmation"]["handle"].as_str().expect("the close is offered").to_string();
+    // While the user is being asked about tab 11, the same request moves on to tab 12.
+    let switched = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "switch", "tabId": 12}), "ses_a", json!({"elicit": true})).await;
+    assert_eq!(switched["ok"], true, "{switched}");
+    let late = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close"}), "ses_a", json!({"confirmation": {"handle": handle, "accepted": true}})).await;
+    assert_eq!(late, without_offer(&refused), "the answer was about tab 11, so the model sees that refusal");
+    assert_eq!(f.browser.sent("browser.tabs.close").len(), 1, "the tab the user was not asked about stays open");
 }
 
 #[tokio::test]
@@ -176,23 +189,23 @@ async fn nothing_is_offered_to_a_client_that_cannot_ask_or_outside_the_panel_req
 }
 
 #[tokio::test]
-async fn an_accept_for_another_dialog_or_session_runs_as_a_new_call() {
+async fn an_accept_for_another_dialog_or_session_runs_nothing() {
     let mut f = setup().await;
     attach(&mut f).await;
     let respond = |dialog: &str| json!({"action": "respond", "dialogId": dialog, "accept": true});
     let refused = call_tool(&mut f.mcp, "browser_dialog", respond(DIALOG), "ses_a", json!({"elicit": true})).await;
     assert_eq!(refused["error"]["code"], "FORBIDDEN_METHOD", "{refused}");
     let handle = refused["confirmation"]["handle"].as_str().expect("an owned leave-page dialog is offered").to_string();
-    // The retry names another dialog: the confirmation is not honoured, and nothing is asked again.
+    // The retry names another dialog: the confirmation is not honoured, nothing runs and nothing is asked again.
     let other = call_tool(&mut f.mcp, "browser_dialog", respond("dlg-2"), "ses_a", json!({"confirmation": {"handle": handle, "accepted": true}})).await;
-    assert_eq!(other["ok"], false, "{other}");
-    assert!(other.get("confirmation").is_none(), "{other}");
+    assert_eq!(other, without_offer(&refused), "{other}");
+    assert_eq!(f.browser.sent("browser.dialog").len(), 1, "an answer for another dialog never reaches the browser");
 
     let refused = call_tool(&mut f.mcp, "browser_dialog", respond(DIALOG), "ses_a", json!({"elicit": true})).await;
     let handle = refused["confirmation"]["handle"].as_str().unwrap().to_string();
     let elsewhere = call_tool(&mut f.mcp, "browser_dialog", json!({"action": "respond", "dialogId": DIALOG, "accept": true, "operationId": refused["operationId"]}), "ses_other", json!({"confirmation": {"handle": handle, "accepted": true}})).await;
     assert_eq!(elsewhere["ok"], false, "another conversation cannot use this answer: {elsewhere}");
-    assert!(f.browser.sent("browser.dialog").iter().all(|params| params.get("userConfirmed").is_none()), "{:?}", f.browser.sent("browser.dialog"));
+    assert_eq!(f.browser.sent("browser.dialog").len(), 2, "only the two offered calls reached the browser: {:?}", f.browser.sent("browser.dialog"));
 
     let refused = call_tool(&mut f.mcp, "browser_dialog", respond(DIALOG), "ses_a", json!({"elicit": true})).await;
     let handle = refused["confirmation"]["handle"].as_str().unwrap().to_string();
@@ -219,5 +232,6 @@ async fn a_model_cannot_supply_the_confirmation_in_its_arguments() {
     assert!(sent.iter().all(|params| params.get("userConfirmed").is_none() && params.get("mayConfirm").is_none()), "{sent:?}");
     let unknown = call_tool(&mut f.mcp, "browser_dialog", json!({"action": "respond", "dialogId": DIALOG, "accept": true}), "ses_a", json!({"confirmation": {"handle": "cfm_made_up", "accepted": true}})).await;
     assert_eq!(unknown["ok"], false, "a made-up handle confirms nothing: {unknown}");
-    assert!(f.browser.sent("browser.dialog").iter().all(|params| params.get("userConfirmed").is_none()), "{:?}", f.browser.sent("browser.dialog"));
+    assert_eq!(unknown["executed"], "no", "{unknown}");
+    assert_eq!(f.browser.sent("browser.dialog").len(), 3, "a made-up handle runs nothing: {:?}", f.browser.sent("browser.dialog"));
 }

@@ -136,14 +136,14 @@ async fn run_confirmable(state: &ServerState, caller: &Caller, name: &str, args:
         // The retry after the user answered. The handle is spent whatever the answer, and nothing is asked again.
         caller.elicit = false;
         let pending = state.confirmations.redeem(&answer.handle);
-        if !answer.accepted {
-            // Declined, cancelled or unanswerable: nothing runs, and the model sees the refusal it would have seen.
-            return pending.map_or_else(|| not_confirmed(name), |pending| pending.refusal);
+        // Declined, cancelled, unanswerable, late, or about another call, page or conversation: nothing runs. The
+        // user was asked about one action only, so the answer never starts a different one.
+        let Some(pending) = pending else { return not_confirmed(name) };
+        if !answer.accepted || confirm_key(state, &caller, name, args).await.as_ref() != Some(&pending.key) {
+            // The model sees the refusal it would have seen.
+            return pending.refusal;
         }
-        if let Some(pending) = pending && confirm_key(state, &caller, name, args).await.as_ref() == Some(&pending.key) {
-            caller.confirmed = Some(pending.marker);
-        }
-        // Without a match (another call, page or conversation, or a late answer) it runs as a new call.
+        caller.confirmed = Some(pending.marker);
         let mut outcome = run(state, &caller, name, args).await;
         confirm::take_marker(&mut outcome);
         return outcome;
@@ -172,9 +172,9 @@ async fn confirm_key(state: &ServerState, caller: &Caller, name: &str, args: &Va
         generation: op.generation, tab: op.current_tab, tool: name.to_string(), arguments: confirm::canonical(args) })
 }
 
-/// A declined answer whose offer is gone (already answered, expired, or from before a Bridge restart).
+/// An answer whose offer is gone (already answered, expired, or from before a Bridge restart).
 fn not_confirmed(name: &str) -> ToolOutcome {
-    ToolOutcome::rejected(name, None, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "The user did not confirm this action, and it did not run."))
+    ToolOutcome::rejected(name, None, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "The user's confirmation for this action is no longer open, and it did not run."))
 }
 
 /// Serve's word to the browser on a confirmable refusal: it may mark one, or the user confirmed it.
