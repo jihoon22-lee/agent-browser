@@ -79,7 +79,7 @@ jobs:
           pnpm --filter agent-browser-e2e check
       - name: Synthetic Node regressions (no real OpenCode or model requests)
         run: |
-          node --test tests/fixtures/server.test.mjs tests/fixtures/opencode.test.mjs \
+          node --test tests/fixtures/server.test.mjs tests/fixtures/opencode.test.mjs tests/fixtures/opencode-v2.test.mjs \
             tests/agent/runner.test.mjs tests/agent/runner-process.test.mjs \
             tests/agent/metrics.test.mjs tests/e2e/metrics-report.test.mjs \
             tests/e2e/interop-check.test.mjs tests/e2e/runtime.test.ts \

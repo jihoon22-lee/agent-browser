@@ -55,9 +55,15 @@ function uploadNote(files:string[],skipped:string[]) {
 const isRealAssistant = (info: Record<string, any>) =>
   info.role === 'assistant' && (!info.v2Type || info.v2Type === 'assistant');
 
+/**
+ * Whether the request's turn is over. With `idle` (the session is known idle, read after these messages),
+ * any reply in the turn settles it: a reply the server never stamped with a completion time, or one whose
+ * last step asked for tools, still belongs to a run that has ended. Without a reply the run may not have begun.
+ */
 export function completedRequest(
   lease: Pick<RequestLease, 'messageId' | 'sessionId' | 'createdAt' | 'command'>,
   messages: Array<{ info: Record<string, any>; parts?: unknown[] }>,
+  opts?: { idle?: boolean },
 ): boolean {
   const sessionMessages = messages.filter(({ info }) => info?.sessionID === lease.sessionId);
   if (!sessionMessages.length) return false;
@@ -88,6 +94,37 @@ export function completedRequest(
   if (tail?.turnIdle && typeof tail.turnIdle.outcome === 'string') return true;
 
   const lastAssistant = turnMessages.filter(({ info }) => isRealAssistant(info)).at(-1)?.info;
+  if (lastAssistant && opts?.idle) return true;
   return !!lastAssistant && typeof lastAssistant.time?.completed === 'number' &&
     (!!lastAssistant.error || !['tool-calls', 'unknown'].includes(lastAssistant.finish));
+}
+
+/** Waits between request-finish tries: growing, and bounded so a lost reply is asked again within seconds. */
+export const FINISH_RETRY_DELAYS = [500, 1_000, 2_000, 4_000, 8_000] as const;
+const FINISH_MAX_TRIES = 20;
+/**
+ * Tells the background a request finished and asks again while no reply arrives (a lost message, a closed
+ * port, or an error reply). Any `ok` reply ends it: `result:false` means the background looked and the
+ * request is not over, and the next state change or its own poll asks again. Stops when `control` is
+ * cancelled (the panel unmounted or the state changed) or the stored lease is no longer this request.
+ * Resolves to the background's answer, or undefined when it stopped without one.
+ */
+export async function finishRequest(
+  send: () => Promise<any>,
+  stillHeld: () => Promise<boolean>,
+  control: { cancelled: boolean },
+  delays: readonly number[] = FINISH_RETRY_DELAYS,
+): Promise<boolean | undefined> {
+  for (let attempt = 0; attempt < FINISH_MAX_TRIES && !control.cancelled; attempt++) {
+    if (attempt > 0) {
+      await new Promise(resolve => setTimeout(resolve, delays[Math.min(attempt - 1, delays.length - 1)]));
+      if (control.cancelled) return undefined;
+    }
+    try { if (!(await stillHeld())) return undefined; } catch { /* storage unreadable: still ask */ }
+    if (control.cancelled) return undefined;
+    let reply: any;
+    try { reply = await send(); } catch { reply = undefined; }
+    if (reply?.ok === true) return reply.result === true;
+  }
+  return undefined;
 }

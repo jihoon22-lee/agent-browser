@@ -44,6 +44,12 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     },
     seqBySession: new Map(),
     modelsCalled: 0,
+    failNextCompaction: false,
+    logReplayDelayMs: 0,
+    // Opt-in, as real 2.4.5/2.5.1 boot a location (measured): the first GET /api/command lists only the built-ins,
+    // custom commands appear `delayMs` later and `command.updated` announces them (unless `announce` is false,
+    // standing in for a panel that subscribed after the event). Set it to start a fresh "boot".
+    commandLoad: null,
   };
 
   const tokens = { input: 24, output: 11, reasoning: 3, cache: { read: 8, write: 0 } };
@@ -75,8 +81,17 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     { id: 'plan', name: 'plan', description: '계획 에이전트', mode: 'primary', native: true },
     { id: 'custom-v2', name: 'custom-v2', description: '사용자 v2 에이전트', mode: 'all' },
   ];
+  // Real 2.4.5/2.5.1 (measured) list config (`commands` key), project and global file commands next to the built-ins,
+  // but load them asynchronously: see `state.commandLoad`.
+  const builtinCommands = [
+    { name: 'init', description: 'guided AGENTS.md setup', template: 'Create or update AGENTS.md. $ARGUMENTS' },
+    { name: 'review', description: 'review changes [commit|branch|pr], defaults to uncommitted', template: 'Review changes. $ARGUMENTS' },
+    { name: 'goal', description: 'keep working until an objective is met [pause|resume|clear]', template: 'Goal: $ARGUMENTS' },
+  ];
   const commands = [
-    { name: 'command-v2', source: 'command', description: '합성 v2 커맨드', template: 'v2 $ARGUMENTS' },
+    ...builtinCommands,
+    { name: 'command-v2', source: 'command', description: '합성 v2 커맨드', template: 'v2 $ARGUMENTS' }, // config command
+    { name: 'file-v2', source: 'command', description: '합성 v2 파일 커맨드', template: '파일 커맨드 $ARGUMENTS' }, // .opencode/command/file-v2.md
   ];
   const skills = [
     { id: 'skill-v2-a2ui', name: 'v2-skill', description: 'v2 네이티브 스킬', path: '/synthetic/skills/v2/SKILL.md', content: '# v2 스킬\n요약을 작성한다.' },
@@ -130,13 +145,16 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       time: { created: now, updated: now },
       model: body.model || { providerID: 'fixture', id: 'fixture' },
       agent: body.agent || 'build',
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       ...(body.parentID ? { parentID: body.parentID } : {}),
     };
     state.sessions.push(value);
     state.messages.set(value.id, []);
     state.inbox.set(value.id, []);
     state.artifacts.set(value.id, []);
-    emit('session.created', { session: value }, value.id);
+    // Real 2.4.5 data: the session's fields flat, under sessionID (not a nested session object).
+    emit('session.created', { sessionID: value.id, projectID: 'synthetic', location: value.location, slug: value.slug, title: value.title, agent: value.agent, model: value.model, version: '2.4.5', ...(value.parentID ? { parentID: value.parentID } : {}) }, value.id);
     return value;
   }
 
@@ -209,7 +227,13 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     saveMessage(sessionID, assistantMsg);
     emit('session.step.streamed', { sessionID, assistantMessageID: messageID }, sessionID);
     emit('session.step.ended', { sessionID, assistantMessageID: messageID, finish: 'stop', tokens, cost: 0.002 }, sessionID);
-    emit('session.usage.updated', { sessionID, assistantMessageID: messageID, tokens, cost: 0.002 }, sessionID);
+    // Real 2.4.5: the event carries the session's running totals (Session.Info cost/tokens), not this step's.
+    if (current) {
+      const sum = current.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+      current.tokens = { input: sum.input + tokens.input, output: sum.output + tokens.output, reasoning: sum.reasoning + tokens.reasoning, cache: { read: sum.cache.read + tokens.cache.read, write: sum.cache.write + tokens.cache.write } };
+      current.cost = Math.round(((current.cost ?? 0) + 0.002) * 1e6) / 1e6;
+    }
+    emit('session.usage.updated', { sessionID, cost: current?.cost ?? 0.002, tokens: current?.tokens ?? tokens }, sessionID);
     state.active.delete(sessionID);
     emit('session.execution.succeeded', { sessionID, reason: 'stop' }, sessionID);
     return assistantMsg;
@@ -235,13 +259,23 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
   };
 
   const addPermission = (sessionID) => {
+    // Real 2.4.5/2.5.1 shape (measured): a shell call carries no metadata; `source` names the asking tool call.
+    const messageID = next('msg'), callID = next('call'), now = Date.now();
+    saveMessage(sessionID, {
+      id: messageID,
+      type: 'assistant',
+      agent: 'build',
+      model: { providerID: 'fixture', id: 'fixture' },
+      time: { created: now },
+      content: [{ type: 'tool', id: callID, name: 'shell', executed: false, time: { created: now, ran: now }, state: { status: 'running', input: { command: 'echo 합성v2', description: '합성 v2 권한 요청' }, metadata: {} } }],
+    });
     const request = {
       id: next('per'),
       sessionID,
-      action: 'bash',
+      action: 'shell',
       resources: ['echo 합성v2'],
       save: ['echo *'],
-      metadata: { command: 'echo 합성v2', description: '합성 v2 권한 요청' },
+      source: { type: 'tool', messageID, id: callID },
     };
     state.permissions.push(request);
     emit('permission.asked', request, sessionID);
@@ -313,9 +347,19 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (path === '/api/model') return send({ data: [model, alternateModel, hiddenModel] });
       if (path === '/api/model/default') return send({ data: { providerID: 'fixture', modelID: 'fixture', id: 'fixture' } });
       if (path === '/api/agent') return send({ data: agents });
-      if (path === '/api/command') return send({ data: commands });
+      if (path === '/api/command') {
+        const load = state.commandLoad;
+        if (load && load.readyAt === undefined) {
+          load.readyAt = Date.now() + load.delayMs;
+          const timer = setTimeout(() => { timers.delete(timer); if (load.announce !== false && state.commandLoad === load) emit('command.updated', {}); }, load.delayMs);
+          timers.add(timer);
+        }
+        if (load && Date.now() < load.readyAt) return send({ data: builtinCommands.map(({ name, description }) => ({ name, description })) });
+        return send({ data: commands });
+      }
       if (path === '/api/skill') return send({ data: skills });
-      if (path === '/api/mcp') return send({ data: [{ name: 'browser', status: { type: 'connected' } }] });
+      // Real 2.4.5: data:[{name, status:{status:"connected"|"pending"|"disabled"|"failed"|"needs_auth", error?}}].
+      if (path === '/api/mcp') return send({ location: { directory }, data: [{ name: 'browser', status: { status: 'connected' } }] });
       if (path === '/api/vcs') return send({ data: { provider: 'git', branch: { current: state.vcs.branch, default: 'main' } } });
       if (path === '/api/vcs/status') return send({ data: state.vcs.status });
       if (path === '/api/experimental/usage/limits') return send({ data: state.usageLimits });
@@ -388,7 +432,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const parentID = url.searchParams.get('parentID');
         const limit = Number(url.searchParams.get('limit') || 100);
         const list = state.sessions
-          .filter((s) => s.title.includes(search) && (parentID ? s.parentID === parentID : true))
+          .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true))
           .sort((a, b) => b.time.updated - a.time.updated)
           .slice(0, limit);
         return send({ data: list });
@@ -425,6 +469,12 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const history = (state.eventLog.get(sid) || []).filter((e) => (e.durable?.seq ?? 0) > after);
         if (follow) {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          // A slow log read: the replay reaches the panel after its message snapshot.
+          if (state.logReplayDelayMs > 0) {
+            res.write(': replay pending\n\n');
+            await new Promise((resolve) => setTimeout(resolve, state.logReplayDelayMs));
+            if (res.writableEnded || res.destroyed) return;
+          }
           for (const ev of history) res.write('data: ' + JSON.stringify(ev) + '\n\n');
           res.write('data: ' + JSON.stringify({ id: next('evt'), created: Date.now(), type: 'log.synced', data: { sessionID: sid } }) + '\n\n');
           let set = logStreams.get(sid);
@@ -463,31 +513,55 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
 
       if (action === 'message' && req.method === 'GET') {
+        // Real 2.4.5/2.5.1 paging (measured on both): limit 1-200, default 50; `order` asc|desc, default desc;
+        // an opaque base64url cursor {id, order, direction} that must not come with `order`. Each page carries
+        // cursors for its first and last item; an empty page has both null.
         const list = state.messages.get(id) || [];
-        const order = url.searchParams.get('order') || 'desc';
-        const limit = Number(url.searchParams.get('limit') || 0);
-        let out = order === 'desc' ? [...list].reverse() : list;
-        if (limit > 0) out = out.slice(0, limit);
-        return send({ data: out });
+        const rawLimit = url.searchParams.get('limit');
+        const limit = rawLimit === null ? 50 : Number(rawLimit);
+        if (!Number.isInteger(limit)) return send({ _tag: 'InvalidRequestError', message: 'Expected an integer\n  at ["limit"]', kind: 'Query' }, 400);
+        if (limit < 1) return send({ _tag: 'InvalidRequestError', message: 'Expected a value greater than or equal to 1\n  at ["limit"]', kind: 'Query' }, 400);
+        if (limit > 200) return send({ _tag: 'InvalidRequestError', message: 'Expected a value less than or equal to 200\n  at ["limit"]', kind: 'Query' }, 400);
+        const rawCursor = url.searchParams.get('cursor');
+        if (rawCursor !== null && url.searchParams.has('order')) return send({ _tag: 'InvalidCursorError', message: 'Cursor cannot be combined with order' }, 400);
+        let order = url.searchParams.get('order') || 'desc', out;
+        if (rawCursor !== null) {
+          let cursor;
+          try { cursor = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8')); } catch { cursor = null; }
+          const at = cursor ? list.findIndex((item) => item.id === cursor.id) : -1;
+          if (at < 0 || !['asc', 'desc'].includes(cursor.order) || !['next', 'previous'].includes(cursor.direction)) return send({ _tag: 'InvalidCursorError', message: 'Invalid cursor' }, 400);
+          order = cursor.order;
+          // "next" continues in the page's order; "previous" goes back toward the page before it.
+          const later = (order === 'asc') === (cursor.direction === 'next');
+          out = later ? list.slice(at + 1, at + 1 + limit) : list.slice(Math.max(0, at - limit), at);
+          if (order === 'desc') out = [...out].reverse();
+        } else {
+          out = (order === 'desc' ? [...list].reverse() : list).slice(0, limit);
+        }
+        const encode = (item, direction) => Buffer.from(JSON.stringify({ id: item.id, order, direction })).toString('base64url');
+        return send({ data: out, cursor: out.length ? { previous: encode(out[0], 'previous'), next: encode(out.at(-1), 'next') } : { previous: null, next: null } });
       }
       if (action === 'diff' && req.method === 'GET') {
         return send({ data: [{ file: 'fixture-v2.txt', before: '이전 v2', after: '변경 v2', additions: 1, deletions: 1 }] });
       }
+      // Real 2.4.5/2.5.1 announce a selection with session.model.selected / session.agent.selected, not session.updated.
       if (action === 'model' && req.method === 'POST') {
         const m = body.model || body;
+        const previous = current.model;
         current.model = {
           providerID: m.providerID,
           id: m.id || m.modelID,
           ...(m.variant ? { variant: m.variant } : {}),
         };
         current.time.updated = Date.now();
-        emit('session.updated', { session: current }, id);
+        emit('session.model.selected', { sessionID: id, model: current.model, ...(previous ? { previous } : {}) }, id);
         return send({ data: current });
       }
       if (action === 'agent' && req.method === 'POST') {
+        const previous = current.agent;
         current.agent = body.agent;
         current.time.updated = Date.now();
-        emit('session.updated', { session: current }, id);
+        emit('session.agent.selected', { sessionID: id, agent: current.agent, ...(previous ? { previous } : {}) }, id);
         return send({ data: current });
       }
       if (action === 'interrupt' && req.method === 'POST') {
@@ -534,6 +608,21 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (action === 'compact' && req.method === 'POST') {
         const msgId = next('msg');
         const now = Date.now();
+        const item = { id: msgId, sessionID: id, time: { created: now }, type: 'compaction', payload: {}, delivery: 'steer' };
+        if (state.failNextCompaction) {
+          // Real 2.4.5/2.5.1 sequence when the provider refuses the call (measured with the provider stopped).
+          state.failNextCompaction = false;
+          const error = { type: 'provider.transport', message: 'ECONNREFUSED: Unable to connect. Is the computer able to access the url?' };
+          state.active.add(id);
+          emit('session.execution.started', { sessionID: id }, id);
+          emit('session.compaction.started', { sessionID: id, reason: 'manual', inputID: msgId }, id);
+          saveMessage(id, { type: 'compaction', id: msgId, time: { created: now }, status: 'failed', reason: 'manual', error });
+          emit('session.compaction.failed', { sessionID: id, reason: 'manual', inputID: msgId, error }, id);
+          saveMessage(id, { id: next('msg'), time: { created: now + 1 }, type: 'idle', outcome: 'succeeded' });
+          state.active.delete(id);
+          emit('session.execution.succeeded', { sessionID: id }, id);
+          return send({ data: item });
+        }
         emit('session.compaction.started', { sessionID: id, messageID: msgId }, id);
         emit('session.compaction.delta', { sessionID: id, messageID: msgId, text: '합성 v2 압축 요약' }, id);
         saveMessage(id, {
@@ -623,17 +712,23 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       }
 
       if (action === 'command' && req.method === 'POST') {
+        // Real 2.4.5/2.5.1: the client message ID is not accepted, the stored user message holds only the
+        // expanded template (no command name), and the call answers 204.
+        const command = commands.find((item) => item.name === body.name);
+        if (!command) return send({ _tag: 'CommandNotFoundError', command: body.name, message: 'Command not found: ' + body.name }, 404);
         const messageID = next('msg');
         saveMessage(id, {
           id: messageID,
           type: 'user',
-          text: '/' + body.name + (body.text ? ' ' + body.text : ''),
+          text: command.template.replaceAll('$ARGUMENTS', body.text || ''),
           time: { created: Date.now() },
         });
         state.active.add(id);
-        emit('session.execution.started', { sessionID: id, messageID }, id);
-        const reply = answer(id, '합성 v2 커맨드 실행 결과');
-        return send({ data: reply });
+        emit('session.execution.started', { sessionID: id }, id);
+        answer(id, '합성 v2 커맨드 실행 결과');
+        res.writeHead(204);
+        res.end();
+        return;
       }
 
       if (action === 'prompt' && req.method === 'POST') {

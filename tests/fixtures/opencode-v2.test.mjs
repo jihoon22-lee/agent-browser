@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { startOpenCodeV2Fixture } from './opencode-v2.mjs';
+
+const client = (fixture) => {
+  const headers = { Authorization: 'Basic ' + Buffer.from('opencode:' + fixture.password).toString('base64'), 'Content-Type': 'application/json' };
+  return async (path, method = 'GET', body) => {
+    const response = await fetch(fixture.origin + path, { headers, method, body: body ? JSON.stringify(body) : undefined });
+    const text = await response.text();
+    return { status: response.status, body: text ? JSON.parse(text) : undefined };
+  };
+};
+
+test('v2 fixture pages messages by cursor as real 2.4.5/2.5.1 do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  const session = fixture.session({ title: 'paging' });
+  for (let n = 1; n <= 400; n++) fixture.saveMessage(session.id, { id: 'msg_' + String(n).padStart(4, '0'), type: 'user', text: 'n' + n, time: { created: n } });
+  const path = (query) => `/api/session/${session.id}/message?${query}`;
+  // Limits outside 1-200 and a cursor with order are refused.
+  assert.equal((await request(path('limit=201'))).status, 400);
+  assert.equal((await request(path('limit=0'))).status, 400);
+  assert.equal((await request(path('limit=50'))).body.data.length, 50);
+  assert.equal((await request(path(''))).body.data.length, 50);
+  const newest = (await request(path('order=desc&limit=200'))).body;
+  assert.equal(newest.data[0].id, 'msg_0400');
+  const withOrder = await request(path('order=desc&cursor=' + newest.cursor.next));
+  assert.equal(withOrder.status, 400);
+  assert.equal(withOrder.body._tag, 'InvalidCursorError');
+  // Back from the newest: the last real page still carries next; the page after it is empty with both cursors null.
+  const second = (await request(path('limit=200&cursor=' + newest.cursor.next))).body;
+  assert.deepEqual([second.data[0].id, second.data.at(-1).id], ['msg_0200', 'msg_0001']);
+  assert.ok(second.cursor.next);
+  const end = (await request(path('limit=200&cursor=' + second.cursor.next))).body;
+  assert.deepEqual(end, { data: [], cursor: { previous: null, next: null } });
+  // previous from the newest page brings messages added later.
+  fixture.saveMessage(session.id, { id: 'msg_0401', type: 'user', text: 'later', time: { created: 401 } });
+  const later = (await request(path('limit=200&cursor=' + newest.cursor.previous))).body;
+  assert.deepEqual(later.data.map((m) => m.id), ['msg_0401']);
+  // The cursor is opaque base64url.
+  assert.match(newest.cursor.next, /^[A-Za-z0-9_-]+$/);
+});
+
+test('v2 fixture sums session tokens and cost on the session, as real usage events do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const session = fixture.session({ title: 'usage' });
+  fixture.answer(session.id); fixture.answer(session.id);
+  const { body } = await client(fixture)(`/api/session/${session.id}`);
+  assert.deepEqual(body.data.tokens, { input: 48, output: 22, reasoning: 6, cache: { read: 16, write: 0 } });
+  assert.equal(body.data.cost, 0.004);
+});
+
+test('v2 fixture reports MCP status in the real 2.4.5 shape', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const { body } = await client(fixture)('/api/mcp');
+  // Measured on a real 2.4.5 server: data:[{name, status:{status}}].
+  assert.deepEqual(body.data, [{ name: 'browser', status: { status: 'connected' } }]);
+});
+
+test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  const names = async () => (await request('/api/command')).body.data.map((c) => c.name);
+  const all = ['init', 'review', 'goal', 'command-v2', 'file-v2'];
+  assert.deepEqual(await names(), all);
+  // Opt-in boot: built-ins first, the rest after the delay, announced by command.updated.
+  const events = await fetch(fixture.origin + '/api/event', { headers: { Authorization: 'Basic ' + Buffer.from('opencode:' + fixture.password).toString('base64') } });
+  const reader = events.body.getReader(); t.after(() => reader.cancel());
+  fixture.state.commandLoad = { delayMs: 150 };
+  assert.deepEqual(await names(), ['init', 'review', 'goal']);
+  let seen = '';
+  while (!seen.includes('"command.updated"')) seen += new TextDecoder().decode((await reader.read()).value);
+  assert.deepEqual(await names(), all);
+  const session = fixture.session({ title: 'commands' });
+  for (const name of ['command-v2', 'file-v2', 'review']) {
+    assert.equal((await request(`/api/session/${session.id}/command`, 'POST', { name, text: '' })).status, 204, name);
+  }
+  const unknown = await request(`/api/session/${session.id}/command`, 'POST', { name: 'nosuchcmd', text: '' });
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(unknown.body, { _tag: 'CommandNotFoundError', command: 'nosuchcmd', message: 'Command not found: nosuchcmd' });
+});

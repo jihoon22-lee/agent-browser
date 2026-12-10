@@ -81,25 +81,31 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     // Only a user-initiated new request may clear it; background polling retains it.
     if(found.kind==='error')return unattended?null:{abort:true};
     const api=found.api;
-    const [messages,statuses]=await Promise.all([api.listMessages(saved.sessionId).catch(error=>{
+    // Messages first, then the state: idle read after a reply proves that run ended. Read the other way
+    // round, an idle state from before the run began could be paired with its first, unfinished reply.
+    const messages=await api.listMessages(saved.sessionId).catch(error=>{
       if(error instanceof OpenCodeApiError&&error.status===404)return null;
       throw error;
-    }),api.getSessionStatuses()]);
+    });
+    const statuses=await api.getSessionStatuses();
     if(['busy','retry'].includes(statuses[saved.sessionId]?.type))return null;
     if(messages===null||completedRequest(saved,messages))return {abort:false};
-    // Safe orphan recovery: if the session is already idle past the grace window and has no
-    // pending question, permission, or queued inbox item, release the deadlocked lease.
-    if(typeof saved.createdAt==='number'&&Date.now()-saved.createdAt>=ORPHAN_IDLE_GRACE_MS) {
+    // `unread` is what a list that cannot be read counts as.
+    const waitsOnUser=async(unread:boolean)=>{
       const [questions,permissions,inbox]=await Promise.all([
-        api.listPendingQuestions().catch(()=>[]),
-        api.listPendingPermissions().catch(()=>[]),
-        api.listInbox?api.listInbox(saved.sessionId).catch(()=>[]):Promise.resolve([]),
+        api.listPendingQuestions().catch(()=>null),
+        api.listPendingPermissions().catch(()=>null),
+        api.listInbox?api.listInbox(saved.sessionId).catch(()=>null):Promise.resolve([]),
       ]);
+      if(questions===null||permissions===null||inbox===null)return unread;
       const hasPending=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
-      if(!hasPending(questions)&&!hasPending(permissions)&&(!Array.isArray(inbox)||inbox.length===0)) {
-        return {abort:true};
-      }
-    }
+      return hasPending(questions)||hasPending(permissions)||(Array.isArray(inbox)&&inbox.length>0);
+    };
+    // Idle with a reply in this turn: the run ended even if the reply never got a completion time. Ended at
+    // once, so an unreadable pending list keeps the lease rather than counting as nothing pending.
+    if(completedRequest(saved,messages,{idle:true}))return await waitsOnUser(true)?null:{abort:false};
+    // Safe orphan recovery: no reply at all, idle past the grace window, and nothing pending: release the deadlocked lease.
+    if(typeof saved.createdAt==='number'&&Date.now()-saved.createdAt>=ORPHAN_IDLE_GRACE_MS&&!await waitsOnUser(false))return {abort:true};
     return null;
   }
   async function complete(saved:RequestLease,clientId:string) {

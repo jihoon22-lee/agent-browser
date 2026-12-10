@@ -40,6 +40,8 @@ export type SessionListResult = {
   hasMore: boolean;
 };
 
+export type MessagePage = { messages: UiMessage[]; older: string | null };
+
 export type InstructionEntry = {
   key: string;
   value: string;
@@ -148,6 +150,11 @@ export interface AgentClient {
     onDisconnected?: () => void,
   ): Promise<void>;
   syncSessionSelection?(sessionId: string, selection: { model?: ModelSelection; agent?: string }): void;
+  /**
+   * One page of a session's messages in ascending order: the newest page without a cursor, else the page
+   * older than the cursor. `older` is the cursor for the page before this one, or null at the start.
+   */
+  listMessagesPage?(sessionId: string, opts?: { cursor?: string; limit?: number; timeoutMs?: number }): Promise<MessagePage>;
   listInbox?(sessionId: string): Promise<Data[]>;
   updateInbox?(sessionId: string, inboxId: string, delivery: "steer" | "queue"): Promise<void>;
   cancelInbox?(sessionId: string, inboxId: string): Promise<void>;

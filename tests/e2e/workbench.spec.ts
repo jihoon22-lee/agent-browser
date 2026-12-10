@@ -82,6 +82,8 @@ test("W03 pending question and permission survive panel closure and are submitte
   expect(api.state.replies.filter(reply => reply.id === question.id)).toEqual([expect.objectContaining({ body: { answers: [["파랑", "초록"], ["합성 이름"]] } })]);
   const card = panel.getByRole("article", { name: "권한 요청", exact: true });
   await expect(card).toContainText("echo 합성");
+  // v1 names the asking call under `tool` ({messageID, callID}); the card resolves it from the loaded tool part.
+  await expect(card.locator(".permission-origin")).toHaveText("요청한 도구: 셸 명령 (bash) · echo 합성");
   await card.getByRole("button", { name: "한 번 허용" }).click();
   await expect(card).toHaveCount(0);
   expect(api.state.replies.filter(reply => reply.id === permission.id)).toHaveLength(1);
@@ -795,4 +797,51 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
     expect(await focusAt(), "focus after Escape from a Button trigger").toBe("trigger");
     expect(prompts(), "opening and closing the modal sends nothing to the agent").toBe(before);
   }
+});
+
+test("W23 v1: a reply streaming across an event-stream reconnect is shown once", async () => {
+  const id = await createSession();
+  const messageID = "msg_v1_reconnect", partID = "prt_v1_reconnect", now = Date.now();
+  const info = { id: messageID, parentID: "", sessionID: id, role: "assistant", time: { created: now }, agent: "build", mode: "build", modelID: "fixture", providerID: "fixture", path: { cwd: api.directory, root: api.directory }, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } };
+  const part = { id: partID, sessionID: id, messageID, type: "text", text: "" };
+  api.state.statuses[id] = { type: "busy" }; api.emit("session.status", { sessionID: id, status: { type: "busy" } });
+  api.saveMessage({ info, parts: [part] });
+  api.emit("message.part.delta", { sessionID: id, messageID, partID, field: "text", delta: "첫 조각 " });
+  const reply = panel.locator(`article.message.assistant[data-message-id="${messageID}"]`);
+  await expect(reply).toContainText("첫 조각");
+  api.disconnectEvents();
+  // Written while the panel is away; v1 does not replay it, the reconnect snapshot carries it.
+  part.text = "첫 조각 둘째 조각";
+  api.saveMessage({ info, parts: [part] });
+  await expect(reply).toContainText("첫 조각 둘째 조각");
+  api.emit("message.part.delta", { sessionID: id, messageID, partID, field: "text", delta: " 셋째" });
+  await expect(reply).toContainText("첫 조각 둘째 조각 셋째");
+  for (let i = 0; i < 8; i++) {
+    await panel.waitForTimeout(300);
+    expect(await reply.innerText()).not.toMatch(/둘째 조각[\s\S]*둘째 조각|셋째[\s\S]*셋째/);
+  }
+  api.state.statuses[id] = { type: "idle" }; api.emit("session.status", { sessionID: id, status: { type: "idle" } });
+});
+
+test("W22 v1: a slash command submitted while a run is in progress is refused at once, like a plain prompt", async () => {
+  const id = await createSession(), composer = panel.getByRole("textbox", { name: "메시지", exact: true });
+  const posts = (path: string) => api.state.requests.filter(item => item.method === "POST" && item.path === `/session/${id}/${path}`).length;
+  api.state.statuses[id] = { type: "busy" }; api.emit("session.status", { sessionID: id, status: { type: "busy" } });
+  await expect(panel.getByRole("status").filter({ hasText: "응답 중" })).toBeVisible();
+  for (const [text, path] of [["/command-fixture 실행 중 인수", "command"], ["실행 중 일반 질문", "prompt_async"]] as const) {
+    await composer.fill(text);
+    // The send button is disabled on v1 while a run is in progress; Enter is the only way in.
+    await expect(panel.getByRole("button", { name: "보내기", exact: true })).toBeDisabled();
+    await composer.press("Enter");
+    await expect(panel.getByText("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.")).toBeVisible();
+    expect(posts(path), `${path} must not be posted while busy`).toBe(0);
+    // The draft stays for a later send, and nothing is left "sending".
+    await expect(composer).toHaveValue(text);
+    await expect(panel.getByRole("button", { name: "전송 중…" })).toHaveCount(0);
+  }
+  api.state.statuses[id] = { type: "idle" }; api.emit("session.status", { sessionID: id, status: { type: "idle" } });
+  await composer.fill("/command-fixture 끝난 뒤 인수");
+  await panel.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(panel.getByText("합성 커맨드 실행 결과").first()).toBeVisible();
+  expect(posts("command")).toBe(1);
 });

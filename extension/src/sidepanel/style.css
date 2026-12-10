@@ -113,6 +113,10 @@ button.context-mini-pill:hover:not(:disabled) { background: var(--hover); border
 .viewport-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 .message-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 12px; scrollbar-width: thin; scrollbar-color: var(--control-border) transparent; }
 .jump-to-bottom { position: absolute; right: 14px; bottom: 10px; z-index: 2; padding: 5px 11px; min-height: 28px; border-radius: 99px; background: var(--raised); border-color: var(--control-border); box-shadow: var(--shadow-md); font-size: 11px; font-weight: 600; }
+.history-more { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: 2px 0 12px; }
+.history-more button { padding: 4px 12px; min-height: 28px; border-radius: 99px; background: var(--raised); border-color: var(--control-border); font-size: 11px; font-weight: 600; }
+.history-more p { margin: 0; font-size: 11px; text-align: center; }
+.history-error { color: var(--danger); }
 .turn { margin: 16px 0; min-width: 0; }
 .turn:first-child { margin-top: 10px; }
 .turn.user:not(:first-child) { padding-top: 16px; border-top: 1px solid var(--line); }
@@ -406,6 +410,7 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .a2ui-stat-value { font-size: 17px; font-weight: 700; letter-spacing: -.3px; color: var(--text); }
 .a2ui-stat-caption { color: var(--muted); font-size: 11px; }
 .a2ui-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--canvas); color: var(--text); border: 1px solid var(--line); }
+.command-badge { display: inline-block; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; min-width: 0; padding: 1px 6px; border-radius: 99px; font: 600 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--canvas); color: var(--muted); border: 1px solid var(--line); }
 .a2ui-badge.tone-accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .a2ui-badge.tone-ai { background: var(--ai-surface); color: var(--ai); border-color: var(--ai); }
 .a2ui-badge.tone-success { color: var(--success); border-color: var(--success); }
@@ -610,6 +615,7 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .model-search { display: flex; gap: 5px; margin-top: 5px; }
 .model-search > input { flex: 1; min-width: 80px !important; width: 100px !important; margin: 0 !important; padding: 4px 8px !important; }
 .composer-capability { margin: 4px 2px 0; font-size: 11px; line-height: 1.35; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-apply { margin: 4px 2px 0; font-size: 11px; line-height: 1.35; color: var(--accent); font-weight: 600; white-space: nowrap; }
 .composer-warning { margin: 5px 0 0; font-size: 12px; line-height: 1.5; color: var(--danger); }
 
 /* Motion (strictly respecting prefers-reduced-motion; never transition background-color so theme switches stay instant) */

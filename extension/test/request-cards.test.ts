@@ -1,6 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { QuestionCard, PermissionCard } from "../src/sidepanel/MessageCards";
+import { QuestionCard, PermissionCard, permissionOrigin } from "../src/sidepanel/MessageCards";
+import { normalizePermission } from "../src/agents/opencode-v2/normalize";
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
@@ -17,6 +18,23 @@ it("displays actual permission target and remember scope", async () => {
   expect(host.textContent).toContain("cargo test *"); expect(host.textContent).toContain("영구 허용이 아닙니다");
   await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "이 규칙 기억")!.click());
   expect(onReply).toHaveBeenCalledWith(request, "always");
+});
+
+it("shows which tool call asked for a v2 permission from the request's source", async () => {
+  // Real 2.4.5/2.5.1 request (measured): no metadata, only source {type:"tool", messageID, id}.
+  const request = normalizePermission({ id: "per_1", sessionID: "ses_1", action: "shell", resources: ["echo probe"], save: ["echo *"], source: { type: "tool", messageID: "msg_a", id: "call_1" } });
+  const messages = [{ info: { id: "msg_a", sessionID: "ses_1", role: "assistant" }, parts: [{ id: "call_1", callID: "call_1", type: "tool", tool: "shell", state: { status: "running", input: { command: "echo probe", description: "probe echo" } } }] }];
+  const onReply = vi.fn(async () => {});
+  await act(async () => root.render(createElement(PermissionCard, { request, onReply, origin: permissionOrigin(request, messages) })));
+  expect(host.querySelector(".permission-origin")?.textContent).toBe("요청한 도구: shell · echo probe");
+  // The tool call is not loaded: name what the server gave, never invent a tool.
+  await act(async () => root.render(createElement(PermissionCard, { request, onReply, origin: permissionOrigin(request, []) })));
+  expect(host.querySelector(".permission-origin")?.textContent).toBe("요청한 도구 호출: call_1");
+  // v1 names the call under `tool`.
+  const v1 = { id: "per_2", sessionID: "ses_1", permission: "bash", patterns: ["echo probe"], tool: { messageID: "msg_b", callID: "call_9" } };
+  const v1Messages = [{ info: { id: "msg_b", sessionID: "ses_1", role: "assistant" }, parts: [{ id: "prt_9", callID: "call_9", type: "tool", tool: "bash", state: { status: "running", input: { command: "echo probe" } } }] }];
+  expect(permissionOrigin(v1, v1Messages)).toEqual({ tool: "bash", detail: "echo probe" });
+  expect(permissionOrigin({ id: "p", permission: "bash" }, v1Messages)).toBeUndefined();
 });
 
 it("a single-choice option replaces a previously typed custom answer", async () => {

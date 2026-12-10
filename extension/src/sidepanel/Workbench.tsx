@@ -1,16 +1,16 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/opencode-v1/capabilities";
 import { selectAttachments } from "../background/uploads";
-import { computeUsage } from "../agents/opencode-v1/usage";
+import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
-import { availableModels, activeMention, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { SessionTree } from "./SessionTree";
-import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText } from "./MessageCards";
+import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
 import type { Operation } from "./status-store";
-import { completedRequest, leaseOf, resolveRequestTarget, type RequestLease } from './request-target';
+import { completedRequest, finishRequest, leaseOf, resolveRequestTarget, type RequestLease } from './request-target';
 import { TargetPicker } from './TargetPicker';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
 import type { ConnStatus } from "../background/bridge-connection";
@@ -31,6 +31,8 @@ const EXAMPLES = [
   "이 페이지에서 입력해야 할 항목을 알려줘",
   "현재 페이지의 핵심 정보를 A2UI 대시보드와 비교 표로 정리해줘",
 ];
+const UNKNOWN_COMMAND = "서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.";
+const commandNotFound = (error: unknown) => error instanceof OpenCodeApiError && error.status === 404 && (error.details as { _tag?: unknown } | null)?._tag === "CommandNotFoundError";
 const BUILTIN_COMMANDS: Record<string, string> = {
   new: "새 대화 시작",
   sessions: "세션 목록 보기",
@@ -90,6 +92,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState(""), [modelSearch, setModelSearch] = useState(""), [modelTools, setModelTools] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
+  // A model, variant or agent picked here goes with the next message (ledger §12): said in visible text until it is sent.
+  const [selectionPending, setSelectionPending] = useState(false);
+  // Commands this panel sent, per session: no server marks the user message a command produced.
+  const [sentCommands, setSentCommands] = useState<Record<string, SentCommand[]>>({});
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
   const [a2uiEnabled,setA2uiEnabled]=useState(true);
   useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});setA2uiEnabled(s.a2uiEnabled!==false);}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
@@ -146,17 +152,26 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const currentSession = wb.session ?? wb.sessions.find(session => session.id === wb.sessionId);
   const sessionStatus = wb.state.statuses[wb.sessionId];
   const running = sessionStatus?.type === "busy" || sessionStatus?.type === "retry";
+  // Tells the background the request finished: from the reply's completion time, or as soon as the session
+  // is idle after a reply. A lost reply is asked again (bounded backoff) until one arrives, the panel goes,
+  // or the stored lease is another request's.
+  const sessionIdle=sessionStatus?.type==="idle";
   useEffect(()=>{
     if(!requestHeld||running)return;
-    let active=true;
-    void chrome.storage.local?.get('panelBrowserRequest').then(async saved=>{
-      const lease=leaseOf(saved.panelBrowserRequest,{profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId});
-      if(!lease||!completedRequest(lease,messages))return;
-      const response=await chrome.runtime.sendMessage({kind:'request-finish',scope:{profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId}});
-      if(active&&response?.ok&&response.result===true)setRequestHeld(false);
-    }).catch(()=>{});
-    return ()=>{active=false;};
-  },[requestHeld,running,messages,wb.profileId,wb.directory,wb.sessionId]);
+    const control={cancelled:false};
+    const scope={profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
+    void (async()=>{
+      const lease=leaseOf((await chrome.storage.local.get('panelBrowserRequest')).panelBrowserRequest,scope);
+      if(control.cancelled||!lease||!completedRequest(lease,messages,{idle:sessionIdle}))return;
+      const finished=await finishRequest(
+        ()=>chrome.runtime.sendMessage({kind:'request-finish',scope}),
+        async()=>leaseOf((await chrome.storage.local.get('panelBrowserRequest')).panelBrowserRequest,scope)?.requestId===lease.requestId,
+        control,
+      );
+      if(!control.cancelled&&finished===true)setRequestHeld(false);
+    })().catch(()=>{});
+    return ()=>{control.cancelled=true;};
+  },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
   const usage = useMemo(() => computeUsage(messages as MessageRecord[], model as ModelInfo | undefined, wb.sessionId), [messages, model, wb.sessionId]);
   useEffect(() => { setDirectory(wb.directory); setSessionSearch(""); }, [wb.directory, wb.profileId]);
   const draftKey = JSON.stringify([wb.profileId, wb.directory, wb.sessionId]);
@@ -227,7 +242,27 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     ro.observe(el);
     return () => ro.disconnect();
   }, [view, drawer]);
-  useEffect(() => { followMessages.current = true; lastScrollTop.current = 0; setShowJumpToBottom(false); setRenaming(null); }, [wb.sessionId]);
+  // Older pages go in front: keep the reader's place by holding the distance from the bottom.
+  const history = wb.state.history[wb.sessionId];
+  const restoreFromBottom = useRef<{ fromBottom: number; firstId: unknown } | undefined>(undefined);
+  const loadOlder = () => {
+    const el = messageViewport.current;
+    followMessages.current = false;
+    restoreFromBottom.current = el ? { fromBottom: el.scrollHeight - el.scrollTop, firstId: messages[0]?.info.id } : undefined;
+    void wb.loadOlderMessages();
+  };
+  // A load that put nothing in front (an empty last page, or an error) leaves no place to keep.
+  useEffect(() => { if (!wb.olderLoad.loading) restoreFromBottom.current = undefined; }, [wb.olderLoad.loading]);
+  useLayoutEffect(() => {
+    const el = messageViewport.current, restore = restoreFromBottom.current;
+    // Only the page put in front moves the first message; other refreshes keep the scroll as it is.
+    if (!el || !restore || messages[0]?.info.id === restore.firstId) return;
+    restoreFromBottom.current = undefined;
+    el.scrollTop = Math.max(0, el.scrollHeight - restore.fromBottom);
+    lastScrollTop.current = el.scrollTop;
+  }, [messages]);
+  useEffect(() => { restoreFromBottom.current = undefined; }, [wb.sessionId]);
+  useEffect(() => { followMessages.current = true; lastScrollTop.current = 0; setShowJumpToBottom(false); setRenaming(null); setSelectionPending(false); }, [wb.sessionId, wb.profileId]);
   useEffect(() => {
     const key = `${wb.profileId}:${wb.sessionId}`;
     if (selectedControls.current.key !== key) selectedControls.current = { key, dirty: false };
@@ -378,6 +413,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
       const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId};
       const command = isOverride ? null : /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(textToSend.trim());
+      let commandList = wb.commands;
       const prepare=async()=>{
         const target=await targetPromise;
         if(!canSubmit())throw Error('요청 전송이 취소되었거나 선택한 세션이 바뀌었습니다.');
@@ -387,7 +423,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         // The files attached to this message are the only ones browser_upload may use, and only for this request.
         // Filtered here too: one runtime message must stay well under Chrome's message size limit.
         const uploadable=selectAttachments(filesToSend.filter(a=>a.type==='file'&&typeof a.url==='string'&&a.url.startsWith('data:')).map(a=>({name:a.filename,mime:a.mime,dataUrl:a.url})));
-        const response=await chrome.runtime.sendMessage({kind:'request-prepare',lease:{...scope,messageId:messageID,requestId,createdAt:Date.now(),...(command?{command:true}:{}),vision:requestModelCapability(models,modelKey,command?wb.commands.find(item=>item.name===command[1]):undefined)},target,files:uploadable.accepted,skippedFiles:uploadable.skipped,
+        const response=await chrome.runtime.sendMessage({kind:'request-prepare',lease:{...scope,messageId:messageID,requestId,createdAt:Date.now(),...(command?{command:true}:{}),vision:requestModelCapability(models,modelKey,command?commandList.find(item=>item.name===command[1]):undefined)},target,files:uploadable.accepted,skippedFiles:uploadable.skipped,
           ...(operation&&wb.operationOwner(operation.id)===activeSessionId?{previousOperationId:operation.id}:{})});
         if(!response?.ok)throw Error(response?.error?.message??'요청의 작업 탭을 고정하지 못했습니다.');
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
@@ -398,12 +434,20 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       if (command) {
         if (command[1] === "compact") await compact();
         else {
-          if (!wb.commands.some(item => item.name === command[1])) throw new Error("서버에 등록되지 않은 커맨드입니다. /commands에서 확인하세요.");
+          // The cached list can predate the server's (v2 fills it asynchronously, `command.updated` may have been missed):
+          // an unlisted name is refused only if a fresh list lacks it too.
+          if (!commandList.some(item => item.name === command[1])) {
+            commandList = await wb.refreshCommands() ?? commandList;
+            if (!canSubmit()) throw Error('요청 전송이 취소되었거나 선택한 세션이 바뀌었습니다.');
+            if (!commandList.some(item => item.name === command[1])) throw new Error(UNKNOWN_COMMAND);
+          }
           if (filesToSend.some(part => part.type !== "file")) throw new Error("사용자 커맨드에는 파일 첨부만 전달할 수 있습니다. 에이전트 참조는 일반 메시지로 보내세요.");
           const system=await prepare();
           if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
           attempt.submitted=true;
+          const sent: SentCommand = { messageID, name: command[1]!, arguments: command[2] ?? "", before: commandBaseline(messages), after: commandAnchor(messages) };
           await selectedApi.sendCommand(activeSessionId, { messageID, name: command[1]!, arguments: command[2] ?? "", model: modelSel, ...(agent ? { agent } : {}), files: filesToSend, system });
+          setSentCommands(previous => ({ ...previous, [activeSessionId]: [...(previous[activeSessionId] ?? []).slice(-49), sent] }));
         }
       } else {
         const baseSystem=await prepare();
@@ -431,7 +475,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           ...(opts?.metadata ? { metadata: opts.metadata } : {}),
         });
       }
-      if (canSubmit()) { wb.watchResponse(); if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) { setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {}); } setNotice(""); await wb.resync(); }
+      if (canSubmit()) { setSelectionPending(false); wb.watchResponse(); if (!isOverride && previousDraft.current.draft === draft && previousDraft.current.attachments === attachments) { setDraft(""); setAttachments([]); draftCache.current.delete(attempt.key); void chrome.storage.session?.remove(`draft:${attempt.key}`).catch(() => {}); } setNotice(""); await wb.resync(); }
     } catch (error) {
       // Only explicit admission failures prove the mutation was not accepted.
       // Transport failures and 5xx retain the token until completion or Stop.
@@ -448,7 +492,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           }
         }catch{/* Keep the uncertain identity when storage itself is unavailable. */}
       }
-      if (current()&&!attempt.cancelled) wb.fail(error);
+      // A command removed after the list was read is answered 404 CommandNotFoundError; the lease was released above.
+      if (current()&&!attempt.cancelled) wb.fail(commandNotFound(error) ? new Error(UNKNOWN_COMMAND) : error);
     }
     // A reselected session changes the scope but not the draft key; this attempt still releases the lock it took, never a later attempt's.
     finally { if (sendLock.current === lock) { sendLock.current = undefined; setSending(false); } }
@@ -565,6 +610,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     }
     return result.filter(turn => turn.messages.length);
   }, [messages]);
+  const commandLabels = useMemo(() => commandMessageLabels(sentCommands[wb.sessionId] ?? [], messages), [sentCommands, wb.sessionId, messages]);
   const lastTurn = turns.at(-1), waiting = running && (!lastTurn || lastTurn.user);
   // "응답 중단" stops only the selected session. Close the browser gate only if this session owns the
   // operation, or if ownership is unproven and no other session could be the owner. The header Stop
@@ -652,7 +698,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     for (const entry of byProvider) result.push(entry);
     return result;
   }, [filteredModels, favorites]);
-  const choose = (update: () => void) => { selectedControls.current.dirty = true; update(); };
+  const choose = (update: () => void) => { selectedControls.current.dirty = true; setSelectionPending(true); update(); };
   const modelsPanel = <div className="composer-settings">
       <div className="composer-selectors">
         <select ref={modelSelect} aria-label="모델" className="model-select" title={model ? `${model.providerName} · ${model.name ?? model.id}\n${capability}\n다음 메시지부터 적용` : "사용할 모델을 선택하세요"} value={modelKey} onChange={event => choose(() => { setModelKey(event.target.value); setVariant(""); })}><option value="">모델 선택</option>{modelGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map(item => <option key={modelKeyOf(item)} value={modelKeyOf(item)}>{item.name ?? item.id}{label === FAVORITE_MODELS ? ` · ${item.providerName}` : ""}</option>)}</optgroup>)}</select>
@@ -660,6 +706,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         <select aria-label="에이전트" title="에이전트" value={agent} onChange={event => choose(() => setAgent(event.target.value))}><option value="">기본 에이전트</option>{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>
         <button type="button" className="quiet icon-button" aria-label="모델 검색·즐겨찾기" aria-expanded={modelTools} title="모델 검색·즐겨찾기" onClick={() => { if (modelTools) setModelSearch(""); setModelTools(!modelTools); }}>☆</button>
       </div>
+      {selectionPending && <p className="composer-apply" role="status">다음 메시지부터 적용</p>}
       {modelTools && <div className="model-search"><input aria-label="모델 검색" placeholder="모델 검색" value={modelSearch} onChange={event => setModelSearch(event.target.value)} /><button type="button" disabled={!modelKey} onClick={() => { const next = favorites.includes(modelKey) ? favorites.filter(key => key !== modelKey) : [...favorites, modelKey]; setFavorites(next); void chrome.storage.local.set({ modelFavorites: next }); }}>{favorites.includes(modelKey) ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button></div>}
       <p className="composer-capability" title={`${capability} · 다음 메시지부터 적용`}>{capability}</p>
       {!models.length && <p className="composer-warning">이 환경에 연결·설정된 모델이 없습니다. 기존 OpenCode의 provider 설정을 확인하세요.</p>}
@@ -743,15 +790,20 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         followMessages.current = atBottom;
         setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 100);
       }} aria-label="대화 메시지">
+      {history && (history.cursor || history.ended || wb.olderLoad.error) && <div className="history-more" role="group" aria-label="이전 기록">
+        {history.cursor && <button type="button" disabled={wb.olderLoad.loading} aria-busy={wb.olderLoad.loading} onClick={loadOlder}>{wb.olderLoad.loading ? "이전 기록 불러오는 중…" : "이전 기록 불러오기"}</button>}
+        {wb.olderLoad.error && !wb.olderLoad.loading && <p className="history-error" role="alert">이전 기록을 불러오지 못했습니다. 다시 시도하세요.</p>}
+        {!history.cursor && history.ended && <p className="muted history-end">대화의 처음입니다.</p>}
+      </div>}
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
-          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
+          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
       {waiting && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
         {stage === "ready" && <><div className="example-prompts" aria-label="요청 예시">{EXAMPLES.map(text => <button key={text} type="button" onClick={() => { setDraft(text); composer.current?.focus(); }}>{text}</button>)}</div>{!wb.sessionId && <button className="primary" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 대화 시작</button>}</>}</div>}
-      {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} onReplyForm={replyForm} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} />)}
+      {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} onReplyForm={replyForm} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} origin={permissionOrigin(request, messages)} />)}
       {artifact && <aside className="artifact-preview" aria-label="파일 결과"><div className="section-heading"><h3>{artifact.filename}</h3><button onClick={() => setArtifact(undefined)}>닫기</button></div>{artifact.text !== undefined && <pre>{artifact.text.slice(0, 20000)}</pre>}<a href={artifact.url} download={artifact.filename}>파일 내려받기</a>{artifact.text !== undefined && <CopyButton text={artifact.text} label="내용 복사" />}</aside>}
       </div>
       {showJumpToBottom && <button type="button" className="jump-to-bottom" onClick={() => { followMessages.current = true; setShowJumpToBottom(false); if (messageViewport.current) messageViewport.current.scrollTop = messageViewport.current.scrollHeight; }}>↓ 최신 메시지로</button>}
@@ -858,8 +910,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           })}>{heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
       </form>
     </section>;
-  const liveSessionCost = typeof currentSession?.cost === "number" && (usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
-  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(usage.session)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료" } as Data)[usage.compaction]}</dd></dl>
+  // v2 sums the whole session on the server (Session.Info and session.usage.updated); the loaded messages
+  // may be only its newest page. v1 sends no such sum, and its message list is the whole session.
+  const serverTokens = sessionTokenTotals(currentSession?.tokens);
+  const sessionTokens = serverTokens ?? usage.session;
+  const liveSessionCost = typeof currentSession?.cost === "number" && Number.isFinite(currentSession.cost) && (serverTokens || usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
+  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(sessionTokens)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료", failed: "실패" } as Data)[usage.compaction]}</dd></dl>
     {wb.usageLimits && (
       <div className="usage-limits" aria-label="워크스페이스 사용 한도">
         <h4>워크스페이스 사용 한도</h4>
