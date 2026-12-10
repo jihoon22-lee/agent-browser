@@ -381,3 +381,82 @@ async fn cli_stop_waits_for_a_profile_another_process_is_briefly_using() {
     assert!(waited >= std::time::Duration::from_secs(9) && waited < std::time::Duration::from_secs(20),"the CLI waits about 10 s, not forever: {waited:?}");
     assert_eq!(manager.stop_all().await.unwrap()["errors"],json!([]));
 }
+
+/// Whether each `serve` launch of the fixture profile `id` was given `--pure` (the v1 option), in order.
+#[cfg(unix)]
+fn pure_flags(home: &std::path::Path, id: &str) -> Vec<bool> {
+    std::fs::read_to_string(home.join(format!("{id}.jsonl"))).unwrap_or_default().lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).filter(|event| event["event"] == "started")
+        .map(|event| event["pure"] == true).collect()
+}
+#[cfg(unix)]
+const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+#[cfg(unix)]
+async fn ensure_within(manager: &Manager, id: &str) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(30),manager.ensure(id,ORIGIN)).await.expect("the start ends").unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_version_check_that_fails_once_is_asked_again() {
+    let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54361);
+    let once = home.path().join("fail-once"); std::fs::write(&once,"").unwrap();
+    manager.save(fixture_profile(home.path(),"retry",json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION_FAIL_ONCE":once})),false).unwrap();
+    let result = ensure_within(&manager,"retry").await;
+    assert_eq!((result["state"].as_str(),result["apiVersion"].as_str()),(Some("ready"),Some("v2")),"{result}");
+    assert!(result.get("warning").is_none(),"the second answer is a real answer: {result}");
+    assert_eq!(pure_flags(home.path(),"retry"),[false]);
+    assert_eq!(manager.stop_all().await.unwrap()["errors"],json!([]));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn an_unanswered_version_check_starts_v1_and_restarts_once_for_v2_with_a_warning() {
+    let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54371);
+    manager.save(fixture_profile(home.path(),"guess",json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION":"fail"})),false).unwrap();
+    let result = ensure_within(&manager,"guess").await;
+    assert_eq!((result["state"].as_str(),result["apiVersion"].as_str()),(Some("ready"),Some("v2")),"{result}");
+    assert_eq!(pure_flags(home.path(),"guess"),[true,false],"v2 refuses --pure, so the one restart uses the v2 options");
+    assert_eq!(result["warning"]["reason"],"API_VERSION_UNVERIFIED","{result}");
+    assert!(result["warning"]["message"].as_str().unwrap().contains("restarted once with the v2 options"),"{result}");
+    let status = manager.status("guess").await.unwrap();
+    assert_eq!(status["warning"],result["warning"],"the warning stays with the runtime: {status}");
+    let doctor = manager.doctor(Some("guess")).await.unwrap();
+    assert!(doctor["checks"].as_array().unwrap().iter().any(|check| check["id"] == "apiVersion" && check["status"] == "warning" && check["reason"] == "API_VERSION_UNVERIFIED"),"{doctor}");
+    assert_eq!(manager.stop_all().await.unwrap()["errors"],json!([]));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn an_unanswered_version_check_uses_the_version_last_recorded_for_the_profile() {
+    let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54381);
+    let profile = |env| fixture_profile(home.path(),"recorded",env);
+    manager.save(profile(json!({"AGENT_BROWSER_FIXTURE_API":"v2"})),false).unwrap();
+    assert_eq!(ensure_within(&manager,"recorded").await["apiVersion"],"v2");
+    manager.stop("recorded").await.unwrap();
+    // The same executable stops answering its version check: the v2 options recorded last are used.
+    manager.save(profile(json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION":"fail"})),false).unwrap();
+    let result = ensure_within(&manager,"recorded").await;
+    assert_eq!((result["state"].as_str(),result["apiVersion"].as_str()),(Some("ready"),Some("v2")),"{result}");
+    assert_eq!(pure_flags(home.path(),"recorded"),[false,false],"no restart when the server confirms the recorded version");
+    assert!(result["warning"]["message"].as_str().unwrap().contains("last recorded"),"{result}");
+    manager.stop("recorded").await.unwrap();
+    // The server reports another version than the recorded one: one restart with its options.
+    manager.save(profile(json!({"AGENT_BROWSER_FIXTURE_VERSION":"fail"})),false).unwrap();
+    let result = ensure_within(&manager,"recorded").await;
+    assert_eq!((result["state"].as_str(),result["apiVersion"].as_str()),(Some("ready"),Some("v1")),"{result}");
+    assert_eq!(pure_flags(home.path(),"recorded"),[false,false,false,true]);
+    assert!(result["warning"]["message"].as_str().unwrap().contains("reported OpenCode v1"),"{result}");
+    assert_eq!(manager.stop_all().await.unwrap()["errors"],json!([]));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_guessed_start_is_restarted_at_most_once() {
+    let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54391);
+    manager.save(fixture_profile(home.path(),"twice",json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION":"fail","AGENT_BROWSER_FIXTURE_EXIT_MS":"100"})),false).unwrap();
+    let result = ensure_within(&manager,"twice").await;
+    assert_eq!(result["state"],"error","{result}");
+    assert_eq!(pure_flags(home.path(),"twice"),[true,false],"one restart, never a loop");
+    manager.save(fixture_profile(home.path(),"twice",json!({})),false).expect("no ownership record may remain");
+}

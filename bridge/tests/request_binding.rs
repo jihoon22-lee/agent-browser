@@ -33,7 +33,7 @@ async fn fake_opencode(statuses: Arc<Mutex<Value>>, requests: Arc<AtomicUsize>) 
 type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// A fake extension that answers browser commands and can send its own requests.
-struct Ext { outbound: tokio::sync::mpsc::UnboundedSender<(Envelope, tokio::sync::oneshot::Sender<Envelope>)>, seen: Seen }
+struct Ext { outbound: tokio::sync::mpsc::UnboundedSender<(Envelope, tokio::sync::oneshot::Sender<Envelope>)>, seen: Seen, link: tokio::task::JoinHandle<()> }
 
 impl Ext {
     async fn connect(port: u16, token: &str, slow_first_snapshot: bool) -> Self {
@@ -43,7 +43,7 @@ impl Ext {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         let snapshots = Arc::new(AtomicUsize::new(0));
-        tokio::spawn(async move {
+        let link = tokio::spawn(async move {
             let mut waiting = std::collections::HashMap::new();
             loop {
                 tokio::select! {
@@ -79,7 +79,7 @@ impl Ext {
                 }
             }
         });
-        Self { outbound, seen }
+        Self { outbound, seen, link }
     }
 
     async fn request(&self, method: &str, params: Value) -> Envelope {
@@ -93,13 +93,27 @@ impl Ext {
         assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
     }
 
+    /// Drops the WebSocket without a close frame, as a suspended or crashed extension worker does.
+    fn hang_up(&self) { self.link.abort(); }
+
     fn methods(&self) -> Vec<String> { self.seen.lock().unwrap().iter().map(|(method, _)| method.clone()).collect() }
 }
 
 struct Fixture { _home: tempfile::TempDir, _serve: agent_browser_bridge::server::ServeHandle, port: u16, token: String, statuses: Arc<Mutex<Value>>, status_requests: Arc<AtomicUsize>, ext: Ext }
 
-async fn setup(slow_first_snapshot: bool) -> Fixture {
-    let (home, serve, cfg) = start_test_serve().await;
+async fn setup(slow_first_snapshot: bool) -> Fixture { setup_with_grace(slow_first_snapshot, None).await }
+
+/// `grace`: how long the Bridge waits for a disconnected browser before reclaiming its requests.
+async fn setup_with_grace(slow_first_snapshot: bool, grace: Option<std::time::Duration>) -> Fixture {
+    let (home, serve, cfg) = match grace {
+        None => start_test_serve().await,
+        Some(grace) => {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = agent_browser_bridge::config::load_or_init(home.path()).unwrap();
+            let options = agent_browser_bridge::server::ServeOptions { home: home.path().to_path_buf(), port: 0 };
+            (home, agent_browser_bridge::server::start_with_disconnect_grace(options, grace).await.unwrap(), cfg)
+        }
+    };
     let statuses = Arc::new(Mutex::new(json!({"ses_panel":{"type":"busy"}})));
     let status_requests = Arc::new(AtomicUsize::new(0));
     let base = fake_opencode(statuses.clone(), status_requests.clone()).await;
@@ -310,4 +324,62 @@ async fn invalid_arguments_are_rejected_before_an_implicit_attach() {
     assert_eq!(unbound["error"]["code"], "OPERATION_REQUIRED", "an unbound caller is still told to attach first: {unbound}");
     let read = tool(&mut mcp, "browser_snapshot", json!({})).await;
     assert_eq!(read["ok"], true, "the request is still free for a valid first call: {read}");
+}
+
+/// The extension's link drops while a panel request is open, and it reconnects after `away_ms`.
+async fn reconnect_after(grace_ms: u64, away_ms: u64) -> (Fixture, Ext, Ws, Value) {
+    let f = setup_with_grace(false, Some(std::time::Duration::from_millis(grace_ms))).await;
+    let mut mcp = proxy(&f, Some("rid-now"), DIR).await;
+    let read = tool(&mut mcp, "browser_snapshot", json!({})).await;
+    assert_eq!(read["ok"], true, "{read}");
+    f.ext.hang_up();
+    tokio::time::sleep(std::time::Duration::from_millis(away_ms)).await;
+    let ext = Ext::connect(f.port, &f.token, false).await;
+    (f, ext, mcp, read)
+}
+
+#[tokio::test]
+async fn a_request_reclaimed_after_a_long_link_drop_is_lost_until_begun_again() {
+    let (_f, ext, mut mcp, read) = reconnect_after(150, 600).await;
+    let explicit = tool(&mut mcp, "browser_tabs", json!({"action":"attach","requestId":"req"})).await;
+    assert_eq!(explicit["error"]["code"], "OPERATION_INVALID", "{explicit}");
+    assert!(message(&explicit).contains("already ended"), "{explicit}");
+    let operation = tool(&mut mcp, "browser_snapshot", json!({"operationId": read["operationId"]})).await;
+    assert_eq!(operation["error"]["code"], "CANCELLED", "the reclaimed request's operation is aborted: {operation}");
+    let implicit = tool(&mut mcp, "browser_snapshot", json!({})).await;
+    assert_eq!(implicit["error"]["code"], "OPERATION_REQUIRED", "nothing is left to bind to: {implicit}");
+    // A reclaimed id was never ended by the extension: beginning it again restores the request.
+    ext.begin().await;
+    let attached = tool(&mut mcp, "browser_tabs", json!({"action":"attach","requestId":"req"})).await;
+    assert_eq!((attached["ok"].clone(), attached["data"]["tab"]["tabId"].clone()), (json!(true), json!(11)), "{attached}");
+}
+
+#[tokio::test]
+async fn a_request_survives_a_link_drop_inside_the_grace() {
+    let (_f, ext, mut mcp, read) = reconnect_after(5_000, 100).await;
+    let again = tool(&mut mcp, "browser_snapshot", json!({"operationId": read["operationId"]})).await;
+    assert_eq!(again["ok"], true, "{again}");
+    // Beginning a live request again changes nothing, so the extension may always re-send it.
+    ext.begin().await;
+    let implicit = tool(&mut mcp, "browser_snapshot", json!({})).await;
+    assert_eq!((implicit["ok"].clone(), implicit["operationId"].clone()), (json!(true), read["operationId"].clone()), "{implicit}");
+}
+
+#[tokio::test]
+async fn a_request_the_extension_or_the_user_ended_cannot_be_begun_again() {
+    let f = setup(false).await;
+    let begin = |id: &str| f.ext.request("request.begin", json!({"requestId":id,"clientId":"cli-1","tabId":11,"profileId":"p","sessionId":"ses_panel","directory":DIR}));
+    let ended = f.ext.request("request.end", json!({"requestId":"req","clientId":"cli-1"})).await;
+    assert!(matches!(ended, Envelope::Res { ok: true, .. }));
+    let again = begin("req").await;
+    assert_eq!(err_code(&again), Some(agent_browser_bridge::rpc::ErrorCode::OperationInvalid), "{again:?}");
+    // The user's Stop of a request's operation ends that request as well.
+    let other = begin("req-2").await;
+    assert!(matches!(other, Envelope::Res { ok: true, .. }), "{other:?}");
+    let mut mcp = proxy(&f, Some("rid-now"), DIR).await;
+    let read = tool(&mut mcp, "browser_snapshot", json!({})).await;
+    let stopped = f.ext.request("operation.abort", json!({"operationId": read["operationId"]})).await;
+    assert!(matches!(stopped, Envelope::Res { ok: true, .. }), "{stopped:?}");
+    let resumed = begin("req-2").await;
+    assert_eq!(err_code(&resumed), Some(agent_browser_bridge::rpc::ErrorCode::OperationInvalid), "{resumed:?}");
 }

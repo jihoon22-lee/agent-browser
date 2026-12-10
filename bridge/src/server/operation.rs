@@ -66,6 +66,9 @@ struct GateInner {
     finished: Vec<(String, OpState)>, // last 50 ended operations, to answer CANCELLED vs OPERATION_INVALID
     /// Open panel requests, oldest first; at most `limit`.
     requests: Vec<RequestTarget>,
+    /// The last 50 requests ended by their extension or by the user's Stop: they are never begun again.
+    /// A request reclaimed after its browser stayed away is not listed; the reconnected extension restores it.
+    ended_requests: std::collections::VecDeque<String>,
     stopped_clients: std::collections::HashMap<String, std::time::Instant>,
     limit: usize,
 }
@@ -89,6 +92,10 @@ impl GateInner {
     fn op(&self, id: &str) -> Option<&Operation> { self.ops.iter().find(|op| op.id == id) }
     fn op_mut(&mut self, id: &str) -> Option<&mut Operation> { self.ops.iter_mut().find(|op| op.id == id) }
     fn request(&self, id: &str) -> Option<&RequestTarget> { self.requests.iter().find(|r| r.id == id) }
+    fn request_ended(&mut self, id: &str) {
+        self.ended_requests.push_back(id.into());
+        if self.ended_requests.len() > 50 { self.ended_requests.pop_front(); }
+    }
     /// Another running operation already works in this tab: one tab, one operation.
     fn held_elsewhere(&self, id: Option<&str>, tab: i64) -> Option<&Operation> {
         self.ops.iter().find(|op| Some(op.id.as_str()) != id && op.tabs.contains(&tab))
@@ -101,7 +108,7 @@ impl GateInner {
 impl OperationGate {
     /// `limit` is how many operations, and how many panel requests, may run at once.
     pub fn with_limit(limit: usize) -> Self {
-        let inner = GateInner { generation: 0, ops: vec![], finished: vec![], requests: vec![], stopped_clients: Default::default(), limit: limit.max(1) };
+        let inner = GateInner { generation: 0, ops: vec![], finished: vec![], requests: vec![], ended_requests: Default::default(), stopped_clients: Default::default(), limit: limit.max(1) };
         Self { inner: Mutex::new(inner), resumed: tokio::sync::Notify::new() }
     }
 
@@ -131,6 +138,9 @@ impl OperationGate {
         if let Some(r)=g.request(id) {
             if r.client==client { return Ok(()); }
             return Err(RpcError::new(ErrorCode::BrowserBusy,Retry::Never,"Another user request owns the browser. Wait for it to finish or stop it."));
+        }
+        if g.ended_requests.iter().any(|ended| ended==id) {
+            return Err(RpcError::new(ErrorCode::OperationInvalid,Retry::Never,"This requestId belongs to a request that already ended. A new panel request provides a new requestId."));
         }
         let beside=concurrent && g.requests.iter().all(|r| r.concurrent);
         if beside && g.requests.len()>=g.limit { return Err(RpcError::new(ErrorCode::BrowserBusy,Retry::Never,format!("{} browser requests are already running. Wait for one to finish or stop it.",g.limit))); }
@@ -209,7 +219,7 @@ impl OperationGate {
     fn finish_request(&self,id:&str,client:&str,cancel:bool)->Result<Option<AbortedOperation>,RpcError> {
         let mut g=self.inner.lock().unwrap();Self::request_matches(&g,Some(id),client)?;
         if cancel { Self::stop_client(&mut g,client); }
-        g.requests.retain(|r| r.id!=id);g.generation+=1;let generation=g.generation;
+        g.requests.retain(|r| r.id!=id);g.request_ended(id);g.generation+=1;let generation=g.generation;
         let state=if cancel {OpState::Aborted} else {OpState::Released};
         let op=g.ops.iter().find(|op| op.request.as_deref()==Some(id)).map(|op| op.id.clone());
         let finished=op.and_then(|op| Self::finish(&mut g,&op,state)).map(|op|AbortedOperation{id:op.id,generation,client_id:op.client_id});
@@ -544,7 +554,7 @@ impl OperationGate {
                 }
             };
             cleared_reqs = !requests.is_empty();
-            for request in requests { Self::stop_client(&mut g,&request.client); }
+            for request in requests { Self::stop_client(&mut g,&request.client); g.request_ended(&request.id); }
         }
         if targets.is_empty() { return (vec![], cleared_reqs); }
         let mut aborted = vec![];

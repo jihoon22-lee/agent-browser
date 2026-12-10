@@ -263,7 +263,7 @@ describe('conversations running side by side',()=>{
     storage.panelBrowserRequest=lease('one');busy('one');
     await panelRequests(call,()=>true).prepare(lease('two'),null);
     expect(call.mock.calls.some(([method])=>method==='request.end')).toBe(false);
-    expect(storage.panelBrowserRequest).toEqual([lease('one'),lease('two')]);
+    expect(storage.panelBrowserRequest).toEqual([lease('one'),{...lease('two'),concurrent:true}]);
   });
   it('still waits for the same conversation\'s open request',async()=>{
     storage.panelBrowserRequest=[lease('one'),lease('two')];busy('one');
@@ -307,14 +307,78 @@ describe('cleanup and waiting while running side by side',()=>{
     call.mockImplementation(async(method:string,params:any)=>method==='runtime.status'?(params.profileId==='deleted'?null:{state:'ready',baseUrl:'http://127.0.0.1:4444'}):{});
     await panelRequests(call,()=>true).prepare(lease('two'),null);
     expect(call).toHaveBeenCalledWith('request.end',{requestId:'one',clientId:'browser',abort:true});
-    expect(storage.panelBrowserRequest).toEqual(lease('two'));
+    expect(storage.panelBrowserRequest).toEqual({...lease('two'),concurrent:true});
   });
   it('waits for another conversation\'s attach instead of failing the send',async()=>{
     let busy=2;
     call.mockImplementation(async(method:string)=>{if(method==='request.begin'&&busy-->0)throw Object.assign(Error('Browser selection or attach is in progress.'),{code:'BROWSER_BUSY'});return method==='runtime.status'?{state:'ready',baseUrl:'http://127.0.0.1:4444'}:{};});
     await panelRequests(call,()=>true).prepare(lease('two'),null);
     expect(call.mock.calls.filter(([method])=>method==='request.begin')).toHaveLength(3);
-    expect(storage.panelBrowserRequest).toEqual(lease('two'));
+    expect(storage.panelBrowserRequest).toEqual({...lease('two'),concurrent:true});
+  });
+});
+
+describe('when the Bridge link reopens',()=>{
+  const begins=()=>call.mock.calls.filter(([method])=>method==='request.begin');
+  let session:Record<string,any>;
+  beforeEach(()=>{session={};(chrome.storage as any).session={get:async()=>structuredClone(session),set:async(v:any)=>Object.assign(session,v),remove:async(k:string)=>{delete session[k];}};});
+  it('begins every open request again with the tab and concurrency it was begun with',async()=>{
+    const manager=panelRequests(call,()=>true);
+    await manager.prepare(lease('one'),{tabId:11,windowId:1});
+    await manager.prepare({...lease('two'),sessionId:'session-other'},null);
+    const first=begins().map(([,params])=>params);call.mockClear();
+    await panelRequests(call,()=>false).resume();
+    expect(begins().map(([,params])=>params)).toEqual(first);
+    expect(first[0]).toEqual({requestId:'one',clientId:'browser',tabId:11,profileId:'native',sessionId:'session-one',directory:'/fixture',concurrent:true});
+  });
+  it('does not pin a tab id from before a browser restart',async()=>{
+    await panelRequests(call).prepare(lease('one'),{tabId:11,windowId:1});
+    session={};call.mockClear();
+    await panelRequests(call).resume();
+    expect(begins().map(([,params])=>params.tabId)).toEqual([null]);
+  });
+  it('ends instead of beginning a request whose session finished or whose profile is gone',async()=>{
+    storage.panelBrowserRequest=[lease('one'),{...lease('two'),profileId:'deleted',sessionId:'session-other'}];
+    call.mockImplementation(async(method:string,params:any)=>method==='runtime.status'?(params.profileId==='deleted'?null:{state:'ready',baseUrl:'http://127.0.0.1:4444'}):{});
+    api.get.mockImplementation(async(path:string)=>path==='/session/status'?{}:[{info:{role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{completed:1},finish:'stop'}}]);
+    await panelRequests(call).resume();
+    expect(begins()).toEqual([]);
+    expect(call).toHaveBeenCalledWith('request.end',{requestId:'one',clientId:'browser'});
+    expect(call).toHaveBeenCalledWith('request.end',{requestId:'two',clientId:'browser',abort:true});
+    expect(storage.panelBrowserRequest).toBeUndefined();
+  });
+  it('begins a request whose state it cannot read',async()=>{
+    storage.panelBrowserRequest=lease('one');
+    call.mockImplementation(async(method:string)=>{if(method==='runtime.status')throw Error('offline');return {};});
+    await panelRequests(call).resume();
+    expect(begins().map(([,params])=>params.requestId)).toEqual(['one']);
+    expect(storage.panelBrowserRequest).toEqual(lease('one'));
+  });
+  it('lets go of a request the Bridge says already ended and keeps one it could not begin now',async()=>{
+    storage.panelBrowserRequest=[lease('one'),{...lease('two'),sessionId:'session-other'}];
+    call.mockImplementation(async(method:string,params:any)=>{
+      if(method==='request.begin')throw params.requestId==='one'?Object.assign(Error('This requestId belongs to a request that already ended.'),{code:'OPERATION_INVALID'}):Object.assign(Error("This request's browser is not selected."),{code:'BROWSER_BUSY'});
+      return {};
+    });
+    await panelRequests(call).resume();
+    expect(begins().map(([,params])=>params.requestId)).toEqual(['one','two']);
+    expect(storage.panelBrowserRequest).toEqual({...lease('two'),sessionId:'session-other'});
+  });
+  it('does nothing without open requests',async()=>{
+    await panelRequests(call).resume();
+    expect(call).not.toHaveBeenCalled();
+  });
+  it('does not begin a request again while its profile is being stopped or changed',async()=>{
+    storage.panelBrowserRequest=lease('one');
+    call.mockImplementation(async(method:string)=>{if(method==='runtime.status')throw Error('offline');return {};});
+    const manager=panelRequests(call);
+    let finish!:()=>void;
+    const managing=manager.manageProfile('native',()=>new Promise<void>(resolve=>{finish=resolve;}));
+    await manager.resume();
+    expect(begins()).toEqual([]);
+    finish();await managing;
+    await manager.resume();
+    expect(begins().map(([,params])=>params.requestId)).toEqual(['one']);
   });
 });
 

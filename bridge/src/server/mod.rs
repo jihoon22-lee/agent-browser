@@ -35,14 +35,20 @@ pub enum ServeError {
 }
 
 pub async fn start(opts: ServeOptions) -> anyhow::Result<ServeHandle> {
-    start_with(opts, None).await
+    start_with(opts, None, conn::DISCONNECT_GRACE).await
+}
+
+/// Integration tests: like [`start`], with a shorter wait before a disconnected browser's requests are reclaimed.
+#[doc(hidden)]
+pub async fn start_with_disconnect_grace(opts: ServeOptions, grace: std::time::Duration) -> anyhow::Result<ServeHandle> {
+    start_with(opts, None, grace).await
 }
 
 /// Like [`start`], and publishes this process's PID to `pid_file` once it owns the port but
 /// before it accepts a client. A serve that loses a startup race therefore never touches the
 /// file, and a client that has authenticated always finds the winner's PID there.
 pub async fn start_publishing_pid(opts: ServeOptions, pid_file: &Path) -> anyhow::Result<ServeHandle> {
-    start_with(opts, Some(pid_file)).await
+    start_with(opts, Some(pid_file), conn::DISCONNECT_GRACE).await
 }
 
 /// Removes `pid_file` only while it still names this process, so a later serve's PID survives.
@@ -52,7 +58,7 @@ pub fn remove_own_pid_file(pid_file: &Path) {
     }
 }
 
-async fn start_with(opts: ServeOptions, pid_file: Option<&Path>) -> anyhow::Result<ServeHandle> {
+async fn start_with(opts: ServeOptions, pid_file: Option<&Path>, disconnect_grace: std::time::Duration) -> anyhow::Result<ServeHandle> {
     let listener = match TcpListener::bind(("127.0.0.1", opts.port)).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -73,7 +79,9 @@ async fn start_with(opts: ServeOptions, pid_file: Option<&Path>) -> anyhow::Resu
     {
         tracing::warn!(%error, "cannot publish serve.pid");
     }
-    let state = Arc::new(conn::ServerState::new_with_port(opts.home, cfg, port));
+    let mut state = conn::ServerState::new_with_port(opts.home, cfg, port);
+    state.disconnect_grace = disconnect_grace;
+    let state = Arc::new(state);
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {
         loop {

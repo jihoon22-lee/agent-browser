@@ -16,6 +16,10 @@ pub struct RuntimeConfig {
     pub runtimes: BTreeMap<String, RuntimeRecord>,
     #[serde(default)]
     pub reservations: BTreeMap<String, PortReservation>,
+    /// The API version each profile's server last reported; it outlives the runtime record and
+    /// stands in when a later version check does not answer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub api_versions: BTreeMap<String, super::ApiVersion>,
 }
 fn version() -> u32 { 1 }
 
