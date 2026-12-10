@@ -107,3 +107,12 @@
 
 미확인: 자동화의 `event` 트리거와 `code` 동작, `PATCH /api/experimental/config`, 비용 집계(가짜 모델은 가격이 없다).
 
+## Code Mode와 `browser` 서버 (2.4.5·2.5.1 실측, 2026-12-10)
+
+v2는 MCP 서버마다 Code Mode가 기본으로 켜져 있다. 이때 모델은 서버의 도구 대신 `execute` 도구 하나를 받고, 도구 목록은 시스템 프롬프트의 `## Code Mode tools` 목록으로 받는다. 요청 본문을 기록하는 가짜 모델로 실측한 결과는 다음과 같다.
+
+- 서버 이름이 `browser`이면 그 목록 줄에 OpenCode 데스크톱 앱의 내장 브라우저 설명이 붙는다: `- browser (13 tools, none shown) // Browse the web and show workspace files to the person, in the browser of their OpenCode desktop app. browser.tabs.open({ url }) …`. 이 설명은 AgentBrowser 도구와 맞지 않는다. 같은 설정에서 이름만 `agentbrowser`로 바꾸면 이 설명이 붙지 않는다.
+- Code Mode에서는 도구 스키마가 보이지 않는다(`none shown`). 모델은 `search`로 서명을 찾은 뒤 `tools["browser"][...]`로 호출해야 한다. 서버 설정에는 이 설명을 바꿀 필드가 없다(`Mcp.LocalConfigEncoded`: `type`·`command`·`cwd`·`environment`·`disabled`·`codemode`·`timeout`·`protocol`·`pool`).
+- `codemode: false`이면 도구가 `browser_browser_*` 이름의 일반 도구로, 설명·스키마와 함께 전달된다. 내장 브라우저 설명과 Code Mode 목록은 나오지 않고, 서버의 MCP instructions는 그대로 전달된다.
+
+**결정.** AgentBrowser가 쓰는 v2 설정에서는 `browser` 서버를 `codemode: false`로 둔다. 관리 실행 환경의 설정 overlay와 설치 프로그램의 v2 등록 항목이 여기에 해당한다. v1에는 Code Mode가 없으므로 v1과 v2에서 모델이 받는 도구 설명·스키마가 같아진다. 같은 목표 시나리오의 실제 모델 실행에서도 Code Mode를 끈 실행만 모든 검사를 통과했다. 사용자가 직접 등록하는 서버라면 `codemode: false`를 넣는 것을 권장한다.
