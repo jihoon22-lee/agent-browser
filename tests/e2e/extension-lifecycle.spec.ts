@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, chromium } from "@playwright/test";
 import { startWorld, type World } from "./harness";
 
 let world: World;
@@ -99,6 +99,48 @@ test("L05 a page restored from the back/forward cache into a running operation s
   await expect(page.getByRole("heading", { name: "Cache list" })).toBeVisible();
   expect(await page.evaluate(() => (window as any).restored)).toBe(true);
   await expect.poll(() => marker(page)).toBe(1);
+});
+
+test("L06 after the extension is updated in place, tools work on a tab that was open before", async () => {
+  // chrome.runtime.reload() leaves this test's unpacked extension disabled in this Chromium (with --load-extension and
+  // with Extensions.loadUnpacked alike), so the reload is an in-place update: Extensions.loadUnpacked on the same folder.
+  const shared = world, previous = process.env.AB_BROWSER_EXECUTABLE;
+  process.env.AB_BROWSER_EXECUTABLE ||= chromium.executablePath();
+  const guard = (tabId: number) => world.adminPage.evaluate(async tabId => (await (globalThis as any).chrome.scripting.executeScript({ target: { tabId }, func: () => (window as any).__agentBrowserContent ?? null }))[0].result, tabId);
+  try {
+    world = await startWorld();
+    const { page, operationId } = await attach("trusted.html");
+    const tabId = await world.tabId(page);
+    await world.ok("browser_tabs", { action: "release", operationId });
+    expect(await guard(tabId)).toBe(true);
+    const before = await world.context.serviceWorkers()[0]!.evaluate(() => performance.timeOrigin);
+    const cdp = await world.context.browser()!.newBrowserCDPSession();
+    try { expect((await cdp.send("Extensions.loadUnpacked" as any, { path: world.config.extensionDir }) as any).id).toBe(world.extensionId); }
+    finally { await cdp.detach(); }
+    await expect.poll(async () => {
+      try {
+        const admin = await world.context.newPage();
+        await admin.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
+        world.adminPage = admin;
+        return true;
+      } catch { return false; }
+    }, { timeout: 20_000 }).toBe(true);
+    await world.waitConnected();
+    expect(await world.context.serviceWorkers()[0]!.evaluate(() => performance.timeOrigin)).not.toBe(before);
+    // The new instance runs in a new isolated world: the old instance's guard is not visible to its injection.
+    expect(await guard(tabId)).toBeNull();
+    const again = await world.mcp.call("browser_tabs", { action: "attach", tabId });
+    expect(again.ok, JSON.stringify(again)).toBe(true);
+    const button = all(again.data.snapshot).find(e => e.name === "신뢰 버튼");
+    expect(button, JSON.stringify(again.data).slice(0, 500)).toBeTruthy();
+    await world.ok("browser_click", { operationId: again.operationId!, ref: button!.ref });
+    await expect(page.locator("#result")).toHaveText("무시");
+    await world.ok("browser_tabs", { action: "release", operationId: again.operationId! });
+  } finally {
+    if (world !== shared) await world.stop();
+    world = shared;
+    if (previous === undefined) delete process.env.AB_BROWSER_EXECUTABLE; else process.env.AB_BROWSER_EXECUTABLE = previous;
+  }
 });
 
 test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
