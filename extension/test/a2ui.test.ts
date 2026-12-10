@@ -906,6 +906,45 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     if (parsed.ok) expect((parsed.messages[1] as any).updateComponents.components[0].text).toEqual({ path: "/msg" });
   });
 
+  it("maps every Text.variant alias onto the v1.0 enum (body | caption) or a Markdown heading", async () => {
+    const aliases = ["h1", "h2", "h3", "h4", "h5", "title", "heading", "subtitle", "subheading", "small", "muted", "caption", "body", "BODY", "display", "label", ""];
+    const comps = [
+      { id: "root", component: "Column", children: aliases.map((_, i) => `t${i}`) },
+      ...aliases.map((variant, i) => ({ id: `t${i}`, component: "Text", text: `글 ${i}`, ...(variant ? { variant } : {}) })),
+    ];
+    const parsed = parseA2uiBlock(surface(comps));
+    expect(parsed.ok && parsed.warnings).toEqual([]);
+    const out = componentsOf(parsed).filter(c => c.component === "Text");
+    for (const c of out) expect([undefined, "body", "caption"]).toContain(c.variant);
+    const byAlias = Object.fromEntries(aliases.map((a, i) => [a || "(none)", out.find(c => c.id === `t${i}`)!]));
+    expect(byAlias.h1).toMatchObject({ text: "# 글 0" });
+    expect(byAlias.h5).toMatchObject({ text: "##### 글 4" });
+    expect(byAlias.title).toMatchObject({ text: "### 글 5" });
+    expect(byAlias.subtitle).toMatchObject({ variant: "caption", text: "글 7" });
+    expect(byAlias.BODY).toMatchObject({ variant: "body" });
+    expect(byAlias.display!.variant).toBeUndefined();
+
+    const source = surface(comps);
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+    expect(host.querySelector(".a2ui-fallback")).toBeNull();
+    expect(host.querySelectorAll(".a2ui-text-caption")).toHaveLength(5);
+    // SafeMarkdown draws "# " as h3.md-h1 and "##### " as h6.md-h4.
+    expect(host.querySelector(".a2ui-text .md-h1")?.textContent).toBe("글 0");
+    expect(host.querySelectorAll(".a2ui-text .md-h4")).toHaveLength(2);
+  });
+
+  it("drops the surface theme, so unknown keys, invalid colors, or a non-object theme never fail the card", async () => {
+    for (const theme of [{ primaryColor: "#00BFFF", agentDisplayName: "봇", futureKey: { nested: true } }, { primaryColor: "not-a-color" }, "dark", 42]) {
+      const source = surface([{ id: "root", component: "Text", text: "테마" }], { theme });
+      const parsed = parseA2uiBlock(source);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect((parsed.messages[0] as any).createSurface.theme).toBeUndefined();
+      await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+      expect(host.querySelector(".a2ui-fallback")).toBeNull();
+      expect(host.textContent).toContain("테마");
+    }
+  });
+
   it("keeps rendering a component cycle once, as before", async () => {
     const source = surface([{ id: "root", component: "Column", children: ["a"] }, { id: "a", component: "Column", children: ["root", "t"] }, { id: "t", component: "Text", text: "순환" }]);
     const parsed = parseA2uiBlock(source);
