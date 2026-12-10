@@ -896,6 +896,28 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     expect(host.textContent).not.toContain("[object Object]");
   });
 
+  it("never turns an action context or function args map into a binding, and upgrades a v0.9 functionCall action", async () => {
+    const onAction = vi.fn(() => "sent" as const);
+    const source = surface([
+      { id: "root", component: "Column", children: ["go", "tbl", "open"] },
+      { id: "go", component: "Button", child: "go_txt", action: { event: { name: "go", context: { path: "/settings" } } } },
+      { id: "go_txt", component: "Text", text: "이동" },
+      { id: "tbl", component: "DataTable", columns: ["A"], rows: [["1"]], selectable: true, actionLabel: "선택 전송", onSelectAction: { event: { name: "pick", context: { path: "/rows" } } } },
+      { id: "open", component: "Button", child: "open_txt", action: { functionCall: { call: "openUrl", args: { url: "https://example.test/" } } } },
+      { id: "open_txt", component: "Text", text: "열기" },
+    ]);
+    const comps = componentsOf(parseA2uiBlock(source));
+    expect(comps.find(c => c.id === "go")!.action).toEqual({ event: { name: "go", context: { path: "/settings" } } });
+    expect(comps.find(c => c.id === "tbl")!.onSelectAction).toEqual({ event: { name: "pick", context: { path: "/rows" } } });
+    expect(comps.find(c => c.id === "open")!.action).toEqual({ functionCall: { "@call": "openUrl", args: { url: "https://example.test/" } } });
+
+    await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd, onAction })));
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    await act(async () => { host.querySelector<HTMLButtonElement>("a2ui-basic-button button")!.click(); });
+    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ name: "go", context: { path: "/settings" } }));
+  });
+
   it("leaves v0.9 surface bindings in their v0.9 form", () => {
     const v09 = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";
     const parsed = parseA2uiBlock([

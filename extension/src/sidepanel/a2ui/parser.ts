@@ -1746,27 +1746,35 @@ function exceedsNestingDepth(message: unknown): boolean {
 }
 
 const V09_CALL_KEYS = new Set(["call", "args", "returnType", "catalogId"]);
+/** Keys whose value is a name -> value map (an action context, function arguments): never a binding itself. */
+const VALUE_MAP_KEYS = new Set(["context", "args"]);
 
 /**
  * Rewrites v0.9 binding forms inside v1.0 component properties: `{ "path": p }` -> `{ "@path": p }` and
  * `{ "call": f, "args": a }` -> `{ "@call": f, "args": a }`. v1.0 reads neither old form as a binding, so the renderer
- * showed them as "[object Object]". A List template `{ componentId, path }` keeps its `path`. Run only after
- * `exceedsNestingDepth`, which bounds this recursion.
+ * showed them as "[object Object]". A List template `{ componentId, path }` keeps its `path`, and a context or args
+ * map that happens to have a single `path` key stays a map. Run only after `exceedsNestingDepth`, which bounds this
+ * recursion.
  */
-function toV1Bindings(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(toV1Bindings);
+function toV1Bindings(value: unknown, isValueMap = false): unknown {
+  if (Array.isArray(value)) return value.map(item => toV1Bindings(item));
   if (!isRecord(value)) return value;
   const keys = Object.keys(value);
+  if (isValueMap) {
+    const map: Record<string, unknown> = {};
+    for (const key of keys) map[key] = toV1Bindings(value[key]);
+    return map;
+  }
   if (keys.length === 1 && typeof value.path === "string") return { "@path": value.path };
   if (typeof value.call === "string" && !("@call" in value) && keys.every(key => V09_CALL_KEYS.has(key))) {
     return {
       "@call": value.call,
-      ...(value.args !== undefined ? { args: toV1Bindings(value.args) } : {}),
+      ...(value.args !== undefined ? { args: toV1Bindings(value.args, true) } : {}),
       ...(typeof value.catalogId === "string" ? { catalogId: value.catalogId } : {}),
     };
   }
   const out: Record<string, unknown> = {};
-  for (const key of keys) out[key] = toV1Bindings(value[key]);
+  for (const key of keys) out[key] = toV1Bindings(value[key], VALUE_MAP_KEYS.has(key));
   return out;
 }
 
@@ -1955,7 +1963,7 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   for (const msg of messages as unknown as Array<Record<string, unknown>>) {
     if (msg.version !== "1.0") continue;
     const body = isRecord(msg.createSurface) ? msg.createSurface : isRecord(msg.updateComponents) ? msg.updateComponents : undefined;
-    if (body && Array.isArray(body.components)) body.components = body.components.map(toV1Bindings);
+    if (body && Array.isArray(body.components)) body.components = body.components.map(comp => toV1Bindings(comp));
   }
 
   return { ok: true, messages, warnings: [...new Set(warnings)] };
