@@ -5,6 +5,11 @@ import { recordRoot, observeRecord, recordObservation, type RecordObservation } 
 const REF_RE = /^s([0-9a-z]+)f(\d+)e(\d+)$/;
 export const snapshotToken = (id: number) => id.toString(36);
 const KEEP = 5;
+/** One element a snapshot counted, as it then looked (`print`). `ref`, `role` and `name` are set when a
+ * snapshot listed it: the ref the model holds for it, which may come from an older snapshot. */
+export type BaselineEntry = { node: WeakRef<Element>; print: number; ref?: string; role?: string; name?: string };
+/** The whole frame at one snapshot, so a later `since` can tell what changed. `text` is null when too large to keep. */
+export type Baseline = { entries: BaselineEntry[]; text: string | null };
 const recordKey = (root: Element | null) => JSON.stringify([root?.getAttribute('data-id'),root?.getAttribute('data-key')]);
 type RefScope = 'record' | 'target' | 'dispatch';
 const formOf = (el: Element) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el instanceof HTMLButtonElement ? el.form : null;
@@ -27,6 +32,11 @@ export class RefTable {
       el.getAttribute('formmethod'), el.getAttribute('formtarget'),
       form ? [form.id, form.action, form.method, form.target] : null]);
   }
+  /** Kept only while the table is one of the latest: what a `since` compares against. */
+  baseline?: Baseline;
+  /** Older tables whose refs this snapshot reported as still valid (unchanged elements in a diff).
+   * They stay resolvable while this table is kept, however many diffs follow. */
+  carried = new Set<RefTable>();
   constructor(public snapshotId: number, public frameId: number) {}
   add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache): string {
     const root = recordRoot(el);
@@ -118,11 +128,31 @@ export function bindTarget(el: Element): () => void {
 
 let tables: RefTable[] = [];
 export function resetRegistry() { tables = []; }
-export function newTable(snapshotId: number, frameId: number): RefTable {
-  const t = new RefTable(snapshotId, frameId);
+/** Publishes a snapshot's table. A snapshot registers only when done, so reading it cannot evict the
+ * table it is compared with. Older tables leave the registry; their baselines are no longer needed. */
+export function registerTable(t: RefTable): RefTable {
   tables.push(t);
-  if (tables.length > KEEP) tables.shift();
+  while (tables.length > KEEP) { const old = tables.shift()!; old.baseline = undefined; }
   return t;
+}
+export function newTable(snapshotId: number, frameId: number): RefTable {
+  return registerTable(new RefTable(snapshotId, frameId));
+}
+/** A table still in the registry, or one a kept table carries forward. */
+function findTable(snapshotId: number, frameId: number): RefTable | undefined {
+  const match = (t: RefTable) => t.snapshotId === snapshotId && t.frameId === frameId;
+  return tables.find(match) ?? tables.flatMap(t => [...t.carried]).find(match);
+}
+/** The frame as one of the latest snapshots saw it, for `since`; undefined once it left the registry. */
+export function baselineOf(snapshotId: number, frameId: number): Baseline | undefined {
+  return tables.find(t => t.snapshotId === snapshotId && t.frameId === frameId)?.baseline;
+}
+export function tableOfRef(ref: string): RefTable | undefined {
+  const p = RefTable.parse(ref);
+  return p ? findTable(p.snapshotId, p.frameId) : undefined;
+}
+export function refResolves(ref: string): boolean {
+  try { resolveRef(ref); return true; } catch { return false; }
 }
 export function findRef(el: Element): string | undefined {
   const latest = tables.at(-1);
@@ -136,7 +166,7 @@ export function findRef(el: Element): string | undefined {
 export function resolveRef(ref: string, allowDetached = false, scope: RefScope = 'record'): Element {
   const p = RefTable.parse(ref);
   if (!p) throw new ProtocolError("ELEMENT_NOT_FOUND", `"${ref}" is not an element ref. Use a ref like s3f0e12 from browser_snapshot.`);
-  const t = tables.find((x) => x.snapshotId === p.snapshotId && x.frameId === p.frameId);
+  const t = findTable(p.snapshotId, p.frameId);
   const el = t?.get(p.index, allowDetached, scope);
   if (!t || !el || (!allowDetached && !el.isConnected)) {
     throw new ProtocolError("STALE_ELEMENT", `Element ref ${ref} is no longer in the page. Take a new browser_snapshot.`, "never", { ref });

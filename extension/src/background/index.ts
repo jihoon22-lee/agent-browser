@@ -1,6 +1,7 @@
 import {inputRecovery} from './input-recovery';
 import { advancedAvailable } from '../agents/opencode-v1/capabilities';
 import { advancedBrowser } from './advanced-browser';
+import { debugReads } from './debug-reads';
 import { frameInputTarget } from './frame-input';
 import { downloads } from './downloads';
 import { BridgeConnection, type ConnStatus } from "./bridge-connection";
@@ -12,6 +13,7 @@ import { chromeStorage, realChromeApi } from "./chrome-api";
 import { isExtensionPage } from "./sender";
 import { panelRequests } from './panel-requests';
 import { watchPanelLifecycle } from './panel-lifecycle';
+import { servePicker } from './element-picker';
 import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input';
 import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
@@ -24,15 +26,19 @@ import { applyBadge, badgeFor } from './badge';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
 
 // Trusted input (off by default): the debugger is attached only to this browser's operation tabs.
-const debuggerApi=chromeDebugger();
+// Console and network records follow each attachment (advanced features only) and end with it.
 let advancedEnabled=false;
+const debugRecords=debugReads(chromeDebugger(),()=>advancedEnabled,tabId=>trusted.ensure(tabId,trustedState()));
+const debuggerApi=debugRecords.api;
 const recovery=inputRecovery(chrome.storage.session,realChromeApi.listFrames);
 chrome.tabs.onRemoved.addListener(tabId=>{void recovery.removeTab(tabId).catch(()=>{});});
 const trusted = trustedInput(debuggerApi,()=>advancedEnabled&&advancedAvailable(),recovery);
-let trustedEnabled = false, ownClientId: string | undefined;
-const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, clientId }) => {
+// Page WebMCP tools (experimental, off by default) have their own setting and need no debugger.
+let trustedEnabled = false, webmcpEnabled = false, ownClientId: string | undefined;
+const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "webmcp", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, webmcp, clientId }) => {
   advancedEnabled = advanced === true;
   trustedEnabled = on === true;
+  webmcpEnabled = webmcp === true;
   if (typeof clientId === "string") ownClientId = clientId;
 }).catch(() => {});
 // The person holding the browser (paused operation) gets every tab back, debugger detached.
@@ -55,13 +61,15 @@ chrome.permissions.onRemoved.addListener(syncGroups);
 // settings (a report of the defaults first would flip the list twice) and go out in order.
 let toolReport: Promise<unknown> = Promise.resolve();
 const reportTools = () => { toolReport = toolReport.then(() => ready).then(async () => {
-  conn.sendEvent("browser.tools", { tools: settingTools(await readToolSettings(advancedEnabled, trustedEnabled)) });
+  conn.sendEvent("browser.tools", { tools: settingTools(await readToolSettings(advancedEnabled, trustedEnabled, webmcpEnabled)) });
 }).catch(() => {}); };
 chrome.permissions.onAdded.addListener(() => reportTools());
 chrome.permissions.onRemoved.addListener(() => reportTools());
 const advanced=advancedBrowser(realChromeApi,debuggerApi,trusted,()=>advancedEnabled,tabId=>trusted.ensure(tabId,trustedState()),(requestId,args)=>requests.vision(requestId,args),tabId=>ownOperations().find(op=>op.tabs?.includes(tabId))??null,tabId=>recovery.status(tabId));
 // Chrome does not say which tab started a download: new downloads are kept only while one operation runs.
-const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},()=>advanced.enabled(),id=>ownOperations().some(op=>op.id===id));
+// savePdf prints through the debugger that trusted input attaches to operation tabs.
+const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},()=>advanced.enabled(),id=>ownOperations().some(op=>op.id===id),
+  {ensure:tabId=>trusted.ensure(tabId,trustedState()),print:async tabId=>(await debuggerApi.send<{data?:string}>(tabId,'Page.printToPDF',{printBackground:true})).data??''});
 const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), {
   ensure: tabId => trusted.ensure(tabId, trustedState()),
   screenshot: tabId => trusted.screenshot(tabId),
@@ -70,7 +78,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
   // Only the panel request that holds the browser now; its files are forgotten when it ends.
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
   return attachmentFor(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
-},advanced,downloadTracker,recovery);
+},advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled);
 let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
 let liveOperations: LiveOperation[] = [], waiting = false;
@@ -135,17 +143,20 @@ void chrome.alarms.create('panel-request-reconcile',{periodInMinutes:1});
 setInterval(reconcile,15_000);
 // Chrome 141+/142+: the same cleanup right when the side panel opens or closes; the polling above stays on.
 watchPanelLifecycle(reconcile);
+// The composer's element picker, in the tab the person is looking at. Registered now: a port can wake the worker.
+servePicker(chrome.runtime, { pick: (tabId, windowId, signal) => handleBridgeRequest.pickElement(tabId, signal, undefined, windowId), message: (message, sender) => handleBridgeRequest.pickerMessage(message, sender, chrome.runtime.id), activeTab: async windowId => (await chrome.tabs.query(windowId === undefined ? { active: true, lastFocusedWindow: true } : { active: true, windowId }))[0] });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "bridge-keepalive") void ready.then(() => conn.ensure());
   if (a.name === 'panel-request-reconcile') reconcile();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.trustedInput || changes.advancedBrowser || changes.clientId)) {
-    if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;advanced.clear();}
+    if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;advanced.clear();if(!advancedEnabled)debugRecords.reset();}
     if (changes.trustedInput) trustedEnabled = changes.trustedInput.newValue === true;
     if (typeof changes.clientId?.newValue === "string") ownClientId = changes.clientId.newValue;
     syncTrusted(); syncGroups(); refreshMarkers(); reportTools();
   }
+  if (area === "local" && changes.webmcp) { webmcpEnabled = changes.webmcp.newValue === true; reportTools(); }
   if (area === "local" && (changes.pairingToken || changes.bridgeUrl)) { void ready.then(() => { conn.stop(); conn.start(); }); }
 });
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -156,6 +167,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const ok = acceptTrustedRequest(msg, sender, { runtimeId: chrome.runtime.id, running: handleBridgeRequest.isRunning, enabled: trustedEnabled, attached: tabId => trusted.isAttached(tabId), frameAllowed: (sender,id)=>advanced.enabled()&&handleBridgeRequest.frameAllowed(sender,id) });
       if (!ok) { sendResponse({ ok: false, reason: trusted.cancelledReason(sender.tab?.id ?? -1) ?? "not-allowed", dispatched: false, cancelled: !active() }); return; }
       const tabId = sender.tab!.id!;
+      // A pick in this tab ends, and its sink is gone, before the agent's own input is checked or sent.
+      const inputDone = await handleBridgeRequest.beginAgentInput(tabId);
       try {
         let from={x:msg.x,y:msg.y},to={x:msg.toX,y:msg.toY};
         try { if(advanced.enabled()&&sender.documentId){
@@ -188,7 +201,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ok:true,...result});
       } catch (error: any) {
         sendResponse({ok:false,reason:trusted.cancelledReason(tabId)??'debugger-error',dispatched:error?.dispatched!==false,cancelled:error?.cancelled===true,verificationFailed:error?.verificationFailed===true,inputRecoveryRequired:error?.inputRecoveryRequired===true});
-      }
+      } finally { inputDone(); }
     });
     return true;
   }

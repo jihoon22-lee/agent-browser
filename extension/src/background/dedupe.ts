@@ -30,7 +30,9 @@ export interface SessionStore {
     isCancelled(id: string, params: Record<string, unknown>): Promise<boolean>;
     nextSnapshotId(): Promise<number>;
     hasSnapshot(operationId:string, tabId?:number, documentId?:string):Promise<boolean>;
-    bind(snapshotId: number, frames: Binding[]): Promise<void>;
+    /** `carried` names earlier snapshots whose refs this one (a diff) reported as still valid: each lives
+     * as long as this one, if it read the same operation, tab, frame and document. */
+    bind(snapshotId: number, frames: Binding[], carried?: number[]): Promise<void>;
     binding(snapshotId: number, frameId: number): Promise<Binding | undefined>;
 }
 const KEY = 'commandSession';
@@ -47,6 +49,8 @@ type State = {
     bindings: Record<string, {
         at: number;
         frames: Binding[];
+        /** Snapshots this one keeps alive; a diff names every snapshot it carries, so one level is enough. */
+        carries?: number[];
     }>;
 };
 const empty = (): State => ({ requests: {}, cancelled: {}, legacyGeneration: 0, sequence: 0, bindings: {} });
@@ -55,6 +59,12 @@ export function memorySessionStore(backing = new Map<string, unknown>()): Sessio
 }
 export function chromeSessionStore(): SessionStore {
     return storeOver(async () => (await chrome.storage.session.get(KEY))[KEY] as State | undefined, s => chrome.storage.session.set({ [KEY]: s }));
+}
+/** The given snapshots and the ones they carry. */
+function keptWith(s: State, keys: string[]): Set<string> {
+    const kept = new Set(keys);
+    for (const k of keys) for (const c of s.bindings[k]?.carries ?? []) kept.add(String(c));
+    return kept;
 }
 function storeOver(read: () => Promise<State | undefined>, write: (s: State) => Promise<void>): SessionStore {
     let tail: Promise<unknown> = Promise.resolve();
@@ -73,8 +83,9 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State) => 
                 else inflightCount++;
             }
             let bindingCount = 0;
-            for (const [k, v] of Object.entries(s.bindings)) {
-                if (now - v.at > TTL) {
+            const fresh = keptWith(s, Object.keys(s.bindings).filter(k => now - s.bindings[k]!.at <= TTL));
+            for (const k of Object.keys(s.bindings)) {
+                if (!fresh.has(k)) {
                     delete s.bindings[k]; pruned = true;
                 } else bindingCount++;
             }
@@ -94,8 +105,9 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State) => 
                     for (const [k] of inflight.slice(INFLIGHT_CAP)) { delete s.requests[k]; pruned = true; }
                 }
                 if (bindingCount >= 200) {
-                    const snaps = Object.entries(s.bindings).sort((a, b) => b[1].at - a[1].at);
-                    for (const [k] of snaps.slice(200)) { delete s.bindings[k]; pruned = true; }
+                    const newest = Object.entries(s.bindings).sort((a, b) => b[1].at - a[1].at).slice(0, 200).map(([k]) => k);
+                    const kept = keptWith(s, newest);
+                    for (const k of Object.keys(s.bindings)) if (!kept.has(k)) { delete s.bindings[k]; pruned = true; }
                 }
             }
             if (mutates || pruned) {
@@ -126,7 +138,12 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State) => 
         hasSnapshot: (operationId,tabId,documentId) => transaction(s => Object.values(s.bindings).some(b => b.frames.some(f => f.operationId === operationId && (tabId === undefined || f.tabId === tabId) && (documentId === undefined || f.documentId === documentId))), false),
         // Deciseconds since 2026 stay short in base 36 and still increase after session storage is cleared.
         nextSnapshotId: () => transaction(s => { const floor = Math.floor((Date.now() - SNAPSHOT_EPOCH_MS) / 100); s.sequence = s.sequence >= LEGACY_SEQUENCE ? floor : Math.max(s.sequence + 1, floor); return s.sequence; }),
-        bind: (id, frames) => transaction(s => { s.bindings[id] = { at: Date.now(), frames }; }),
+        bind: (id, frames, carried = []) => transaction(s => {
+            // A page reports what it carried; only snapshots of the very same frame and document qualify.
+            const same = (f: Binding) => frames.some(g => g.operationId === f.operationId && g.tabId === f.tabId && g.frameId === f.frameId && g.documentId === f.documentId);
+            const carries = [...new Set(carried)].filter(c => c !== id && s.bindings[c]?.frames.some(same));
+            s.bindings[id] = { at: Date.now(), frames, ...(carries.length ? { carries } : {}) };
+        }),
         binding: (id, frameId) => transaction(s => s.bindings[id]?.frames.find(f => f.frameId === frameId), false),
     };
 }

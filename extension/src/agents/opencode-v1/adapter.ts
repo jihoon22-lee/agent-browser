@@ -12,7 +12,9 @@ import type {
   SessionListResult,
   UiMessage,
   VcsInfo,
+  ProjectInfo,
 } from "../types";
+import { normalizeProjects } from "../projects";
 
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -57,6 +59,8 @@ export class OpenCodeV1Adapter implements AgentClient {
       return { branch, ...(typeof info?.default_branch === "string" && info.default_branch ? { defaultBranch: info.default_branch } : {}) };
     } catch { return null; }
   }
+  /** `GET /project` (in the panel's folder) → `[{id, worktree, vcs, time, sandboxes}]`. */
+  async listProjects(): Promise<ProjectInfo[]> { return normalizeProjects(await this.inner.get("/project"), "worktree"); }
 
   async listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult> {
     const limit = opts?.limit ?? 50;

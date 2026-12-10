@@ -49,7 +49,9 @@ function handler(req, res) {
     if (rel.startsWith("..")) return send(res, 404, "not found", "text/plain");
     try {
       const data = await readFile(join(siteDir, rel));
-      res.writeHead(200, { "content-type": types[extname(rel)] ?? "application/octet-stream", "cache-control": rel === "board-cache.html" ? "max-age=60" : "no-store" });
+      // A cross-origin-isolated page: COEP require-corp by default, credentialless with ?coep=credentialless.
+      const isolated = rel === "picker-coep.html" ? { "cross-origin-embedder-policy": url.searchParams.get("coep") === "credentialless" ? "credentialless" : "require-corp", "cross-origin-opener-policy": "same-origin" } : {};
+      res.writeHead(200, { "content-type": types[extname(rel)] ?? "application/octet-stream", "cache-control": rel === "board-cache.html" ? "max-age=60" : "no-store", ...isolated });
       res.end(data);
     } catch {
       send(res, 404, "not found", "text/plain");

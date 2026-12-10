@@ -71,7 +71,7 @@ try {
             if ($item.Extension -notin @('.js','.css','.html','.json','.png','.svg','.webp','.woff','.woff2','.ico')) { throw "Unexpected extension build artifact: $($item.Name)" }
             $relative=$item.FullName.Substring($extensionRoot.Length+1)
             $forward=$relative.Replace('\','/')
-            if ($forward -notmatch '^(?:manifest\.json|(?:background|content|options|sidepanel)\.js|src/(?:options|sidepanel)/index\.html|(?:assets|chunks)/[^\r\n]+)$') { throw ('Unrecognized extension output path: ' + $forward) }
+            if ($forward -notmatch '^(?:manifest\.json|(?:background|content|options|sidepanel|picker-sink)\.js|src/(?:options|sidepanel)/index\.html|src/picker/sink\.html|(?:assets|chunks)/[^\r\n]+)$') { throw ('Unrecognized extension output path: ' + $forward) }
             if ($item.Extension -eq '.json' -and $forward -ne 'manifest.json') { throw 'Only the extension manifest may be packaged as JSON.' }
             $destination=Join-SafePath $stage ('extension/' + $relative.Replace('\','/'))
             $parent=[IO.Path]::GetDirectoryName($destination); if (-not (Test-Path -LiteralPath $parent)) { $null=New-Item -ItemType Directory -Path $parent -Force }

@@ -447,10 +447,14 @@ test("W19 a tab of a popup-type window chosen in the panel becomes the request's
     await expect.poll(async () => (await world.adminPage.evaluate(id => (globalThis as any).chrome.tabs.get(id), tabId)).status).toBe("complete");
     await createSession();
     const picker = panel.getByRole("combobox", { name: "작업 대상", exact: true });
-    // With the automatic target the send row stays one row at a common panel width.
+    // With the automatic target the send row stays one row at a common panel width: the picker beside 보내기,
+    // under one row of the four attach tools (파일·이미지 … 요소 선택).
     await panel.setViewportSize({ width: 440, height: 900 });
-    const tools = await panel.getByRole("button", { name: "선택 영역", exact: true }).boundingBox(), sendButton = await panel.getByRole("button", { name: "보내기", exact: true }).boundingBox();
-    expect(Math.abs(tools!.y - sendButton!.y)).toBeLessThan(8);
+    const firstTool = await panel.getByRole("button", { name: "현재 탭", exact: true }).boundingBox(), lastTool = await panel.getByRole("button", { name: "요소 선택", exact: true }).boundingBox();
+    const targetBox = await picker.boundingBox(), sendButton = await panel.getByRole("button", { name: "보내기", exact: true }).boundingBox();
+    expect(Math.abs(firstTool!.y - lastTool!.y)).toBeLessThan(8);
+    expect(Math.abs(targetBox!.y + targetBox!.height / 2 - (sendButton!.y + sendButton!.height / 2))).toBeLessThan(8);
+    expect(sendButton!.y).toBeLessThan(lastTool!.y + lastTool!.height + 40);
     await expect(picker.locator("optgroup", { hasText: "Board" })).toHaveAttribute("label", /팝업 창/);
     await picker.selectOption(String(tabId));
     for (const width of [320, 440]) {

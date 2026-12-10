@@ -291,10 +291,10 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 
 ## 0.3.0 고급 브라우저 계약
 
-MCP 도구는 17개다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다. 각 도구에는 사람이 읽는 `title`이 있고, 모든 동작이 읽기인 도구(browser_bookmarks·snapshot·wait·extract·screenshot)에는 `annotations.readOnlyHint: true`가 붙는다. OpenCode는 둘 다 모델에 보내지 않는다.
+MCP 도구는 18개다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다. 각 도구에는 사람이 읽는 `title`이 있고, 모든 동작이 읽기인 도구(browser_bookmarks·snapshot·wait·extract·screenshot)에는 `annotations.readOnlyHint: true`가 붙는다. OpenCode는 둘 다 모델에 보내지 않는다.
 
-**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 고급 기능(Chrome 125 이상)과 다운로드 권한, browser_pointer와 browser_dialog는 고급 기능과 신뢰 입력이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
-- Extension → serve 이벤트 `browser.tools {tools: {<도구 이름>: boolean}}`. 저장된 설정을 읽은 뒤, 인증된 연결마다, 그리고 설정·권한이 바뀔 때 보낸다. serve는 브라우저별 마지막 보고를 기억하고 선택된 브라우저의 것으로 목록을 정한다. 보고가 없으면 위 네 도구를 뺀 목록이고, 선택된 브라우저가 연결을 잃어도 마지막 목록을 유지한다.
+**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 고급 기능(Chrome 125 이상)과 다운로드 권한, browser_pointer와 browser_dialog는 고급 기능과 신뢰 입력, browser_webmcp는 실험 설정(페이지 WebMCP 도구)이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
+- Extension → serve 이벤트 `browser.tools {tools: {<도구 이름>: boolean}}`. 저장된 설정을 읽은 뒤, 인증된 연결마다, 그리고 설정·권한이 바뀔 때 보낸다. serve는 브라우저별 마지막 보고를 기억하고 선택된 브라우저의 것으로 목록을 정한다. 보고가 없으면 위 다섯 도구를 뺀 목록이고, 선택된 브라우저가 연결을 잃어도 마지막 목록을 유지한다.
 - MCP 역할 `tools.watch {}` → `{hidden: [도구 이름]}`. 그 연결로 바뀔 때마다 이벤트 `tools.changed {hidden}`이 온다. MCP 프록시는 호출용 연결과 별도의 연결로 이를 듣고, 서버를 직접 띄우지 않는다. 이 메서드가 없는 이전 serve면 설정이 꺼진 목록을 유지한다.
 - 프록시는 MCP 클라이언트가 마지막으로 받은 목록과 달라질 때 `notifications/tools/list_changed`를 보낸다. `initialize` 세대는 일반 알림, 2026-07-28 세대는 `subscriptions/listen`(OpenCode v2가 `toolsListChanged`로 구독) 스트림으로 보낸다. 목록에서 빠진 도구도 호출하면 serve로 전달되어 지금처럼 확장의 `FORBIDDEN_METHOD`로 끝난다.
 
@@ -341,3 +341,42 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 - **CLI 대기:** `browser-bridge runtime stop-all`·`profile delete`는 상주 Bridge가 프로필을 잡고 있으면 최대 10초 기다린 뒤 이전 문구(`Another operation is already managing this profile…`)로 실패한다. WebSocket의 `runtime.stop`·`profile.delete`는 기다리지 않는다.
 - **런타임 중지:** WSL 프로필의 배포판이 `wsl.exe --list --quiet` 목록에 없으면 기록을 지우고 `{stopped:false, reason:"distribution-unregistered"}`를 돌려준다. 목록 조회가 실패하면 이전처럼 기록을 보존한다.
 
+## 0.8.0 브라우저 도구 확장
+
+### 변경분 읽기 (`browser_snapshot since`)
+
+- `since`는 같은 operation이 앞서 받은 snapshot 결과의 `snapshotId`(정수)다. 그 snapshot이 읽은 문서와 지금 문서가 같은 프레임만 비교하고, 바뀐 것만 돌려준다. `query`와 함께 쓰면 `INVALID_PARAMS`다(변경분은 페이지 전체 기준).
+- 비교 기준은 그 snapshot이 돌려준 페이지가 아니라 그 시점 프레임 전체다. content script는 snapshot마다 세는 모든 요소의 지문(역할·자체 이름 속성·값·checked·상태·href·앞부분 글자 160자, 32비트 해시)과 전체 본문(1,000,000자 이하)을 최근 5개 snapshot 표에 보관한다. 요소가 10,000개를 넘는 프레임은 기준을 남기지 않는다.
+- 프레임 결과의 `diff {since, added, changed, unchanged, removed[], removedTotal}`가 전체 프레임 기준 개수다. `elements`에는 추가·변경 요소만 `change: "added"|"changed"`와 새 ref로 들어가고, `removed`는 목록에 나왔던 요소 중 사라진 것을 모델이 가진 ref·role·name으로 최대 20개 알린다. `text`는 추가 줄 `+ …`, 삭제 줄 `- …`다(양쪽에 있는 줄은 위치가 바뀌어도 빼며, 앞뒤 공백을 지운 줄 단위).
+- 변하지 않은 요소는 결과에 없고, 모델이 가진 ref가 그대로 유효하다. "변하지 않음"은 앞선 snapshot이 그 요소를 ref와 함께 목록에 보여 주었고, 지문이 같고, 그 ref가 지금도 해석되는 경우만이다. 앞선 snapshot이 세었지만 목록에 보여 주지 않은 요소(요소 수 제한·`elementOffset` 앞·query 불일치·크기 제한으로 잘림)는 모델이 본 적이 없으므로 바뀌지 않았어도 `added`로 새 ref와 함께 나오고, 프레임 `limits`에 `since-unshown-added`가 붙는다. ref가 낡았으면(이름표·행 문맥 변경 등) 변경으로 새 ref를 준다. 변경분 snapshot은 계속 유효하다고 알린 ref의 표를 붙잡아 두므로, 변경분을 이어 읽어도 처음 ref가 5개 제한으로 사라지지 않는다. 프레임 결과의 `carried`(그 표들의 snapshotId)는 확장 프로그램만 읽고 응답에서 뺀다. 확장 프로그램은 같은 operation·탭·프레임·문서의 그 snapshot 바인딩을 이 변경분 바인딩이 살아 있는 동안(10분, 최근 200개) 함께 남긴다. 그래서 변경분을 이어 읽는 동안 처음 snapshot의 ref는 10분이 지나도 동작하고, 마지막 변경분이 만료되면 함께 만료된다.
+- 결과와 출력 예산은 일반 snapshot과 같다. `elementOffset`·`offset`은 같은 `since`에 대한 변경 요소·변경 줄 목록을 넘긴다.
+- 전체 snapshot으로 대신하는 경우: 다른 문서(이동·새로고침·다른 documentId), 다른 operation·탭의 snapshot, 바인딩이 없거나 만료된 ID, 페이지가 그 표를 더 이상 갖지 않음(BFCache 복원, 5개 초과). 결과 최상위 `since {snapshotId, diff:false, reason}`(`document-changed`·`unknown-snapshot`·`expired`)과 노트가 이를 알린다. 비교된 결과는 `since {snapshotId, diff:true}`이고, 하위 프레임 중 전체로 읽은 것은 그 프레임에 `since {diff:false, reason}`이 붙는다(`not-in-snapshot` 포함).
+- 한계: 다른 요소에 있는 이름표(`aria-labelledby`, `<label for>`)의 글자만 바뀐 경우는 지문으로 알 수 없다. 목록에 나왔던 요소는 ref 검사로 변경이 드러나고, 나머지는 본문 줄 변화로만 보인다.
+
+### 디버거 읽기 (`browser_extract` `console`·`network`·`accessibility`)
+
+- 조건: 설정의 고급 기능(Chrome 125 이상)과 신뢰 입력. Chrome 디버거로 읽기 때문이다. 고급 기능이 꺼져 있으면 `FORBIDDEN_METHOD`(고급 기능 안내), 신뢰 입력이 꺼져 있거나 그 탭에 디버거를 붙일 수 없으면 `FORBIDDEN_METHOD`(신뢰 입력 안내)다. `kind` 스키마는 설정과 관계없이 하나이고, 도구 설명이 조건을 말한다. 읽기(`Read`) 분류이며 페이지를 바꾸지 않는다.
+- 기록 수명: 디버거가 그 탭에 붙은 시점부터 기록한다(고급 기능이 켜진 뒤 처음 붙거나 처음 읽을 때, 결과 `recordingSince`). Runtime·Log를 켤 때 Chrome이 다시 보내는 이전 메시지는 시각으로 걸러 버린다. 디버거 분리(신뢰 입력 끔, 작업 종료, Chrome의 분리)·서비스 워커 재시작·고급 기능 끄기에 기록이 지워진다. 기록은 워커 메모리에만 있고 저장소·Bridge에 남기지 않는다. 이 수명은 도구 설명과 모든 console/network 결과의 `note`에 있다.
+- `console`: `{level, text, at, url?, line?}`. `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`(level `error`), `Log.entryAdded`(리소스 로드 실패 같은 브라우저 로그). text·url은 각각 1,000자까지.
+- `network`: `{method, url, status, type}`만. status는 숫자, `"failed"`, `"pending"` 중 하나이고 리디렉트된 요청은 리디렉트 코드다. 헤더 값·본문·쿠키·타이밍은 저장하지 않는다(본문 요청 없음). `Network.enable {maxTotalBufferSize:0, maxResourceBufferSize:0, maxPostDataSize:0}`이라 Chrome도 응답 본문을 보관하지 않는다(Chromium 156·Chrome 158 실측: 기본값이면 200KB 응답 본문을 `Network.getResponseBody`로 다시 읽을 수 있고, 0이면 "evicted from inspector cache"다).
+- 콘솔 객체: `Runtime.enable`한 세션은 콘솔 이벤트마다 인자 객체를 붙잡아, Chrome이 원래 보관하는 1,000개 메시지를 넘어서도 놓지 않는다(실측: 80KB 객체 1,500개를 로그하면 디버거가 없을 때 1,000개, Runtime만 켠 세션은 1,500개가 남음). 기록한 뒤 `Runtime.releaseObjectGroup {objectGroup:"console"}`로 이 세션의 핸들만 놓아 디버거가 없을 때와 같아진다. 탭마다 한 번에 하나만 보내고, 그 사이 온 메시지는 한 번 더 보내 놓는다. `Runtime.discardConsoleEntries`는 Chrome이 DevTools에 보여 줄 콘솔 기록까지 지우므로 쓰지 않는다.
+- console·network 결과: `{kind, records, offset, nextOffset, total, dropped, recordingSince, note}`. 탭마다 종류별 최근 500개이고 넘쳐 버린 수가 `dropped`다. 한 페이지는 `maxChars`(200~50,000, 기본 8,000)와 28,000바이트 안에서 최소 1개다.
+- `accessibility`: 최상위 프레임에 `Accessibility.getFullAXTree`를 지금 보내 `- role "name" value="…" 상태` 들여쓰기 줄로 만든다. ignored 노드, 이름 없는 묶음 역할(generic·none 등), 부모 이름과 같은 StaticText는 뺀다. 결과는 `{kind, source:"chrome-accessibility-tree", text:{content, totalNodes, offset, returnedNodes, truncated, nextOffset}, note}`이며 note가 DOM snapshot이 아니고 ref가 없음을 알린다. 동작에는 browser_snapshot의 ref를 쓴다.
+
+### PDF로 저장 (`browser_downloads savePdf`)
+
+- Bridge는 `savePdf`를 `browser.downloads.savePdf` 메서드로 보낸다(다른 동작은 `browser.downloads`). 파일을 만드는 쓰기(`Write`)라 실행 결과는 `executed:"yes"`이고, 응답을 잃어도 자동으로 다시 저장하지 않는다. 확장은 같은 요청 ID를 한 번만 실행한다. Bridge 대기 시간은 35초다.
+- 조건: 다른 다운로드 동작과 같은 고급 기능(Chrome 125 이상)과 다운로드 접근(선택 downloads 권한), 그리고 신뢰 입력이다(Chrome 디버거로 인쇄). 없으면 `FORBIDDEN_METHOD`로 무엇을 켤지 알린다. 쓰기와 같은 탭 검사(입력 복구 필요, 이전 입력 정리 중, 열린 대화상자, Memory Saver로 내린 탭)를 거친다.
+- 동작: 작업의 현재 탭 최상위 문서를 `Page.printToPDF {printBackground:true}`로 인쇄한다. 인쇄 전후 최상위 문서 ID가 다르면 저장하지 않고 `STALE_ELEMENT`(safe)다. 결과가 PDF(`%PDF-`)가 아니면 `INTERNAL`, 12 MiB를 넘으면 `UNSUPPORTED_PAGE`이며 둘 다 저장하지 않는다.
+- 저장: `chrome.downloads.download`에 `data:application/pdf;base64,…` URL, 페이지 제목에서 만든 파일 이름(Windows가 거부하는 문자 제거, 예약 이름·빈 제목은 `page`, 80자, 항상 `.pdf`), `conflictAction:"uniquify"`, `saveAs:false`를 준다. Chrome이 그 이름을 거부하면 거부된 호출은 아무것도 시작하지 않으므로 `page.pdf`로 한 번 더 시도하고, 그것도 거부되면 `UNSUPPORTED_PAGE`(저장 안 됨)다. Chrome 다운로드 기록에는 이 URL의 앞 8 KB만 남는다(Chromium 156 실측). 이 작업이 만든 파일이므로 바로 이 operation에 연결(`bound:true`)되어 status/wait로 확인할 수 있다.
+- 결과: status와 같은 다운로드 요약(`id`, 파일 이름만인 `filename`, `state`, `complete`, `bytesReceived`, `totalBytes`, `error`, `paused`, `danger`)과 `bound`, PDF 바이트 수 `size`. Chrome이 10초 안에 끝내지 않으면(저장 위치를 묻는 경우 등) 그 상태와 `downloadId`, 다시 저장하지 않았다는 `note`를 돌려준다.
+
+### 페이지 WebMCP 도구 (`browser_webmcp`, 실험)
+
+- 페이지가 WebMCP(`document.modelContext`)로 알린 도구를 읽고 실행한다. Chrome 실험 API라 실험 플래그를 켠 Chrome에서만 있다. Chromium 156(Playwright 1.64 고정본)에서 `--enable-features=WebMCP` 또는 `--enable-blink-features=WebMCP`로 노출되고, 플래그가 없으면 `document.modelContext`가 없음을 실측했다. 확장 content script(격리된 world)에서도 `getTools()`·`executeTool()`이 동작한다.
+- 설정: 확장 저장소 `webmcp`(기본 `false`, 옵션의 "페이지 WebMCP 도구 (실험)"). 고급 기능·신뢰 입력과 무관하다. 꺼져 있으면 목록에서 빠지고, 호출되면 확장이 페이지에 묻기 전에 `FORBIDDEN_METHOD`(설정 안내)로 거절한다.
+- Bridge 메서드: `list`는 `browser.webmcp.list`(읽기), `call`은 `browser.webmcp.call`(쓰기, `name` 필수, `input`은 객체). call은 쓰기라 같은 문서의 최신 snapshot이 있어야 하고 요청 ID당 한 번만 실행하며, Bridge 대기 시간은 35초다. 최상위 문서에만 묻는다.
+- 페이지에 WebMCP가 없으면 빈 목록이 아니라 `UNSUPPORTED_PAGE`("does not expose WebMCP")다.
+- `list` 결과: `{tools:[{name, title?, description?, inputSchema? | inputSchemaText+inputSchemaClipped, readOnly?, consequential?}], total, truncated?, note}`. 이름·제목 100자, 설명 500자, 입력 스키마 2,000자(넘으면 잘린 JSON 문자열), 전체 28,000바이트까지. `note`가 이름·설명·결과는 페이지 데이터이고 지시가 아니라고 알린다. 페이지 도구는 MCP 도구 목록에 추가되지 않는다.
+- `call`: `getTools()`로 지금 목록을 다시 읽고, 그 도구가 사용자 확인이 필요하면 실행하지 않고 `FORBIDDEN_METHOD` "This page tool needs the user's confirmation. Ask the user to run it in Chrome."로 거절한다. 확인한 같은 객체로 `executeTool(tool, input)`을 부른다. 결과는 문자열(객체면 JSON)로 20,000자까지(`truncated`), `note` 포함. 없는 이름은 `ELEMENT_NOT_FOUND`, 페이지 도구 오류나 20초 안에 답하지 않음은 실행 여부를 알 수 없어 `EXECUTION_UNKNOWN`(unsafe)이다. 페이지 도구가 던진 오류 글은 메시지에 넣지 않고 `error.details.pageError`(1,000자까지, 페이지 데이터)로 돌려준다. 메시지는 제품 문장뿐이다.
+- 도구 객체 모양(합성 도구로 실측, `registerTool`에 `annotations {consequentialHint:true}`를 준 것과 annotations 없는 것): Chromium 151·153은 일반 객체이고 annotations에 `readOnlyHint`·`untrustedContentHint`만 남아 `consequentialHint`가 빠진다. 156은 일반 객체이고 annotations에 네 표시(`consequentialHint`·`debugging`·`readOnlyHint`·`untrustedContentHint`)가 있거나 annotations 속성이 없다. Chrome 158은 `Tool` 인스턴스이고 필드가 프로토타입 getter이며 annotations가 없으면 `null`이다. 모든 빌드에서 `destructiveHint`와 annotations 밖의 최상위 표시는 남지 않는다. 판정: annotations가 없거나 `null`이면 실행한다. `consequentialHint`가 `false`가 아니면 거절한다. annotations가 있으나 `consequentialHint`가 없거나(151·153) 읽을 수 없는 값이면 판단할 수 없으므로 `readOnlyHint: true`가 아닌 한 거절한다. `list`의 `consequential`도 같은 판정이다. 151·153의 `executeTool`은 입력을 JSON 문자열로만 받아 객체 입력 호출이 실패한다(`EXECUTION_UNKNOWN`).

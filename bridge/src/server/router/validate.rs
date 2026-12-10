@@ -113,8 +113,10 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
         if args["mode"]!="wheel" && (args["deltaX"].is_number() || args["deltaY"].is_number()) { return Err(invalid("wheel deltas are only for wheel mode")); }
     }
     if name=="browser_dialog" && args["action"]=="respond" && (!args["dialogId"].is_string() || !args["accept"].is_boolean()) {return Err(invalid("respond requires dialogId and accept"));}
-    if name=="browser_downloads" && args["action"]!="list" && !args["downloadId"].is_i64() {return Err(invalid("status/wait requires downloadId"));}
+    if name=="browser_downloads" && matches!(args["action"].as_str(),Some("status"|"wait")) && !args["downloadId"].is_i64() {return Err(invalid("status/wait requires downloadId"));}
+    if name=="browser_webmcp" && args["action"]=="call" && !args["name"].is_string() {return Err(invalid("call requires the page tool's name from list"));}
     if name=="browser_screenshot" && ((args["scope"]=="region") != args["region"].is_object()) {return Err(invalid("region is required only for scope=region"));}
+    if name=="browser_snapshot" && !args["since"].is_null() && !args["query"].is_null() {return Err(invalid("since reads what changed in the whole page; omit query"));}
     if let Some(wait) = args.get("waitFor").filter(|v| !v.is_null()) {
         if !matches!(name,"browser_click"|"browser_press") || args["newTab"]==true {
             return Err(invalid("waitFor is only for click/press in the same tab, without newTab"));
@@ -162,6 +164,10 @@ pub(super) fn timeout_for(name: &str, args: &Value) -> Duration {
         return DEFAULT_TIMEOUT+Duration::from_millis(args["waitFor"]["timeoutMs"].as_u64().unwrap_or(5000))+Duration::from_secs(3);
     }
     match name {
+        // Printing a long page and handing the file to Chrome takes longer than reading a status;
+        // a page tool gets 20 seconds in the page.
+        "browser_downloads" if args["action"] == "savePdf" => NAVIGATE_TIMEOUT,
+        "browser_webmcp" if args["action"] == "call" => NAVIGATE_TIMEOUT,
         "browser_wait" | "browser_downloads" => Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(5000)) + Duration::from_secs(3),
         "browser_navigate" => NAVIGATE_TIMEOUT,
         "browser_tabs" if args["action"] == "new" => NAVIGATE_TIMEOUT,

@@ -1,5 +1,6 @@
 import { ProtocolError } from '../protocol/errors';
 import { aborted, interruptible } from './tabs';
+import { clipText } from '../content/text';
 export type TrackedDownload={id:number;operationId:string;bound:boolean;at?:number};
 export const downloadSummary=(d:chrome.downloads.DownloadItem)=>({id:d.id,filename:d.filename.split(/[\\/]/).at(-1)??'',state:d.state,complete:d.state==='complete',bytesReceived:d.bytesReceived,totalBytes:d.totalBytes>=0?d.totalBytes:null,error:d.error??null,paused:d.paused,danger:d.danger});
 export function matchingDownload(items:TrackedDownload[],operationId:string,id:number) {
@@ -8,9 +9,20 @@ export function matchingDownload(items:TrackedDownload[],operationId:string,id:n
  return item;
 }
 const KEY='advancedDownloads',WINDOW='advancedDownloadWindow';
+/** The largest PDF savePdf hands to Chrome as a data: URL (12 MiB is what that path was proven with). */
+const PDF_LIMIT=12*1024*1024,PDF_WAIT_MS=10_000;
+/** Reserved by Windows as file names, also before an extension (NUL.txt). */
+const RESERVED=/^(con|prn|aux|nul|com\d|lpt\d)$/i;
+/** A Downloads file name from the page title: no path or characters Windows refuses, never empty, always .pdf. */
+export function pdfFileName(title:unknown){
+ const base=clipText(String(title??'').replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g,' ').replace(/\s+/g,' ').trim().replace(/\.pdf$/i,''),80).replace(/^[\s.]+|[\s.]+$/g,'');
+ return `${!base||RESERVED.test(base.split('.')[0]!.trim())?'page':base}.pdf`;
+}
+/** Prints a tab through Chrome's debugger: `ensure` attaches it (trusted input), `print` returns base64 PDF data. */
+export type PdfPrinter={ensure(tabId:number):Promise<boolean>;print(tabId:number):Promise<string>};
 /** `active` names the operation a new download belongs to: only when exactly one of this browser's
  * operations runs, since Chrome does not say which tab started a download. `live` says whether an operation still runs. */
-export function downloads(active:()=>string|undefined,enabled:()=>boolean,live:(operationId:string)=>boolean=operationId=>active()===operationId) {
+export function downloads(active:()=>string|undefined,enabled:()=>boolean,live:(operationId:string)=>boolean=operationId=>active()===operationId,printer?:PdfPrinter) {
  let queue:Promise<unknown>=Promise.resolve();
  const serial=<T>(fn:()=>Promise<T>)=>{const p=queue.then(fn);queue=p.catch(()=>{});return p;};
  const read=async():Promise<TrackedDownload[]>=>{const data=(await chrome.storage.session.get(KEY))[KEY];return Array.isArray(data)?data.filter(d=>Date.now()-d.at<3600000).slice(-30):[];};
@@ -43,6 +55,38 @@ export function downloads(active:()=>string|undefined,enabled:()=>boolean,live:(
      await interruptible(new Promise(r=>setTimeout(r,Math.min(250,Math.max(0,deadline-Date.now())))),signal);
    }while(Date.now()<deadline);
    aborted(signal);throw new ProtocolError('TIMEOUT','Download is still pending. It was not restarted or cancelled.','safe');
+  },
+  /** Prints the operation's page and saves it to Downloads as one PDF. Nothing is saved when the page
+   * changed while printing; once Chrome has the file it is never saved again, finished or not. */
+  async savePdf(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void,waitMs=PDF_WAIT_MS) {
+   const op=String(p.operationId),tabId=Number(p.tabId);
+   await granted();
+   if(!printer||!await printer.ensure(tabId))throw new ProtocolError('FORBIDDEN_METHOD','savePdf prints through Chrome\'s debugger, which only trusted input attaches. Turn on trusted input in Settings, or Chrome\'s debugger is unavailable for this tab.');
+   aborted(signal);
+   const before=await page.topDocument();
+   const data=await interruptible(printer.print(tabId),signal);
+   if(!before||await page.topDocument()!==before)throw new ProtocolError('STALE_ELEMENT','The page changed while it was printed, so nothing was saved. Take a fresh browser_snapshot, then save again.','safe',{executed:false});
+   // base64 of "%PDF-"; anything else is not what Chrome prints.
+   if(typeof data!=='string'||!data.startsWith('JVBERi0'))throw new ProtocolError('INTERNAL','Chrome did not return a PDF. Nothing was saved.');
+   const size=Math.floor(data.length*3/4)-(data.endsWith('==')?2:data.endsWith('=')?1:0);
+   if(size>PDF_LIMIT)throw new ProtocolError('UNSUPPORTED_PAGE',`This page prints to a ${(size/1048576).toFixed(1)} MiB PDF; savePdf saves up to 12 MiB. Nothing was saved.`);
+   aborted(signal);await granted();
+   if(!live(op))throw new ProtocolError('OPERATION_INVALID','The operation ended.');
+   started();
+   // A refused call starts nothing, so one more try under a plain name cannot save the page twice.
+   const saveAs=(filename:string)=>chrome.downloads.download({url:`data:application/pdf;base64,${data}`,filename,conflictAction:'uniquify',saveAs:false});
+   const id=await saveAs(pdfFileName(page.title)).catch(()=>saveAs('page.pdf')).catch((error:unknown)=>{
+     throw new ProtocolError('UNSUPPORTED_PAGE',`Chrome refused to save the PDF (${clipText(String((error as Error)?.message??error),200)}). Nothing was saved.`);
+   });
+   // This operation made the file, so it is bound here, whichever of this and Chrome's onCreated runs first.
+   await serial(async()=>{const items=await read(),item=items.find(d=>d.id===id);if(item){item.operationId=op;item.bound=true;}else items.push({id,operationId:op,bound:true,at:Date.now()});await save(items);});
+   const deadline=Date.now()+waitMs;
+   let item:chrome.downloads.DownloadItem|undefined;
+   // Bounded and never a second save: a cancel now ends the wait, not the saved file.
+   while(true){[item]=await chrome.downloads.search({id});if(!item||item.state!=='in_progress'||Date.now()>=deadline||signal.aborted)break;await new Promise(r=>setTimeout(r,100));}
+   if(!item)throw new ProtocolError('EXECUTION_UNKNOWN','Chrome started saving the PDF but no longer lists the download. Check Downloads before saving again.','unsafe');
+   const saved={...downloadSummary(item),bound:true,size};
+   return saved.complete?saved:{...saved,note:'Chrome has not finished saving this PDF (it may be asking where to save it). Check it with status/wait and this downloadId; it was not saved again.'};
   },
  };
 }

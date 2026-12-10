@@ -1,0 +1,175 @@
+import { advancedAvailable } from '../agents/opencode-v1/capabilities';
+import { ProtocolError } from '../protocol/errors';
+import type { Req } from '../protocol/envelope';
+import type { DebuggerApi } from './trusted-input';
+import { aborted, interruptible } from './tabs';
+import { clipText } from '../content/text';
+
+/** browser_extract kinds read through Chrome's debugger instead of the page. */
+export const DEBUG_KINDS = new Set(['console', 'network', 'accessibility']);
+export const isDebugKind = (kind: unknown) => typeof kind === 'string' && DEBUG_KINDS.has(kind);
+
+type ConsoleRecord = { level: string; text: string; at: string; url?: string; line?: number };
+/** Only these four fields: no header values, no bodies, nothing else from the event. */
+type NetworkRecord = { method: string; url: string; status: number | 'failed' | 'pending'; type: string };
+type TabRecords = { since: number; console: ConsoleRecord[]; network: NetworkRecord[]; requests: Map<string, NetworkRecord>; owners: Map<NetworkRecord, string>; droppedConsole: number; droppedNetwork: number;
+  /** A release of logged objects is in flight; `again` asks for one more after it. */
+  releasing: boolean; again: boolean };
+
+const RING = 500, TEXT = 1000, URL_CHARS = 1000, EXTRACT_BYTES = 28_000;
+const RECORD_NOTE = 'Recorded only from when the debugger attached (recordingSince) on this tab; detaching it or restarting the extension clears the records.';
+const AX_NOTE = "Chrome's accessibility tree of the top frame, read now through the debugger: not the DOM snapshot, and it has no refs. Use browser_snapshot refs to act.";
+const NEEDS_ADVANCED = 'console, network and accessibility need advanced browser features in Settings (Chrome 125 or later) with trusted input on: they read through Chrome\'s debugger.';
+const NEEDS_DEBUGGER = 'console, network and accessibility read through Chrome\'s debugger, which only trusted input attaches. Turn on trusted input in Settings, or Chrome\'s debugger is unavailable for this tab.';
+/** Accessibility properties worth a word in the outline; the rest (focusable, url, …) is noise. */
+const AX_PROPERTIES = new Set(['focused', 'disabled', 'checked', 'expanded', 'selected', 'pressed', 'required', 'invalid', 'level', 'readonly', 'modal']);
+/** Roles that only group: without a name their children take their place. */
+const AX_HOISTED = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'presentation']);
+
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const iso = (ms: number) => new Date(ms).toISOString();
+const describe = (arg: any) => {
+  if (arg === null || typeof arg !== 'object') return String(arg);
+  if ('value' in arg) return typeof arg.value === 'string' ? arg.value : JSON.stringify(arg.value);
+  return String(arg.description ?? arg.unserializableValue ?? `[${arg.type ?? 'value'}]`);
+};
+const location = (url: unknown, line: unknown) => ({ ...(typeof url === 'string' && url ? { url: clipText(url, URL_CHARS) } : {}), ...(typeof line === 'number' ? { line: line + 1 } : {}) });
+
+/**
+ * Console and network records for the tabs Chrome's debugger is attached to, and Chrome's accessibility tree.
+ * Recording starts when the debugger attaches while advanced features are on (or at the first such read) and
+ * ends when it detaches: by the extension (trusted input off, operation over) or by Chrome. Records live in
+ * this worker's memory only, so a worker restart clears them too.
+ */
+export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (tabId: number) => Promise<boolean>, now: () => number = Date.now) {
+  const tabs = new Map<number, TabRecords>();
+  /** Appends, and returns the oldest item when the ring was full. */
+  const ring = <T>(list: T[], item: T): T | undefined => { list.push(item); return list.length > RING ? list.shift() : undefined; };
+  function start(tabId: number) {
+    const existing = tabs.get(tabId);
+    if (existing) return Promise.resolve(existing);
+    const records: TabRecords = { since: now(), console: [], network: [], requests: new Map(), owners: new Map(), droppedConsole: 0, droppedNetwork: 0, releasing: false, again: false };
+    tabs.set(tabId, records);
+    // We never read bodies: zero buffers (accepted by Chrome 156 and 158) keep none for Network.getResponseBody,
+    // and post data is not attached to events.
+    return Promise.all([raw.send(tabId, 'Runtime.enable'), raw.send(tabId, 'Log.enable'), raw.send(tabId, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 })])
+      .then(() => records, error => { if (tabs.get(tabId) === records) tabs.delete(tabId); throw error; });
+  }
+  const clear = (tabId: number) => { tabs.delete(tabId); };
+  /**
+   * Each console event holds its arguments for this debugger session until released, past the 1,000
+   * messages Chrome itself keeps: the text is already recorded, so let them go. Only this session's
+   * handles are released (not Runtime.discardConsoleEntries, which would empty the console DevTools
+   * shows). One release in flight per tab, and one more if messages arrived meanwhile.
+   */
+  function release(tabId: number, records: TabRecords) {
+    if (records.releasing) { records.again = true; return; }
+    records.releasing = true; records.again = false;
+    void raw.send(tabId, 'Runtime.releaseObjectGroup', { objectGroup: 'console' }).catch(() => {}).finally(() => {
+      records.releasing = false;
+      if (records.again && tabs.get(tabId) === records) release(tabId, records);
+    });
+  }
+  raw.onDetach(tabId => clear(tabId));
+  raw.onEvent((tabId, method, p: any) => {
+    const records = tabs.get(tabId);
+    if (!records) return;
+    const fresh = (at: unknown) => typeof at !== 'number' || at >= records.since;
+    const add = (record: ConsoleRecord) => { if (ring(records.console, record)) records.droppedConsole++; };
+    // Replayed messages from before the attach hold objects too, so every console event triggers a release.
+    if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') release(tabId, records);
+    if (method === 'Runtime.consoleAPICalled' && fresh(p?.timestamp)) {
+      const frame = p.stackTrace?.callFrames?.[0];
+      add({ level: String(p.type ?? 'log'), text: clipText((p.args ?? []).map(describe).join(' '), TEXT), at: iso(p.timestamp ?? now()), ...location(frame?.url, frame?.lineNumber) });
+    } else if (method === 'Runtime.exceptionThrown' && fresh(p?.timestamp)) {
+      const d = p.exceptionDetails ?? {};
+      add({ level: 'error', text: clipText(String(d.exception?.description ?? d.text ?? 'Uncaught exception'), TEXT), at: iso(p.timestamp ?? now()), ...location(d.url, d.lineNumber) });
+    } else if (method === 'Log.entryAdded' && fresh(p?.entry?.timestamp)) {
+      const e = p.entry;
+      add({ level: String(e.level ?? 'info'), text: clipText(String(e.text ?? ''), TEXT), at: iso(e.timestamp ?? now()), ...location(e.url, e.lineNumber) });
+    } else if (method === 'Network.requestWillBeSent') {
+      const previous = records.requests.get(p.requestId);
+      if (previous && typeof p.redirectResponse?.status === 'number') previous.status = p.redirectResponse.status;
+      const record: NetworkRecord = { method: String(p.request?.method ?? ''), url: clipText(String(p.request?.url ?? ''), URL_CHARS), status: 'pending', type: String(p.type ?? 'Other') };
+      const id = String(p.requestId);
+      records.requests.set(id, record); records.owners.set(record, id);
+      if (previous) records.owners.delete(previous);
+      const evicted = ring(records.network, record);
+      if (evicted) {
+        records.droppedNetwork++;
+        const owner = records.owners.get(evicted);
+        if (owner !== undefined && records.requests.get(owner) === evicted) records.requests.delete(owner);
+        records.owners.delete(evicted);
+      }
+    } else if (method === 'Network.responseReceived') {
+      const record = records.requests.get(p.requestId);
+      if (record) { if (typeof p.response?.status === 'number') record.status = p.response.status; if (p.type) record.type = String(p.type); }
+    } else if (method === 'Network.loadingFailed') {
+      const record = records.requests.get(p.requestId);
+      if (record) record.status = 'failed';
+    }
+  });
+  /** One page of records from `offset`, within maxChars and the extract byte budget; at least one record moves the cursor. */
+  function page<T>(list: T[], offset: number, maxChars: number) {
+    const out: T[] = [];
+    for (let i = offset; i < list.length; i++) {
+      const candidate = [...out, list[i]!];
+      if (out.length && (JSON.stringify(candidate).length > maxChars || bytes(candidate) > EXTRACT_BYTES)) break;
+      out.push(list[i]!);
+    }
+    const next = offset + out.length;
+    return { records: out, offset, nextOffset: next < list.length ? next : null, total: list.length };
+  }
+  async function accessibility(tabId: number, offset: number, maxChars: number, signal: AbortSignal) {
+    const { nodes = [] } = await interruptible(raw.send<{ nodes?: any[] }>(tabId, 'Accessibility.getFullAXTree', {}), signal);
+    const byId = new Map(nodes.map(node => [String(node.nodeId), node]));
+    const root = nodes.find(node => !node.parentId) ?? nodes[0];
+    const lines: string[] = [];
+    const quote = (value: unknown) => JSON.stringify(clipText(String(value), 100));
+    const visit = (node: any, depth: number, parentName: string, seen: Set<string>) => {
+      if (!node || seen.has(String(node.nodeId)) || lines.length >= 20_000) return;
+      seen.add(String(node.nodeId));
+      const role = String(node.role?.value ?? ''), name = String(node.name?.value ?? '').replace(/\s+/g, ' ').trim();
+      const skip = node.ignored || (AX_HOISTED.has(role) && !name) || (role === 'StaticText' && (!name || name === parentName));
+      if (!skip) {
+        const value = node.value?.value;
+        const props = (node.properties ?? []).filter((p: any) => AX_PROPERTIES.has(p.name) && p.value?.value !== false && p.value?.value !== 'false' && p.value?.value !== undefined)
+          .map((p: any) => p.value.value === true || p.value.value === 'true' ? p.name : `${p.name}=${p.value.value}`);
+        lines.push(`${'  '.repeat(depth)}- ${role}${name ? ` ${quote(name)}` : ''}${value !== undefined && value !== '' ? ` value=${quote(value)}` : ''}${props.length ? ` ${props.join(' ')}` : ''}`);
+      }
+      for (const id of node.childIds ?? []) visit(byId.get(String(id)), skip ? depth : depth + 1, skip ? parentName : name, seen);
+    };
+    visit(root, 0, '', new Set());
+    const out: string[] = [];
+    for (let i = offset; i < lines.length; i++) {
+      const text = [...out, lines[i]!].join('\n');
+      if (out.length && (text.length > maxChars || bytes(text) > EXTRACT_BYTES)) break;
+      out.push(lines[i]!.length > maxChars ? clipText(lines[i]!, maxChars) : lines[i]!);
+    }
+    const next = offset + out.length;
+    return { source: 'chrome-accessibility-tree', text: { content: out.join('\n'), totalNodes: lines.length, offset, returnedNodes: out.length, truncated: next < lines.length, nextOffset: next < lines.length ? next : null }, note: AX_NOTE };
+  }
+  return {
+    /** The debugger as trusted input and advanced features use it: attaching starts recording in
+     * advanced mode, the extension's own detach (which raises no event) clears it. */
+    api: {
+      ...raw,
+      attach: async (tabId: number) => { await raw.attach(tabId); if (enabled() && advancedAvailable()) void start(tabId).catch(() => {}); },
+      detach: async (tabId: number) => { clear(tabId); return raw.detach(tabId); },
+    } satisfies DebuggerApi,
+    /** Advanced features were turned off: nothing recorded so far is kept. */
+    reset: () => tabs.clear(),
+    async handle(req: Req, signal: AbortSignal) {
+      const p = req.params, tabId = Number(p.tabId), kind = String(p.kind);
+      if (!advancedAvailable() || !enabled()) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_ADVANCED);
+      if (!await ensure(tabId)) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_DEBUGGER);
+      aborted(signal);
+      const maxChars = Math.max(200, Math.min(50000, Number(p.maxChars ?? 8000))), offset = Math.max(0, Math.floor(Number(p.offset ?? 0)));
+      if (kind === 'accessibility') return { executed: false, verified: {}, kind, ...await accessibility(tabId, offset, maxChars, signal) };
+      const records = await interruptible(start(tabId), signal);
+      const listed = kind === 'console' ? page<ConsoleRecord | NetworkRecord>(records.console, offset, maxChars) : page<ConsoleRecord | NetworkRecord>(records.network, offset, maxChars);
+      return { executed: false, verified: {}, kind, ...listed, dropped: kind === 'console' ? records.droppedConsole : records.droppedNetwork, recordingSince: iso(records.since), note: RECORD_NOTE };
+    },
+  };
+}
+export type DebugReads = ReturnType<typeof debugReads>;

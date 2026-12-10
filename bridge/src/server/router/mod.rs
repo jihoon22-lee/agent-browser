@@ -184,8 +184,8 @@ pub(super) fn confirm_params(caller: &Caller, params: &mut serde_json::Map<Strin
 }
 
 /// Tools that act inside an operation; in a bound panel request their operationId may be omitted.
-pub const OPERATION_TOOLS: [&str; 15] = ["browser_batch","browser_snapshot","browser_navigate","browser_click","browser_fill","browser_select",
-    "browser_press","browser_scroll","browser_wait","browser_extract","browser_screenshot","browser_upload","browser_pointer","browser_dialog","browser_downloads"];
+pub const OPERATION_TOOLS: [&str; 16] = ["browser_batch","browser_snapshot","browser_navigate","browser_click","browser_fill","browser_select",
+    "browser_press","browser_scroll","browser_wait","browser_extract","browser_screenshot","browser_upload","browser_pointer","browser_dialog","browser_downloads","browser_webmcp"];
 
 /// Fills ids a model omitted when the caller is bound to the open panel request.
 /// Returns the arguments to run with and whether an implicit attach created the operation.
@@ -353,7 +353,7 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     if matches!(name,"browser_upload"|"browser_pointer") && let Some(request) = state.ops.panel_request_of(op_id) { params.insert("panelRequestId".into(), json!(request)); }
     if name == "browser_dialog" { confirm_params(caller, &mut params); }
     let class = tools::class_of(name, args);
-    let method = format!("browser.{}", name.trim_start_matches("browser_"));
+    let method = operation_method(name, args);
     let timeout = match budget {
         Some(limit) => timeout_for(name, args).min(limit.saturating_sub(started.elapsed()).max(Duration::from_millis(500))),
         None => timeout_for(name, args),
@@ -364,6 +364,16 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     };
     let origin = queued.origin.clone();
     finish(state, name, op_id, class, &origin, queued.wait().await)
+}
+
+/// `browser.<tool>`; an action the extension runs on its own path (and classifies differently) gets
+/// its own method, as `browser.tabs.create` does.
+fn operation_method(name: &str, args: &Value) -> String {
+    match (name, args["action"].as_str()) {
+        ("browser_downloads", Some("savePdf")) => "browser.downloads.savePdf".into(),
+        ("browser_webmcp", Some(action @ ("list" | "call"))) => format!("browser.webmcp.{action}"),
+        _ => format!("browser.{}", name.trim_start_matches("browser_")),
+    }
 }
 
 struct OperationCommand<'a> { queued: QueuedCommand<'a>, origin: super::operation::Operation, timeout: Duration }
@@ -531,6 +541,60 @@ fn restored_target_needs_snapshot() -> RpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_reads_changes_since_an_earlier_snapshot_id_but_not_with_a_query() {
+        let snapshot = &tools::find("browser_snapshot").unwrap().schema;
+        assert!(validate(snapshot, &json!({"since": 301_234_567})).is_ok());
+        assert!(validate(snapshot, &json!({"since": "s4h2kxf"})).is_err(), "since is the snapshotId number a result returned");
+        assert!(validate_action("browser_snapshot", &json!({"since": 7})).is_ok());
+        assert!(validate_action("browser_snapshot", &json!({"since": 7, "query": "Total"})).is_err(), "a diff is of the whole page");
+    }
+
+    #[test]
+    fn save_pdf_needs_no_download_id_and_has_time_to_print() {
+        assert!(validate_action("browser_downloads", &json!({"action":"savePdf"})).is_ok());
+        assert!(validate_action("browser_downloads", &json!({"action":"list"})).is_ok());
+        for action in ["status", "wait"] { assert!(validate_action("browser_downloads", &json!({"action":action})).is_err(), "{action}"); }
+        assert!(timeout_for("browser_downloads", &json!({"action":"savePdf"})) >= Duration::from_secs(30));
+        assert_eq!(timeout_for("browser_downloads", &json!({"action":"wait","downloadId":1})), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn a_page_tool_call_names_the_tool_and_may_take_its_time() {
+        assert!(validate_action("browser_webmcp", &json!({"action":"list"})).is_ok());
+        assert!(validate_action("browser_webmcp", &json!({"action":"call"})).is_err(), "call needs the page tool's name");
+        assert!(validate_action("browser_webmcp", &json!({"action":"call","name":"add_note"})).is_ok());
+        assert!(validate(&tools::find("browser_webmcp").unwrap().schema, &json!({"action":"call","name":"a","input":"text"})).is_err(), "input is an object");
+        assert!(timeout_for("browser_webmcp", &json!({"action":"call","name":"a"})) >= Duration::from_secs(30));
+        assert!(OPERATION_TOOLS.contains(&"browser_webmcp"), "a bound panel request may omit operationId");
+    }
+
+    /// Actions that the extension runs differently get their own method, as browser_tabs' do.
+    #[tokio::test]
+    async fn save_pdf_is_sent_as_its_own_method() {
+        use crate::rpc::{Envelope, parse_envelope};
+        let home = tempfile::tempdir().unwrap();
+        let state = ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.registry.register("A", tx);
+        let op = state.ops.attach(1, "A").unwrap();
+        let next = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| loop {
+            let env = parse_envelope(&rx.try_recv().unwrap()).unwrap();
+            if !matches!(&env, Envelope::Req { method, .. } if method == "browser.cancel") { return env; }
+        };
+        for (name, args, expected) in [
+            ("browser_downloads", json!({"operationId":op.id,"action":"savePdf"}), "browser.downloads.savePdf"),
+            ("browser_downloads", json!({"operationId":op.id,"action":"list"}), "browser.downloads"),
+            ("browser_webmcp", json!({"operationId":op.id,"action":"list"}), "browser.webmcp.list"),
+            ("browser_webmcp", json!({"operationId":op.id,"action":"call","name":"add_note","input":{"text":"x"}}), "browser.webmcp.call"),
+        ] {
+            let mut pending = Box::pin(call_tool(&state, name, args));
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+            let Envelope::Req { method, .. } = next(&mut rx) else { panic!() };
+            assert_eq!(method, expected);
+        }
+    }
 
     #[test]
     fn drag_needs_a_target_and_only_drag_takes_one() {

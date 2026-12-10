@@ -30,6 +30,9 @@ export function agentEvents(action: string, payload: { mode?: unknown; modifiers
   return {};
 }
 
+/** Whether the agent's own trusted input is being delivered in this frame right now. */
+export const deliveringAgentInput = () => delivering > 0;
+
 /** Debugger input arrives as isTrusted events, like a person's. While the agent's own input is being
  * delivered, exactly the events it produces are not counted as the user's; anything beyond them is. */
 export async function asAgentInput<T>(events: Counts, work: () => Promise<T>): Promise<T> {

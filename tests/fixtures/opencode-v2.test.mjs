@@ -110,6 +110,21 @@ test('v2 fixture runs automations in the real 2.4.5/2.5.1 shapes: prompt to the 
   assert.equal(fixture.state.modelsCalled, 0);
 });
 
+test('v2 fixture lists projects as a bare array and places sessions only by the body location, as real 2.4.5/2.5.1 do', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const request = client(fixture);
+  const projects = (await request('/api/project')).body;
+  assert.ok(Array.isArray(projects));
+  assert.deepEqual(projects.map((project) => [project.id, project.canonical]), [['synthetic-v2', fixture.directory], ['synthetic-v2-other', '/synthetic/other-v2']]);
+  const other = '/synthetic/other-v2';
+  const placed = (await request('/api/session', 'POST', { title: 'there', location: { directory: other } })).body.data;
+  assert.equal(placed.location.directory, other);
+  const ignored = (await request(`/api/session?location[directory]=${encodeURIComponent(other)}`, 'POST', { title: 'query only' })).body.data;
+  assert.equal(ignored.location.directory, fixture.directory);
+  assert.deepEqual((await request(`/api/session?parentID=null&directory=${encodeURIComponent(other)}`)).body.data.map((session) => session.id), [placed.id]);
+  assert.deepEqual((await request(`/api/session?parentID=null&directory=${encodeURIComponent(fixture.directory)}`)).body.data.map((session) => session.id), [ignored.id]);
+});
+
 test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 do, and refuses unknown names', async t => {
   const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
   const request = client(fixture);
@@ -131,4 +146,34 @@ test('v2 fixture lists custom commands, can load them late as real 2.4.5/2.5.1 d
   const unknown = await request(`/api/session/${session.id}/command`, 'POST', { name: 'nosuchcmd', text: '' });
   assert.equal(unknown.status, 404);
   assert.deepEqual(unknown.body, { _tag: 'CommandNotFoundError', command: 'nosuchcmd', message: 'Command not found: nosuchcmd' });
+});
+
+test('v2 fixture writes project files as real 2.4.5/2.5.1 do: raw octet-stream only, read back, then listed with an event', async t => {
+  const fixture = await startOpenCodeV2Fixture(); t.after(() => fixture.close());
+  const auth = { Authorization: 'Basic ' + Buffer.from('opencode:' + fixture.password).toString('base64') };
+  const folder = encodeURIComponent(fixture.directory);
+  const write = (rel, text, type = 'application/octet-stream', dir = folder) => fetch(`${fixture.origin}/api/experimental/fs/write?location[directory]=${dir}&path=${encodeURIComponent(rel)}`, { method: 'POST', headers: { ...auth, 'Content-Type': type }, body: text });
+  const read = (rel) => fetch(`${fixture.origin}/api/fs/read/${rel}?location[directory]=${folder}`, { headers: auth });
+  const missing = await read('.opencode/command/weekly.md');
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json())._tag, 'FileNotFoundError');
+  assert.equal((await write('.opencode/command/weekly.md', '{"x":1}', 'application/json')).status, 415);
+  const events = await fetch(fixture.origin + '/api/event', { headers: auth });
+  const reader = events.body.getReader(); t.after(() => reader.cancel());
+  const text = '---\ndescription: "주간 보고"\n---\n이번 주 정리\n';
+  const written = await write('.opencode/command/weekly.md', text);
+  assert.equal(written.status, 200);
+  assert.deepEqual(await written.json(), { location: { directory: fixture.directory }, data: { path: `${fixture.directory}/.opencode/command/weekly.md` } });
+  assert.equal(await (await read('.opencode/command/weekly.md')).text(), text);
+  const request = fixture.state.requests.findLast((item) => item.path === '/api/experimental/fs/write');
+  assert.deepEqual([request.contentType, request.body, request.query.path], ['application/octet-stream', text, '.opencode/command/weekly.md']);
+  let seen = '';
+  while (!seen.includes('"command.updated"')) seen += new TextDecoder().decode((await reader.read()).value);
+  const listed = (await (await fetch(fixture.origin + '/api/command', { headers: auth })).json()).data.find((command) => command.name === 'weekly');
+  assert.deepEqual([listed.description, listed.template], ['주간 보고', '이번 주 정리\n']);
+  await write('.opencode/skill/page-check/SKILL.md', '---\nname: "page-check"\ndescription: "페이지 점검"\n---\n점검한다\n', 'application/octet-stream', encodeURIComponent('/synthetic/other-v2'));
+  assert.ok(fixture.state.files.has('/synthetic/other-v2/.opencode/skill/page-check/SKILL.md'));
+  while (!seen.includes('"skill.updated"')) seen += new TextDecoder().decode((await reader.read()).value);
+  const skill = (await (await fetch(fixture.origin + '/api/skill', { headers: auth })).json()).data.find((item) => item.name === 'page-check');
+  assert.equal(skill.description, '페이지 점검');
 });

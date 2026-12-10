@@ -1,11 +1,83 @@
 import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, roleOf, walkDeep, type NameCache } from "./dom";
-import { newTable } from "./refs";
+import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
 
-export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string };
+export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
-export type FrameSnapshot = { frameId: number; url: string; title: string; text: TextSlice; elements: SnapElement[]; elementsTruncated: boolean; elementsTotal: number; elementsOffset: number; elementsNextOffset: number | null; limits: string[]; query?: string };
+/** What changed since an earlier snapshot of this document. Counts cover the whole frame; `removed`
+ * names up to 20 removed elements that snapshot listed, by the ref the model holds. */
+export type FrameDiff = { since: number; added: number; changed: number; unchanged: number; removed: Array<{ ref: string; role: string; name: string }>; removedTotal: number };
+/** `carried` (for the extension, not the model) names the earlier snapshots whose refs a diff reported as still valid. */
+export type FrameSnapshot = { frameId: number; url: string; title: string; text: TextSlice; elements: SnapElement[]; elementsTruncated: boolean; elementsTotal: number; elementsOffset: number; elementsNextOffset: number | null; limits: string[]; query?: string; diff?: FrameDiff; carried?: number[] };
+
+/** Lines added or removed between two page texts, as "+ line" and "- line". Lines both texts share
+ * are left out, even if they moved: the result is bounded by what changed, not by the page. */
+export function diffLines(before: string, after: string): string {
+  const lines = (text: string) => text.split("\n").map(line => line.trim()).filter(Boolean);
+  const counts = (list: string[]) => { const map = new Map<string, number>(); for (const line of list) map.set(line, (map.get(line) ?? 0) + 1); return map; };
+  const a = lines(before), b = lines(after);
+  const unmatched = (list: string[], other: Map<string, number>) => list.filter(line => {
+    const left = other.get(line) ?? 0;
+    if (left > 0) { other.set(line, left - 1); return false; }
+    return true;
+  });
+  const removed = unmatched(a, counts(b)), added = unmatched(b, counts(a));
+  return [...removed.map(line => `- ${line}`), ...added.map(line => `+ ${line}`)].join("\n");
+}
+
+/** FNV-1a, fed piece by piece: a baseline keeps a number per element, not its text, and building it
+ * allocates no strings. */
+const FNV_SEED = 0x811c9dc5;
+const mixCode = (h: number, code: number) => Math.imul(h ^ code, 0x01000193);
+function mix(h: number, text: string): number {
+  for (let i = 0; i < text.length; i++) h = mixCode(h, text.charCodeAt(i));
+  return mixCode(h, 0xffff);
+}
+/** The first `limit` characters of an element's text, runs of whitespace counted as one: text nodes are
+ * read only until there are enough, so a large table or card costs no more than a button. */
+function mixLeadingText(h: number, el: Element, limit: number): number {
+  let count = 0, space = false, walker: TreeWalker | undefined;
+  const first = el.firstChild;
+  if (!first) return h;
+  let node: Node | null = !first.nextSibling && first.nodeType === Node.TEXT_NODE ? first
+    : (walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT)).nextNode();
+  for (; node && count < limit; node = walker ? walker.nextNode() : null) {
+    const text = (node as Text).data;
+    for (let i = 0; i < text.length && count < limit; i++) {
+      const code = text.charCodeAt(i), blank = code <= 32 || code === 0xa0;
+      if (blank && space) continue;
+      space = blank; count++;
+      h = mixCode(h, blank ? 32 : code);
+    }
+  }
+  return h;
+}
+const PRINTED_ATTRIBUTES = new Set(["role", "aria-label", "aria-labelledby", "title", "placeholder", "alt", "href", "target", "type", "aria-expanded", "aria-selected",
+  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required"]);
+/** What a snapshot would show of an element, cheaply: its own label, value, checked and states. A
+ * label elsewhere (aria-labelledby, <label for>) is not read; a ref bound to it goes stale instead.
+ * Only the attributes the element has are read; their order does not matter. */
+function fingerprint(el: Element, pointer: boolean, focused: Element | null, disabled: boolean): number {
+  // The tag is not hashed: a baseline compares the same element, whose tag cannot change.
+  let h = mixCode(FNV_SEED, (pointer ? 1 : 0) | (el === focused ? 2 : 0) | (disabled ? 4 : 0));
+  if (el instanceof HTMLInputElement) h = mix(h, el.type === "password" ? "" : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value);
+  else if (el instanceof HTMLTextAreaElement) h = mix(h, el.value);
+  else if (el instanceof HTMLSelectElement) { for (const option of el.selectedOptions) h = mix(h, option.value); h = mixCode(h, el.options.length); }
+  let attributes = 0;
+  if (el.hasAttributes()) {
+    const list = el.attributes;
+    for (let i = 0; i < list.length; i++) {
+      const attribute = list[i]!;
+      if (PRINTED_ATTRIBUTES.has(attribute.name)) attributes = (attributes + mix(mix(FNV_SEED, attribute.name), attribute.value)) | 0;
+    }
+  }
+  h = mixCode(h, attributes);
+  return mixLeadingText(h, el, 160) >>> 0;
+}
+/** Elements and text kept per snapshot for `since`. A larger page is read in full instead. */
+const BASELINE_ELEMENTS = 10_000, BASELINE_TEXT = 1_000_000;
+const REMOVED_LISTED = 20;
 
 export function sliceText(full: string, offset: number, maxChars: number): TextSlice {
   // The reported offset and nextOffset are the positions actually cut, so pages join into the original.
@@ -128,26 +200,52 @@ function aroundMatch(line: string, query: string): string {
   return `${start > 0 ? "…" : ""}${safeSlice(collapsed, start, start + 298)}${start + 298 < collapsed.length ? "…" : ""}`;
 }
 
-export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string }): FrameSnapshot {
-  const query = o.query ? clipText(fold(o.query), 80) : "";
+export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number }): FrameSnapshot {
+  // `since` names an earlier snapshot of this frame: only what changed since then is listed.
+  const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
+  const query = !base && o.query ? clipText(fold(o.query), 80) : "";
   const rows = new Map<Element, string>();
   const records = new Map<Element, RecordObservation>();
   const names: NameCache = new WeakMap();
   const styleCache = createStyleCache();
   const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
   const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
-  const table = newTable(o.snapshotId, o.frameId);
+  // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
+  const table = new RefTable(o.snapshotId, o.frameId);
   const elements: SnapElement[] = [];
   const nodes: Element[] = [];
   const limits = new Set<string>();
+  if (typeof o.since === "number" && !base) limits.add("since-unavailable");
   const clip = (value: string, size: number) => {
     if (value.length > size) { limits.add("element-fields-truncated"); return clipText(value, size); }
     return value;
   };
+  const page = pageText(document);
+  if (base && base.text === null) limits.add("since-text-unavailable");
   // A query keeps only the lines that mention it, so a long page costs only what was asked for.
-  const fullText = query
-    ? pageText(document).split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
-    : pageText(document);
+  // A diff keeps only the lines added or removed since the earlier snapshot.
+  const fullText = base ? (base.text === null ? page : diffLines(base.text, page))
+    : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
+    : page;
+  // Every element this snapshot counts, whatever page of them it returns, for a later `since`.
+  // `shown` holds the entries of the listed elements, in the order of `nodes`.
+  const entries: BaselineEntry[] = [], shown: BaselineEntry[] = [];
+  const before = base ? new Map(base.entries.flatMap(entry => { const node = entry.node.deref(); return node ? [[node, entry] as const] : []; })) : undefined;
+  const seen = new Set<BaselineEntry>(), carried = new Set<string>();
+  const counts = { added: 0, changed: 0, unchanged: 0 };
+  const focused = deepActiveElement(document);
+  // isDisabled for a fingerprint, with its inert/aria-disabled walk done once per ancestor for the whole snapshot.
+  const disabledMarks = new Map<Element, boolean>();
+  const disabledAbove = (node: Element | null): boolean => {
+    if (!node) return false;
+    let marked = disabledMarks.get(node);
+    if (marked === undefined) {
+      marked = node.hasAttribute("inert") || node.getAttribute("aria-disabled") === "true" || disabledAbove(composedParent(node));
+      disabledMarks.set(node, marked);
+    }
+    return marked;
+  };
+
   const text = sliceText(fullText, o.offset, Math.min(o.maxChars, 20000));
   // JSON escaping can make a character several times larger on the wire.
   while (JSON.stringify(text).length > MAX_SNAPSHOT_CHARS / 2 || utf8Bytes(JSON.stringify(text)) > MAX_SNAPSHOT_BYTES / 2) {
@@ -175,6 +273,25 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     const isTable = el.tagName === "TABLE" || el.matches('[role="table"],[role="grid"]');
     const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
     if ((!interactive && !isTable && !pointer) || !isRendered(el, { checkLayout: o.checkLayout, cache: styleCache })) return;
+    const entry: BaselineEntry = { node: new WeakRef(el), print: fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el)) };
+    if (entries.length < BASELINE_ELEMENTS) entries.push(entry);
+    let change: SnapElement["change"];
+    if (before) {
+      const was = before.get(el);
+      if (was) seen.add(was);
+      // Unchanged means it looks the same and the ref the model holds for it still resolves. An element
+      // that snapshot counted but did not list (past a limit or offset, outside a query, cut for size)
+      // has no ref: the model has not seen it, so it is added.
+      if (was?.ref && was.print === entry.print && refResolves(was.ref)) {
+        Object.assign(entry, { ref: was.ref, role: was.role, name: was.name });
+        carried.add(was.ref);
+        counts.unchanged++;
+        return;
+      }
+      change = was?.ref ? "changed" : "added";
+      if (was && !was.ref) limits.add("since-unshown-added");
+      counts[change]++;
+    }
     // Match only what a snapshot would show: a password value must not become a search oracle.
     let name: string | undefined;
     if (query) {
@@ -210,6 +327,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (state.length) e.state = state;
     if (isDisabled(el)) e.disabled = true;
     if (el instanceof HTMLAnchorElement) e.href = clip(el.href, 2048);
+    if (change) e.change = change;
     // Reserve space for refs, pagination numbers and limit flags before admitting
     // another item. The cursor stays on that item when the aggregate budget fills.
     // Reserve room for the ref (~16 chars) and the separator before admitting another item.
@@ -220,8 +338,17 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     }
     usedChars += encoded.length + 24; usedBytes += itemBytes;
     e.ref = table.add(el, records, names);
-    elements.push(e); nodes.push(el);
+    Object.assign(entry, { ref: e.ref, role: e.role, name: e.name });
+    elements.push(e); nodes.push(el); shown.push(entry);
   }, false, skipSubtree);
+  if (base && before) {
+    const removed = base.entries.filter(entry => entry.ref && !seen.has(entry));
+    result.diff = { since: o.since!, ...counts, removedTotal: removed.length,
+      removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref!, role: entry.role ?? "", name: entry.name ?? "" })) };
+    // Refs reported as still valid stay resolvable while this snapshot is kept.
+    for (const ref of carried) { const owner = tableOfRef(ref); if (owner) table.carried.add(owner); }
+    if (table.carried.size) result.carried = [...table.carried].map(owner => owner.snapshotId);
+  }
   // Repeated controls ("취소" per row) are indistinguishable without their row or card.
   const key = (e: SnapElement) => `${e.role}\u0000${e.name}`;
   const groups = new Map<string, Element[]>();
@@ -252,13 +379,18 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       const probe = { ...result, elements: elements.slice(0, mid) };
       if (utf8Bytes(JSON.stringify(probe)) <= MAX_SNAPSHOT_BYTES - 512) lo = mid; else hi = mid - 1;
     }
+    // Refs cut here were never shown: a later diff must not treat them as known.
+    for (const entry of shown.slice(lo)) Object.assign(entry, { ref: undefined, role: undefined, name: undefined });
     elements.length = lo;
     nodes.length = lo;
+    shown.length = lo;
     limits.add("snapshot-size-limited");
   }
   const next = offset + elements.length;
   result.elementsTruncated = next < result.elementsTotal;
   result.elementsNextOffset = result.elementsTruncated ? next : null;
   result.limits = [...limits];
+  if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: page.length <= BASELINE_TEXT ? page : null };
+  registerTable(table);
   return result;
 }

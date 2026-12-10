@@ -1,10 +1,12 @@
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
+import { isDebugKind } from './debug-reads';
 import { watchesLateNavigation } from './late-navigation';
 import { ProtocolError, type Req, type RpcError } from '../protocol/envelope';
 import type { SessionStore, Outcome } from './dedupe';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { frameRouter } from './frames';
+import { elementPicker } from './element-picker';
 import { RefTable } from '../content/refs';
 import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
@@ -13,8 +15,10 @@ import { trackCreatedTabs } from './tab-routing';
 import { pageConditions, CONDITION_KEYS } from '../protocol/conditions';
 import { readSnapshot } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
-const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close']);
-const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract']);
+const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
+const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
+/** How long a page's own WebMCP tool may run before its outcome is reported as unknown. */
+const PAGE_TOOL_MS = 20_000;
 /** How long a click or key press that changed nothing is watched for a script navigation. */
 const LATE_NAVIGATION_MS = 1000;
 const cancelled = () => new ProtocolError('CANCELLED', 'This browser command was stopped.');
@@ -101,7 +105,7 @@ function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
     return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
 }
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>},recovery?:InputRecovery) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -263,6 +267,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced features require Chrome 125+ and Settings activation.');
             return download!.handle(p,signal);
         }
+        if (req.method.startsWith('browser.webmcp.') && !webmcp?.())
+            throw new ProtocolError('FORBIDDEN_METHOD', 'Page WebMCP tools are an experimental setting that is off. Turn on page WebMCP tools in Settings.');
         if (req.method === 'browser.bookmarks') return readBookmarks(api.bookmarks,p);
         if (req.method === 'browser.tabs.list')
             return { tabs: (await api.tabsQuery(typeof p.windowId === 'number' ? {windowId:p.windowId} : {})).map(describeTab) };
@@ -324,10 +330,21 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 ? new ProtocolError('BROWSER_BUSY','A browser dialog was open when the debugger detached. Respond in Chrome if it is still open, then take a snapshot before another action.','safe')
                 : new ProtocolError('BROWSER_BUSY','A browser dialog is open. Use browser_dialog or respond in Chrome first.');
         }
+        // savePdf prints this page through Chrome's debugger and saves it with Chrome's downloads.
+        if (req.method === 'browser.downloads.savePdf') {
+            if (!advanced?.enabled() || !download?.savePdf) throw new ProtocolError('FORBIDDEN_METHOD', 'Advanced features require Chrome 125+ and Settings activation.');
+            const topDocument = async () => (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0)?.documentId;
+            return download.savePdf(p, { title: tab.title, topDocument }, signal, () => { run.started = true; });
+        }
         const advancedCapture=advanced?.enabled()&&req.method==='browser.screenshot'&&await trusted?.ensure(tabId).catch(()=>false);
         if(advancedMethod(req.method,p,!!advancedCapture)) {
           if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced browser features require Chrome 125+ and Settings activation.');
           return advanced.handle(req,signal,()=>{run.started=true;});
+        }
+        // Console, network and accessibility come from Chrome's debugger, not from the page.
+        if (req.method === 'browser.extract' && isDebugKind(p.kind)) {
+            if (!debugReads) throw new ProtocolError('FORBIDDEN_METHOD', 'console, network and accessibility are not available here.');
+            return debugReads.handle(req, signal);
         }
 
         if (req.method === 'browser.tabs.close') {
@@ -519,7 +536,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 // and page readiness are observed by later snapshot/wait calls.
                 return {executed:true,openedTabs:[{...describeTab(created),pendingUrl:created.pendingUrl??(!isWeb(created.url)?url:undefined),sourceTabId:tabId,sourceFrameId:frame.frameId}]};
             }
-            const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : p, run);
+            const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS } : p, run);
             if((result as any)?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;
             return expected ? waitForConditions(tabId,frame,expected,run,result,tab.url) : result;
@@ -622,5 +639,5 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         return !!run && !run.controller.signal.aborted && run.req.method === method && Number(run.req.params.tabId) === tabId;
     };
     const frameAllowed=(sender:{tab?:{id?:number};frameId?:number;documentId?:string},id:string)=>{const run=running.get(id);return !!run&&!!run.frame&&!!sender.documentId&&!run.controller.signal.aborted&&run.frame.documentId===sender.documentId&&run.frame.frameId===sender.frameId&&Number(run.req.params.tabId)===sender.tab?.id;};
-    return Object.assign(handle, { disconnect, isRunning, frameAllowed });
+    return Object.assign(handle, { disconnect, isRunning, frameAllowed }, elementPicker(api, frames));
 }
