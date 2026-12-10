@@ -549,8 +549,13 @@ impl Manager {
     }
 
     pub async fn doctor(&self, id: Option<&str>) -> Result<Value, RpcError> {
-        let config = self.store.read()?;
-        let ids: Vec<_> = if let Some(id) = id { vec![id.to_string()] } else { config.profiles.keys().cloned().collect() };
+        // One profile that cannot be read or inspected gets an error entry; it never hides the others' checks.
+        let mut profile_errors = Vec::new();
+        let ids: Vec<_> = match (id, self.store.read()) {
+            (Some(id), _) => vec![id.to_string()],
+            (None, Ok(config)) => config.profiles.keys().cloned().collect(),
+            (None, Err(error)) => { profile_errors.push(json!({"id":"profiles","status":"error","message":error.message})); vec![] }
+        };
         let bridge = crate::mcp::client::probe_authenticated(&self.home,self.port).await;
         let bridge_check = if bridge {
             json!({"id":"bridge","status":"ok","message":format!("Authenticated Bridge {} · 127.0.0.1:{}",env!("CARGO_PKG_VERSION"),self.port)})
@@ -563,15 +568,16 @@ impl Manager {
         };
         let mut checks = vec![bridge_check,
             json!({"id":"extension","status":"warning","message":"Check the connected and selected Chrome profile in the extension diagnostics"})];
+        checks.append(&mut profile_errors);
         for id in ids {
-            let profile = self.profile(&id)?;
+            let profile = match self.profile(&id) { Ok(profile) => profile, Err(error) => { checks.push(json!({"id":"opencode","profileId":id,"status":"error","message":error.message})); continue; } };
             if profile.kind == Kind::Wsl {
                 let owner=process::windows_to_wsl(&self.home.join("diagnostic-probe").to_string_lossy());
                 let code=if let Some(owner)=owner {interop::preflight_code(&profile,&owner,"",true).await} else {None};
                 checks.push(json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}));
             }
             if profile.kind != Kind::External { checks.push(installation_check(&profile).await); }
-            let status = self.status(&id).await?;
+            let status = self.status(&id).await.unwrap_or_else(|error| json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}));
             let mut check = json!({"id":"opencode","profileId":id,"status":if status["state"] == "ready" {"ok"} else if status["state"] == "stopped" || status["state"] == "starting" {"warning"} else {"error"},"message":status["error"].as_str().unwrap_or(status["state"].as_str().unwrap_or("unknown")),"runtime":status});
             if let Some(reason) = check["runtime"]["reason"].as_str() { check["reason"] = json!(reason); }
             checks.push(check);
@@ -1019,6 +1025,24 @@ mod tests {
         let busy = manager.busy_sessions("rid-v2", "/w").await.unwrap();
         assert_eq!(busy.busy, vec!["ses_1"]);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn doctor_reports_a_broken_profile_and_still_checks_the_others() {
+        let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
+        manager.save(serde_json::from_value(json!({"id":"b-ok","name":"OK","kind":"external","directory":"/w","baseUrl":"http://127.0.0.1:9","password":"doctor-private"})).unwrap(),false).unwrap();
+        // Stored without validation, as an older or hand-edited runtime.json can be: status refuses its id.
+        let broken: Profile = serde_json::from_value(json!({"id":"a broken","name":"Broken","kind":"external","directory":"/w","baseUrl":"http://127.0.0.1:9"})).unwrap();
+        manager.store.update(|config| { config.profiles.insert(broken.id.clone(),broken); Ok(()) }).unwrap();
+        let report = manager.doctor(None).await.unwrap();
+        let checks = report["checks"].as_array().unwrap();
+        let failed = checks.iter().find(|c| c["profileId"] == "a broken" && c["id"] == "opencode").expect("the broken profile has its own entry");
+        assert_eq!((failed["status"].as_str(),failed["message"].as_str()),(Some("error"),Some("Invalid profile id")),"{report}");
+        for id in ["opencode","mcp","model"] { assert!(checks.iter().any(|c| c["profileId"] == "b-ok" && c["id"] == id),"{id} of the other profile: {report}"); }
+        assert_eq!(report["ok"],false);
+        assert!(!report.to_string().contains("doctor-private"));
+        let missing = manager.doctor(Some("absent")).await.unwrap();
+        assert!(missing["checks"].as_array().unwrap().iter().any(|c| c["profileId"] == "absent" && c["status"] == "error" && c["message"] == "Unknown runtime profile"),"{missing}");
     }
 
     #[test]
