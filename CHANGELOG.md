@@ -1,5 +1,28 @@
 # 변경 기록
 
+## [0.7.1] - 2026-12-07
+
+전체적인 실행 안정성, 작업 완료 인식 신뢰성, A2UI 렌더링·답변 출력 정돈, 사이드 패널·설정 화면 UI/UX 완성도를 전반적으로 개선한 패치입니다.
+
+- **작업 완료 인식 & 스트리밍 안정화 (OpenCode v1/v2):**
+  - v2 Durable Session Log(`followSessionLog`)에 지수 백오프 재연결, 읽기 비활성 감시(watchdog), 정상 EOF 시 폴링 복구(`onDisconnected` + `finally`)를 추가하고, 초기 세션 열기(`after=0`) 시 과거 이벤트 전체 재재생으로 인한 상태·오류 오염을 차단했습니다.
+  - `/api/event`와 `followSessionLog`를 단일 이벤트 파이프라인으로 통합해 중복 제거 경합으로 부수효과(`operationBindings`·`diff`·`todos`·사용 한도 갱신)가 누락되는 문제를 해소했습니다.
+  - v2 `listMessages()`를 최신 기준(`order=desc`) 조회 후 시간순 정렬로 전환해 200건 초과 세션에서 최신 턴이 잘리거나 완료 판정이 멈추는 문제를 해결했습니다.
+  - `completedRequest()`가 v2 `/command`(서버 발급 ID), 실행 중 `steer`/`queue` 후속 지시, 후행 `skill`/`synthetic`/`compaction` 메시지, `idle` 종료 마커(`turnIdle`)를 정확히 인식하도록 개선하고, 30초 유예 후 대기 질문·권한·인박스가 없는 고아 임대를 안전 회수하도록 보강했습니다.
+  - 스트리밍 중 300ms 전체 `resync()` 폭주, `LiveActivityDock` `"컨텍스트 압축 중"` 미해제, v2 `retry` 상태 덮어쓰기, `session.tool.success` 바인딩 지연, v1 `session.error` 상태 미해제 및 `created: 0` 경과 시간 버그를 수정했습니다.
+- **A2UI 렌더링·파싱 보강 & 답변 출력 정돈:**
+  - `A2uiCard`의 스트리밍 종료 프레임 원문 폴백 깜빡임을 제거하고, `root` 컴포넌트 해석을 검증하며, 렌더링 실패 시 원문 JSON을 `<details>` 접이식으로 감춰 채팅 가독성을 높였습니다.
+  - `SafeMarkdown`에 CommonMark 펜스(4+ 백틱/물결표), JSON 문자열 내부 백틱 인식, `a2ui*`/명확한 A2UI `json` 펜스 감지, 완료된 미닫힘 펜스 영구 스켈레톤 방지, 수평선(`---`), 파이프 없는 표, 취소선(`~~`), 문단 병합을 추가했습니다.
+  - `parser.ts`의 `V09_BASIC_CATALOG_ID` URL 불일치, 여러 줄 나열 JSON·trailing comma·주석, v0.8(`beginRendering`/`surfaceUpdate`) 변환, `updateComponents` 루트·폼 자동 바인딩, 다중 최상위 컴포넌트 자동 `Column` 래핑, `DataTable` `{label, key}` 빈 셀 버그, 알 수 없는 컴포넌트 타입 폴백, 커스텀 컴포넌트 허용 키 화이트리스트를 보강했습니다.
+  - v2 `deliverInstructions()`의 반전된 404/405/501 조건과 초기 capability 프로브 경합, A2UI 비활성화 시 타 세션 잔류 지시문(`agent-browser-a2ui`) 삭제, 회복된 이전 스텝 에러 `ToolCard` 자동 펼침 억제, 메타데이터 없는 `[A2UI 액션: ...]` 접이식 칩 렌더링을 반영했습니다.
+- **Bridge · MCP · Service Worker 견고화:**
+  - MCP 프록시 `REPLY_WAIT`를 서버 최대 실행 예산(105초)에 맞추고, 재페어링 후 `AUTH_FAILED` 시 `config.json` 토큰을 재로드하며 불필요한 `serve` 재기동·쿨다운을 생략합니다.
+  - Bridge WSL `probe_cli_version` 타임아웃을 18초로 확장하고 `status()`에서 감지한 `api_version`·`capabilities`를 영속화하며, Extension WebSocket 유휴 타임아웃(75초)과 연결 종료 후 45초 유예 고아 오퍼레이션/요청 자동 정리, `operation.abort`의 미연결 요청 취소 응답을 추가했습니다.
+  - `BridgeConnection`의 미페어링 지수 백오프, `send()` 실패 즉시 거부, 닫힌 소켓 재연결 보강, 백그라운드 초기 `"connecting"` 상태 및 `tabId: 0` 조회 가드를 적용했습니다.
+- **사이드 패널 & 설정(Options) UI/UX 폴리싱:**
+  - `button.quiet` 명시도 충돌, `FormCard`/A2UI 라디오·체크박스 정렬, `.workbench small` 전역 줄바꿈, v2 Revert 스테이징 배너 100px 잘림, 도구 스텝 레일 3px 어긋남, 다크 테마 `--hover` 무반응·라이트 카드 대비, 명시 테마 그림자 및 A2UI 파생 hover 변수를 수정했습니다.
+  - 방향 감지 자동 스크롤 + `ResizeObserver` 핀 고정, `LiveActivityDock` 최대 높이 캡, 컴포저·상단 메타 행 공간 최적화, `SessionMenu` 자동 위로 펼침(`.flip-up`), `SessionTree` SVG 셰브론, 한국어 `word-break: keep-all`, Options 페이지 폰트 크기·행 정렬·경고색을 정돈했습니다.
+
 ## [0.7.0] - 2026-12-06
 
 OpenCode v2(`v2.4.5` 실측 기준)를 자동 감지 듀얼 어댑터로 전면 지원하며, v2의 리치 이벤트 스트림을 활용한 사이드 패널 UX 고도화와 `Form` ↔ A2UI 통합을 추가했습니다. 기존 OpenCode v1(1.18~1.19) 호환성은 그대로 유지됩니다.

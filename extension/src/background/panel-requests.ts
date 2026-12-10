@@ -41,7 +41,11 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
   const discover=async(lease:RequestLease,shared=true):Promise<Discovery>=>{
     // Concurrent completion/prepare reads must not contend for the Bridge's
     // runtime lock and mistake the other read for a starting runtime.
-    const runtime=await runtimeStatus(lease.profileId,shared);
+    let runtime=await runtimeStatus(lease.profileId,shared);
+    for(let attempt=0;attempt<4&&runtime?.state==='starting'&&runtime?.reason==='PROFILE_OPERATION_IN_PROGRESS';attempt++){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      runtime=await runtimeStatus(lease.profileId,shared);
+    }
     if(runtime===null||runtime?.state==='stopped')return {kind:'gone'};
     if(runtime?.state==='error')return {kind:'error'};
     if(runtime?.state!=='ready')throw Error('실행 환경의 상태를 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요.');

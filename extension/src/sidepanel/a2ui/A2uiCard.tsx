@@ -118,11 +118,7 @@ function humanizeA2uiError(raw: string): string {
 function hasKnownRoot(surface: SurfaceModel<ReactCatalogComponent>): boolean {
   const root = surface.componentsModel.get("root");
   if (!root) return false;
-  const catalog = surface.catalog as { components?: Map<string, unknown> } | undefined;
-  if (catalog?.components instanceof Map) {
-    return catalog.components.has(root.type);
-  }
-  return true;
+  return surface.catalog.components.has(root.type);
 }
 
 export const A2uiCard = memo(function A2uiCard({

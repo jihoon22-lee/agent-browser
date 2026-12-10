@@ -743,7 +743,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 100);
       }} aria-label="대화 메시지">
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
-          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={running && !turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
+          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
       {waiting && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
@@ -854,7 +854,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             setHandoffBusy(true);
             try { await bridgeRequest(heldOperation.paused ? "operation.resume" : "operation.pause", { operationId: heldOperation.id, clientId: ownClient }); }
             finally { setHandoffBusy(false); }
-          })}>{handoffBusy ? "처리 중…" : heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
+          })}>{heldOperation.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}</div></div>
       </form>
     </section>;
   const liveSessionCost = typeof currentSession?.cost === "number" && (usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
