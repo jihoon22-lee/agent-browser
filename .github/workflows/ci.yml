@@ -67,8 +67,8 @@ jobs:
           git diff --check
       - name: Rust unit and integration tests (Linux)
         run: cargo test --offline --locked -p agent-browser-bridge
-      - name: Rust lint (existing style warnings remain visible)
-        run: cargo clippy --offline --locked -p agent-browser-bridge --all-targets
+      - name: Rust lint (warnings fail the build)
+        run: cargo clippy --offline --locked -p agent-browser-bridge --all-targets -- -D warnings
       - name: Build Linux test Bridge
         run: cargo build --offline --locked -p agent-browser-bridge
       - name: Extension unit tests
