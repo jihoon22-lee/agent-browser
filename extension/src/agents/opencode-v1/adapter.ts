@@ -11,6 +11,7 @@ import type {
   SendPromptInput,
   SessionListResult,
   UiMessage,
+  VcsInfo,
 } from "../types";
 
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -46,6 +47,16 @@ export class OpenCodeV1Adapter implements AgentClient {
   getCommands() { return this.inner.get<Data[]>("/command"); }
   getSkills() { return this.inner.get<Data[]>("/skill"); }
   getMcpStatus() { return this.inner.get<Data>("/mcp"); }
+  async connectMcp(name: string) { await this.inner.post(`/mcp/${encodeURIComponent(name)}/connect`); }
+  /** `GET /vcs` → `{branch, default_branch}`. Measured on 1.19.6: no branch event, and the value can stay stale until the instance restarts. */
+  async getVcsInfo(): Promise<VcsInfo | null> {
+    try {
+      const info = await this.inner.get<{ branch?: unknown; default_branch?: unknown } | undefined>("/vcs");
+      const branch = typeof info?.branch === "string" && info.branch ? info.branch : undefined;
+      if (!branch) return null;
+      return { branch, ...(typeof info?.default_branch === "string" && info.default_branch ? { defaultBranch: info.default_branch } : {}) };
+    } catch { return null; }
+  }
 
   async listSessions(opts?: { search?: string; limit?: number; cursor?: string | null }): Promise<SessionListResult> {
     const limit = opts?.limit ?? 50;

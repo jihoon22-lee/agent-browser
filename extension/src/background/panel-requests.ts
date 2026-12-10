@@ -140,7 +140,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       await end(saved,clientId,result.abort);return true;
     });
   }
-  let polling=false;
+  let polling=false,again=false;
   return {
     vision:async(requestId:unknown,args:Record<string,unknown>)=>{
       if(typeof requestId!=='string')return false;
@@ -249,9 +249,19 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       } catch { return {waiting:false}; }
     },
     reconcile:async()=>{
-      if(polling)return false;
+      // Asked again while a pass runs (the panel closing mid-pass): one more pass follows, so the request is not lost.
+      if(polling){again=true;return false;}
       polling=true;
-      try { return await observeCompletion(); } finally { polling=false; }
+      let ended=false,failed=false,failure:unknown;
+      try {
+        do {
+          again=false;
+          try { if(await observeCompletion())ended=true; }
+          catch(error) { if(!failed){failed=true;failure=error;} }
+        } while(again);
+      } finally { polling=false; }
+      if(failed)throw failure;
+      return ended;
     },
     removeProfile:(profileId:string)=>serial(async()=>{
       const data=await chrome.storage.local.get([KEY,'clientId']);

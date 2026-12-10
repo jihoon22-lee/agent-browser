@@ -18,6 +18,9 @@ import type { ConnStatus } from "../background/bridge-connection";
 import { ErrorNotice } from "./ErrorNotice";
 import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
+import { McpServers } from "./McpServers";
+import { VcsBadge } from "./VcsBadge";
+import { AutomationPanel } from "./AutomationPanel";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
 import { ArtifactCard } from "./a2ui/catalog";
@@ -1036,7 +1039,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`);
     setDrawer(null);
     composer.current?.focus();
-  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><pre>{JSON.stringify(wb.mcp, null, 2)}</pre></details>;
+  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><McpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} revision={wb.connectionRevision} /></details>;
+  // v2 only, and only when the server's spec has /api/experimental/automation. The current session leads the targets.
+  const automationPanel = wb.apiVersion === "v2" && wb.capabilities.automation
+    ? <AutomationPanel api={wb.client.current} revision={wb.connectionRevision} currentSessionId={wb.sessionId} sessions={wb.session && !wb.sessions.some(item => item.id === wb.session!.id) ? [wb.session, ...wb.sessions] : wb.sessions} />
+    : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
@@ -1047,7 +1054,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span>{wb.apiVersion === "v2" && typeof wb.vcs?.branch === "string" && wb.vcs.branch && <span className="vcs-pill" title={`Git 브랜치: ${wb.vcs.branch}${wb.vcs.status?.length ? ` · 변경 ${wb.vcs.status.length}개` : ""}`}>{wb.vcs.branch}{wb.vcs.status && wb.vcs.status.length > 0 ? ` · ${wb.vcs.status.length}` : ""}</span>}</div></div>
+    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span></div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
@@ -1055,7 +1062,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}</div>
+        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><p className="muted">화면 밝기와 취향에 맞는 색을 선택하세요.</p><label>테마<select aria-label="테마" value={theme} onChange={event => chooseTheme(event.target.value)}>{(["system", ...THEMES] as const).map(name => <option key={name} value={name}>{themeNames[name]}</option>)}</select></label><div className="theme-grid">{THEMES.map(name => { const colors = themeTokens(name); return <button key={name} className="theme-card" aria-pressed={theme === name} onClick={() => chooseTheme(name)}><span className="theme-preview" style={{ background: colors["--canvas"] }} aria-hidden="true"><span style={{ background: colors["--surface"], borderColor: colors["--control-border"] }}><i style={{ background: colors["--accent"] }} /><i style={{ background: colors["--text"] }} /><i style={{ background: colors["--muted"] }} /></span></span><strong>{themeNames[name].split(" · ")[0]}</strong><small>{themeNames[name].split(" · ")[1]}</small></button>; })}</div><p className="theme-credit">Catppuccin 색상 · MIT License</p></div>
       </aside>
     </div>
