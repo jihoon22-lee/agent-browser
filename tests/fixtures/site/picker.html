@@ -1,4 +1,16 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><title>요소 선택</title>
+<script>
+// A page script that listens on its whole window before anything else runs (?greedy=1): it notes the
+// target of every press it hears and stops pointerup, as a page that wanted to break a picker might.
+window.heard = [];
+if (new URLSearchParams(location.search).get("greedy") === "1") {
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "contextmenu"]) window.addEventListener(type, event => {
+    const target = event.composedPath()[0];
+    window.heard.push(`${type}:${target && target.id ? target.id : target && target.nodeName}`);
+    if (type === "pointerup") { event.stopImmediatePropagation(); event.preventDefault(); }
+  }, true);
+}
+</script>
 <style>body{font:14px/1.5 system-ui,sans-serif;margin:16px} button,a{margin:4px 0} iframe{display:block;width:280px;height:64px;margin:10px 0;border:1px solid #888}</style></head>
 <body>
 <h1>요소 선택 합성 페이지</h1>
@@ -8,6 +20,9 @@
 <div id="shadow-host"></div>
 <iframe id="same" src="picker-frame.html?side=same" title="같은 출처"></iframe>
 <iframe id="cross" title="교차 출처"></iframe>
+<iframe id="sandboxed" sandbox="allow-scripts" title="격리 프레임"></iframe>
+<p><button id="open-dialog" type="button">대화 상자 열기</button></p>
+<dialog id="modal"><p>합성 대화 상자</p><button id="dialog-button" type="button">대화 상자 버튼</button></dialog>
 <p id="out"></p>
 <script>
 const out = document.getElementById("out");
@@ -20,6 +35,11 @@ shadow.append(inner);
 // Every press the page itself sees, counted before any of its own handlers.
 let presses = 0;
 for (const type of ["pointerdown", "mousedown", "click"]) document.addEventListener(type, () => { presses++; document.body.dataset.presses = String(presses); }, true);
+// A sandboxed data: frame the extension cannot enter: its button fills it and counts the clicks it gets.
+document.getElementById("sandboxed").src = "data:text/html;charset=utf-8," + encodeURIComponent("<!doctype html><body style='margin:0'><button id='inside' type='button' style='width:100%;height:100vh'>격리 버튼</button><script>let n = 0; const b = document.getElementById('inside'); b.dataset.clicks = '0'; b.addEventListener('click', () => { b.dataset.clicks = String(++n); });<\/script></body>");
+const modal = document.getElementById("modal"), dialogButton = document.getElementById("dialog-button");
+document.getElementById("open-dialog").addEventListener("click", () => modal.showModal());
+dialogButton.addEventListener("click", () => { dialogButton.dataset.pressed = "yes"; });
 const alt = new URLSearchParams(location.search).get("alt");
 if (alt) document.getElementById("cross").src = `http://localhost:${alt}/picker-frame.html?side=cross`;
 </script></body></html>

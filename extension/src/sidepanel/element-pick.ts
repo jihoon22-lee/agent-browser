@@ -10,8 +10,12 @@ const BASE = "선택요소";
 /** The chip's details, for the part objects this panel made. A part rebuilt elsewhere shows its file name. */
 const chips = new WeakMap<Data, PickedAttachment>();
 
+/** One line: a page value never starts a line of its own in the attachment (the content script cleans it too). */
+const line = (value: string | undefined) => (value ?? "").replace(/[\s\x85]+/g, " ").trim();
+
 /** What the model reads. Every line that came from the page is below the observation preface. */
-export function pickedText(pick: PickedAttachment): string {
+export function pickedText(raw: PickedAttachment): string {
+  const pick = { ...raw, role: line(raw.role), name: line(raw.name), text: line(raw.text), tag: line(raw.tag), href: line(raw.href), ref: line(raw.ref), url: line(raw.url), title: line(raw.title), tabUrl: line(raw.tabUrl) };
   const ref = pick.ref
     ? `ref: ${pick.ref} (이 탭의 최근 browser_snapshot 기준${pick.refExact ? "" : ", 고른 요소를 감싸는 가장 가까운 요소"}. 페이지가 바뀌었으면 새 스냅샷에서 역할·이름으로 다시 찾으세요.)`
     : "ref: 없음 (이 탭의 최근 browser_snapshot에 없는 요소입니다. 스냅샷을 찍은 뒤 역할·이름·텍스트로 찾으세요.)";

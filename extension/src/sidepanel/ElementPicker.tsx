@@ -10,12 +10,11 @@ const ENDED = {
   timeout: "2분 동안 고르지 않아 요소 선택을 마쳤습니다.",
   navigated: "페이지가 바뀌어 요소 선택을 마쳤습니다. 다시 시도하세요.",
   closed: "탭이 닫혀 요소 선택을 마쳤습니다.",
+  switched: "다른 탭으로 옮겨 요소 선택을 마쳤습니다. 고를 탭에서 다시 시도하세요.",
+  interrupted: "에이전트가 이 탭을 조작하기 시작해 요소 선택을 마쳤습니다.",
 };
 type Outcome = PickAnswer | "cancelled" | "lost";
 type Props = {
-  /** The tab the person chose for the next request (null: automatic), as "현재 탭" uses it. */
-  target: number | null;
-  operationId?: string;
   attachments: Data[];
   /** The panel's own runner: errors go to its error line, for the conversation that started the pick. */
   run(action: () => Promise<void>): Promise<void>;
@@ -24,8 +23,17 @@ type Props = {
   onNotice(text: string): void;
 };
 
-/** The composer's "요소 선택": the person points at an element in the page and it becomes an attachment. */
-export function ElementPicker({ target, operationId, attachments, run, captureScope, onPicked, onNotice }: Props) {
+/** The panel's own window: the pick runs in the tab the person is looking at there. A panel opened as a tab
+ * (development) has none of its own, and the background takes the last focused window's. */
+async function panelWindow(): Promise<number | undefined> {
+  try {
+    if (await chrome.tabs?.getCurrent?.()) return undefined;
+    return (await chrome.windows?.getCurrent?.())?.id;
+  } catch { return undefined; }
+}
+
+/** The composer's "요소 선택": the person points at an element in the page they are looking at, and it becomes an attachment. */
+export function ElementPicker({ attachments, run, captureScope, onPicked, onNotice }: Props) {
   const [picking, setPicking] = useState(false);
   const session = useRef<{ cancel(): void } | undefined>(undefined), latest = useRef(attachments);
   useEffect(() => { latest.current = attachments; }, [attachments]);
@@ -39,7 +47,7 @@ export function ElementPicker({ target, operationId, attachments, run, captureSc
   }, [picking]);
 
   /** One pick on its own port. Disconnecting ends it in the page; a port the background drops means it went away. */
-  const ask = () => new Promise<Outcome>(resolve => {
+  const ask = (windowId: number | undefined) => new Promise<Outcome>(resolve => {
     const port = chrome.runtime.connect({ name: PICKER_PORT });
     let settled = false;
     const settle = (outcome: Outcome) => {
@@ -53,7 +61,7 @@ export function ElementPicker({ target, operationId, attachments, run, captureSc
     session.current = entry;
     port.onMessage.addListener(answer => settle(answer as PickAnswer));
     port.onDisconnect.addListener(() => settle("lost"));
-    port.postMessage({ kind: "start", ...(target === null ? {} : { tabId: target }), ...(operationId ? { operationId } : {}) });
+    port.postMessage({ kind: "start", ...(windowId === undefined ? {} : { windowId }) });
   });
 
   function start() {
@@ -62,13 +70,14 @@ export function ElementPicker({ target, operationId, attachments, run, captureSc
       const current = captureScope();
       setPicking(true);
       let outcome: Outcome;
-      try { outcome = await ask(); } finally { setPicking(false); }
+      try { outcome = await ask(await panelWindow()); } finally { setPicking(false); }
       if (!current()) return;
       if (outcome === "lost") throw new Error("요소 선택이 중단되었습니다. 다시 시도하세요.");
       if (outcome === "cancelled") { onNotice(ENDED.cancelled); return; }
       if (!outcome.ok) throw new Error(outcome.error.message);
       const result = outcome.result;
       if (result.status === "unavailable") throw new Error("이 페이지에서는 요소를 선택할 수 없습니다.");
+      if (result.status === "busy") throw new Error("에이전트가 이 탭을 조작하는 중이라 지금은 요소를 선택할 수 없습니다. 잠시 뒤 다시 시도하세요.");
       if (result.status !== "picked") { onNotice(ENDED[result.status]); return; }
       const { element, frameId, tabId, tabTitle, tabUrl } = result;
       const part = await pickedPart({ ...element, frameId, tabId, ...(tabTitle ? { tabTitle } : {}), ...(tabUrl ? { tabUrl } : {}) }, latest.current);

@@ -3,7 +3,7 @@ beforeEach(async () => {
   vi.resetModules();
   document.body.innerHTML = "<p>ready</p>";
   delete window.__agentBrowserContent;
-  vi.stubGlobal("chrome", { runtime: { id: "test-extension", onMessage: { addListener: (fn: typeof listener) => { listener = fn; } } } });
+  vi.stubGlobal("chrome", { runtime: { id: "test-extension", getURL: (path: string) => `chrome-extension://test-extension/${path}`, sendMessage: vi.fn(async () => ({})), onMessage: { addListener: (fn: typeof listener) => { listener = fn; } } } });
   await import("../src/content/index");
 });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -34,14 +34,25 @@ it('pagehide invalidates references even if BFCache preserves the connected node
   expect(()=>resolveRef(ref)).toThrowError(expect.objectContaining({code:'STALE_ELEMENT'}));
 });
 
-it("keeps picker-start open until picker-stop answers it, and only for this extension", async () => {
+it("starts the picker for this extension only, answers picker-at for that pick, and stops it on picker-stop", async () => {
   const replies: unknown[] = [];
-  expect(listener({ kind: "picker-start", pickId: "other", banner: true }, { id: "other-extension" }, value => replies.push(value))).toBeUndefined();
+  expect(listener({ kind: "picker-start", pickId: "other", top: true }, { id: "other-extension" }, value => replies.push(value))).toBeUndefined();
   expect(document.getElementById("agent-browser-picker")).toBeNull();
-  const started = new Promise(resolve => { expect(listener({ kind: "picker-start", pickId: "p1", banner: true, timeoutMs: 1_000 }, { id: "test-extension" }, resolve)).toBe(true); });
+  listener({ kind: "picker-start", pickId: "p1", top: true, timeoutMs: 1_000 }, { id: "test-extension" }, value => replies.push(value));
+  expect(replies).toEqual([{ started: true }]);
   expect(document.getElementById("agent-browser-picker")).not.toBeNull();
+  listener({ kind: "picker-at", pickId: "p2", action: "pick", x: 1, y: 1 }, { id: "test-extension" }, value => replies.push(value));
+  expect(replies.at(-1)).toEqual({ none: true });
   listener({ kind: "picker-stop", pickId: "p1" }, { id: "test-extension" }, value => replies.push(value));
-  expect(await started).toEqual({ stopped: true });
-  expect(replies).toEqual([{ ok: true }]);
+  expect(replies.at(-1)).toEqual({ ok: true });
   expect(document.getElementById("agent-browser-picker")).toBeNull();
+});
+
+it("the agent's input command ends a running pick first; a read does not", async () => {
+  listener({ kind: "picker-start", pickId: "p3", top: false }, { id: "test-extension" }, () => {});
+  listener({ kind: "cmd", method: "snapshot", params: { snapshotId: 1, frameId: 0, maxChars: 100, offset: 0 } }, { id: "test-extension" }, () => {});
+  expect(document.getElementById("agent-browser-picker")).not.toBeNull();
+  listener({ kind: "cmd", method: "scroll", params: { direction: "down" } }, { id: "test-extension" }, () => {});
+  expect(document.getElementById("agent-browser-picker")).toBeNull();
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ kind: "picker-interrupt", pickId: "p3" });
 });
