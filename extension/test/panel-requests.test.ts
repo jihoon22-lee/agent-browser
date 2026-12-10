@@ -65,6 +65,43 @@ it.each(['busy','retry'])('does not end a %s session even if an earlier assistan
   await expect(panelRequests(call).prepare(lease('two'),null)).rejects.toThrow();
   expect(call.mock.calls.some(c=>c[0]==='request.end')).toBe(false);
 });
+it('ends at once a request whose reply has no completion time once the session is idle',async()=>{
+  storage.panelBrowserRequest={...lease('one'),createdAt:Date.now()};
+  const unstamped=[{info:{id:'msg-one',role:'user',sessionID:'session-one',time:{created:1}}},{info:{id:'a1',role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{created:2}}}];
+  api.get.mockImplementation(async(path:string)=>path==='/session/status'?{}:path.endsWith('/message')?unstamped:[]);
+  // Well inside the 30 s orphan grace: the idle state decides, not the clock.
+  await expect(panelRequests(call).finish(lease('one'))).resolves.toBe(true);
+  expect(call).toHaveBeenCalledWith('request.end',{requestId:'one',clientId:'browser'});
+});
+it('keeps a just-begun request whose session is idle before any reply',async()=>{
+  storage.panelBrowserRequest={...lease('one'),createdAt:Date.now()};
+  api.get.mockImplementation(async(path:string)=>path==='/session/status'?{}:path.endsWith('/message')?[{info:{id:'msg-one',role:'user',sessionID:'session-one',time:{created:1}}}]:[]);
+  await expect(panelRequests(call).finish(lease('one'))).resolves.toBe(false);
+  expect(call.mock.calls.some(c=>c[0]==='request.end')).toBe(false);
+});
+it('keeps an idle session with a reply that waits on a question or permission',async()=>{
+  storage.panelBrowserRequest={...lease('one'),createdAt:Date.now()};
+  const unstamped=[{info:{id:'msg-one',role:'user',sessionID:'session-one',time:{created:1}}},{info:{id:'a1',role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{created:2}}}];
+  api.get.mockImplementation(async(path:string)=>path==='/session/status'?{}:path.endsWith('/message')?unstamped:path==='/permission'?[{id:'p',sessionID:'session-one'}]:[]);
+  await expect(panelRequests(call).finish(lease('one'))).resolves.toBe(false);
+  expect(call.mock.calls.some(c=>c[0]==='request.end')).toBe(false);
+});
+it('reads the session state after its messages, so a run that starts between the reads is not taken for finished',async()=>{
+  storage.panelBrowserRequest={...lease('one'),createdAt:Date.now()};
+  const order:string[]=[];
+  api.get.mockImplementation(async(path:string)=>{order.push(path);await new Promise(resolve=>setTimeout(resolve,path.endsWith('/message')?5:0));if(path.endsWith('/message'))order.push('messages read');return path==='/session/status'?{}:[];});
+  await panelRequests(call).finish(lease('one'));
+  expect(order.indexOf('/session/status')).toBeGreaterThan(order.indexOf('messages read'));
+});
+it('ends a finished request once when the panel asks again after a lost reply',async()=>{
+  storage.panelBrowserRequest=lease('one');
+  api.get.mockImplementation(async(path:string)=>path==='/session/status'?{}:[{info:{role:'assistant',sessionID:'session-one',parentID:'msg-one',time:{completed:1},finish:'stop'}}]);
+  const manager=panelRequests(call);
+  const results=await Promise.all([manager.finish(lease('one')),manager.finish(lease('one'))]);
+  expect(results.filter(Boolean)).toHaveLength(1);
+  expect(await manager.finish(lease('one'))).toBe(false);
+  expect(call.mock.calls.filter(c=>c[0]==='request.end')).toHaveLength(1);
+});
 it('does not cancel another selected session and closes the owner gate before aborting',async()=>{
   storage.panelBrowserRequest=lease('one');const manager=panelRequests(call);
   await manager.cancel(lease('two'));expect(api.post).not.toHaveBeenCalled();

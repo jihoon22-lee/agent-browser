@@ -10,7 +10,7 @@ import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageTe
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
 import type { Operation } from "./status-store";
-import { completedRequest, leaseOf, resolveRequestTarget, type RequestLease } from './request-target';
+import { completedRequest, finishRequest, leaseOf, resolveRequestTarget, type RequestLease } from './request-target';
 import { TargetPicker } from './TargetPicker';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
 import type { ConnStatus } from "../background/bridge-connection";
@@ -150,17 +150,26 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const currentSession = wb.session ?? wb.sessions.find(session => session.id === wb.sessionId);
   const sessionStatus = wb.state.statuses[wb.sessionId];
   const running = sessionStatus?.type === "busy" || sessionStatus?.type === "retry";
+  // Tells the background the request finished: from the reply's completion time, or as soon as the session
+  // is idle after a reply. A lost reply is asked again (bounded backoff) until one arrives, the panel goes,
+  // or the stored lease is another request's.
+  const sessionIdle=sessionStatus?.type==="idle";
   useEffect(()=>{
     if(!requestHeld||running)return;
-    let active=true;
-    void chrome.storage.local?.get('panelBrowserRequest').then(async saved=>{
-      const lease=leaseOf(saved.panelBrowserRequest,{profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId});
-      if(!lease||!completedRequest(lease,messages))return;
-      const response=await chrome.runtime.sendMessage({kind:'request-finish',scope:{profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId}});
-      if(active&&response?.ok&&response.result===true)setRequestHeld(false);
-    }).catch(()=>{});
-    return ()=>{active=false;};
-  },[requestHeld,running,messages,wb.profileId,wb.directory,wb.sessionId]);
+    const control={cancelled:false};
+    const scope={profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
+    void (async()=>{
+      const lease=leaseOf((await chrome.storage.local.get('panelBrowserRequest')).panelBrowserRequest,scope);
+      if(control.cancelled||!lease||!completedRequest(lease,messages,{idle:sessionIdle}))return;
+      const finished=await finishRequest(
+        ()=>chrome.runtime.sendMessage({kind:'request-finish',scope}),
+        async()=>leaseOf((await chrome.storage.local.get('panelBrowserRequest')).panelBrowserRequest,scope)?.requestId===lease.requestId,
+        control,
+      );
+      if(!control.cancelled&&finished===true)setRequestHeld(false);
+    })().catch(()=>{});
+    return ()=>{control.cancelled=true;};
+  },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
   const usage = useMemo(() => computeUsage(messages as MessageRecord[], model as ModelInfo | undefined, wb.sessionId), [messages, model, wb.sessionId]);
   useEffect(() => { setDirectory(wb.directory); setSessionSearch(""); }, [wb.directory, wb.profileId]);
   const draftKey = JSON.stringify([wb.profileId, wb.directory, wb.sessionId]);

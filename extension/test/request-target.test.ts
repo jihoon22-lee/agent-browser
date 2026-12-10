@@ -1,4 +1,4 @@
-import { captureRequestTarget, requestInstructions, completedRequest, resolveRequestTarget, listRequestTargets, TARGET_UNAVAILABLE } from '../src/sidepanel/request-target';
+import { captureRequestTarget, requestInstructions, completedRequest, resolveRequestTarget, listRequestTargets, TARGET_UNAVAILABLE, finishRequest, FINISH_RETRY_DELAYS } from '../src/sidepanel/request-target';
 
 afterEach(() => vi.unstubAllGlobals());
 it('captures the focused window once, including a focused popup, without following later tab changes', async () => {
@@ -131,4 +131,63 @@ it('handles v2 trailing skill/synthetic messages, steered follow-ups, turnIdle m
     { info: { id: 'srv_u1', role: 'user', sessionID: 's', time: { created: 105 } } },
     { info: { id: 'srv_a1', role: 'assistant', sessionID: 's', parentID: 'srv_u1', finish: 'stop', time: { created: 110, completed: 150 } } },
   ])).toBe(true);
+});
+
+it('decides completion from the idle session once a reply exists, not from a completion time', () => {
+  const lease = { sessionId: 's', messageId: 'm1' };
+  const user = { info: { id: 'm1', role: 'user', sessionID: 's', time: { created: 100 } } };
+  // A reply the server never stamped with a completion time (e.g. the run was cut short).
+  const unstamped = { info: { id: 'a1', role: 'assistant', sessionID: 's', parentID: 'm1', time: { created: 110 } } };
+  expect(completedRequest(lease, [user, unstamped])).toBe(false);
+  expect(completedRequest(lease, [user, unstamped], { idle: true })).toBe(true);
+  // A last step that asked for tools is over too once the session is idle.
+  expect(completedRequest(lease, [user, { info: { ...unstamped.info, finish: 'tool-calls', time: { created: 110, completed: 120 } } }], { idle: true })).toBe(true);
+  // Idle before the run began (prompt just posted, or not yet stored): not finished.
+  expect(completedRequest(lease, [user], { idle: true })).toBe(false);
+  expect(completedRequest(lease, [], { idle: true })).toBe(false);
+  // An older turn's reply never finishes this request.
+  expect(completedRequest(lease, [{ info: { id: 'a0', role: 'assistant', sessionID: 's', parentID: 'old', time: { created: 90 } } }], { idle: true })).toBe(false);
+});
+
+it('retries a lost request-finish reply with a bounded backoff until a reply arrives', async () => {
+  vi.useFakeTimers();
+  try {
+    const replies: Array<() => any> = [() => undefined, () => { throw Error('message port closed'); }, () => ({ ok: false, error: { message: 'busy' } }), () => ({ ok: true, result: true })];
+    const send = vi.fn(async () => replies.shift()!());
+    const done = finishRequest(send, async () => true, { cancelled: false });
+    await vi.runAllTimersAsync();
+    await expect(done).resolves.toBe(true);
+    expect(send).toHaveBeenCalledTimes(4);
+    // The waits between tries grow and stay bounded.
+    expect(FINISH_RETRY_DELAYS.at(-1)).toBeLessThanOrEqual(8_000);
+    // A reply that says "not finished" is an answer: no retry, the next state change or the background poll asks again.
+    const notYet = vi.fn(async () => ({ ok: true, result: false }));
+    const second = finishRequest(notYet, async () => true, { cancelled: false });
+    await vi.runAllTimersAsync();
+    await expect(second).resolves.toBe(false);
+    expect(notYet).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it('stops retrying request-finish when the panel goes away or the request changes', async () => {
+  vi.useFakeTimers();
+  try {
+    const control = { cancelled: false };
+    const lost = vi.fn(async () => undefined);
+    const done = finishRequest(lost, async () => true, control);
+    await vi.advanceTimersByTimeAsync(600);
+    control.cancelled = true;
+    await vi.runAllTimersAsync();
+    await expect(done).resolves.toBeUndefined();
+    const calls = lost.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(lost.mock.calls.length).toBe(calls);
+    // The lease now belongs to another request: stop before sending.
+    let held = true;
+    const other = vi.fn(async () => { held = false; return undefined; });
+    const changed = finishRequest(other, async () => held, { cancelled: false });
+    await vi.runAllTimersAsync();
+    await expect(changed).resolves.toBeUndefined();
+    expect(other).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
 });

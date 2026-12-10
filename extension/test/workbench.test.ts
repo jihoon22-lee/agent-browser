@@ -1319,6 +1319,21 @@ describe("work target picker", () => {
   });
 });
 
+it("asks the background again when a request-finish reply is lost, and decides from the idle session", async () => {
+  // The reply was never stamped with a completion time; the session is idle.
+  messages.push({ info: { id: "msg-reply", sessionID: "ses-one", role: "assistant", parentID: "msg-one", time: { created: 2 } }, parts: [{ id: "prt-reply", type: "text", text: "끝난 응답" }] });
+  const stored = await chrome.storage.local.get() as Record<string, any>;
+  Object.assign(stored, { panelBrowserRequest: { requestId: "req-1", messageId: "msg-one", sessionId: "ses-one", profileId: "native", directory: "/fixture", createdAt: Date.now() } });
+  const runtime = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>, original = runtime.getMockImplementation() as (message: any) => Promise<any>;
+  const replies: any[] = [undefined, undefined, { ok: true, result: true }];
+  runtime.mockImplementation(async (message: any) => message.kind === "request-finish" ? replies.shift() : original(message));
+  await render();
+  await act(async () => new Promise(resolve => setTimeout(resolve, 1_800)));
+  const finishes = runtime.mock.calls.map(([m]) => m).filter(m => m.kind === "request-finish");
+  expect(finishes).toHaveLength(3);
+  expect(finishes[0]).toEqual({ kind: "request-finish", scope: { profileId: "native", directory: "/fixture", sessionId: "ses-one" } });
+});
+
 it("ledger §12: a model or agent change says in visible text that it applies from the next message", async () => {
   (chrome as any).windows = { getLastFocused: vi.fn(async () => ({ id: 4, focused: true, tabs: [{ id: 31, active: true, url: "https://mail.test" }] })) };
   const runtime = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>, original = runtime.getMockImplementation() as (message: any) => Promise<any>;
