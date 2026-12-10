@@ -8,6 +8,10 @@ import { observePage } from "./observe";
  * non-breaking space do not matter. browser_snapshot's query reads the page the same way. */
 const fold = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
 const shows = (text: string, wanted: string) => text.includes(wanted) || fold(text).includes(fold(wanted));
+/** A whole-page text read cheaper than this is never paced: an ordinary page answers at once. */
+const CHEAP_READ_MS = 4;
+/** After a costly read the next one waits ten times its cost (text reads use about a tenth of the page's time), capped here. */
+const MAX_READ_GAP_MS = 250;
 
 /** Internal read-only probe used across document replacements by the background waiter. */
 export function textConditions(p: Record<string,unknown>): Record<string,boolean> {
@@ -34,19 +38,36 @@ export function waitFor(p: Record<string, unknown>, signal?: AbortSignal): Promi
   const timeout = Math.min(Number(p.timeoutMs ?? 5000), 30_000);
   const start = Date.now();
   return new Promise((resolve, reject) => {
-    let settled = false;
+    let settled = false, nextRead = -Infinity, trailing: ReturnType<typeof setTimeout> | undefined;
+    const readsText = (key: string) => key === "text" || key === "textGone";
     const check = () => {
       if (settled) return true;
+      // Reading the whole page is the costly part. On a large page that keeps changing, every change would
+      // read it again; a costly read is followed by a pause, with one trailing read so the last change is not
+      // missed. Other conditions stay immediate.
+      const paced = performance.now() < nextRead;
+      if (paced && trailing === undefined && conds.some(([key]) => readsText(key))) {
+        trailing = setTimeout(() => { trailing = undefined; check(); }, Math.max(0, Math.ceil(nextRead - performance.now())));
+      }
       let cachedText: string | undefined;
-      const text = () => (cachedText ??= pageText(document));
-      const met = p.match === 'all' ? (conds.every(([, f]) => f(text)) ? 'all' : undefined) : conds.find(([, f]) => f(text))?.[0];
+      const text = () => {
+        if (cachedText === undefined) {
+          const began = performance.now();
+          cachedText = pageText(document);
+          const cost = performance.now() - began;
+          nextRead = cost < CHEAP_READ_MS ? -Infinity : performance.now() + Math.min(MAX_READ_GAP_MS, cost * 10);
+        }
+        return cachedText;
+      };
+      const holds = ([key, test]: (typeof conds)[number]) => !(paced && readsText(key)) && test(text);
+      const met = p.match === 'all' ? (conds.every(holds) ? 'all' : undefined) : conds.find(holds)?.[0];
       if (met) { done(); resolve({ executed: false, verified: { met }, elapsedMs: Date.now() - start }); return true; }
       return false;
     };
     const mo = observePage(() => { check(); });
     const poll = setInterval(() => { mo.refresh(); check(); }, 250);
     const timer = setTimeout(() => { done(); reject(new ProtocolError("TIMEOUT", `Condition not met within ${timeout} ms.`, "safe", { conditions: conds.map(([k]) => k) })); }, timeout);
-    const done = () => { settled = true; mo.disconnect(); clearInterval(poll); clearTimeout(timer); signal?.removeEventListener("abort", abort); };
+    const done = () => { settled = true; mo.disconnect(); clearInterval(poll); clearTimeout(timer); clearTimeout(trailing); signal?.removeEventListener("abort", abort); };
     const abort = () => { done(); reject(cancellationError()); };
     signal?.addEventListener("abort", abort, { once: true });
     check();
