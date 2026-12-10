@@ -100,6 +100,10 @@ function upsertAssistant(state: WorkbenchState, sessionID: string, messageID: st
   return { ...state, messages: { ...state.messages, [sessionID]: list } };
 }
 
+function shellEndedText(status: unknown, exit: unknown): string {
+  return `셸 명령이 종료되었습니다 (상태: ${status ?? "error"}${exit !== undefined ? `, 코드 ${exit}` : ""})`;
+}
+
 function upsertPart(parts: Data[], id: string, create: () => Data, update: (part: Data) => Data): Data[] {
   const index = parts.findIndex(part => part.id === id);
   const current = index >= 0 ? { ...parts[index]! } : create();
@@ -154,7 +158,8 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (action.type === "jobs") {
     return { ...state, jobs: { ...state.jobs, [action.sessionID]: byId((action.jobs as Data[]).filter(j => typeof j?.id === "string")) } };
   }
-  if (action.type === "pending") return { ...state, questions: byId(action.questions), permissions: byId(action.permissions) };
+  // A list that could not be read (undefined) leaves the requests already on screen alone.
+  if (action.type === "pending") return { ...state, questions: action.questions ? byId(action.questions) : state.questions, permissions: action.permissions ? byId(action.permissions) : state.permissions };
   if (action.type === "statuses") {
     let compactions = state.compactions;
     for (const [sid, comp] of Object.entries(state.compactions)) {
@@ -506,10 +511,16 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     });
   }
   if (v2Sid && (event.type === "session.shell.started" || event.type === "session.shell.ended")) {
-    const shellMsgId = typeof p.messageID === "string" ? p.messageID : typeof p.shellID === "string" ? `shell_${p.shellID}` : "";
+    // The server sends the command under `shell` ({ id, status, command, exit, ... }) and its output beside it.
+    const shell: Data = p.shell && typeof p.shell === "object" && !Array.isArray(p.shell) ? p.shell : {};
+    const shellID = typeof shell.id === "string" ? shell.id : typeof p.shellID === "string" ? p.shellID : "";
+    const command = shell.command ?? p.command, shellStatus = shell.status ?? p.status, exit = shell.exit ?? p.exit;
+    // A card already loaded from the message list carries the server's message ID; the event names only the shell.
+    const loaded = shellID ? (next.messages[v2Sid] ?? []).find(m => m.parts.some(part => part.type === "tool" && part.callID === shellID)) : undefined;
+    const shellMsgId = typeof p.messageID === "string" ? p.messageID : loaded ? String(loaded.info.id) : shellID ? `shell_${shellID}` : "";
     if (shellMsgId) {
       const isEnd = event.type === "session.shell.ended";
-      const status = !isEnd ? "running" : p.status === "exited" && (p.exit === undefined || p.exit === 0) ? "completed" : "error";
+      const status = !isEnd ? "running" : shellStatus === "exited" && (exit === undefined || exit === 0) ? "completed" : "error";
       return upsertAssistant(next, v2Sid, shellMsgId, m => {
         m.info = { ...m.info, v2Type: "shell", agent: "shell" };
         upsertPart(
@@ -517,17 +528,18 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
           `${shellMsgId}:shell`,
           () => ({
             id: `${shellMsgId}:shell`,
-            callID: p.shellID ?? shellMsgId,
+            callID: shellID || shellMsgId,
             sessionID: v2Sid,
             messageID: shellMsgId,
             type: "tool",
             tool: "bash",
             state: {
               status,
-              input: { command: String(p.command ?? "") },
+              input: { command: String(command ?? "") },
               output: String(p.output?.output ?? ""),
-              title: String(p.command ?? ""),
-              metadata: p.metadata ?? {},
+              ...(status === "error" ? { error: shellEndedText(shellStatus, exit) } : {}),
+              title: String(command ?? ""),
+              metadata: shell.metadata ?? p.metadata ?? {},
               time: { start: ts, ...(isEnd ? { end: ts } : {}) },
             },
           }),
@@ -536,9 +548,9 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
             state: {
               ...(part.state ?? {}),
               status,
-              ...(p.command ? { input: { command: String(p.command) }, title: String(p.command) } : {}),
+              ...(command ? { input: { command: String(command) }, title: String(command) } : {}),
               ...(p.output?.output !== undefined ? { output: String(p.output.output) } : {}),
-              ...(status === "error" ? { error: `셸 명령이 종료되었습니다 (상태: ${p.status ?? "error"}${p.exit !== undefined ? `, 코드 ${p.exit}` : ""})` } : {}),
+              ...(status === "error" ? { error: shellEndedText(shellStatus, exit) } : {}),
               time: { start: part.state?.time?.start ?? ts, ...(isEnd ? { end: ts } : {}) },
             },
           }),
@@ -619,6 +631,28 @@ export async function filePart(file: File): Promise<Data> {
   return { type: "file", mime: file.type || "application/octet-stream", filename: file.name, url };
 }
 export const textFilePart = (name: string, text: string) => filePart(new File([text], name, { type: "text/plain" }));
+/**
+ * Reads what a resync needs first. Each read stands alone: a pending list or the status map that
+ * fails is left out and its error returned, so the rest of the resync (messages included) still runs.
+ */
+export async function readPendingAndStatuses(api: {
+  listPendingQuestions: () => Promise<Data[]>;
+  listPendingPermissions: () => Promise<Data[]>;
+  getSessionStatuses: () => Promise<Data>;
+}): Promise<{ questions?: Data[]; permissions?: Data[]; statuses?: Data; error?: unknown }> {
+  const [questions, permissions, statuses] = await Promise.allSettled([
+    api.listPendingQuestions(),
+    api.listPendingPermissions(),
+    api.getSessionStatuses(),
+  ]);
+  const failed = [questions, permissions, statuses].find((result): result is PromiseRejectedResult => result.status === "rejected");
+  return {
+    ...(questions.status === "fulfilled" ? { questions: questions.value } : {}),
+    ...(permissions.status === "fulfilled" ? { permissions: permissions.value } : {}),
+    ...(statuses.status === "fulfilled" ? { statuses: statuses.value } : {}),
+    ...(failed ? { error: failed.reason } : {}),
+  };
+}
 export async function respondOnce(inflight: Set<string>, id: string, list: () => Promise<unknown[]>, submit: () => Promise<unknown>): Promise<boolean> {
   if (inflight.has(id)) return false;
   inflight.add(id);

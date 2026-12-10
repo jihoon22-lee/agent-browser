@@ -322,12 +322,15 @@ export class OpenCodeV2Adapter implements AgentClient {
     const res = await this.request<{ data: V2SessionInfo[]; cursor?: { next?: string | null } }>("GET", "/api/session", {
       query: {
         limit,
+        // Child sessions would otherwise use up the page: a page of 50 could hold only a few conversations.
+        parentID: "null",
         ...(this.directory ? { directory: this.directory } : {}),
         ...(opts?.search ? { search: opts.search } : {}),
         ...(opts?.cursor ? { cursor: opts.cursor } : {}),
       },
     });
     const all = (res?.data ?? []).map(normalizeSession);
+    // Kept for a server that does not apply the filter.
     const roots = all.filter(session => !session.parentID);
     const nextCursor = typeof res?.cursor?.next === "string" && res.cursor.next ? res.cursor.next : null;
     return { sessions: roots, nextCursor, hasMore: Boolean(nextCursor) };

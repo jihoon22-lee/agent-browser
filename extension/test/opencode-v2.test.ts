@@ -354,6 +354,25 @@ describe("OpenCodeV2Adapter & normalization", () => {
     expect(await gitClient.getVcsInfo()).toEqual({ branch: "feat/v2", status: [{ path: "a.ts", status: "modified" }] });
   });
 
+  it("asks the server for root sessions only, so child sessions do not use up the page", async () => {
+    const seen: URL[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      seen.push(new URL(String(input)));
+      return jsonResponse({ data: [{ id: "ses_root", title: "root", time: { created: 1, updated: 2 } }], cursor: { next: "cur_2" } });
+    });
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher);
+    const first = await client.listSessions({ limit: 50 });
+    expect(seen[0]!.pathname).toBe("/api/session");
+    expect(seen[0]!.searchParams.get("parentID")).toBe("null");
+    expect(seen[0]!.searchParams.get("directory")).toBe("/w");
+    expect(first).toMatchObject({ nextCursor: "cur_2", hasMore: true });
+    expect(first.sessions.map(session => session.id)).toEqual(["ses_root"]);
+    // The cursor carries the first page's filters; the next page still names the filter for a server that does not.
+    await client.listSessions({ limit: 50, cursor: "cur_2" });
+    expect(seen[1]!.searchParams.get("cursor")).toBe("cur_2");
+    expect(seen[1]!.searchParams.get("parentID")).toBe("null");
+  });
+
   it("fetches newest message window in ascending order, handles v2 idle markers & v2Type, and fixes deliverInstructions fallback", async () => {
     // 1. listMessages requests order=desc so sessions >200 messages keep the latest turns, then reverses to ascending.
     const seenUrls: string[] = [];

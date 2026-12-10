@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { OpenCodeApiError } from "../agents/opencode-v1/client";
 import { createAgentClient } from "../agents/factory";
 import type { AgentClient, ApiVersion, RuntimeCapabilities } from "../agents/types";
-import { DELTA_EVENT_TYPES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, operationBindings, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
+import { DELTA_EVENT_TYPES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, operationBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
 import { extractToolText } from "../agents/opencode-v2/normalize";
 import { bridgeUnavailable } from "./error-text";
 
@@ -202,24 +202,28 @@ export function useWorkbench() {
     let replacedMessages = false;
     try {
       if (refreshDetails) void refreshSessions().catch(value => { if (revision === epoch.current) fail(value); });
-      const [questions, permissions, statuses] = await Promise.all([
-        api.listPendingQuestions(),
-        api.listPendingPermissions(),
-        api.getSessionStatuses(),
-      ]);
+      // One failed read is reported but does not stop the others or the message snapshot below:
+      // a finished run must not stay "running" because a pending list could not be read.
+      const { questions, permissions, statuses, error: readError } = await readPendingAndStatuses(api);
       if (revision !== epoch.current) return;
-      // Both v1 (/session/status) and v2 (/api/session/active) omit idle sessions from the map.
-      // Preserve active v2 retry metadata when /api/session/active only reports generic "busy".
-      const authoritative: Data = { ...statuses };
-      const now = Date.now();
-      for (const [session, status] of Object.entries(latestState.current.statuses)) {
-        if (!(session in statuses) && (status.type === "busy" || status.type === "retry")) authoritative[session] = { type: "idle" };
-        else if (authoritative[session]?.type === "busy" && status.type === "retry" && typeof status.next === "number" && status.next > now) {
-          authoritative[session] = status;
+      if (readError !== undefined) fail(readError);
+      dispatch({ type: "pending", questions, permissions });
+      let statusChanged = false;
+      // An unread status map says nothing; only a map the server returned may turn a running session idle.
+      if (statuses) {
+        // Both v1 (/session/status) and v2 (/api/session/active) omit idle sessions from the map.
+        // Preserve active v2 retry metadata when /api/session/active only reports generic "busy".
+        const authoritative: Data = { ...statuses };
+        const now = Date.now();
+        for (const [session, status] of Object.entries(latestState.current.statuses)) {
+          if (!(session in statuses) && (status.type === "busy" || status.type === "retry")) authoritative[session] = { type: "idle" };
+          else if (authoritative[session]?.type === "busy" && status.type === "retry" && typeof status.next === "number" && status.next > now) {
+            authoritative[session] = status;
+          }
         }
+        statusChanged = !!id && authoritative[id]?.type !== latestState.current.statuses[id]?.type;
+        dispatch({ type: "statuses", statuses: authoritative });
       }
-      const statusChanged = !!id && authoritative[id]?.type !== latestState.current.statuses[id]?.type;
-      dispatch({ type: "pending", questions, permissions }); dispatch({ type: "statuses", statuses: authoritative });
       if (id) {
         let snapshot: UiMessage[] | undefined;
         if (light && !statusChanged && ++lightPolls.current % FULL_POLL_EVERY !== 0) {

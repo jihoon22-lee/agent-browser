@@ -1,5 +1,5 @@
 import { OpenCodeV1Client } from "../src/agents/opencode-v1/client";
-import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce } from "../src/sidepanel/workbench-state";
+import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses } from "../src/sidepanel/workbench-state";
 
 it("updates parts by ID without mixing in another session", () => {
   let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "ses-a", messages: [{ info: { id: "msg-a", sessionID: "ses-a", role: "assistant" }, parts: [{ id: "prt-a", messageID: "msg-a", sessionID: "ses-a", type: "text", text: "시작" }] }] });
@@ -138,4 +138,46 @@ it("themeTokens returns a cached object for repeated calls", async () => {
   const { themeTokens } = await import("../src/theme/themes");
   expect(themeTokens("mocha")).toBe(themeTokens("mocha"));
   expect(themeTokens("latte")).toBe(themeTokens("latte"));
+});
+
+it("shows a v2 shell command live from the nested session.shell.* event shape", () => {
+  const shell = { id: "sh_1", status: "running", command: "echo hi", cwd: "/w", metadata: { background: true }, time: { started: 1 } };
+  let state = workbenchReducer(initialWorkbench, { type: "event", event: { id: "evt_s1", created: 10, type: "session.shell.started", properties: { sessionID: "ses-v2", shell } } });
+  expect(state.messages["ses-v2"]).toHaveLength(1);
+  expect(state.messages["ses-v2"]![0]!.parts[0]).toMatchObject({ type: "tool", tool: "bash", callID: "sh_1", state: { status: "running", input: { command: "echo hi" }, title: "echo hi" } });
+  state = workbenchReducer(state, { type: "event", event: { id: "evt_s2", created: 20, type: "session.shell.ended", properties: { sessionID: "ses-v2", shell: { ...shell, status: "exited", exit: 0 }, output: { output: "hi\n", cursor: 3, size: 3, truncated: false } } } });
+  expect(state.messages["ses-v2"]).toHaveLength(1);
+  expect(state.messages["ses-v2"]![0]!.parts[0]!.state).toMatchObject({ status: "completed", output: "hi\n" });
+
+  const failed = workbenchReducer(initialWorkbench, { type: "event", event: { id: "evt_s3", created: 30, type: "session.shell.ended", properties: { sessionID: "ses-v2", shell: { ...shell, id: "sh_2", status: "exited", exit: 2 }, output: { output: "" } } } });
+  expect(failed.messages["ses-v2"]![0]!.parts[0]!.state).toMatchObject({ status: "error" });
+  expect(String(failed.messages["ses-v2"]![0]!.parts[0]!.state.error)).toContain("코드 2");
+});
+it("updates the shell card already loaded from the server instead of adding a second one", () => {
+  const loaded = { info: { id: "msg_shell", sessionID: "ses-v2", role: "assistant", v2Type: "shell" }, parts: [{ id: "msg_shell:shell", callID: "sh_1", sessionID: "ses-v2", messageID: "msg_shell", type: "tool", tool: "bash", state: { status: "running", input: { command: "sleep 1" }, output: "", title: "sleep 1" } }] };
+  let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "ses-v2", messages: [loaded] });
+  state = workbenchReducer(state, { type: "event", event: { id: "evt_s4", created: 40, type: "session.shell.ended", properties: { sessionID: "ses-v2", shell: { id: "sh_1", status: "exited", command: "sleep 1", exit: 0 }, output: { output: "done" } } } });
+  expect(state.messages["ses-v2"]).toHaveLength(1);
+  expect(state.messages["ses-v2"]![0]!.info.id).toBe("msg_shell");
+  expect(state.messages["ses-v2"]![0]!.parts[0]!.state).toMatchObject({ status: "completed", output: "done" });
+});
+it("keeps the status and the other pending list when one pending list cannot be read", async () => {
+  const boom = new Error("pending questions unavailable");
+  const read = await readPendingAndStatuses({
+    listPendingQuestions: async () => { throw boom; },
+    listPendingPermissions: async () => [{ id: "per-1", sessionID: "ses-a" }],
+    getSessionStatuses: async () => ({ "ses-a": { type: "busy" } }),
+  });
+  expect(read.questions).toBeUndefined();
+  expect(read.permissions).toEqual([{ id: "per-1", sessionID: "ses-a" }]);
+  expect(read.statuses).toEqual({ "ses-a": { type: "busy" } });
+  expect(read.error).toBe(boom);
+  const whole = await readPendingAndStatuses({ listPendingQuestions: async () => [], listPendingPermissions: async () => [], getSessionStatuses: async () => ({}) });
+  expect(whole).toEqual({ questions: [], permissions: [], statuses: {} });
+
+  // A list that could not be read leaves the requests already on screen alone.
+  let state = workbenchReducer(initialWorkbench, { type: "pending", questions: [{ id: "q-1", sessionID: "ses-a" }], permissions: [] });
+  state = workbenchReducer(state, { type: "pending", questions: read.questions, permissions: read.permissions });
+  expect(state.questions.map((item: any) => item.id)).toEqual(["q-1"]);
+  expect(state.permissions.map((item: any) => item.id)).toEqual(["per-1"]);
 });
