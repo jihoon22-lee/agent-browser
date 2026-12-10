@@ -636,6 +636,17 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
                         {
                             state.broadcast_status();
                         }
+                        // Chrome swapped the tab for a new id, as when it unloads a tab to save memory.
+                        if event == "tab.replaced"
+                            && let (Some(client), Some(removed), Some(added)) = (
+                                state.registry.selected_connection_client(conn),
+                                data.get("removedTabId").and_then(Value::as_i64),
+                                data.get("addedTabId").and_then(Value::as_i64),
+                            )
+                            && state.ops.replace_tab_for_client(&client, removed, added)
+                        {
+                            state.broadcast_status();
+                        }
                     }
                 }
             }

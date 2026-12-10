@@ -489,6 +489,23 @@ impl OperationGate {
         changed
     }
 
+    /// Chrome gave a tab a new id (it unloads idle tabs to save memory and swaps them): whatever
+    /// held the old id now holds the new one. Its page is gone, so reads reload it.
+    pub fn replace_tab_for_client(&self, client_id: &str, removed: i64, added: i64) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let mut changed = false;
+        for request in g.requests.iter_mut().filter(|r| r.client == client_id && r.tab == Some(removed)) { request.tab = Some(added); changed = true; }
+        for op in g.ops.iter_mut().filter(|op| op.client_id == client_id && op.tabs.contains(&removed)) {
+            changed = true;
+            for list in [&mut op.tabs, &mut op.opened_tabs, &mut op.recent_tabs] {
+                for tab in list.iter_mut().filter(|tab| **tab == removed) { *tab = added; }
+            }
+            if op.owned_tabs.remove(&removed) { op.owned_tabs.insert(added); }
+            if op.current_tab == removed { op.current_tab = added; }
+        }
+        changed
+    }
+
     fn finish(g: &mut GateInner, id: &str, state: OpState) -> Option<Operation> {
         let index = g.ops.iter().position(|op| op.id == id)?;
         let mut op = g.ops.remove(index);
@@ -697,6 +714,20 @@ mod tests {
         g.begin_request("plain","browser",Some(12)).unwrap();
         assert!(g.bound_request().is_none(),"an unscoped request binds nothing");
     }
+    #[test]
+    fn a_tab_chrome_gave_a_new_id_stays_with_its_operation_and_request() {
+        let g=OperationGate::with_limit(2);
+        g.begin_request("req","A",Some(11)).unwrap();
+        let op=g.attach_request(11,"A",Some("req")).unwrap();
+        assert!(g.replace_tab_for_client("A",11,99));
+        let now=g.current().unwrap();
+        assert_eq!((now.id.as_str(),now.tabs.clone(),now.current_tab),(op.id.as_str(),vec![99],99));
+        assert_eq!(g.request_target(Some("req"),"A",None).unwrap(),Some(99),"the request's captured tab follows too");
+        assert!(!g.replace_tab_for_client("B",99,5),"another browser's tab ids are its own");
+        assert!(!g.replace_tab_for_client("A",11,7),"the old id is no longer held");
+        assert_eq!(g.current().unwrap().tabs,vec![99]);
+    }
+
     #[test]
     fn a_finished_request_id_is_explained_instead_of_reported_as_busy() {
         let g = OperationGate::default();
