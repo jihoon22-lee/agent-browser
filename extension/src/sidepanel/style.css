@@ -395,6 +395,7 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .a2ui-surface-host { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .a2ui-source-view { padding: 8px 10px; }
 .a2ui-fallback > pre { margin: 8px 10px; }
+.a2ui-fallback-problems { margin: 0; padding: 4px 10px 6px 26px; font-size: 11px; color: var(--muted); background: var(--canvas); overflow-wrap: anywhere; }
 .a2ui-fallback-raw { padding: 6px 10px 8px; }
 .a2ui-fallback-raw > summary { font-size: 11px; color: var(--muted); }
 .a2ui-fallback-raw > pre { margin: 6px 0 0; }

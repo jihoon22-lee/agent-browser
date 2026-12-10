@@ -107,10 +107,49 @@ type ProcessedState = {
   errors: string[];
 };
 
+const FORMAT_ERROR_NOTE = "A2UI 카드 형식에 일부 오류가 있어 원문 데이터를 접어 표시합니다.";
+const MAX_PROBLEMS = 3;
+const MAX_PROBLEM_CHARS = 120;
+const FORMAT_ERROR_RE = /Invalid .* message|validation/i;
+const COMPONENT_ERROR_RE = /^Validation failed for component '([^']+)' \(([^)]*)\):\s*(.*)$/s;
+
+function clip(text: string): string {
+  return text.length > MAX_PROBLEM_CHARS ? `${text.slice(0, MAX_PROBLEM_CHARS)}…` : text;
+}
+
+/**
+ * Up to 3 short, concrete problems from the validation errors: `id (Type) · field: detail` when the library names the
+ * component, otherwise the error's first line. Stack frames are dropped and repeated union branches count once per field.
+ */
+export function describeA2uiProblems(errors: string[]): string[] {
+  const out: string[] = [];
+  const push = (line: string) => {
+    const clean = clip(line.replace(/\s+/g, " ").trim());
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  for (const error of errors) {
+    if (out.length >= MAX_PROBLEMS) break;
+    const first = error.split("\n").find(line => line.trim() && !/^\s*at\s/.test(line)) ?? "";
+    const match = COMPONENT_ERROR_RE.exec(first.trim());
+    if (!match) { push(first); continue; }
+    const [, type, id, rest] = match;
+    const seen = new Set<string>();
+    for (const issue of rest!.split(/\s*[;,]\s+(?=[^\s:;,]+: )/)) {
+      const at = issue.indexOf(": ");
+      const field = at > 0 ? issue.slice(0, at) : "";
+      const detail = at > 0 ? issue.slice(at + 2) : issue;
+      if (seen.has(field)) continue;
+      seen.add(field);
+      push(`${id} (${type}) · ${field && field !== "root" ? `${field}: ` : ""}${detail}`);
+    }
+  }
+  return out.slice(0, MAX_PROBLEMS);
+}
+
 function humanizeA2uiError(raw: string): string {
   if (!raw) return "A2UI 카드를 렌더링하지 못했습니다.";
   if (/call stack|recursion limit|logical depth/i.test(raw)) return `A2UI 카드의 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 표시하지 않습니다.`;
-  if (/Invalid .* message|validation/i.test(raw)) return "A2UI 카드 형식에 일부 오류가 있어 원문 데이터를 접어 표시합니다.";
+  if (FORMAT_ERROR_RE.test(raw)) return FORMAT_ERROR_NOTE;
   if (/Catalog not found/i.test(raw)) return "지원하지 않는 A2UI 카탈로그 ID입니다.";
   if (/Surface .* not found/i.test(raw)) return "A2UI 서피스 정의가 누락되었습니다.";
   return raw;
@@ -237,19 +276,28 @@ export const A2uiCard = memo(function A2uiCard({
     );
   }
 
-  const rawFallback = (reason: string) => (
+  const rawFallback = (reason: string, details: string[] = []) => {
+    const note = humanizeA2uiError(reason);
+    const problems = note === FORMAT_ERROR_NOTE ? describeA2uiProblems(details.filter(d => FORMAT_ERROR_RE.test(d))) : [];
+    return (
     <section className="a2ui-shell a2ui-fallback" aria-label="AI 생성 UI 원문">
       <header className="a2ui-shell-header">
         <span className="a2ui-shell-badge"><SparkleIcon size={12} /> AI 생성 UI</span>
         <CopyButton text={source} label="코드 복사" />
       </header>
-      <p className="muted a2ui-fallback-note">{humanizeA2uiError(reason)}</p>
+      <p className="muted a2ui-fallback-note">{note}</p>
+      {problems.length > 0 && (
+        <ul className="a2ui-fallback-problems">
+          {problems.map(problem => <li key={problem}>{problem}</li>)}
+        </ul>
+      )}
       <details className="a2ui-fallback-raw">
         <summary>원본 A2UI 데이터 보기</summary>
         <pre><code>{source}</code></pre>
       </details>
     </section>
-  );
+    );
+  };
 
   if (!parsed || !parsed.ok) {
     return rawFallback(parsed?.error ?? "A2UI 카드를 해석하지 못했습니다.");
@@ -266,7 +314,7 @@ export const A2uiCard = memo(function A2uiCard({
     );
   }
   if (processed.surfaces.length === 0) {
-    return rawFallback(processed.errors[0] || "표시할 A2UI 서피스가 없습니다.");
+    return rawFallback(processed.errors[0] || "표시할 A2UI 서피스가 없습니다.", processed.errors);
   }
 
   return (
