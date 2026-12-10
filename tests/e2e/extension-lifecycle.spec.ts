@@ -1,0 +1,72 @@
+import { test, expect } from "@playwright/test";
+import { startWorld, type World } from "./harness";
+
+let world: World;
+const all = (snapshot: any): Array<{ ref: string; name: string }> => snapshot.frames.flatMap((frame: any) => frame.elements);
+const setTrusted = (on: boolean) => world.adminPage.evaluate(async on => { await (globalThis as any).chrome.storage.local.set({ trustedInput: on }); }, on);
+/** Playwright is attached to every tab too, so ask the extension itself: attaching again fails
+ * while AgentBrowser still holds the tab, and succeeds once it was released. */
+const attachedNow = (tabId: number) => world.adminPage.evaluate(async tabId => new Promise<boolean>(resolve => {
+  const d = (globalThis as any).chrome.debugger;
+  d.attach({ tabId }, "1.3", () => {
+    const error = (globalThis as any).chrome.runtime.lastError;
+    if (error) { resolve(/already attached/i.test(error.message)); return; }
+    d.detach({ tabId }, () => resolve(false));
+  });
+}), tabId);
+
+test.beforeAll(async () => { world = await startWorld(); });
+test.afterEach(async () => {
+  await setTrusted(false);
+  const status = await world.admin("status.get");
+  if (status.operation) await world.mcp.call("browser_tabs", { action: "release", operationId: status.operation.id });
+  for (const page of world.context.pages()) if (page !== world.adminPage) await page.close();
+});
+test.afterAll(async () => { await world?.stop(); });
+
+async function attach(path: string) {
+  const page = await world.open(path);
+  const attached = await world.ok("browser_tabs", { action: "attach", tabId: await world.tabId(page) });
+  return { page, operationId: attached.operationId!, ref: (name: string) => all(attached.data.snapshot).find(e => e.name === name)!.ref };
+}
+const refIn = async (operationId: string, name: string) => all((await world.ok("browser_snapshot", { operationId })).data).find(e => e.name === name)!.ref;
+
+test("L01 a worker restart keeps trusted input on the operation tab and still detaches it at the end", async () => {
+  await setTrusted(true);
+  const { page, operationId, ref } = await attach("trusted.html");
+  const tabId = await world.tabId(page);
+  await world.ok("browser_click", { operationId, ref: ref("신뢰 버튼") });
+  await expect(page.locator("#result")).toHaveText("눌림");
+  expect(await attachedNow(tabId)).toBe(true);
+  await page.evaluate(() => { document.getElementById("result")!.textContent = ""; });
+
+  await world.restartWorker();
+  // Chrome kept the stopped worker's session; the new worker sees the tab attached and keeps it while the operation runs.
+  const targets = await world.context.serviceWorkers()[0]!.evaluate(async () => (await (globalThis as any).chrome.debugger.getTargets()).filter((t: any) => t.tabId !== undefined).map((t: any) => ({ tabId: t.tabId, attached: t.attached })));
+  expect(targets).toContainEqual({ tabId, attached: true });
+  await world.waitConnected();
+  expect(await attachedNow(tabId)).toBe(true);
+  // The new worker neither loses the tab nor fails on the attachment the old one left.
+  const again = await world.ok("browser_click", { operationId, ref: await refIn(operationId, "신뢰 버튼") });
+  expect(again.verified!.trusted).toBe(true);
+  await expect(page.locator("#result")).toHaveText("눌림");
+  // Dialog events reach the new worker's listener.
+  const alerted = await world.ok("browser_click", { operationId, ref: await refIn(operationId, "알림 띄우기") });
+  expect(alerted.verified!.dialog).toMatchObject({ type: "alert", message: "저장됨" });
+  await expect(page.locator("#result")).toHaveText("알림 닫힘");
+
+  await world.ok("browser_tabs", { action: "release", operationId });
+  await expect.poll(() => attachedNow(tabId)).toBe(false);
+});
+
+test("L02 an attachment left by a stopped worker is detached when nothing needs it", async () => {
+  await setTrusted(true);
+  const { page, operationId, ref } = await attach("trusted.html");
+  const tabId = await world.tabId(page);
+  await world.ok("browser_click", { operationId, ref: ref("신뢰 버튼") });
+  expect(await attachedNow(tabId)).toBe(true);
+  await world.restartWorker();
+  await world.ok("browser_tabs", { action: "release", operationId });
+  await expect.poll(() => attachedNow(tabId)).toBe(false);
+});
+

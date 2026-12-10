@@ -35,7 +35,7 @@ const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "clie
 }).catch(() => {});
 // The person holding the browser (paused operation) gets every tab back, debugger detached.
 const trustedState = () => trustedTargetsFor(liveOperations, ownClientId, trustedEnabled);
-const syncTrusted = () => void trusted.sync(trustedState()).catch(() => {});
+const syncTrusted = (known = true) => void trusted.sync(trustedState(), known).catch(() => {});
 // Optional tab groups: serialized so status bursts cannot group a tab twice.
 let everConnected = false, groups: GroupState | undefined, grouping: Promise<unknown> = Promise.resolve();
 const syncGroups = () => { grouping = grouping.then(async () => {
@@ -89,7 +89,7 @@ const conn = new BridgeConnection({
   clearTimer: (id) => clearTimeout(id),
   onRequest: (req) => handleBridgeRequest(req),
   onDisconnect: () => handleBridgeRequest.disconnect(),
-  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
+  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
   extensionVersion: chrome.runtime.getManifest().version,
   reload: () => chrome.runtime.reload(),
   onEvent: (event, data) => {
