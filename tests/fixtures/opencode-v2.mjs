@@ -531,21 +531,24 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       if (action === 'diff' && req.method === 'GET') {
         return send({ data: [{ file: 'fixture-v2.txt', before: '이전 v2', after: '변경 v2', additions: 1, deletions: 1 }] });
       }
+      // Real 2.4.5/2.5.1 announce a selection with session.model.selected / session.agent.selected, not session.updated.
       if (action === 'model' && req.method === 'POST') {
         const m = body.model || body;
+        const previous = current.model;
         current.model = {
           providerID: m.providerID,
           id: m.id || m.modelID,
           ...(m.variant ? { variant: m.variant } : {}),
         };
         current.time.updated = Date.now();
-        emit('session.updated', { session: current }, id);
+        emit('session.model.selected', { sessionID: id, model: current.model, ...(previous ? { previous } : {}) }, id);
         return send({ data: current });
       }
       if (action === 'agent' && req.method === 'POST') {
+        const previous = current.agent;
         current.agent = body.agent;
         current.time.updated = Date.now();
-        emit('session.updated', { session: current }, id);
+        emit('session.agent.selected', { sessionID: id, agent: current.agent, ...(previous ? { previous } : {}) }, id);
         return send({ data: current });
       }
       if (action === 'interrupt' && req.method === 'POST') {

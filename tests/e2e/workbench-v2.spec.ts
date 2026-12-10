@@ -98,6 +98,21 @@ test("V2-01 auto-detects v2.4.5, streams reasoning/tool/markdown, switches model
   await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   await expect(panel.getByText(/입력 24 · 출력 11 · 추론 3/).first()).toBeVisible();
+
+  // Another client changes the selection; the panel learns it from session.model.selected / session.agent.selected
+  // and so selects its own choice again on the next send instead of trusting its stale cache.
+  const auth = { Authorization: "Basic " + Buffer.from(`${api.username}:${api.password}`).toString("base64"), "Content-Type": "application/json" };
+  const external = (path: string, body: unknown) => fetch(`${api.origin}/api/session/${id}/${path}?directory=${encodeURIComponent(api.directory)}`, { method: "POST", headers: auth, body: JSON.stringify(body) });
+  expect((await external("model", { model: { providerID: "fixture", id: "fixture", variant: "brief" } })).ok).toBe(true);
+  expect((await external("agent", { agent: "plan" })).ok).toBe(true);
+  const selections = () => api.state.requests.filter((r) => r.path === `/api/session/${id}/model` || r.path === `/api/session/${id}/agent`).length;
+  const afterExternal = selections();
+  await panel.waitForTimeout(500); // let the two selection events reach the panel's event stream
+  await panel.keyboard.press("Escape");
+  await send("다른 클라이언트가 바꾼 뒤 보내기");
+  await expect.poll(selections).toBe(afterExternal + 2);
+  expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/model`)?.body?.model).toEqual({ providerID: "fixture", id: "fixture", variant: "deep" });
+  expect(api.state.requests.findLast((r) => r.path === `/api/session/${id}/agent`)?.body).toEqual({ agent: "custom-v2" });
 });
 
 test("V2-02 pending v2 Form and Permission survive panel closure and submit once", async () => {
