@@ -1,5 +1,6 @@
 //! `tool.call` → browser command routing and outcome classification.
 mod batch;
+mod find;
 mod tabs;
 mod validate;
 
@@ -337,15 +338,24 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     let Some(op_id) = args["operationId"].as_str() else { return operation_required(name) };
     if name=="browser_pointer"&&!state.ops.input_connection_matches(op_id,caller.connection_id.as_deref()) {return ToolOutcome::rejected(name,Some(op_id),RpcError::new(ErrorCode::ForbiddenMethod,Retry::Never,"Visual input must use the MCP connection that attached this request. Start a new panel request after reconnecting."));}
     let started = tokio::time::Instant::now();
-    let handoff_wait = budget.map_or(HANDOFF_WAIT, |limit| HANDOFF_WAIT.min(limit));
+    let by_name = args.get("find").is_some_and(Value::is_string);
+    // Reading the page for `find` takes up to FOLLOW_UP_TIMEOUT of the reply window: the hold wait gives it back.
+    let handoff_wait = budget.map_or(HANDOFF_WAIT, |limit| HANDOFF_WAIT.min(limit)).saturating_sub(if by_name { FOLLOW_UP_TIMEOUT } else { Duration::ZERO });
     if let Err(error) = state.ops.wait_until_resumed(op_id, handoff_wait).await { return ToolOutcome::rejected(name, Some(op_id), error); }
+    let mut args = std::borrow::Cow::Borrowed(args);
+    let resolved = if by_name {
+        let limit = budget.map_or(FOLLOW_UP_TIMEOUT, |limit| FOLLOW_UP_TIMEOUT.min(limit.saturating_sub(started.elapsed()).max(Duration::from_millis(500))));
+        match find::resolve(state, op_id, name, args.to_mut(), None, limit).await { Ok(resolved) => resolved, Err(failed) => return *failed }
+    } else { Value::Null };
+    let args = args.as_ref();
     // Forward only what the published schema declares; the gate owns operation, generation and tab.
+    // A batch's snapshot step also sizes its element list, as a follow-up snapshot does.
     let declared = schema["properties"].as_object();
     let mut params: serde_json::Map<String, Value> = args
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(k, v)| !v.is_null() && declared.is_some_and(|d| d.contains_key(k.as_str())))
+        .filter(|(k, v)| !v.is_null() && (declared.is_some_and(|d| d.contains_key(k.as_str())) || (name == "browser_snapshot" && matches!(k.as_str(), "maxElements" | "settleMs"))))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     // The extension uploads only the attachments of the panel request that owns this operation; after a
@@ -363,7 +373,15 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
         Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
     };
     let origin = queued.origin.clone();
-    finish(state, name, op_id, class, &origin, queued.wait().await)
+    let mut outcome = finish(state, name, op_id, class, &origin, queued.wait().await);
+    if !resolved.is_null() { with_resolved(&mut outcome, resolved); }
+    outcome
+}
+
+/// What a `find` acted on, so the model knows the ref it may reuse.
+pub(super) fn with_resolved(outcome: &mut ToolOutcome, resolved: Value) {
+    if !outcome.data.is_object() { outcome.data = if outcome.data.is_null() { json!({}) } else { json!({"result": outcome.data.take()}) }; }
+    outcome.data["resolved"] = resolved;
 }
 
 /// `browser.<tool>`; an action the extension runs on its own path (and classifies differently) gets
@@ -464,7 +482,6 @@ pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) ->
     match name {
         "browser_click" | "browser_upload" => outcome.verified["expectationMet"] == true || outcome.verified["urlChanged"] == true || outcome.verified["domChanged"] == true || outcome.data["currentTab"].is_number(),
         "browser_press" | "browser_navigate" => true,
-        "browser_batch" => outcome.verified["pageChanged"] == true,
         "browser_tabs" => match args["action"].as_str() {
             Some("attach" | "switch") => true,
             Some("new") => args["url"].as_str().is_some_and(|url| url != "about:blank"),
@@ -490,8 +507,10 @@ async fn follow_up_snapshot(state: &ServerState, op_id: &str) -> Result<Value, R
 }
 
 async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, outcome: &mut ToolOutcome) {
+    // A batch attaches its own: it knows whether a snapshot step already read the changed page.
+    if name == "browser_batch" { return; }
     let stale_write = !outcome.ok && tools::class_of(name, args) == CommandClass::Write
-        && (outcome.executed == Executed::No || name == "browser_batch")
+        && outcome.executed == Executed::No
         && outcome.verified["dialogPending"] != true
         && outcome.error.as_ref().is_some_and(|error| error.code == ErrorCode::StaleElement);
     if !(outcome.ok && wants_snapshot(name, args, outcome)) && !stale_write { return; }
@@ -608,7 +627,27 @@ mod tests {
         let click = &tools::find("browser_click").unwrap().schema;
         assert!(validate(click, &json!({"ref":"a","mode":null,"toRef":null,"newTab":null})).is_ok());
         assert!(validate_action("browser_click", &json!({"ref":"a","mode":null,"toRef":null})).is_ok());
-        assert!(validate(click, &json!({"ref":null})).is_err());
+        assert!(validate(click, &json!({"ref":null})).and_then(|_| validate_action("browser_click", &without_null_options("browser_click", json!({"ref":null})))).is_err());
+    }
+
+    #[test]
+    fn an_action_names_its_target_by_ref_or_by_find_but_not_both() {
+        for name in ["browser_click", "browser_fill", "browser_select"] {
+            let text = if name == "browser_fill" { json!("x") } else { Value::Null };
+            let with = |extra: Value| { let mut args = extra; if !text.is_null() { args["text"] = text.clone(); } args };
+            assert!(validate_action(name, &with(json!({"ref":"s1f0e1"}))).is_ok(), "{name}");
+            assert!(validate_action(name, &with(json!({"find":"저장"}))).is_ok(), "{name}");
+            let neither = validate_action(name, &with(json!({}))).unwrap_err();
+            assert!(neither.message.contains("ref") && neither.message.contains("find"), "{name}: the message says what to pass: {}", neither.message);
+            assert!(validate_action(name, &with(json!({"ref":"s1f0e1","find":"저장"}))).is_err(), "{name}");
+            for bad in ["", "   ", &"가".repeat(201)] { assert!(validate_action(name, &with(json!({"find":bad}))).is_err(), "{name} {bad:?}"); }
+            assert!(tools::find(name).unwrap().schema["required"].as_array().is_none_or(|r| !r.contains(&json!("ref"))), "{name}");
+        }
+        assert!(validate_action("browser_press", &json!({"key":"Enter"})).is_ok(), "press may use focus");
+        assert!(validate_action("browser_press", &json!({"key":"Enter","find":"검색어"})).is_ok());
+        assert!(validate_action("browser_press", &json!({"key":"Enter","find":"검색어","ref":"s1f0e1"})).is_err());
+        assert!(validate_action("browser_click", &json!({"find":"카드","mode":"drag","toRef":"s1f0e2"})).is_ok(), "toRef stays a ref");
+        assert!(validate(&tools::find("browser_click").unwrap().schema, &json!({"find":7})).is_err());
     }
 
     #[tokio::test]

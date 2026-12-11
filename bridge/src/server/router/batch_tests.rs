@@ -1,0 +1,365 @@
+//! `browser_batch` and `find` against a fake browser that answers each command.
+use super::*;
+use crate::rpc::{parse_envelope, Envelope};
+use crate::server::router::{call_tool, call_tool_as};
+use std::sync::Arc;
+
+type Answer = Option<(Duration, Result<Value, RpcError>)>;
+fn now(value: Value) -> Answer { Some((Duration::ZERO, Ok(value))) }
+fn fails(code: ErrorCode, message: &str) -> Answer { Some((Duration::ZERO, Err(RpcError::new(code, Retry::Safe, message)))) }
+
+/// A page as one snapshot lists it, one element array per frame.
+fn listed(frames: Value) -> Value {
+    let frames: Vec<Value> = frames.as_array().unwrap().iter().enumerate().map(|(id, elements)| json!({"frameId": id, "elements": elements, "elementsTruncated": false, "limits": []})).collect();
+    json!({"tabId": 1, "frames": frames, "framesTruncated": false, "frameErrors": []})
+}
+fn form() -> Value {
+    listed(json!([[
+        {"ref":"s1f0e1","role":"textbox","name":"이름","tag":"input"},
+        {"ref":"s1f0e2","role":"checkbox","name":"약관 동의","tag":"input"},
+        {"ref":"s1f0e3","role":"combobox","name":"크기","tag":"select"},
+        {"ref":"s1f0e4","role":"button","name":"저장","tag":"button"},
+        {"ref":"s1f0e5","role":"link","name":"다음","tag":"a"},
+        {"ref":"s1f0e6","role":"button","name":"삭제","tag":"button","context":"A-1"},
+        {"ref":"s1f0e7","role":"button","name":"삭제","tag":"button","context":"A-2"},
+    ], [
+        {"ref":"s1f1e1","role":"textbox","name":"카드 번호","tag":"input"},
+    ]]))
+}
+/// The batch's own element listing, as opposed to a snapshot step or the attached snapshot.
+fn is_listing(method: &str, params: &Value) -> bool { method == "browser.snapshot" && params["maxChars"] == 200 }
+
+struct Run { outcome: ToolOutcome, sent: Vec<(String, Value)>, state: Arc<ServerState>, op: String }
+
+/// Runs one call against a fake browser that answers each command as `answer` says (None: never).
+async fn drive(call: impl FnOnce(Arc<ServerState>, String) -> tokio::task::JoinHandle<ToolOutcome>, mut answer: impl FnMut(&ServerState, &str, &str, &Value) -> Answer) -> Run {
+    let home = tempfile::tempdir().unwrap();
+    let state = Arc::new(ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let conn = state.registry.register("A", tx);
+    let op = state.ops.attach(1, "A").unwrap().id;
+    let mut task = call(state.clone(), op.clone());
+    let mut sent = vec![];
+    let outcome = loop {
+        tokio::select! {
+            done = &mut task => break done.unwrap(),
+            Some(text) = rx.recv() => {
+                let Ok(Envelope::Req { id, method, params, .. }) = parse_envelope(&text) else { continue };
+                if method == "browser.cancel" { continue; }
+                sent.push((method.clone(), params.clone()));
+                let Some((delay, result)) = answer(&state, &op, &method, &params) else { continue };
+                let reply = match result { Ok(value) => Envelope::ok(id, value), Err(error) => Envelope::err(id, error) };
+                if delay.is_zero() { state.registry.handle_response(conn, reply); } else {
+                    let state = state.clone();
+                    tokio::spawn(async move { tokio::time::sleep(delay).await; state.registry.handle_response(conn, reply); });
+                }
+            }
+        }
+    };
+    Run { outcome, sent, state, op }
+}
+async fn batch(steps: Value, answer: impl FnMut(&ServerState, &str, &str, &Value) -> Answer) -> Run {
+    drive(move |state, op| tokio::spawn(async move { call_tool(&state, "browser_batch", json!({"operationId": op, "steps": steps})).await }), answer).await
+}
+async fn batch_within(steps: Value, limits: Limits, answer: impl FnMut(&ServerState, &str, &str, &Value) -> Answer) -> Run {
+    drive(move |state, op| tokio::spawn(async move {
+        run_batch_within(&state, &Caller::default(), &json!({"operationId": op, "steps": steps}), limits).await
+    }), answer).await
+}
+fn methods(run: &Run) -> Vec<&str> { run.sent.iter().map(|(method, _)| method.as_str()).collect() }
+
+#[tokio::test]
+async fn a_form_filled_by_name_reads_the_page_once() {
+    let run = batch(json!([
+        {"tool":"fill","find":"이름","text":"홍길동"},
+        {"tool":"select","find":"약관 동의","checked":true},
+        {"tool":"select","find":"크기","option":"보통"},
+        {"tool":"fill","find":"카드 번호","text":"1234"},
+        {"tool":"click","find":"저장"},
+    ]), |_, _, method, params| match method {
+        "browser.snapshot" if is_listing(method, params) => now(form()),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"saved"})),
+        "browser.click" => now(json!({"executed":true,"verified":{"domChanged":true}})),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.fill", "browser.select", "browser.select", "browser.fill", "browser.click", "browser.snapshot"]);
+    let refs: Vec<&Value> = run.sent[1..6].iter().map(|(_, params)| &params["ref"]).collect();
+    assert_eq!(refs, ["s1f0e1", "s1f0e2", "s1f0e3", "s1f1e1", "s1f0e4"], "the matching element, in whichever frame");
+    assert!(run.sent.iter().all(|(_, params)| params.get("find").is_none()), "find never reaches the browser");
+    assert_eq!(run.outcome.data["steps"][3]["resolved"], json!({"ref":"s1f1e1","role":"textbox","name":"카드 번호"}));
+    assert_eq!(run.outcome.data["snapshot"]["text"], "saved", "the click changed the page");
+    assert_eq!(run.outcome.verified, json!({"completed":5,"total":5,"pageChanged":true}));
+    let last = run.state.timeline.entries().into_iter().last().unwrap();
+    assert!(last.summary.contains("steps=5 (fill,select,select,fill,click)"), "{}", last.summary);
+}
+
+#[tokio::test]
+async fn an_ambiguous_name_runs_nothing_and_offers_candidates() {
+    let run = batch(json!([{"tool":"click","find":"삭제"},{"tool":"click","find":"저장"}]), |_, _, _, _| now(form())).await;
+    assert!(!run.outcome.ok);
+    let error = run.outcome.error.as_ref().unwrap();
+    assert_eq!((error.code, error.retry, run.outcome.executed), (ErrorCode::ElementNotFound, Retry::Safe, Executed::No));
+    assert_eq!(error.details["candidates"].as_array().unwrap().iter().map(|c| c["context"].as_str().unwrap()).collect::<Vec<_>>(), ["A-1", "A-2"]);
+    assert_eq!(methods(&run), ["browser.snapshot"], "nothing clicked, and nothing changed to snapshot");
+    assert_eq!(run.outcome.verified["completed"], 1);
+}
+
+#[tokio::test]
+async fn a_resolved_ref_gone_stale_is_resolved_again_and_tried_once_more() {
+    let mut clicks = 0;
+    let run = batch(json!([{"tool":"click","find":"저장"}]), move |_, _, method, _| match method {
+        "browser.snapshot" => now(form()),
+        _ => { clicks += 1; if clicks == 1 { fails(ErrorCode::StaleElement, "stale") } else { now(json!({"executed":true,"verified":{}})) } }
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.click", "browser.snapshot", "browser.click"]);
+    let twice = batch(json!([{"tool":"click","find":"저장"}]), |_, _, method, _| if method == "browser.click" { fails(ErrorCode::StaleElement, "stale") } else { now(form()) }).await;
+    assert_eq!(methods(&twice), ["browser.snapshot", "browser.click", "browser.snapshot", "browser.click", "browser.snapshot"], "one retry, then the stale result with a snapshot");
+    assert!(!twice.outcome.ok && twice.outcome.data["snapshot"].is_object());
+}
+
+#[tokio::test]
+async fn a_cut_listing_falls_back_to_a_query_for_the_name() {
+    let run = batch(json!([{"tool":"click","find":"마지막 버튼"}]), |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[{"ref":"s2f0e1","role":"button","name":"마지막 버튼","tag":"button"}]]))),
+        "browser.snapshot" => { let mut page = form(); page["frames"][0]["elementsTruncated"] = json!(true); now(page) }
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.snapshot", "browser.click"]);
+    assert_eq!(run.sent[1].1["query"], "마지막 버튼");
+    assert_eq!(run.sent[2].1["ref"], "s2f0e1");
+}
+
+#[tokio::test]
+async fn a_kept_listing_is_read_again_when_it_does_not_name_the_target() {
+    // Choosing an option may reveal a field the first listing did not have.
+    let mut reads = 0;
+    let run = batch(json!([{"tool":"select","find":"크기","option":"직접 입력"},{"tool":"fill","find":"직접 입력 크기","text":"42"}]), move |_, _, method, _| match method {
+        "browser.snapshot" => {
+            reads += 1;
+            let mut page = form();
+            if reads > 1 { page["frames"][0]["elements"].as_array_mut().unwrap().push(json!({"ref":"s3f0e9","role":"textbox","name":"직접 입력 크기","tag":"input"})); }
+            now(page)
+        }
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.select", "browser.snapshot", "browser.fill"]);
+    assert_eq!(run.sent[3].1["ref"], "s3f0e9");
+}
+
+#[tokio::test]
+async fn a_flow_goes_on_across_a_page_change_with_named_targets_and_reads() {
+    let run = batch(json!([
+        {"tool":"click","find":"다음"},
+        {"tool":"wait","text":"2쪽"},
+        {"tool":"extract","kind":"text"},
+        {"tool":"click","find":"저장"},
+    ]), |_, _, method, params| match method {
+        "browser.snapshot" if is_listing(method, params) => now(form()),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"page 2"})),
+        "browser.click" => now(json!({"executed":true,"verified":{"urlChanged":true}})),
+        "browser.wait" => now(json!({"matched":"text"})),
+        "browser.extract" => now(json!({"text":"2쪽 본문"})),
+        other => panic!("{other}"),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.click", "browser.wait", "browser.extract", "browser.snapshot", "browser.click", "browser.snapshot"],
+        "the listing is read again on the new page");
+    let steps = &run.outcome.data["steps"];
+    assert_eq!(steps[1]["data"], json!({"matched":"text"}));
+    assert_eq!(steps[2]["data"]["text"], "2쪽 본문");
+    assert!(steps[0].get("data").is_none() && steps[3].get("data").is_none(), "an action's answer is in verified");
+    assert_eq!(run.outcome.data["snapshot"]["text"], "page 2");
+}
+
+#[tokio::test]
+async fn a_ref_after_a_page_change_stops_the_batch_with_the_new_page() {
+    let run = batch(json!([{"tool":"click","find":"다음"},{"tool":"fill","find":"이름","text":"a"},{"tool":"click","ref":"s1f0e4"},{"tool":"click","find":"저장"}]), |_, _, method, params| match method {
+        "browser.snapshot" if is_listing(method, params) => now(form()),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"page 2"})),
+        "browser.click" => now(json!({"executed":true,"verified":{"urlChanged":true}})),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert!(run.outcome.ok);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.click", "browser.snapshot", "browser.fill", "browser.snapshot"]);
+    assert_eq!(run.outcome.verified, json!({"completed":2,"total":4,"pageChanged":true,"stopped":"pageChanged"}));
+    assert!(run.outcome.data["note"].as_str().unwrap().contains("Steps 3-4 did not run"), "{}", run.outcome.data["note"]);
+    assert_eq!(run.outcome.data["snapshot"]["text"], "page 2");
+    // Other ways to name an element seen before the batch stop it too.
+    for step in [json!({"tool":"scroll","direction":"down","ref":"s1f0e1"}), json!({"tool":"wait","refGone":"s1f0e1"}), json!({"tool":"extract","kind":"table","ref":"s1f0e1"})] {
+        let run = batch(json!([{"tool":"navigate","url":"https://example.test/2"}, step]), |_, _, method, _| if method == "browser.navigate" { now(json!({"url":"https://example.test/2"})) } else { now(json!({"tabId":1,"frames":[]})) }).await;
+        assert_eq!(methods(&run), ["browser.navigate", "browser.snapshot"]);
+        assert_eq!(run.outcome.verified["stopped"], "pageChanged");
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_step_after_the_last_change_is_the_one_snapshot() {
+    let run = batch(json!([{"tool":"navigate","url":"https://example.test/2"},{"tool":"snapshot"}]), |_, _, method, _| match method {
+        "browser.navigate" => now(json!({"url":"https://example.test/2"})),
+        _ => now(json!({"tabId":1,"frames":[],"text":"read by the step"})),
+    }).await;
+    assert!(run.outcome.ok);
+    assert_eq!(methods(&run), ["browser.navigate", "browser.snapshot"], "no second snapshot");
+    assert_eq!((run.sent[1].1["maxChars"].as_u64(), run.sent[1].1["maxElements"].as_u64()), (Some(1500), Some(40)), "{}", run.sent[1].1);
+    assert_eq!(run.outcome.data["steps"][0]["data"]["url"], "https://example.test/2");
+    assert_eq!(run.outcome.data["steps"][1]["data"]["text"], "read by the step");
+    assert!(run.outcome.data.get("snapshot").is_none() && run.outcome.data.get("text").is_none(), "a read's data is not copied to the top");
+    let sized = batch(json!([{"tool":"snapshot","maxChars":5000}]), |_, _, _, _| now(json!({"tabId":1,"frames":[]}))).await;
+    assert!(sized.sent[0].1["maxChars"] == 5000 && sized.sent[0].1.get("maxElements").is_none());
+    let unchanged = batch(json!([{"tool":"fill","ref":"s1f0e1","text":"a"},{"tool":"scroll","direction":"down"}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
+    assert_eq!(methods(&unchanged), ["browser.fill", "browser.scroll"], "nothing changed: no snapshot");
+    assert_eq!(unchanged.outcome.verified["pageChanged"], false);
+}
+
+#[tokio::test]
+async fn step_data_past_the_output_limit_is_left_out_and_the_batch_stops() {
+    let big = "가".repeat(7_000); // 21 KB as UTF-8
+    let run = batch(json!([{"tool":"extract","kind":"text"},{"tool":"extract","kind":"text"},{"tool":"click","ref":"s1f0e4"}]), move |_, _, _, _| now(json!({"text": big}))).await;
+    assert!(run.outcome.ok);
+    assert_eq!(methods(&run), ["browser.extract", "browser.extract"]);
+    assert_eq!(run.outcome.verified["stopped"], "outputLimit");
+    assert_eq!(run.outcome.data["steps"][1]["data"]["omitted"], true);
+    assert!(run.outcome.data["steps"][1]["data"]["bytes"].as_u64().unwrap() > 20_000);
+    assert!(run.outcome.data["note"].as_str().unwrap().contains("own call"));
+    let value = serde_json::to_value(&run.outcome).unwrap();
+    assert_eq!(crate::mcp::bounded_text("browser_batch", &value).0, value.to_string(), "the batch result reaches the model as it is");
+}
+
+#[tokio::test]
+async fn the_largest_result_fits_the_mcp_text_limit() {
+    // Step data just under the limit, then an attached snapshot at its size: 1500 characters and 40 elements.
+    let attached = json!({"tabId":1,"frames":[{"text":{"content":"나".repeat(1_500)}, "elements": (0..40).map(|i| json!({"ref":format!("s9f0e{i}"),"role":"button","name":"버".repeat(20),"tag":"button","context":"맥".repeat(20)})).collect::<Vec<_>>()}]});
+    let big = "가".repeat(8_400);
+    let run = batch(json!([{"tool":"navigate","url":"https://example.test/"},{"tool":"extract","kind":"text"},{"tool":"click","find":"저장"}]), move |_, _, method, params| match method {
+        "browser.extract" => now(json!({"text": big})),
+        "browser.navigate" => now(json!({"url":"https://example.test/"})),
+        "browser.snapshot" if is_listing(method, params) => now(form()),
+        "browser.snapshot" => now(attached.clone()),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    let value = serde_json::to_value(&run.outcome).unwrap();
+    assert!(value.to_string().len() <= crate::mcp::MAX_TOOL_TEXT_BYTES, "{} bytes", value.to_string().len());
+    assert_eq!(crate::mcp::bounded_text("browser_batch", &value).0, value.to_string());
+    assert!(run.outcome.data["snapshot"].is_object(), "{}", run.outcome.data["snapshotError"]);
+    // A snapshot far larger (many frames) gives way to the steps' results.
+    let huge = json!({"tabId":1,"frames":[{"text":{"content":"나".repeat(9_000)}}]});
+    let big = "가".repeat(8_400);
+    let run = batch(json!([{"tool":"navigate","url":"https://example.test/"},{"tool":"extract","kind":"text"}]), move |_, _, method, _| match method {
+        "browser.extract" => now(json!({"text": big})),
+        "browser.navigate" => now(json!({"url":"https://example.test/"})),
+        _ => now(huge.clone()),
+    }).await;
+    let value = serde_json::to_value(&run.outcome).unwrap();
+    assert!(value.to_string().len() <= crate::mcp::MAX_TOOL_TEXT_BYTES);
+    assert_eq!(crate::mcp::bounded_text("browser_batch", &value).0, value.to_string());
+    assert!(value["data"]["snapshot"].is_null() && value["data"]["snapshotError"]["tooLarge"] == true);
+    assert_eq!(value["data"]["steps"][1]["data"]["text"].as_str().map(str::len), Some(25_200));
+}
+
+#[tokio::test]
+async fn no_step_starts_after_the_start_limit() {
+    let limits = Limits { start_by: Duration::from_millis(50), budget: Duration::from_secs(5) };
+    let run = batch_within(json!([{"tool":"scroll","direction":"down"},{"tool":"scroll","direction":"down"}]), limits,
+        |_, _, _, _| Some((Duration::from_millis(120), Ok(json!({"executed":true,"verified":{}}))))).await;
+    assert!(run.outcome.ok);
+    assert_eq!(methods(&run), ["browser.scroll"]);
+    assert_eq!(run.outcome.verified["stopped"], "time");
+}
+
+#[tokio::test]
+async fn a_step_past_the_budget_is_stopped_and_may_have_run() {
+    let limits = Limits { start_by: Duration::from_secs(10), budget: Duration::from_millis(200) };
+    // A tab that never reports back: browser_tabs keeps its own wait, the batch does not.
+    let started = std::time::Instant::now();
+    let run = batch_within(json!([{"tool":"tabs","action":"new","url":"https://example.test/"}]), limits, |_, _, _, _| None).await;
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!((run.outcome.executed, run.outcome.error.as_ref().map(|e| e.code)), (Executed::Unknown, Some(ErrorCode::ExecutionUnknown)));
+    let waited = batch_within(json!([{"tool":"wait","text":"Ready","timeoutMs":30000}]), Limits { start_by: Duration::from_secs(10), budget: Duration::from_secs(5) },
+        |_, _, _, _| now(json!({"matched":"text"}))).await;
+    assert!(waited.sent[0].1["timeoutMs"].as_u64().unwrap() <= 1500, "a wait gets what is left: {}", waited.sent[0].1);
+}
+
+#[test]
+fn the_batch_and_its_snapshot_answer_inside_the_mcp_reply_window() {
+    assert!(LIMITS.budget + OVERRUN + FOLLOW_UP_TIMEOUT < crate::mcp::client::REPLY_WAIT);
+    // A tab step keeps its own wait; one starting at the last moment still answers in time.
+    assert!(LIMITS.start_by + super::super::NAVIGATE_TIMEOUT + FOLLOW_UP_TIMEOUT < crate::mcp::client::REPLY_WAIT);
+    const { assert!(STEP_DATA_BYTES + 10_000 <= crate::mcp::MAX_TOOL_TEXT_BYTES, "room for the steps' own fields and the attached snapshot") };
+}
+
+#[tokio::test]
+async fn release_ends_a_batch_only_as_its_last_step() {
+    let early = batch(json!([{"tool":"tabs","action":"release"},{"tool":"snapshot"}]), |_, _, _, _| None).await;
+    assert!(early.outcome.error.as_ref().unwrap().message.contains("last step"));
+    assert!(early.sent.is_empty(), "nothing ran");
+    for action in ["attach", "list"] {
+        let run = batch(json!([{"tool":"tabs","action":action}]), |_, _, _, _| None).await;
+        assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams, "{action}");
+    }
+    let run = batch(json!([{"tool":"click","find":"저장"},{"tool":"tabs","action":"release"}]), |_, _, method, _| match method {
+        "browser.snapshot" => now(form()),
+        _ => now(json!({"executed":true,"verified":{"domChanged":true}})),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.click"], "no snapshot of a released operation");
+    assert_eq!(run.outcome.data["released"], true);
+    assert!(run.state.ops.check_active(&run.op).is_err());
+}
+
+#[tokio::test]
+async fn a_close_step_is_never_offered_for_confirmation_and_stops_the_batch() {
+    let run = drive(|state, op| tokio::spawn(async move {
+        call_tool_as(&state, &Caller { elicit: true, ..Default::default() }, "browser_batch", json!({"operationId": op, "steps": [{"tool":"tabs","action":"close"},{"tool":"click","find":"저장"}]})).await
+    }), |_, _, method, params| {
+        assert!(params.get("mayConfirm").is_none() && params.get("userConfirmed").is_none(), "{method}: {params}");
+        Some((Duration::ZERO, Err(RpcError::new(ErrorCode::ElementNotInteractable, Retry::Never, "This tab has edited input."))))
+    }).await;
+    assert!(!run.outcome.ok && run.outcome.confirmation.is_none());
+    assert_eq!(methods(&run), ["browser.tabs.close"], "no later step ran");
+    assert_eq!(run.outcome.executed, Executed::No);
+}
+
+#[tokio::test]
+async fn a_page_the_user_handled_stops_the_batch_until_the_model_looks() {
+    let run = batch(json!([{"tool":"click","ref":"s1f0e4"},{"tool":"click","find":"저장"}]), |state, op, method, _| match method {
+        "browser.click" => { state.ops.pause(op, "A").unwrap(); state.ops.resume(op, "A").unwrap(); now(json!({"executed":true,"verified":{}})) }
+        _ => now(json!({"tabId":1,"frames":[],"text":"as the user left it"})),
+    }).await;
+    assert!(run.outcome.ok);
+    assert_eq!(methods(&run), ["browser.click", "browser.snapshot"]);
+    assert_eq!(run.outcome.verified["stopped"], "observe");
+    assert_eq!(run.outcome.data["snapshot"]["text"], "as the user left it");
+    assert!(!run.state.ops.check_active(&run.op).unwrap().needs_observation, "the attached snapshot is the look");
+}
+
+#[tokio::test]
+async fn a_single_call_reads_only_what_mentions_the_name_and_says_what_it_clicked() {
+    let run = drive(|state, op| tokio::spawn(async move { call_tool(&state, "browser_click", json!({"operationId": op, "find": "저장"})).await }), |_, _, method, _| match method {
+        "browser.snapshot" => now(form()),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.click"]);
+    assert_eq!(run.sent[0].1["query"], "저장");
+    assert!(run.sent[1].1["ref"] == "s1f0e4" && run.sent[1].1.get("find").is_none(), "{}", run.sent[1].1);
+    assert_eq!(run.outcome.data["resolved"], json!({"ref":"s1f0e4","role":"button","name":"저장"}));
+    let last = run.state.timeline.entries().into_iter().last().unwrap();
+    assert!(last.summary.contains("find(2 chars)") && !last.summary.contains("저장"), "{}", last.summary);
+}
+
+#[tokio::test]
+async fn a_name_on_a_page_the_user_handled_is_not_read_for_the_model() {
+    let run = drive(|state, op| tokio::spawn(async move {
+        state.ops.pause(&op, "A").unwrap(); state.ops.resume(&op, "A").unwrap();
+        call_tool(&state, "browser_click", json!({"operationId": op, "find": "저장"})).await
+    }), |_, _, _, _| now(json!({"tabId":1,"frames":[],"text":"attached"}))).await;
+    assert_eq!(run.outcome.error.as_ref().map(|e| e.code), Some(ErrorCode::StaleElement));
+    assert_eq!(methods(&run), ["browser.snapshot"], "only the attached snapshot, which the model sees");
+    assert_eq!(run.sent[0].1["maxChars"], 1500);
+    assert_eq!(run.outcome.data["snapshot"]["text"], "attached");
+}
