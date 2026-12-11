@@ -150,6 +150,17 @@ test('a target under a consent backdrop is answered with the controls of the ban
   await world.ok('browser_click',{operationId,ref:covering.controls[1].ref});
   expect(await page.locator('#cmp').count()).toBe(0);
   await world.ok('browser_click',{operationId,ref:idle});
+  // A plain element over the target is no backdrop: what is positioned beside it is not offered as its controls.
+  await page.evaluate(()=>{
+    const idle=document.getElementById('idle')!,wrap=document.createElement('span');
+    wrap.style.cssText='position:relative;display:inline-block';
+    idle.replaceWith(wrap);
+    wrap.innerHTML='<span id="badge" style="position:absolute;inset:0;z-index:2">New</span><button id="quick" style="position:absolute;left:300px;top:0;z-index:3">Quick view</button>';
+    wrap.prepend(idle);
+  });
+  const badge=await world.mcp.call('browser_click',{operationId,ref:idle});
+  expect(badge.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  expect(badge.error.details.coveredBy.controls).toBeUndefined();
 });
 test('a target under a web-component dialog is answered with the controls slotted into it',async()=>{
   const page=await world.open('hit-target.html');

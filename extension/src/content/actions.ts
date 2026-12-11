@@ -131,8 +131,8 @@ function shownText(layer: Element): string {
 }
 /** The layer `top` belongs to and the controls a user would answer it with. The layer is the nearest
  * ancestor of the covering element that is a dialog or stays fixed over the page; failing that, the
- * nearest one holding a control. It never reaches an ancestor of the covered target. A layer with no
- * control is a backdrop, and then the layer is the dialog or banner laid over it from beside it.
+ * nearest one holding a control. It never reaches an ancestor of the covered target. A dialog or fixed
+ * layer with no control is a backdrop, and then the layer is the dialog or banner laid over it from beside it.
  * Buttons come first: closing and accepting are buttons far more often than links. */
 function coveringLayer(top: Element, el: Element): { layer: Element; controls: Element[] } {
   const holdsTarget = (node: Element) => { for (let at: Element | null = el; at; at = composedParent(at)) if (at === node) return true; return false; };
@@ -143,15 +143,15 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
     visit(node);
     return found;
   };
-  let layer: Element = top, withControl: Element | undefined;
+  let layer: Element = top, withControl: Element | undefined, overlay = false;
   for (let node: Element | null = top; node && !holdsTarget(node); node = composedParent(node)) {
     const position = getComputedStyle(node).position;
-    if (node.matches(DIALOG) || position === "fixed" || position === "sticky") { layer = node; withControl = undefined; break; }
+    if (node.matches(DIALOG) || position === "fixed" || position === "sticky") { layer = node; withControl = undefined; overlay = true; break; }
     if (!withControl && controlsOf(node).length) withControl = node;
   }
   if (withControl) layer = withControl;
   let controls = controlsOf(layer);
-  const parent = controls.length ? null : composedParent(layer);
+  const parent = overlay && !controls.length ? composedParent(layer) : null;
   if (parent) {
     const backdrop = layer, depth = (node: Element) => Number.parseInt(getComputedStyle(node).zIndex) || 0;
     const over = shownChildren(parent).filter(other => other !== backdrop && !holdsTarget(other) && controlsOf(other).length
