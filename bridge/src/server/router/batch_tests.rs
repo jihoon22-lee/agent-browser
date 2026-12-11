@@ -574,3 +574,31 @@ async fn a_second_field_filled_a_turn_later_is_told_to_batch() {
     let in_a_batch = call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"fill","ref":"s1f0e1","text":"y"},{"tool":"fill","ref":"s1f0e2","text":"y"}]})).await;
     assert!(in_a_batch.ok && !in_a_batch.data.to_string().contains("hint"), "{}", in_a_batch.data);
 }
+
+/// Arguments whose meaning is plain are read, not refused: each refusal is a model turn.
+#[tokio::test]
+async fn arguments_a_model_plainly_meant_are_read_as_meant() {
+    let ok = |_: &ServerState, _: &str, _: &str, _: &Value| now(json!({"executed":true,"verified":{}}));
+    let run = batch(json!([
+        {"tool":"select","ref":"s1f0e3","label":"보통"},
+        {"tool":"fill","ref":"s1f0e1","value":"홍길동"},
+        {"tool":"fill","ref":"s1f0e1","find":"이름","text":"홍길동"},
+        {"tool":"click","ref":"s1f0e4","waitFor":{"textGone":"","timeoutMs":5000}},
+    ]), ok).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.select", "browser.fill", "browser.fill", "browser.click"], "a ref beside find needs no listing");
+    assert_eq!(run.sent[0].1["option"], "보통");
+    assert_eq!(run.sent[1].1["text"], "홍길동");
+    assert_eq!(run.sent[2].1["ref"], "s1f0e1");
+    assert!(run.sent[3].1.get("waitFor").is_none(), "a waitFor with no condition waits for nothing: {}", run.sent[3].1);
+    let single = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "find": "저장", "waitFor": {"timeoutMs": 8000}})).await
+    }), ok).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert!(single.sent[0].1.get("waitFor").is_none() && single.sent[0].1["ref"] == "s1f0e4");
+    // A real condition stays.
+    let kept = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "waitFor": {"text": "저장됨", "textGone": ""}})).await
+    }), ok).await;
+    assert_eq!(kept.sent[0].1["waitFor"], json!({"text":"저장됨"}));
+}

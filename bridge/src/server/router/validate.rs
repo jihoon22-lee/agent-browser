@@ -218,7 +218,30 @@ pub(super) fn summarize(name: &str, args: &Value) -> String {
 /// keeps every later `get(..).is_some()` and `as_str()` agreeing; a null required argument stays and fails.
 pub(super) fn without_null_options(name: &str, mut args: Value) -> Value {
     let required = tools::find(name).and_then(|t| t.schema["required"].as_array());
-    if let Some(map) = args.as_object_mut() { map.retain(|key, value| !value.is_null() || required.is_some_and(|r| r.iter().any(|k| k == key))); }
+    if let Some(map) = args.as_object_mut() {
+        map.retain(|key, value| !value.is_null() || required.is_some_and(|r| r.iter().any(|k| k == key)));
+        read_as_meant(name, map);
+    }
     args
+}
+
+/// Arguments whose meaning is plain are read that way instead of refused: a refusal costs the model a
+/// turn and tells it nothing it did not mean. Only rewrites that cannot change what the call does.
+fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
+    const CONDITIONS: [&str; 3] = ["text", "textGone", "urlIncludes"];
+    // A ref beside find names the same element twice; the ref is the exact one.
+    if matches!(name, "browser_click" | "browser_fill" | "browser_select" | "browser_press") && map.get("ref").is_some_and(Value::is_string) { map.remove("find"); }
+    // The words models use for a select's choice and a field's text (a batch step; OpenCode refuses them on the tool itself).
+    let rename = |map: &mut serde_json::Map<String, Value>, to: &str, from: &[&str]| {
+        for key in from { if let Some(value) = map.remove(*key) && !map.contains_key(to) { map.insert(to.into(), value); } }
+    };
+    if name == "browser_select" && !map.contains_key("checked") { rename(map, "option", &["label", "value"]); }
+    if name == "browser_fill" { rename(map, "text", &["value"]); }
+    // An empty condition is no condition, and a click or key left with none waits for nothing more
+    // than it always does.
+    if matches!(name, "browser_click" | "browser_press") && let Some(wait) = map.get_mut("waitFor").and_then(Value::as_object_mut) {
+        wait.retain(|key, value| !(CONDITIONS.contains(&key.as_str()) && value.as_str() == Some("")));
+        if !CONDITIONS.iter().any(|key| wait.contains_key(*key)) { map.remove("waitFor"); }
+    }
 }
 
