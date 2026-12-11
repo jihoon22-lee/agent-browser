@@ -392,7 +392,7 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
 
 /// A v2 session that has made no operation yet need not attach first: its first page call attaches
 /// the active tab (R6). `Ok(Some(tab))` is the attached tab of a call that goes on to run: a read, a
-/// navigation, or a batch that starts with one. Any other action is held, as a panel request's first
+/// navigation, or a batch that starts with a navigation or only reads. Any other action is held, as a panel request's first
 /// write is: the page it would act on has not been seen, so the attached page comes back instead.
 /// `Ok(None)` leaves the call as it was. That covers a caller without a session (v1 conversations
 /// share a connection), a session that already had an operation (the user's Stop is not undone), an
@@ -410,9 +410,11 @@ async fn attach_for_first_call(state: &ServerState, caller: &Caller, name: &str,
     let step_field = |step: &Value, key: &str| ["arguments", "args"].iter().find_map(|nested| step[*nested].get(key)).or_else(|| step.get(key)).cloned().unwrap_or(Value::Null);
     let attach_step = steps.first().filter(|step| step_tool(step).as_deref() == Some("tabs") && step_field(step, "action") == "attach");
     let tab = attach_step.map(|step| step_field(step, "tabId")).filter(Value::is_i64);
-    let first = steps.get(usize::from(attach_step.is_some()));
+    let rest = &steps[usize::from(attach_step.is_some()).min(steps.len())..];
+    // A batch runs when it starts by going somewhere, or only reads.
     let runs = tools::class_of(name, args) == CommandClass::Read || name == "browser_navigate"
-        || first.is_some_and(|step| step_tool(step).as_deref() == Some("navigate"));
+        || rest.first().is_some_and(|step| step_tool(step).as_deref() == Some("navigate"))
+        || (!rest.is_empty() && rest.iter().all(|step| matches!(step_tool(step).as_deref(), Some("snapshot" | "extract" | "wait"))));
     let mut attach = json!({"action":"attach"});
     if let Some(tab) = tab { attach["tabId"] = tab; }
     let mut attached = Box::pin(run_as(state, caller, "browser_tabs", &attach, !runs, None, false)).await;
@@ -1809,6 +1811,12 @@ mod conversation_tests {
         assert!(ran.ok, "{:?} {}", ran.error, ran.data);
         assert_eq!(ran.data["attached"]["tab"]["tabId"], 1);
         assert!(sent.lock().unwrap().iter().any(|(method, _)| method == "browser.navigate"));
+        // So does a batch that only reads.
+        let r = v2("lane-4", "ses_reads");
+        state.ops.release(ran.operation_id.as_deref().unwrap()).unwrap();
+        let read = call_tool_as(&state, &r, "browser_batch", json!({"operationId":"look","steps":[{"tool":"browser_snapshot"},{"tool":"browser_extract","kind":"text"}]})).await;
+        assert!(read.ok, "{:?} {}", read.error, read.data);
+        assert_eq!(read.data["attached"]["tab"]["tabId"], 1);
     }
 
     /// R6 changes only "no operation yet". After the session's operation ended (released, or stopped
