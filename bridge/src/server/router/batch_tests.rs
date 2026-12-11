@@ -440,6 +440,40 @@ async fn a_single_call_reads_only_what_mentions_the_name_and_says_what_it_clicke
     assert!(last.summary.contains("find(2 chars)") && !last.summary.contains("저장"), "{}", last.summary);
 }
 
+/// The read for a single call lists only what mentions the name; when nothing does, the closest names
+/// come from one unfiltered read. Nothing is clicked.
+#[tokio::test]
+async fn a_single_call_whose_name_matches_nothing_offers_the_closest_names() {
+    let call = |state: Arc<ServerState>, op: String| tokio::spawn(async move { call_tool(&state, "browser_click", json!({"operationId": op, "find": "저장 버튼"})).await });
+    let run = drive(call, |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[]]))),
+        "browser.snapshot" => now(form()),
+        other => panic!("{other} must not run"),
+    }).await;
+    let error = run.outcome.error.as_ref().unwrap();
+    assert_eq!((error.code, run.outcome.executed), (ErrorCode::ElementNotFound, Executed::No));
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.snapshot"]);
+    assert!(run.sent[1].1.get("query").is_none());
+    assert_eq!(error.details["candidates"], json!([{"ref":"s1f0e4","role":"button","name":"저장"}]));
+    assert!(error.message.ends_with("Closest names are in details.candidates."), "{}", error.message);
+    // The unfiltered read failing leaves today's refusal.
+    let failed = drive(call, |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[]]))),
+        "browser.snapshot" => fails(ErrorCode::Timeout, "slow"),
+        other => panic!("{other} must not run"),
+    }).await;
+    let error = failed.outcome.error.as_ref().unwrap();
+    assert_eq!((error.code, error.details["candidates"].clone()), (ErrorCode::ElementNotFound, json!([])));
+    // A batch whose listing was cut re-reads by query; the closest names still come from its full listing.
+    let cut = batch(json!([{"tool":"click","find":"저장 버튼"}]), |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[]]))),
+        "browser.snapshot" if is_listing(method, params) => { let mut page = form(); page["frames"][0]["elementsTruncated"] = json!(true); now(page) }
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"page"})),
+        other => panic!("{other} must not run"),
+    }).await;
+    assert_eq!(cut.outcome.error.as_ref().unwrap().details["candidates"], json!([{"ref":"s1f0e4","role":"button","name":"저장"}]));
+}
+
 #[tokio::test]
 async fn a_name_on_a_page_the_user_handled_is_not_read_for_the_model() {
     let run = drive(|state, op| tokio::spawn(async move {
