@@ -86,6 +86,17 @@ test('images at or above the threshold are passed in trajectory order, at most 5
   assert.equal(selectImages(images, { threshold: 6 }).used.length, 0);
 });
 
+test('with an attach limit the final call gets the highest-scoring images, later ones first on a tie, in trajectory order', () => {
+  const images = [3, 5, 4, 2, 5, 3, 4, 3].map((score, i) => ({ file: 'f' + i, score, reasoning: 'r' + i }));
+  const { used, thoughts, passed } = selectImages(images, { attach: 4 });
+  assert.deepEqual(used.map(image => image.file), ['f1', 'f2', 'f4', 'f6']);
+  assert.equal(passed, 7);
+  assert.deepEqual(thoughts, ['r0', 'r1', 'r2', 'r4', 'r5', 'r6', 'r7'], 'every passing reasoning is kept');
+  assert.deepEqual(selectImages(images, { attach: 3 }).used.map(image => image.file), ['f1', 'f4', 'f6']);
+  assert.deepEqual(selectImages(images, { attach: 7 }).used.map(image => image.file), ['f0', 'f1', 'f2', 'f4', 'f5', 'f6', 'f7']);
+  assert.equal(selectImages(images).used.length, 7, 'no limit unless one is given');
+});
+
 test('the judge config denies every tool, carries no MCP server and only the judge agent', () => {
   const config = buildJudgeConfig({ model, permitted, system: 'S' });
   assert.equal(config.mcp, undefined);
@@ -128,12 +139,13 @@ if (args[0] === 'run' && mode === 'hang') sleep(60000);
 if (mode === 'image-fail' && files[0] === 'image-1.png') process.exit(1);
 if (mode === 'image-fail' && files.length) sleep(300);
 const limited = path.join(__dirname, 'limited');
-if ((mode === 'rate-always' || (mode === 'rate-once' && !fs.existsSync(limited))) && files.length) { fs.writeFileSync(limited, '1'); console.log(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { statusCode: 429, message: 'rate limit' } } })); process.exit(0); }
+if ((mode === 'rate-always' || (mode === 'rate-once' && !fs.existsSync(limited))) && files.length) { fs.writeFileSync(limited, '1'); console.log(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { statusCode: 429, message: 'rate limit' } } })); process.exit(fs.existsSync(path.join(__dirname, 'exit-1')) ? 1 : 0); }
 let text;
 if (system.startsWith('You are an expert tasked')) text = '**Key Points**:\\n1. Open the item\\n2. Read the price';
 else if (system.startsWith('You are an expert evaluator')) text = '**Reasoning**: Image ' + files.join(',') + ' via ' + config.model + '\\n**Score**: ' + (prompt.includes('Task') ? (files[0].endsWith('-2.png') ? 2 : 5) : 1);
 else {
   if (mode === 'crash') { console.error('boom from ' + config.providers.synthvendor.settings.baseURL); process.exit(1); }
+  if (mode === 'refused' && files.length > 2) { console.log(JSON.stringify({ type: 'error', error: { type: 'provider.invalid-request', message: 'Too many images for ' + config.providers.synthvendor.settings.baseURL, status: 400 } })); process.exit(1); }
   text = mode === 'garbled' ? 'I cannot decide.' : 'Thoughts: saw ' + files.join(',') + ' with key sk-synthetic-0123456789abcdef; answer line ' + (prompt.includes('Final answer reported to the user') ? 'present' : 'absent') + '\\nStatus: "success"';
 }
 console.log(JSON.stringify({ type: 'step_start', part: {} }));
@@ -243,6 +255,32 @@ test('a provider rate limit is retried after a pause in a fresh root; a persiste
   assert.equal(always.status, 'error');
   assert.match(always.error, /rate limit/);
   assert.deepEqual(readdirSync(f.tmp), []);
+});
+
+test('a refused request names what the provider said; an attach limit keeps the final call within it', async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.bin, 'mode'), 'refused');
+  const screenshots = Array.from({ length: 5 }, (_, i) => { const path = join(f.runDir, 'trajectory', 'shot-' + i + '.png'); writeFileSync(path, 'x'); return path; });
+  const options = { task: 'Find X.', actions: ['Open'], screenshots, opencode: f.opencode, globalConfig: f.globalConfig, model, permittedProvider: 'synthvendor', concurrency: 2, tmp: f.tmp };
+  const refused = await judgeTask(options);
+  assert.equal(refused.status, 'error');
+  assert.match(refused.error, /exit 1.*HTTP 400.*Too many images/);
+  assertClean(JSON.stringify(refused));
+  const limited = await judgeTask({ ...options, attachLimit: 2 });
+  assert.equal(limited.status, 'success');
+  assert.deepEqual(limited.used, ['shot-3.png', 'shot-4.png']);
+  assert.equal(limited.passed, 4, 'the second image scores below the threshold');
+  assert.equal(limited.attachLimit, 2);
+  assert.match(limited.thoughts, /saw image-4\.png,image-5\.png /);
+  assert.deepEqual(readdirSync(f.tmp), []);
+});
+
+test('a rate limit reported with a failing exit code is retried too', async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.bin, 'mode'), 'rate-once');
+  writeFileSync(join(f.bin, 'exit-1'), '1');
+  const result = await judgeTask({ task: 'Find X.', actions: ['Open'], screenshots: f.screenshots.slice(0, 1), opencode: f.opencode, globalConfig: f.globalConfig, model, permittedProvider: 'synthvendor', tmp: f.tmp, retryDelaysMs: [10] });
+  assert.equal(result.status, 'success');
 });
 
 test('writeJudgeFile scrubs what it writes', (t) => {

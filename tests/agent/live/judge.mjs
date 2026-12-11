@@ -1,6 +1,7 @@
 // WebJudge (Online-Mind2Web) on the permitted model through isolated OpenCode v2 runs.
 // Steps, prompts, parsing, threshold and image limit follow src/methods/webjudge_online_mind2web.py
 // (OSU-NLP-Group/Online-Mind2Web, commit 0e00e251cd32ac8f6aa9d08d9e3474b63bd02330, MIT License).
+// The one difference is ATTACH_LIMIT below.
 import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { mkdir, mkdtemp, writeFile, copyFile, rm, readFile, readdir } from 'node:fs/promises';
@@ -14,6 +15,9 @@ import { KEY_POINTS_SYSTEM, KEY_POINTS_PROMPT, IMAGE_SYSTEM, IMAGE_PROMPT, FINAL
 
 export const SCORE_THRESHOLD = 3;
 export const MAX_IMAGE = 50;
+// Not from WebJudge: the permitted model refuses a request with more than 8 images (HTTP 400, measured
+// 2026-12-11: 8 pass, 9 fail), so the final call attaches at most this many. Every passing reasoning stays.
+export const ATTACH_LIMIT = 8;
 export const SOURCE = { repo: 'https://github.com/OSU-NLP-Group/Online-Mind2Web', file: 'src/methods/webjudge_online_mind2web.py', commit: '0e00e251cd32ac8f6aa9d08d9e3474b63bd02330', license: 'MIT' };
 export const JUDGE_PERMISSIONS = [{ action: '*', resource: '*', effect: 'deny' }];
 
@@ -65,10 +69,14 @@ export function parseStatus(reply) {
 /** The reply without its status lines and its leading `Thoughts:` label. */
 export const parseThoughts = reply => String(reply).split(/\r?\n/).filter(line => !STATUS_LINE.test(line)).join('\n').trim().replace(/^[\s*#]*thoughts?[\s*]*:\s*/i, '').trim();
 
-/** Images scoring >= threshold in trajectory order, the first `max`; non-empty reasonings likewise. */
-export function selectImages(images, { threshold = SCORE_THRESHOLD, max = MAX_IMAGE } = {}) {
+/** Images scoring >= threshold in trajectory order, the first `max`; non-empty reasonings likewise.
+ * With `attach` below their number, `used` is the `attach` highest-scoring of them (the later image wins a
+ * tie, as the end of a trajectory shows the outcome), still in trajectory order. */
+export function selectImages(images, { threshold = SCORE_THRESHOLD, max = MAX_IMAGE, attach = max } = {}) {
   const passed = images.filter(image => image.score >= threshold);
-  return { used: passed.slice(0, max), thoughts: passed.map(image => image.reasoning).filter(Boolean).slice(0, max) };
+  const kept = passed.slice(0, max);
+  const best = new Set(kept.map((image, at) => ({ image, at })).sort((a, b) => b.image.score - a.image.score || b.at - a.at).slice(0, attach).map(entry => entry.image));
+  return { used: kept.filter(image => best.has(image)), thoughts: passed.map(image => image.reasoning).filter(Boolean).slice(0, max), passed: passed.length };
 }
 
 // ---- isolated configuration ----
@@ -122,6 +130,19 @@ function install() {
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.on(signal, () => { cleanupSync(); if (process.listenerCount(signal) === 1) process.exit(code); });
 }
 
+/** What a failed `run` said in its JSON events: the kind of failure and the provider's own message. */
+function reportedFailure(stdout) {
+  for (const line of stdout.split('\n')) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const reason = event && typeof event === 'object' ? stopReason([event], '', true) : null;
+    if (!reason) continue;
+    const said = [event.error?.message, event.error?.data?.message].find(value => typeof value === 'string' && value.trim());
+    return reason + (said ? ': ' + said.replace(/\s+/g, ' ').trim().slice(0, 300) : '');
+  }
+  return '';
+}
+
 /** One OpenCode command as a tracked process group; JSON events are parsed for `run`. */
 function opencodeCommand(opencode, args, env, cwd, timeoutMs) {
   return new Promise((resolveRun, reject) => {
@@ -139,7 +160,7 @@ function opencodeCommand(opencode, args, env, cwd, timeoutMs) {
       killGroup(child, 'SIGKILL'); live.delete(child);
       const ms = Math.round(performance.now() - started);
       if (timedOut) return reject(new Error('OpenCode ' + args[0] + ' exceeded ' + timeoutMs + ' ms'));
-      if (code !== 0) return reject(new Error('OpenCode ' + args[0] + ' failed (exit ' + code + '): ' + stderr.trim().split('\n').slice(-3).join(' ').slice(0, 400)));
+      if (code !== 0) return reject(new Error('OpenCode ' + args[0] + ' failed (exit ' + code + '): ' + (reportedFailure(stdout) || stderr.trim().split('\n').slice(-3).join(' ').slice(0, 400))));
       resolveRun({ stdout, stderr, ms });
     });
   });
@@ -212,17 +233,18 @@ const scrubDeep = (value, scrub) => typeof value === 'string' ? scrub(value) : A
  * Judges one trajectory. `screenshots` are file paths in trajectory order; `actions` are strings.
  * Returns `{ status: 'success'|'failure'|'error', thoughts, keyPoints, images, used, ... }`, scrubbed.
  */
-export async function judgeTask({ task, actions, answer, screenshots = [], includeAnswer = true, opencode, globalConfig = join(homedir(), '.config', 'opencode', 'opencode.json'), model, permittedProvider, concurrency = 4, timeoutMs = 300000, threshold = SCORE_THRESHOLD, maxImages = MAX_IMAGE, tmp = tmpdir(), retryDelaysMs }) {
+export async function judgeTask({ task, actions, answer, screenshots = [], includeAnswer = true, opencode, globalConfig = join(homedir(), '.config', 'opencode', 'opencode.json'), model, permittedProvider, concurrency = 4, timeoutMs = 300000, threshold = SCORE_THRESHOLD, maxImages = MAX_IMAGE, attachLimit = ATTACH_LIMIT, tmp = tmpdir(), retryDelaysMs }) {
   if (typeof task !== 'string' || !task.trim()) throw new Error('task must be a non-empty string');
   const history = actionHistory(actions, answer, includeAnswer);
   if (!opencode) throw new Error('Pass the OpenCode v2 executable');
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('concurrency must be a positive integer');
+  if (!Number.isInteger(attachLimit) || attachLimit < 1) throw new Error('attachLimit must be a positive integer');
   if (permittedProvider !== splitModel(model).providerID) throw new Error('The model must belong to the permitted provider');
   const permitted = readPermittedProvider(globalConfig, model);
   const scrub = createScrubber(secretsFor(permitted, model));
   // Neutral names keep trajectory file names (and their folders) out of the request.
   const files = screenshots.map((source, i) => ({ source, file: basename(source), name: 'image-' + (i + 1) + (extname(source).toLowerCase() || '.png') }));
-  const result = { status: 'error', thoughts: '', keyPoints: '', images: [], used: [], includeAnswer, answerIncluded: history.length > actions.length, model: ALIAS, threshold, maxImages, judge: SOURCE, calls: [] };
+  const result = { status: 'error', thoughts: '', keyPoints: '', images: [], used: [], includeAnswer, answerIncluded: history.length > actions.length, model: ALIAS, threshold, maxImages, attachLimit, passed: 0, judge: SOURCE, calls: [] };
   install();
   const root = await mkdtemp(join(tmp, 'judge-'));
   roots.add(root);
@@ -244,8 +266,9 @@ export async function judgeTask({ task, actions, answer, screenshots = [], inclu
       record(file.name, reply.ms);
       return { file: file.file, ...parseImageReply(reply.text), name: file.name, reply: reply.text };
     });
-    const { used, thoughts } = selectImages(result.images, { threshold, max: maxImages });
+    const { used, thoughts, passed } = selectImages(result.images, { threshold, max: maxImages, attach: attachLimit });
     result.used = used.map(image => image.file);
+    result.passed = passed;
 
     const final = await ask({ ...common, name: 'final', config: config(FINAL_SYSTEM), prompt: finalPrompt({ task, keyPoints: result.keyPoints, actions: history, thoughts, images: used.length }), files: used.map(image => files.find(file => file.name === image.name)) });
     record('final', final.ms);

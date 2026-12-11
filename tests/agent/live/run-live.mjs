@@ -16,6 +16,7 @@ import { SOURCE, DEFAULT_DEST, LEVELS } from './tasks.mjs';
 import { probeList, classifyVisit, buildSet } from './probe-lib.mjs';
 import { redactor } from '../suite-lib.mjs';
 import { assertNeutralPath } from '../runner-v2.mjs';
+import { ATTACH_LIMIT } from './judge.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests/agent/live/sample-100.json] [--reserve N] [--reuse <earlier probe dir>]   (model-free; writes probe.json and set.json)
@@ -174,7 +175,7 @@ for (const { taskId } of plan.tasks) {
 const replaced = plan.replaced ?? [];
 const summary = summarizeLive(entries, replaced);
 const live = { label: plan.label, source: plan.source, set: plan.set ?? null, sample: plan.sample ?? null, seed: plan.seed, limit: plan.limit, startedAt: plan.startedAt, writtenAt: new Date().toISOString(),
-  judge: { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true }, codemode: process.env.AB_CODEMODE ?? null, builds: ran,
+  judge: { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true, attachLimit: ATTACH_LIMIT }, codemode: process.env.AB_CODEMODE ?? null, builds: ran,
   replaced, shortfall: plan.shortfall ?? {}, missing, summary, tasks: entries };
 await writeFile(join(dir, 'live.json'), redact(JSON.stringify(live, null, 2)) + '\n', { mode: 0o600 });
 console.log(redact(renderLive(summary)));
