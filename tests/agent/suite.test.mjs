@@ -73,3 +73,13 @@ test('redactor removes the model and provider values and the bare model id', () 
   assert.equal(redact('ran vendorx/Model One via vendorx (Model One)'), 'ran [model] via [provider] ([model])');
   assert.equal(redactor({})('plain'), 'plain');
 });
+
+test('a run in which the model called no tool stays a failure and is counted apart', () => {
+  const silent = { ...m(1, 100, 5000), toolCalls: 0 }, worked = { ...m(9, 100, 5000), toolCalls: 8 };
+  const rows = runRows({ metrics: metrics([run(1, false, silent), run(2, true, worked)]), timeline: null, requested: 2 });
+  assert.deepEqual(rows.map(r => r.noToolCalls ?? false), [true, false]);
+  const total = aggregate(rows);
+  assert.equal(total.noToolRuns, 1);
+  assert.deepEqual(total.success, { passed: 1, total: 2 });
+  assert.equal('noToolRuns' in aggregate(rows.slice(1)), false);
+});

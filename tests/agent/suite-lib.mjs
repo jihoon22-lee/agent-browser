@@ -30,7 +30,7 @@ export function runRows({ metrics, timeline, requested }) {
     const r = metrics?.runs?.find(x => x.index === i + 1), mm = r?.metrics, t = mm?.tokens;
     return { index: i + 1, success: r?.success === true, modelSteps: num(mm?.modelSteps), bridgeCalls: bridge.get(i + 1) ?? null, executeCalls: num(mm?.executeCalls),
       tokens: t && [t.input, t.output, t.reasoning].every(Number.isFinite) ? t.input + t.output + t.reasoning : null, cacheRead: num(t?.cacheRead),
-      elapsedSec: Number.isFinite(mm?.elapsedMs) ? Math.round(mm.elapsedMs / 100) / 10 : null, ...(r?.toolLessAttempts ? { toolLessAttempts: r.toolLessAttempts } : {}) };
+      elapsedSec: Number.isFinite(mm?.elapsedMs) ? Math.round(mm.elapsedMs / 100) / 10 : null, ...(mm?.toolCalls === 0 ? { noToolCalls: true } : {}) };
   });
 }
 
@@ -39,10 +39,11 @@ export function stats(values) {
   if (!n) return { median: null, min: null, max: null, n: 0 };
   return { median: n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2, min: v[0], max: v[n - 1], n };
 }
-/** `toolLessRetries`: attempts repeated because OpenCode had not offered the browser tools yet (see run-agent.mjs). */
+/** `noToolRuns`: runs in which the model answered without calling any tool (a refusal, or tool calls written as text).
+ *  They are model failures and stay in the success rate; the count explains a step minimum of 1. */
 export const aggregate = rows => {
-  const retried = rows.reduce((sum, r) => sum + (r.toolLessAttempts ?? 0), 0);
-  return { success: { passed: rows.filter(r => r.success).length, total: rows.length }, ...Object.fromEntries(METRICS.map(k => [k, stats(rows.map(r => r[k]))])), ...(retried ? { toolLessRetries: retried } : {}) };
+  const silent = rows.filter(r => r.noToolCalls).length;
+  return { success: { passed: rows.filter(r => r.success).length, total: rows.length }, ...Object.fromEntries(METRICS.map(k => [k, stats(rows.map(r => r[k]))])), ...(silent ? { noToolRuns: silent } : {}) };
 };
 
 /** `tasks`: [{id, requested, evidenceDir, metrics, timeline, note?}]. `env` supplies only Bridge/extension paths, reduced to basenames. */
@@ -65,7 +66,7 @@ export function renderSuite(suite) {
   const line = (name, a) => [name, `${a.success.passed}/${a.success.total}`, ...METRICS.map(k => range(a[k]))];
   return `suite ${suite.label} · OpenCode ${suite.opencodeVersion ?? '?'} · codemode ${suite.codemode ?? '?'} · bridge ${suite.bridge} · extension ${suite.extension}\n`
     + table([['task', 'success', ...METRICS.map(k => k + ' med [min-max]')], ...Object.entries(suite.tasks).map(([id, a]) => line(id, a)), line('overall', suite.overall)])
-    + (suite.overall.toolLessRetries ? `\nattempts repeated because the browser tools were not offered yet: ${suite.overall.toolLessRetries}` : '');
+    + (suite.overall.noToolRuns ? `\nruns in which the model called no tool (counted as failures): ${suite.overall.noToolRuns}` : '');
 }
 
 /** Per task and overall: success rates and median deltas (b - a). Overlapping min-max ranges are "within spread". */
