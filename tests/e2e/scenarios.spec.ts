@@ -283,6 +283,27 @@ test('R25 saving the same correct pairing token repairs a halted connection',asy
   if(!listed.ok){expect(listed.error?.code).toBe('BROWSER_DISCONNECTED');await world.ok('browser_tabs',{action:'list'});}
 });
 
+test('the Code Mode setting on the options page is kept by the Bridge and starts off',async()=>{
+  const { readFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await world.adminPage.reload();
+  const box=world.adminPage.getByLabel('코드 모드 사용');
+  await expect(box).toBeEnabled();
+  await expect(box).not.toBeChecked();
+  expect(await world.admin('settings.get')).toMatchObject({codeMode:false,codeModeChosen:false});
+  // The box shows what the Bridge kept, so it changes when the answer arrives, not on the click.
+  await box.click();
+  await expect(box).toBeChecked();
+  await expect.poll(()=>world.admin('settings.get')).toMatchObject({codeMode:true,codeModeChosen:true});
+  expect(JSON.parse(await readFile(join(world.bridge.home,'runtime.json'),'utf8')).codeMode).toBe(true);
+  await world.adminPage.getByRole('heading',{name:'코드 모드'}).scrollIntoViewIfNeeded();
+  await world.adminPage.screenshot({path:test.info().outputPath('code-mode-setting.png')});
+  await world.adminPage.reload();
+  await expect(world.adminPage.getByLabel('코드 모드 사용')).toBeChecked();
+  await world.adminPage.getByLabel('코드 모드 사용').click();
+  await expect.poll(()=>world.admin('settings.get')).toMatchObject({codeMode:false,codeModeChosen:true});
+});
+
 test('R21 resuming rejects refs from the stopped operation and uses the new attach snapshot',async()=>{
  const {page,operationId,snap}=await setup('search.html');const old=ref(snap,'검색어');
  await world.admin('operation.abort',{operationId});
