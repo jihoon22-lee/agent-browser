@@ -137,7 +137,26 @@ export function bindTarget(el: Element): () => void {
 }
 
 let tables: RefTable[] = [];
-export function resetRegistry() { tables = []; }
+/** Tables for refs given out apart from a snapshot's list (`sideRefs`). They are kept on their own, so
+ * giving such refs out never evicts a snapshot the model still holds refs from. */
+let sideTables: RefTable[] = [];
+const SIDE_KEEP = 3;
+/** Side refs are numbered from here, far past any position in a frame's element list. */
+const SIDE_FROM = 1_000_000, SIDE_STEP = 100;
+let sideCount = 0;
+export function resetRegistry() { tables = []; sideTables = []; }
+/** Refs for elements the model was not shown by a snapshot but is now told about. They carry the
+ * id of this frame's latest snapshot, which the background has bound to the operation, tab and
+ * document, so they are checked exactly as that snapshot's own refs are. None before a first snapshot. */
+export function sideRefs(els: Element[]): string[] {
+  const latest = tables.at(-1);
+  if (!latest || !els.length) return [];
+  const table = new RefTable(latest.snapshotId, latest.frameId, SIDE_FROM + (sideCount++ % 1000) * SIDE_STEP);
+  const refs = els.slice(0, SIDE_STEP).map(el => table.add(el));
+  sideTables.push(table);
+  while (sideTables.length > SIDE_KEEP) sideTables.shift();
+  return refs;
+}
 /** Publishes a snapshot's table. A snapshot registers only when done, so reading it cannot evict the
  * table it is compared with. Older tables leave the registry; their baselines are no longer needed. */
 export function registerTable(t: RefTable): RefTable {
@@ -176,7 +195,8 @@ export function findRef(el: Element): string | undefined {
 export function resolveRef(ref: string, allowDetached = false, scope: RefScope = 'record'): Element {
   const p = RefTable.parse(ref);
   if (!p) throw new ProtocolError("ELEMENT_NOT_FOUND", `"${ref}" is not an element ref. Use a ref like s3f0e12 from browser_snapshot.`);
-  const t = findTable(p.snapshotId, p.frameId);
+  const t = sideTables.find(side => side.snapshotId === p.snapshotId && side.frameId === p.frameId && p.index >= side.listed.from && p.index <= side.listed.to)
+    ?? findTable(p.snapshotId, p.frameId);
   if (t && (p.index < t.listed.from || p.index > t.listed.to)) {
     // A number the snapshot never printed, usually one counted on past the end of a cut list. Another
     // snapshot of the same part would not print it either. Where a plain list has a part that could hold

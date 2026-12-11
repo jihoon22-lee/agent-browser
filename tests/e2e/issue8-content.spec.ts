@@ -98,6 +98,33 @@ test('a ref counted on past a cut list inside an iframe is answered with that fr
   await world.ok('browser_fill',{operationId,ref:listed[0].ref,text:'x'});
   expect(await child.locator('[aria-label="field41"]').inputValue()).toBe('x');
 });
+test('a target under a consent layer is answered with that layer\'s controls',async()=>{
+  const page=await world.open('hit-target.html');
+  await page.evaluate(()=>{
+    const layer=document.createElement('div');
+    layer.id='consent'; layer.style.cssText='position:fixed;inset:0;z-index:99;background:#fff';
+    layer.innerHTML='<div><p>We value your privacy. This site uses cookies.</p><a href="#policy">Cookie policy</a> <button id="accept">Accept all</button> <button id="reject">Reject</button></div>';
+    layer.querySelector('#accept')!.addEventListener('click',()=>layer.remove());
+    document.body.append(layer);
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
+  // The model's snapshot stays usable however often the covered click is refused.
+  let refused:any;
+  for(let i=0;i<7;i++) refused=await world.mcp.call('browser_click',{operationId,ref:idle});
+  expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  const covering=refused.error.details.coveredBy;
+  expect(covering.text).toContain('We value your privacy');
+  expect(covering.controls.map((c:any)=>c.name)).toEqual(['Accept all','Reject','Cookie policy']);
+  expect(covering.controls[0]).toMatchObject({role:'button'});
+  expect(refused.error.message).toContain('details.coveredBy.controls');
+  await world.ok('browser_click',{operationId,ref:covering.controls[0].ref});
+  expect(await page.locator('#consent').count()).toBe(0);
+  await world.ok('browser_click',{operationId,ref:idle});
+  // A control of the layer is an ordinary ref: one that is gone answers as stale.
+  const gone=await world.mcp.call('browser_click',{operationId,ref:covering.controls[1].ref});
+  expect(gone.error).toMatchObject({code:'STALE_ELEMENT'});
+});
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{

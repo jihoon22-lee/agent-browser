@@ -2,8 +2,8 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isRendered, rangeBounds, walkDeep } from "./dom";
-import { findRef, resolveRef } from "./refs";
+import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isRendered, rangeBounds, roleOf, walkDeep } from "./dom";
+import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
 import { observePage } from "./observe";
@@ -93,8 +93,14 @@ function assertInteractable(el: Element, allowScroll = true): Point | undefined 
   const top = points[0] ? topAt(points[0]) : null;
   if (top) {
     const coveringRef = findRef(top);
-    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el)} is covered by another element.`, "never",
-      { coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}) } });
+    // What covers a target is most often a consent banner or a dialog. Its own controls are what
+    // gets it out of the way, and a snapshot may list them far from the target or past its limit.
+    const { layer, controls } = coveringLayer(top, el);
+    const refs = sideRefs(controls);
+    const text = clipText((layer.textContent ?? "").replace(/\s+/g, " ").trim(), 200);
+    const listed = refs.map((ref, at) => ({ ref, role: roleOf(controls[at]!), name: clipText(accessibleName(controls[at]!), 80) }));
+    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el)} is covered by another element.${listed.length ? " Its controls are in details.coveredBy.controls: close or answer it with one of them, then repeat this action." : ""}`, "never",
+      { coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
   }
   // Nothing is hit outside the viewport: the element could not be scrolled into it (fixed or
   // clipped off screen). A visually hidden native control is used through its label instead.
@@ -102,6 +108,32 @@ function assertInteractable(el: Element, allowScroll = true): Point | undefined 
   if (points[0] && !inViewport(points[0]) && !labelled)
     throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el) || el.tagName} is outside the viewport and cannot be scrolled into view.`);
   return points[0];
+}
+
+const COVER_CONTROLS = 8;
+/** The layer `top` belongs to and the controls a user would answer it with. The layer is the nearest
+ * ancestor of the covering element that is a dialog or stays fixed over the page; failing that, the
+ * nearest one holding a control. It never reaches an ancestor of the covered target. Buttons come
+ * first: closing and accepting are buttons far more often than links. */
+function coveringLayer(top: Element, el: Element): { layer: Element; controls: Element[] } {
+  const holdsTarget = (node: Element) => { for (let at: Element | null = el; at; at = composedParent(at)) if (at === node) return true; return false; };
+  const usable = (node: Element) => isInteractive(node) && !isDisabled(node) && isRendered(node, { checkLayout: true }) && !!accessibleName(node);
+  const controlsOf = (node: Element) => {
+    const found: Element[] = usable(node) ? [node] : [];
+    const visit = (root: Element | ShadowRoot) => { for (const inner of root.querySelectorAll("*")) { if (usable(inner)) found.push(inner); if (inner.shadowRoot) visit(inner.shadowRoot); } };
+    visit(node); if (node.shadowRoot) visit(node.shadowRoot);
+    return found;
+  };
+  let layer: Element = top, withControl: Element | undefined;
+  for (let node: Element | null = top; node && !holdsTarget(node); node = composedParent(node)) {
+    const position = getComputedStyle(node).position;
+    if (node.matches("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]") || position === "fixed" || position === "sticky") { layer = node; withControl = undefined; break; }
+    if (!withControl && controlsOf(node).length) withControl = node;
+  }
+  if (withControl) layer = withControl;
+  const controls = controlsOf(layer);
+  const buttons = controls.filter(control => roleOf(control) === "button");
+  return { layer, controls: [...buttons, ...controls.filter(control => !buttons.includes(control))].slice(0, COVER_CONTROLS) };
 }
 
 /** What a click can change without a DOM mutation: a checkbox or radio toggled through its `checked`
