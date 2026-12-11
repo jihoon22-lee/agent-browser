@@ -186,20 +186,26 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
         }
         "close" => {
             let Some(op_id) = args["operationId"].as_str() else { return operation_required(NAME) };
-            // Target is the current operation tab; never accept an arbitrary tabId. Naming the current tab is the same request.
-            let queued = state.ops.with_checked(op_id, true, |op| {
+            // Without tabId, or naming it, the current tab; otherwise only a tab this operation holds
+            // (attached, opened, adopted or switched to). Never a tab the user did not hand to it.
+            let queued = state.ops.with_checked(op_id, false, |op| {
+                let tab = args["tabId"].as_i64().unwrap_or(op.current_tab);
+                let current = tab == op.current_tab;
+                if current && op.current_tab_closed {
+                    return Err(RpcError::new(ErrorCode::TabClosed, Retry::Never, "The operation's current tab was closed. Use browser_tabs action=switch or release.").with_details(json!({ "tabId": op.current_tab })));
+                }
+                if !current && !op.tabs.contains(&tab) {
+                    return Err(invalid(format!("Tab {tab} does not belong to this operation, so it was not closed. close takes a tabId this operation attached, opened or switched to ({:?}), or none for the current tab ({}).", op.tabs, op.current_tab)));
+                }
                 ensure_not_held(op)?;
                 if op.needs_observation {return Err(observation_required(op));}
-                if args.get("tabId").is_some_and(|named| named.as_i64() != Some(op.current_tab)) {
-                    return Err(invalid(format!("close takes no tabId: it closes the operation's current tab ({}). To close another tab, switch to it first, then call close without tabId.", op.current_tab)));
-                }
-                let mut params = json!({"operationId":op.id,"generation":op.generation,"tabId":op.current_tab}).as_object().cloned().expect("object");
+                let mut params = json!({"operationId":op.id,"generation":op.generation,"tabId":tab}).as_object().cloned().expect("object");
                 confirm_params(caller, &mut params);
                 reply_within(&mut params, DEFAULT_TIMEOUT);
                 let queued = state.registry.queue_command_for(&op.client_id,"browser.tabs.close",Value::Object(params),CommandClass::Write)?;
-                Ok((op.current_tab, queued))
+                Ok((tab, current, queued))
             });
-            let (tab_id, queued) = match queued {
+            let (tab_id, current, queued) = match queued {
                 Ok(value) => value,
                 Err(error) => return ToolOutcome::rejected(NAME,Some(op_id),error),
             };
@@ -207,13 +213,20 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
                 Ok(data) if data["closed"] == true => {
                     state.ops.remove_tab_for_operation(op_id, tab_id);
                     let remaining = state.ops.check_active(op_id).ok();
+                    let next = if current { "Snapshot the restored target before continuing; if none remains, switch to an explicit listed HTTP(S) tab or create a new tab with this operationId." }
+                        else { "The current tab is unchanged; its refs still apply." };
                     ToolOutcome::success(NAME,Some(op_id),true,Executed::Yes,json!({"closed":true}),
                         json!({"tabId":tab_id,"operationTabs":remaining.as_ref().map(|op| &op.tabs),
                             "abortedAfter":remaining.is_none(),
                             "currentTab":remaining.as_ref().filter(|op|!op.current_tab_closed).map(|op|op.current_tab),
-                            "nextStep":"Snapshot the restored target before continuing; if none remains, switch to an explicit listed HTTP(S) tab or create a new tab with this operationId."}))
+                            "nextStep":next}))
                 }
                 Ok(_) => delivered_failure(Some(op_id),RpcError::new(ErrorCode::ExecutionUnknown,Retry::Unsafe,"Closure was not confirmed. Inspect tabs before retrying.")),
+                // The extension closes only a tab this operation has read; another tab may never have been.
+                Err(mut error) if !current && error.code == ErrorCode::StaleElement => {
+                    error.message = format!("Tab {tab_id} was not closed: this operation has not read its current page. Switch to it, take browser_snapshot, then close it.");
+                    delivered_failure(Some(op_id),error)
+                }
                 Err(error) => delivered_failure(Some(op_id),error),
             }
         }

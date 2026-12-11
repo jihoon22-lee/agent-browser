@@ -532,6 +532,34 @@ it('F6 reports the new tab before its page finishes loading',async()=>{
   try {await vi.advanceTimersByTimeAsync(1000);expect(settled).toMatchObject({executed:true,openedTabs:[{tabId:9,status:'loading'}]});}
   finally {h.disconnect();await work;vi.useRealTimers();}
 });
+/** A link opened in a new tab: its page commits a moment after the tab exists. */
+function newTabWorld(conditions: () => boolean) {
+  const w=world(),probes:number[]=[];let committed=false;
+  w.api.tabsCreate=async p=>{const t={id:9,windowId:10,url:'',pendingUrl:p.url,status:'loading',active:false} as chrome.tabs.Tab;w.tabs.set(9,t);if(committed)commit();return {...t};};
+  const base=w.api.sendToFrame;
+  w.api.sendToFrame=async(tab,frame,msg:any)=>{
+    if(msg.method==='link')return {ok:true,result:{url:'https://example.test/child'}};
+    if(msg.method==='conditions'){probes.push(tab);return {ok:true,result:{conditions:{text:conditions()}}};}
+    return base(tab,frame,msg);
+  };
+  const commit=()=>{committed=true;const t=w.tabs.get(9);if(t)Object.assign(t,{url:'https://example.test/child',pendingUrl:undefined,status:'complete'});w.frames.set(9,[{frameId:0,documentId:'child',url:'https://example.test/child'}]);};
+  return {w,probes,commit};
+}
+it('R4 a newTab click waits in the tab it opened, after its page commits',async()=>{
+  const {w,probes,commit}=newTabWorld(()=>true),h=createHandlers(w.api,memorySessionStore()),ref=await firstRef(h);
+  const work=h(request('browser.click',{ref,newTab:true,waitFor:{text:'이름',timeoutMs:2000}}));
+  await new Promise(r=>setTimeout(r,150));
+  expect(probes).toEqual([]);
+  commit();
+  const result:any=await work;
+  expect(result).toMatchObject({executed:true,openedTabs:[{tabId:9,sourceTabId:1}],verified:{expectationMet:true,met:'all',conditions:['text']}});
+  expect(probes.length).toBeGreaterThan(0);expect(probes.every(tab=>tab===9)).toBe(true);
+});
+it('R4 an unmet wait in the new tab still reports the tab, so the operation keeps it',async()=>{
+  const {w,commit}=newTabWorld(()=>false),h=createHandlers(w.api,memorySessionStore()),ref=await firstRef(h);commit();
+  const result:any=await h(request('browser.click',{ref,newTab:true,waitFor:{text:'이름',timeoutMs:200}}));
+  expect(result).toMatchObject({executed:true,openedTabs:[{tabId:9}],verified:{expectationMet:false},waitError:{code:'TIMEOUT'}});
+});
 it('F7 refGone plus a tab URL condition survives content unload',async()=>{
   const w=world(),h=createHandlers(w.api,memorySessionStore()),ref=await firstRef(h);
   w.api.sendToFrame=async()=>{throw Error('unloaded');};

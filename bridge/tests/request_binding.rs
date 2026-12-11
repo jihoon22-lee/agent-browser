@@ -591,9 +591,9 @@ async fn a_finished_conversation_outside_the_panel_no_longer_holds_the_browser()
     let other = tool_as(&mut mcp, "ses_other", "browser_tabs", json!({"action":"attach","tabId":12})).await;
     assert_eq!(other["error"]["code"], "BROWSER_BUSY", "{other}");
     assert!(message(&other).contains("Another browser operation is running"), "{other}");
+    // Its own conversation attaching again moves inside the operation it holds.
     let own = tool_as(&mut mcp, "ses_cli", "browser_tabs", json!({"action":"attach","tabId":12})).await;
-    assert_eq!((own["error"]["code"].clone(), own["error"]["details"]["operationId"].clone()), (json!("BROWSER_BUSY"), attached["operationId"].clone()), "{own}");
-    assert!(message(&own).contains("This conversation already has a browser operation"), "{own}");
+    assert_eq!((own["ok"].clone(), own["operationId"].clone(), own["data"]["tab"]["tabId"].clone()), (json!(true), attached["operationId"].clone(), json!(12)), "{own}");
     // The conversation finished without releasing the browser.
     *f.world.lock().unwrap() = json!({"active": {}, "parents": {}});
     let other = tool_as(&mut mcp, "ses_other", "browser_tabs", json!({"action":"attach","tabId":12})).await;
