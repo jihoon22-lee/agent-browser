@@ -1,0 +1,57 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>계정 설정</title>
+<style>[role=dialog]{position:fixed;inset:30% 25% auto;background:#fff;border:2px solid #333;padding:16px}#backdrop{position:fixed;inset:0;background:#0006}</style></head>
+<body>
+<h1>계정 설정</h1>
+<div role="tablist" id="tabs" aria-label="설정 분류"></div>
+<section role="tabpanel" id="panel" aria-live="polite"></section>
+<p id="status" role="status"></p>
+<div id="modal" hidden><div id="backdrop"></div><div role="dialog" aria-modal="true" aria-labelledby="modal-title">
+<h2 id="modal-title">보안 설정 저장</h2><p>보안 설정을 바꾸면 다른 기기에서 다시 로그인해야 할 수 있습니다. 저장할까요?</p>
+<button type="button" id="confirm">확인</button> <button type="button" id="cancel">취소</button></div></div>
+<!--BENCH-->
+<script>
+const { tabs, fields } = window.BENCH;
+const panel = document.getElementById("panel"), status = document.getElementById("status"), modal = document.getElementById("modal");
+const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+let current = null, loadId = 0;
+const keys = (tab) => Object.keys(fields).filter((k) => fields[k].tab === tab);
+function control(key, value) {
+  const f = fields[key];
+  if (f.type === "checkbox") return `<p><label><input type="checkbox" id="${key}"${value ? " checked" : ""}> ${esc(f.label)}</label></p>`;
+  if (f.type === "text") return `<p><label for="${key}">${esc(f.label)}</label> <input id="${key}" value="${esc(value)}"></p>`;
+  if (f.type === "select") return `<p><label for="${key}">${esc(f.label)}</label> <select id="${key}">${f.options.map((o) => `<option${o === value ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></p>`;
+  return `<fieldset><legend>${esc(f.label)}</legend>${f.options.map((o) => `<label><input type="radio" name="${key}" value="${esc(o)}"${o === value ? " checked" : ""}> ${esc(o)}</label> `).join("")}</fieldset>`;
+}
+function read(key) {
+  const f = fields[key];
+  if (f.type === "checkbox") return document.getElementById(key).checked;
+  if (f.type === "radio") return document.querySelector(`input[name="${key}"]:checked`)?.value;
+  return document.getElementById(key).value;
+}
+async function store(tab) {
+  const values = Object.fromEntries(keys(tab).map((k) => [k, read(k)]));
+  const res = await fetch("/api/bench/settings", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tab, values }) });
+  status.textContent = (await res.json()).ok ? `${tab} 설정을 저장했습니다.` : "저장하지 못했습니다.";
+}
+async function open(tab) {
+  current = tab; const id = ++loadId;
+  for (const b of document.querySelectorAll("[role=tab]")) b.setAttribute("aria-selected", String(b.textContent === tab));
+  status.textContent = "";
+  panel.innerHTML = "<p>불러오는 중…</p>";
+  await new Promise((r) => setTimeout(r, 300 + Math.floor(Math.random() * 500)));
+  const { settings } = await (await fetch("/api/bench/settings")).json();
+  if (id !== loadId) return;
+  panel.innerHTML = `<h2>${esc(tab)}</h2>${keys(tab).map((k) => control(k, settings[k])).join("")}<p><button type="button" id="save">저장</button></p>`;
+  document.getElementById("save").addEventListener("click", () => {
+    if (tab === "보안") { modal.hidden = false; document.getElementById("confirm").focus(); } else store(tab);
+  });
+}
+document.getElementById("confirm").addEventListener("click", async () => { modal.hidden = true; await store("보안"); });
+document.getElementById("cancel").addEventListener("click", () => { modal.hidden = true; status.textContent = "저장을 취소했습니다."; });
+document.getElementById("tabs").replaceChildren(...tabs.map((t) => {
+  const b = document.createElement("button"); b.type = "button"; b.setAttribute("role", "tab"); b.textContent = t;
+  b.addEventListener("click", () => open(t)); return b;
+}));
+open(tabs[0]);
+</script>
+</body></html>

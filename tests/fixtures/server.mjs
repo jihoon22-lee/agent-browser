@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join, normalize, extname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { benchState, pageData, benchApi } from "./bench-server.mjs";
 
 const siteDir = join(fileURLToPath(new URL(".", import.meta.url)), "site");
 const args = process.argv.slice(2);
@@ -9,6 +10,8 @@ const arg = (name, def) => { const i = args.indexOf(name); return i >= 0 ? Numbe
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css" };
 let events = [];
 let submitCounts = {};
+let pages = [];
+let bench = benchState();
 const results = (q) => [1, 2, 3].map((id) => ({ id, title: `${q} 결과 ${id}` }));
 
 async function readJson(req) {
@@ -24,8 +27,19 @@ const send = (res, status, body, type = "application/json; charset=utf-8") => {
 function handler(req, res) {
   const url = new URL(req.url, "http://x");
   (async () => {
-    if (req.method === "POST" && url.pathname === "/__reset") { events = []; submitCounts = {}; return send(res, 200, { ok: true }); }
-    if (req.method === "GET" && url.pathname === "/__log") return send(res, 200, { events, submitCounts });
+    if (req.method === "POST" && url.pathname === "/__reset") {
+      const seed = Number(url.searchParams.get("seed") ?? 1);
+      if (!Number.isInteger(seed) || seed < 0) return send(res, 400, { error: "seed" });
+      events = []; submitCounts = {}; pages = []; bench = benchState(seed);
+      return send(res, 200, { ok: true, seed });
+    }
+    // Page loads live apart from `events`, whose exact contents other specs assert.
+    if (req.method === "GET" && url.pathname === "/__log") return send(res, 200, { events, submitCounts, pages, seed: bench.seed, cart: bench.cart, settings: bench.settings });
+    if (url.pathname.startsWith("/api/bench/")) {
+      const body = req.method === "POST" ? await readJson(req) : {};
+      const handled = benchApi(bench, req.method, url.pathname, body, (event) => events.push({ ...event, method: req.method, at: Date.now() }));
+      if (handled) return send(res, ...handled);
+    }
     if (req.method === "POST" && url.pathname === "/api/search") {
       const body = await readJson(req);
       events.push({ type: "search", body, at: Date.now() });
@@ -48,7 +62,10 @@ function handler(req, res) {
     const rel = normalize(decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname)).replace(/^([/\\])+/, "");
     if (rel.startsWith("..")) return send(res, 404, "not found", "text/plain");
     try {
-      const data = await readFile(join(siteDir, rel));
+      let data = await readFile(join(siteDir, rel));
+      if (extname(rel) === ".html") pages.push({ path: url.pathname, search: url.search, at: Date.now() });
+      const injected = rel.startsWith("bench/") && extname(rel) === ".html" ? pageData(bench, rel.replaceAll("\\", "/"), url) : null;
+      if (injected) data = String(data).replace("<!--BENCH-->", `<script>window.BENCH=${JSON.stringify(injected).replace(/</g, "\\u003c")};</script>`);
       // A cross-origin-isolated page: COEP require-corp by default, credentialless with ?coep=credentialless.
       const isolated = rel === "picker-coep.html" ? { "cross-origin-embedder-policy": url.searchParams.get("coep") === "credentialless" ? "credentialless" : "require-corp", "cross-origin-opener-policy": "same-origin" } : {};
       res.writeHead(200, { "content-type": types[extname(rel)] ?? "application/octet-stream", "cache-control": rel === "board-cache.html" ? "max-age=60" : "no-store", ...isolated });
