@@ -23,6 +23,8 @@ it("maps operations only from successful browser attach results", () => {
   const completed = (output: string, action = "attach") => ({ type: "tool", tool: "browser_browser_tabs", state: { status: "completed", input: { action }, output } });
   expect(operationBindings([{ info, parts: [completed(JSON.stringify({ ok: true, tool: "browser_tabs", operationId: "op-known" }))] }])).toEqual({ "op-known": "ses-known" });
   expect(operationBindings([{ info, parts: [completed(JSON.stringify({ ok: false, tool: "browser_tabs", operationId: "op-bad" })), completed(JSON.stringify({ ok: true, tool: "browser_tabs", operationId: "op-unrelated" }), "list")] }])).toEqual({});
+  const coded = { ...completed(JSON.stringify({ ok: true, tool: "browser_tabs", operationId: "op-coded" })), tool: "agentbrowser_browser_tabs" };
+  expect(operationBindings([{ info, parts: [coded] }])).toEqual({ "op-coded": "ses-known" });
 });
 it("never submits Enter during IME composition or with Shift", () => {
   expect(shouldSubmit({ key: "Enter", isComposing: true, shiftKey: false, keyCode: 13 })).toBe(false);

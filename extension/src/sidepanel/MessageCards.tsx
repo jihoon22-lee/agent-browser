@@ -1,7 +1,7 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { SafeMarkdown, safeLink } from "./SafeMarkdown";
 import { download, toolOutcome, type Data, type UiMessage } from "./workbench-state";
-import { targetText, toolLabel } from "./tool-names";
+import { nestedToolCalls, targetText, toolLabel } from "./tool-names";
 import { CopyButton } from "./CopyButton";
 import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
@@ -102,10 +102,18 @@ function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; au
     ? "인자 준비 중"
     : pct !== undefined && status === "running"
       ? `${pct}%`
-      : ({ pending: "대기", running: "실행 중", completed: "완료", error: "오류" } as Data)[status] ?? status;
-  return <details className={`tool-card ${status ?? "pending"}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary><span className="tool-summary-main">{statusIcon}<span className="tool-summary-text"><span className="tool-summary-title">{state.title || toolLabel(part.tool) || part.tool || "도구"}</span>{hint && <small className="tool-hint">{hint}</small>}</span></span><span className="tool-meta">{duration && <small className="tool-duration">{duration}</small>}<span className={`tool-status-badge status-${status ?? "pending"}`}>{statusText}</span></span></summary>
+      : status === "running" && part.tool === "execute"
+        ? "코드 실행 중"
+        : ({ pending: "대기", running: "실행 중", completed: "완료", error: "오류", interrupted: "중단" } as Data)[status] ?? status;
+  const nested = nestedToolCalls(state);
+  const card = <details className={`tool-card ${status ?? "pending"}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary><span className="tool-summary-main">{statusIcon}<span className="tool-summary-text"><span className="tool-summary-title">{state.title || toolLabel(part.tool) || part.tool || "도구"}</span>{hint && <small className="tool-hint">{hint}</small>}</span></span><span className="tool-meta">{duration && <small className="tool-duration">{duration}</small>}<span className={`tool-status-badge status-${status ?? "pending"}`}>{statusText}</span></span></summary>
     {open && <ToolDetails part={part} raw={raw} outcome={outcome} onOpenFile={onOpenFile} />}
   </details>;
+  if (!nested.length) return card;
+  // A Code Mode script's browser calls: OpenCode reports their name, status and input, not their results.
+  return <>{card}<div className={nested.length > 1 ? "nested-calls tool-step-rail multi" : "nested-calls tool-step-rail"} aria-label="코드가 실행한 브라우저 동작">
+    {nested.map((call, index) => <div key={index} className="tool-step-node"><ToolCard part={{ id: `${part.id ?? "execute"}-${index}`, tool: call.tool, state: { status: call.status, input: call.input } }} autoExpandError={false} onOpenFile={onOpenFile} /></div>)}
+  </div></>;
 }
 /** Snapshot text and screenshots become DOM only while the card is open; long conversations hold dozens of them. */
 function ToolDetails({ part, raw, outcome, onOpenFile }: { part: Data; raw: unknown; outcome: Data | null; onOpenFile?: (part: Data) => void }) {

@@ -89,6 +89,23 @@ test('goal scoring works from Code Mode results the script returned, and stays s
   const scored=scoreGoalRun({...args,events:hidden});
   assert.equal(scored.model.checks.tableRead,false);assert.equal(scored.tools.success,true);
 });
+test('the Bridge-started Code Mode server agentbrowser is counted and scored like browser',()=>{
+  // Values, not errors: a refused call is `completed` with ok:false, and an attached snapshot arrives as page.
+  const execute=(id,calls,output)=>v2Part(id,id,'execute',{status:'completed',input:{code:'synthetic'},output:JSON.stringify(output),metadata:{metadata:{toolCalls:calls.map(([tool,input])=>({tool:'agentbrowser.'+tool,status:'completed',input}))}}});
+  const refused={ok:false,tool:'browser_click',executed:'no',error:{code:'ELEMENT_NOT_FOUND'}};
+  const events=[
+    execute('e1',[['browser_click',{newTab:true}],['browser_click',{find:'없음'}]],[{ok:true,tool:'browser_click',delivered:true,executed:'yes',data:{},page:{tabId:2,url:'http://127.0.0.1:8790/detail.html?id=1',text}},refused]),
+    execute('e2',[['browser_tabs',{action:'switch'}],['browser_tabs',{action:'release'}]],[JSON.parse(out('browser_tabs',{tab:{tabId:1}})),JSON.parse(out('browser_tabs',{released:true}))]),
+    {type:'text',part:{text}}];
+  const calls=extractCalls(events);
+  assert.deepEqual(calls.map(c=>[c.name,c.source,c.success]),[['browser_click','codemode',true],['browser_click','codemode',false],['browser_tabs','codemode',true],['browser_tabs','codemode',true]]);
+  const m=collectModelMetrics(events,1);
+  assert.equal(m.codeModeCalls,4);assert.equal(m.executeCalls,2);assert.equal(m.failedTools,1);
+  assert.equal(observedCodeMode(events),'on');
+  assert.equal(scoreGoalRun({...args,events}).model.success,true,'page counts as the page the call read');
+  const native={type:'tool_use',part:{callID:'n1',tool:'agentbrowser_browser_snapshot',state:{status:'completed',input:{},output:out('browser_snapshot',{tabId:1})}}};
+  assert.deepEqual(extractCalls([native]).map(c=>[c.name,c.source,c.success]),[['browser_snapshot','native',true]]);
+});
 test('HTML model report escapes labels and contains only metrics supplied to it',()=>{
   const html=renderModelHtml({model:'<script>x</script>',taskMode:'goal',runs:[{index:1,success:false,metrics:collectModelMetrics([],10)}]});
   assert(!html.includes('<script>'));assert(html.includes('미측정'));assert(html.includes('&lt;script&gt;'));

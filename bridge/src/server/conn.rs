@@ -43,7 +43,7 @@ impl Role {
     /// Methods a connection of this role may call on serve. Anything else is FORBIDDEN_METHOD.
     fn allows(self, method: &str) -> bool {
         match self {
-            Role::Extension => matches!(method, "heartbeat" | "status.get" | "operation.abort" | "operation.pause" | "operation.resume" | "request.begin" | "request.end" | "browser.use" | "profile.list" | "profile.save" | "profile.delete" | "runtime.ensure" | "runtime.status" | "runtime.stop" | "doctor.run"),
+            Role::Extension => matches!(method, "heartbeat" | "status.get" | "operation.abort" | "operation.pause" | "operation.resume" | "request.begin" | "request.end" | "browser.use" | "profile.list" | "profile.save" | "profile.delete" | "runtime.ensure" | "runtime.status" | "runtime.stop" | "doctor.run" | "settings.get" | "settings.set"),
             Role::Mcp => matches!(method, "tool.call" | "tool.cancel" | "status.get" | "pairing.open"),
         }
     }
@@ -660,7 +660,7 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
                     Envelope::Res { .. } => state.registry.handle_response(conn, env),
                     Envelope::Req { id, method, params, .. } => {
                         let auth_client = state.registry.client_id_of(conn);
-                        if Role::Extension.allows(&method) && (method.starts_with("profile.") || method.starts_with("runtime.") || method == "doctor.run") {
+                        if Role::Extension.allows(&method) && (method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run") {
                             let state = state.clone(); let replies = replies.clone();
                             tokio::spawn(async move { let reply = extension_request(&state,id,&method,&params,auth_client.as_deref()).await; let _ = replies.send(reply); });
                             continue;
@@ -705,7 +705,7 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
 }
 
 async fn extension_request(state: &ServerState, id: String, method: &str, params: &Value, authenticated_client: Option<&str>) -> Envelope {
-    if method.starts_with("profile.") || method.starts_with("runtime.") || method == "doctor.run" {
+    if method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run" {
         let result = management_request(state,method,params).await;
         return match result { Ok(value) => Envelope::ok(id,value), Err(error) => Envelope::err(id,error) };
     }
@@ -814,6 +814,9 @@ async fn extension_request(state: &ServerState, id: String, method: &str, params
 async fn management_request(state: &ServerState, method: &str, params: &Value) -> Result<Value,RpcError> {
     let profile_id = || params.get("profileId").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or_else(|| crate::runtime::profile::invalid("profileId is required"));
     match method {
+        // Settings of the runtimes this Bridge starts (Code Mode); they apply from the next start.
+        "settings.get" => state.runtime.settings(),
+        "settings.set" => state.runtime.save_settings(params),
         "profile.list" => state.runtime.list(),
         "profile.save" => {
             let profile = serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null)).map_err(|_| crate::runtime::profile::invalid("Invalid profile object"))?;

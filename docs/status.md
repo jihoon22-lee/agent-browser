@@ -2,6 +2,14 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## 미병합 — v2 Code Mode 설정 (2026-12-11, Linux만, Windows 실행 없음)
+
+- **내용:** [v2 호환성 문서](./opencode-v2-compatibility.md#code-mode-설정-bridge가-시작한-v2-런타임-2026-12-11). 확장 설정 "코드 모드"(기본 꺼짐), Bridge가 시작한 v2 런타임만 `agentbrowser`/`codemode: true`로 등록(`browser`는 꺼진 항목으로 덮음), `AGENT_BROWSER_CODEMODE=1`인 MCP의 안내·값 결과·`page`, 사이드 패널의 중첩 호출 카드, 평가 실행기 `AB_CODEMODE=on`. 설치 프로그램은 바꾸지 않았다. 안내 3,497자(설정 모두 켬)/3,048자(끔).
+- **실행한 것(WSL, Linux 바이너리):** Bridge 전체 `cargo test --no-fail-fast` 435 통과(1 ignored), clippy `--all-targets -D warnings` 통과, 확장 vitest 107 파일 / 1,358 통과, `tsc --noEmit` 통과, `node --test tests/agent/*.test.mjs` 53 통과. 모델 없이 가짜 공급자 + OpenCode 2.5.1 + Linux Bridge로 안내 전달·카탈로그 줄·`execute`만 노출·스크립트가 객체 값을 받음·두 서버 중복과 꺼진 항목 덮기를 확인했다.
+- **허용 모델 실행 3회(OpenCode 2.5.1, Code Mode 켬, Linux Bridge·Playwright Chromium, 합성 fixture):** search-detail 성공(모델 8단계, execute 7, Bridge 호출 9, 실패 0), order-form 성공(12단계, execute 11, 호출 13), 안내 수정 후 order-form 성공(11단계, execute 10, 호출 17). 스크립트당 호출 1~5개, 스크립트 안 예외 0. 1·3회차는 attach 뒤 모든 중첩 호출에서 `operationId`를 생략했고 Bridge timeline에서 모두 성공했다(2회차는 매번 명시). 앞의 두 번은 안내 수정(`page`가 없는 경우, `queryMatched`) 전 바이너리다. 모델은 대부분 단계마다 스크립트 하나를 썼다(왕복 감소는 작다). 이 실행들은 평가 실행기의 설정(`AB_CODEMODE=on`)을 썼고 Bridge의 설정 → 시작 → overlay 경로를 거치지 않았다.
+- **남은 제한:** 패널은 중첩 attach 결과를 받지 못해 Code Mode 대화와 operation을 연결하지 못한다(Bridge는 세션을 알지만 상태로 보내지 않는다). 동시 operation이 하나면 기존 대체 규칙으로 보이고, 둘 이상이면 그 대화 화면에 operation이 표시되지 않으며 "응답 중단"은 다른 세션이 작업 중일 때 브라우저 작업을 닫지 않는다(상단 정지 버튼은 그대로 동작). 설정을 켠 뒤 MCP 서버 목록의 꺼진 `browser` 줄에는 "OpenCode 설정에서 켠 뒤 사용할 수 있습니다" 안내가 그대로 보인다.
+- **실행하지 않은 것:** Windows exe 빌드·실행, 실제 OpenCode로 Bridge가 설정을 읽어 Code Mode 런타임을 시작하고 `agentbrowser` 키로 준비 확인하는 경로(단위 테스트만), WSL 런타임의 Code Mode 시작(`WSLENV`는 단위 테스트만), 사이드 패널의 실제 브라우저 화면 확인(DOM 테스트만), `execute` 안 확인 폼의 실제 표시(소스와 이전 `input_required` 실측 근거)와 폼이 열린 동안의 시간 한도, OpenCode 2.4.5에서의 실행. Playwright spec은 바꾸지 않았고 `agent-metrics.spec.ts`를 위 3회 실행에만 썼다.
+
 ## 모델 평가 업무 모음 (테스트 기반, 2026-12-11)
 
 모델 왕복을 줄이는 변경(`browser_batch` 확장, v2 Code Mode)을 비교하려고 결과만으로 채점하는 업무 6개, `run-agent.mjs --task`,

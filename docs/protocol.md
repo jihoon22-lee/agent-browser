@@ -67,7 +67,7 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run` |
+| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set` |
 | Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` |
 | serve → Extension | `browser.*` 명령(`browser.click` 등) |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
@@ -131,6 +131,8 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 | `runtime.status` | `{profileId:string, includeConnection?:boolean}` | 서버를 시작하지 않고 현재 상태 확인. 인증된 Extension이 includeConnection을 요청한 ready 응답만 HTTP 인증정보 포함 |
 | `runtime.stop` | `{profileId:string}` | 소유권이 확인된 관리 서버만 종료. `{stopped:boolean}` 반환 |
 | `doctor.run` | `{profileId?:string}` | 지정 프로필 또는 모든 프로필의 실행 파일·연결·MCP·모델 메타데이터 진단 |
+| `settings.get` | `{}` | Bridge가 시작하는 런타임의 설정. `{codeMode, codeModeDefault, codeModeChosen}` |
+| `settings.set` | `{codeMode:boolean\|null}` | 코드 모드 선택을 `runtime.json`에 저장(`null`은 Bridge 기본값으로 되돌림). 다음 런타임 시작부터 적용 |
 
 런타임 결과의 공통 필드는 `profileId`, `directory`, `state`, `owned`다. `state`는 `ready`, `stopped`, `starting`, `error`이고 연결 가능하면 `baseUrl`, `version`, `attachCommand`가 추가된다. 관리 서버 실패에는 `error` 설명이 추가된다. `runtime.ensure`는 정상 RPC 응답(`ok:true`) 안에 `state:"error"`를 반환할 수 있으므로 호출자는 두 상태를 구분해야 한다.
 
@@ -230,7 +232,7 @@ background는 활성 worker에서 15초 주기, suspended worker에서는 1분 a
 - serve는 표지를 모델 결과에서 지우고, 일회용 처리 번호(`cfm_…`, 10분, 최대 64개)에 거절 결과·표지·호출 키(runtime·세션·요청·작업·generation·현재 탭·도구·정규화한 인수)를 묶는다. 프록시는 `resultType:"input_required"`와 필수 boolean `confirm` 하나뿐인 폼 질문을 돌려준다. 질문 문장은 Bridge가 만들며 사이트의 호스트(ASCII HTTP(S))만 넣는다. 페이지 제목·대화상자 문구는 넣지 않는다. 사용자가 답하기 전에는 모델에게 아무것도 전달하지 않는다.
 - 다시 온 호출의 `inputResponses.confirm`이 `{action:"accept", content:{confirm:true}}`이고 처리 번호의 키가 지금 호출과 같을 때만, serve는 저장한 표지를 `userConfirmed`로 확장에 보낸다. 확장은 그 검사 하나만 넘긴다. 닫기는 같은 문서 집합에서만 편집된 입력을 허용하며 검사할 수 없는 frame과 문서 변경은 그대로 거절한다. 나가기 경고는 같은 `dialogId`의 대화상자만 수락한다. 그 밖의 답(false, cancel, decline, 답 없음)이나 만료·재사용된 번호는 처음 거절을 그대로 돌려주고 아무것도 실행하지 않는다.
 - 모델이 인수에 넣은 `userConfirmed`·`mayConfirm`·`confirmation`은 스키마 밖 키라 버려지며 브라우저에 닿지 않는다. 처리 번호는 MCP `requestState`로만 오간다.
-- 패널: OpenCode v2는 이 질문을 대화에 묶이지 않은 전역 폼(`sessionID:"global"`, `metadata.server:"browser"`)으로 띄운다. 패널은 폼이 생긴 프로젝트(`location.directory`)를 기록하고, 같은 프로젝트에서 패널 요청이 진행 중이며 **탭 닫기 또는 대화상자 수락 호출이 아직 실행 중인 대화**에만 "브라우저 작업 확인" 카드(진행 허용·거부)로 보인다. 다른 전역 폼은 이전처럼 표시하지 않는다. 사이드 패널이 닫혀 있어도 확장 아이콘의 대기 표시가 켜진다.
+- 패널: OpenCode v2는 이 질문을 대화에 묶이지 않은 전역 폼(`sessionID:"global"`, `metadata.server:"browser"`, Code Mode 런타임은 `"agentbrowser"`)으로 띄운다. 패널은 폼이 생긴 프로젝트(`location.directory`)를 기록하고, 같은 프로젝트에서 패널 요청이 진행 중이며 **탭 닫기 또는 대화상자 수락 호출이 아직 실행 중인 대화**(Code Mode에서는 실행 중인 `execute`의 중첩 호출)에만 "브라우저 작업 확인" 카드(진행 허용·거부)로 보인다. 다른 전역 폼은 이전처럼 표시하지 않는다. 사이드 패널이 닫혀 있어도 확장 아이콘의 대기 표시가 켜진다.
 - 폼에는 어느 대화의 질문인지가 실리지 않는다. 같은 프로젝트의 두 대화가 동시에 닫기·수락 확인을 기다리는 드문 경우에는 두 대화 모두에 두 카드가 보이며, 문장이 사이트를 밝히고 각 카드는 한 번만 적용된다.
 - 제품이 등록하는 `mcp.servers.browser`에는 실행 시간 제한이 없어, 호출은 사용자가 답할 때까지 기다린다. 처리 번호가 만료된 뒤(10분)나 Bridge가 다시 시작된 뒤에 온 답은 아무것도 실행하지 않고 "확인이 더 이상 열려 있지 않다"는 거절로 끝난다. 답이 온 사이 호출 키가 달라졌으면(현재 탭 변경 등) 허용이어도 실행하지 않고 처음 거절을 돌려준다. **응답 중단**으로 세션을 중단하면 OpenCode가 폼을 취소해 카드가 사라진다(2.4.5·2.5.1 실측).
 - `browser_dialog` 설명은 "나가기 경고 수락에는 사용자 확인이 필요하다"고 알린다. 확인을 물을 수 없는 클라이언트에서는 같은 시도가 이전과 같은 거절로 끝난다.

@@ -71,7 +71,7 @@ async fn auth_exchange(ws: &mut Ws, request: &Envelope) -> Result<Value, String>
 /// MCP environment of its overlay; `serve_environment` reads it and drops the listed keys.
 pub(crate) const PROFILE_ENV_KEYS: &str = "AGENT_BROWSER_PROFILE_ENV_KEYS";
 /// What a managed runtime injects into its OpenCode process, and so into this proxy.
-const RUNTIME_ENV: [&str; 5] = ["OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME", "OPENCODE_CONFIG_CONTENT", "AGENT_BROWSER_RUNTIME_ID", PROFILE_ENV_KEYS];
+const RUNTIME_ENV: [&str; 6] = ["OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME", "OPENCODE_CONFIG_CONTENT", "AGENT_BROWSER_RUNTIME_ID", PROFILE_ENV_KEYS, super::CODE_MODE_ENV];
 /// The overlay sets these for the proxy itself; they locate the Bridge and are never dropped.
 const SERVE_ENV: [&str; 2] = ["AGENT_BROWSER_HOME", "AGENT_BROWSER_PORT"];
 
@@ -657,7 +657,7 @@ mod auth_tests {
         let vars = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| (std::ffi::OsString::from(key), std::ffi::OsString::from(value))).collect::<Vec<_>>();
         let names = |kept: Vec<(std::ffi::OsString, std::ffi::OsString)>| kept.into_iter().map(|(key, _)| key.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let inherited = vars(&[("PATH", "/bin"), ("OPENCODE_SERVER_PASSWORD", "private"), ("OPENCODE_SERVER_USERNAME", "opencode"), ("OPENCODE_CONFIG_CONTENT", "{}"),
-            ("AGENT_BROWSER_RUNTIME_ID", "rid"), (PROFILE_ENV_KEYS, "AB_TOKEN,,AGENT_BROWSER_HOME,AGENT_BROWSER_PORT"), ("AB_TOKEN", "profile-private"), ("ab_token", "other"),
+            ("AGENT_BROWSER_RUNTIME_ID", "rid"), ("AGENT_BROWSER_CODEMODE", "1"), (PROFILE_ENV_KEYS, "AB_TOKEN,,AGENT_BROWSER_HOME,AGENT_BROWSER_PORT"), ("AB_TOKEN", "profile-private"), ("ab_token", "other"),
             ("AGENT_BROWSER_HOME", "/home"), ("AGENT_BROWSER_PORT", "4317"), ("AGENT_BROWSER_LOG", "debug")]);
         assert_eq!(names(serve_environment(inherited.clone().into_iter(), false)), ["PATH", "ab_token", "AGENT_BROWSER_HOME", "AGENT_BROWSER_PORT", "AGENT_BROWSER_LOG"]);
         assert_eq!(names(serve_environment(inherited.into_iter(), true)), ["PATH", "AGENT_BROWSER_HOME", "AGENT_BROWSER_PORT", "AGENT_BROWSER_LOG"], "Windows names have no case");

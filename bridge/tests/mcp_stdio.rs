@@ -11,12 +11,15 @@ fn bin() -> std::path::PathBuf {
 
 struct McpChild { child: tokio::process::Child, stdin: tokio::process::ChildStdin, out: tokio::io::Lines<BufReader<tokio::process::ChildStdout>> }
 
-async fn spawn_mcp(home: &std::path::Path, port: u16) -> McpChild {
+async fn spawn_mcp(home: &std::path::Path, port: u16) -> McpChild { spawn_mcp_with(home, port, &[]).await }
+
+async fn spawn_mcp_with(home: &std::path::Path, port: u16, env: &[(&str, &str)]) -> McpChild {
     let mut child = tokio::process::Command::new(bin())
         .arg("mcp")
         .env("AGENT_BROWSER_HOME", home)
         .env("AGENT_BROWSER_PORT", port.to_string())
         .env("AGENT_BROWSER_LOG", "debug")
+        .envs(env.iter().copied())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn().unwrap();
@@ -154,7 +157,7 @@ async fn serve_started_by_a_runtime_proxy_inherits_neither_its_environment_nor_i
     let child = tokio::process::Command::new(bin()).arg("mcp").current_dir(project.path())
         .env("AGENT_BROWSER_HOME", home.path()).env("AGENT_BROWSER_PORT", port.to_string())
         .env("OPENCODE_SERVER_PASSWORD", "runtime-private").env("OPENCODE_SERVER_USERNAME", "opencode")
-        .env("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}").env("AGENT_BROWSER_RUNTIME_ID", "rid-fixture")
+        .env("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}").env("AGENT_BROWSER_RUNTIME_ID", "rid-fixture").env("AGENT_BROWSER_CODEMODE", "1")
         .env("AGENT_BROWSER_PROFILE_ENV_KEYS", "AB_PROFILE_ONLY,AGENT_BROWSER_HOME").env("AB_PROFILE_ONLY", "profile-private").env("AB_UNLISTED", "kept")
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .kill_on_drop(true).spawn().unwrap();
@@ -168,7 +171,7 @@ async fn serve_started_by_a_runtime_proxy_inherits_neither_its_environment_nor_i
     let directory = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
     let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
     let environment: Vec<String> = environment.split(|byte| *byte == 0).map(|entry| String::from_utf8_lossy(entry).into_owned()).collect();
-    for name in ["OPENCODE_SERVER_PASSWORD","OPENCODE_SERVER_USERNAME","OPENCODE_CONFIG_CONTENT","AGENT_BROWSER_RUNTIME_ID","AGENT_BROWSER_PROFILE_ENV_KEYS","AB_PROFILE_ONLY"] {
+    for name in ["OPENCODE_SERVER_PASSWORD","OPENCODE_SERVER_USERNAME","OPENCODE_CONFIG_CONTENT","AGENT_BROWSER_RUNTIME_ID","AGENT_BROWSER_CODEMODE","AGENT_BROWSER_PROFILE_ENV_KEYS","AB_PROFILE_ONLY"] {
         assert!(!environment.iter().any(|entry| entry.starts_with(&format!("{name}="))), "{name} leaked into the resident serve");
     }
     assert!(environment.contains(&"AB_UNLISTED=kept".to_string()), "variables the runtime did not add stay");
@@ -536,4 +539,76 @@ async fn other_answers_and_clients_that_cannot_ask_get_the_plain_refusal() {
     assert_eq!(&refusal_text(&legacy.recv_until(25, |msg| msg["id"] == json!(31)).await), plain.as_ref().unwrap());
     let closes = seen.lock().unwrap().iter().filter(|(method, p)| method == "browser.tabs.close" && p.get("userConfirmed").is_some()).count();
     assert_eq!(closes, 0, "nothing was closed without an acceptance");
+}
+
+const CODE_MODE: [(&str, &str); 1] = [("AGENT_BROWSER_CODEMODE", "1")];
+
+/// OpenCode v2 Code Mode: the guide replaces the instructions, the tool list stays the same, and only
+/// the exact value `1` turns it on.
+#[tokio::test]
+async fn code_mode_sends_the_guide_and_the_same_tool_list() {
+    let (home, serve, _cfg) = common::start_test_serve().await;
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}});
+    let mut lists = Vec::new();
+    let other: [(&str, &str); 1] = [("AGENT_BROWSER_CODEMODE", "true")];
+    for env in [&CODE_MODE[..], &[], &other[..]] {
+        let code_mode = env == &CODE_MODE[..];
+        let mut m = spawn_mcp_with(home.path(), serve.port, env).await;
+        m.send(initialize.clone()).await;
+        let instructions = m.recv().await["result"]["instructions"].as_str().unwrap().to_string();
+        assert_eq!(instructions.contains("await tools.agentbrowser.browser_tabs("), code_mode, "{env:?}: {instructions}");
+        assert_eq!(instructions.contains("ONE browser_batch call"), !code_mode, "{env:?}");
+        if code_mode { assert!(!instructions.contains("- browser_bookmarks("), "gated tools stay out until a browser reports them"); }
+        m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+        m.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
+        lists.push(m.recv().await["result"]["tools"].clone());
+    }
+    assert_eq!(lists[0], lists[1]);
+}
+
+/// A refusal is a value the script can read, not an `isError` that OpenCode throws inside the script.
+#[tokio::test]
+async fn in_code_mode_a_refusal_is_a_value_not_an_error() {
+    let (home, serve, _cfg) = common::start_test_serve().await;
+    let mut m = spawn_mcp_with(home.path(), serve.port, &CODE_MODE).await;
+    m.init().await;
+    m.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_click","arguments":{"ref":"s1f0e1"}}})).await;
+    let r = m.recv().await;
+    assert!(r["result"].get("isError").is_none_or(|flag| flag == false), "{r}");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with('{'), "OpenCode parses a text that starts with {{ into an object: {text}");
+    let outcome: Value = serde_json::from_str(text).unwrap();
+    assert_eq!((outcome["ok"].clone(), outcome["error"]["code"].clone()), (json!(false), json!("OPERATION_REQUIRED")));
+}
+
+/// Code Mode keeps the user's confirmation: OpenCode serves the form for a nested call the same way
+/// (2.4.5, 2.5.1), and every answer but acceptance comes back at once as a plain `ok: false` value.
+#[tokio::test]
+async fn in_code_mode_a_confirmable_close_is_still_asked_and_a_decline_is_a_value() {
+    let (home, serve, cfg) = common::start_test_serve().await;
+    let (_browser, seen) = unsaved_input_browser(serve.port, &cfg.token, "ses_confirm").await;
+    let mut m = spawn_mcp_with(home.path(), serve.port, &CODE_MODE).await;
+    let meta = modern_meta("ses_confirm", json!({"elicitation":{"form":{}}}));
+    let call = |id: u32, args: Value, extra: Value| {
+        let mut params = json!({"name":"browser_tabs","arguments":args,"_meta":meta.clone()});
+        for (key, value) in extra.as_object().unwrap() { params[key] = value.clone(); }
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params})
+    };
+    m.send(call(2, json!({"action":"attach"}), json!({}))).await;
+    let attached = m.recv_until(25, |msg| msg["id"] == json!(2)).await;
+    let outcome: Value = serde_json::from_str(attached["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(outcome["ok"], true, "{outcome}");
+    assert_eq!(outcome["page"]["url"], "https://shop.example/cart", "attach shows its page as page: {outcome}");
+    assert!(outcome["data"].get("snapshot").is_none(), "not twice: {outcome}");
+    m.send(call(3, json!({"action":"close"}), json!({}))).await;
+    let asked = m.recv_until(25, |msg| msg["id"] == json!(3)).await;
+    assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
+    let state = asked["result"]["requestState"].as_str().unwrap().to_string();
+    m.send(call(4, json!({"action":"close"}), json!({"inputResponses":{"confirm":{"action":"cancel"}},"requestState":state}))).await;
+    let refused = m.recv_until(25, |msg| msg["id"] == json!(4)).await;
+    assert!(refused["result"].get("isError").is_none_or(|flag| flag == false), "{refused}");
+    let outcome: Value = serde_json::from_str(refused["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((outcome["ok"].clone(), outcome["error"]["code"].clone()), (json!(false), json!("ELEMENT_NOT_INTERACTABLE")), "{outcome}");
+    let closed = seen.lock().unwrap().iter().filter(|(method, p)| method == "browser.tabs.close" && p.get("userConfirmed").is_some()).count();
+    assert_eq!(closed, 0);
 }

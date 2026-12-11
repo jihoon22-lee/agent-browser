@@ -130,13 +130,16 @@ function outcomesIn(value, found = []) {
 }
 
 /**
- * Browser tool calls of a run, from native tool events (v1 and v2: `browser_browser_*`) and from
- * Code Mode `execute` events (v2). A Code Mode call is taken from OpenCode's own structured record
- * `state.metadata.metadata.toolCalls` (tool, status, input), never from the JavaScript source. Its
- * status follows the MCP result: the Bridge marks a failed outcome `isError`, which OpenCode reports
- * as `error`. Per-call result data does not exist in Code Mode; the outcome is attached only when the
- * script returned it, matched in order per tool name, and is otherwise null.
+ * Browser tool calls of a run, from native tool events (v1 and v2: `browser_browser_*`, or
+ * `agentbrowser_browser_*`) and from Code Mode `execute` events (v2). A Code Mode call is taken from
+ * OpenCode's own structured record `state.metadata.metadata.toolCalls` (tool, status, input), never
+ * from the JavaScript source; it is named `browser.browser_*` or, for the server the Bridge starts in
+ * Code Mode, `agentbrowser.browser_*`. Under `browser` a failed outcome is `isError`, which OpenCode
+ * reports as `error`; `agentbrowser` returns it as a value (`completed`, `ok:false`). Per-call result
+ * data does not exist in Code Mode; the outcome is attached only when the script returned it, matched
+ * in order per tool name, and is otherwise null.
  */
+const NESTED = /^(?:agent)?browser\.browser_[a-z]+$/;
 export function extractCalls(events) {
   const parts = new Map();
   for (const event of events) {
@@ -153,10 +156,10 @@ export function extractCalls(events) {
       const nested = state.metadata?.metadata?.toolCalls ?? state.metadata?.toolCalls;
       let output; try { output = JSON.parse(toolText(state)); } catch { output = toolText(state); }
       const pool = outcomesIn(output);
-      const browserCalls = (Array.isArray(nested) ? nested : []).filter(call => /^browser\.browser_[a-z]+$/.test(call?.tool));
+      const browserCalls = (Array.isArray(nested) ? nested : []).filter(call => NESTED.test(call?.tool));
       wrappers.push({ part, status: state.status, ran: Array.isArray(nested), browserCalls: browserCalls.length });
       for (const call of browserCalls) {
-        const name = call.tool.slice('browser.'.length);
+        const name = call.tool.slice(call.tool.indexOf('.') + 1);
         const at = pool.findIndex(outcome => outcome.tool === name);
         const outcome = at >= 0 ? pool.splice(at, 1)[0] : null;
         calls.push({ part, name, input: call.input ?? {}, status: call.status, outcome, source: 'codemode',
@@ -165,7 +168,7 @@ export function extractCalls(events) {
       continue;
     }
     const outcome = parseOutcome(toolText(state));
-    const name = part.tool?.replace(/^browser_(?=browser_)/, '');
+    const name = part.tool?.replace(/^(?:agent)?browser_(?=browser_)/, '');
     calls.push({ part, name, input: state.input ?? {}, status: state.status, outcome, source: repaired(state) ? 'repaired' : 'native',
       success: state.status === 'completed' && outcome?.ok === true && outcome.tool === name });
   }

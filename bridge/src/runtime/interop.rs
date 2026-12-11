@@ -108,7 +108,7 @@ impl Manager {
         let script = format!("{CANARY_FUNCTION}\n{KEEPER_SCRIPT}");
         let (launcher,owner_file) = self.spawn_wsl_owned(profile,&instance,"keeper",vec!["/bin/sh".into(),"-c".into(),script,"agent-browser-keeper".into(),mapped,instance.clone(),probe.clone()],&env).await?;
         // This provisional record also covers a crash between keeper and server launch.
-        let mut record = RuntimeRecord {profile_id:profile.id.clone(),instance:instance.clone(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher:launcher.clone(),server:None,wsl_owner_file:Some(owner_file.clone()),version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:Some(bridge),wsl_keeper:Some(Keeper {launcher,owner_file,socket:String::new()})};
+        let mut record = RuntimeRecord {profile_id:profile.id.clone(),instance:instance.clone(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher:launcher.clone(),server:None,wsl_owner_file:Some(owner_file.clone()),version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:Some(bridge),wsl_keeper:Some(Keeper {launcher,owner_file,socket:String::new()}),mcp_server:None};
         if let Err(error) = self.persist(&record) {
             if self.terminate_wsl(profile,&record).await.is_some() { self.remove_wsl_markers(&record); }
             return Err(error);
@@ -229,7 +229,8 @@ exec "$bridge" mcp"#;
 /// ignores a legacy `mcp.browser`, so writing there would leave its real entry without the guard.
 fn guard_browser_mcp(overlay: &mut Value, socket: &str, command: Value) -> Result<(),RpcError> {
     let managed = |path: &str| overlay.pointer(&format!("{path}/environment/AGENT_BROWSER_HOME")).is_some();
-    let path = ["/mcp/servers/browser","/mcp/browser"].into_iter().find(|path| managed(path)).ok_or_else(|| failure("Invalid managed MCP overlay"))?;
+    // Code Mode writes the managed entry as mcp.servers.agentbrowser.
+    let path = ["/mcp/servers/agentbrowser","/mcp/servers/browser","/mcp/browser"].into_iter().find(|path| managed(path)).ok_or_else(|| failure("Invalid managed MCP overlay"))?;
     let entry = overlay.pointer_mut(path).ok_or_else(|| failure("Invalid managed MCP overlay"))?;
     entry["environment"]["WSL_INTEROP"] = json!(socket);
     entry["command"] = command;
@@ -274,6 +275,12 @@ mod tests {
         guard_browser_mcp(&mut named,"/run/WSL/9_interop",guard.clone()).unwrap();
         assert_eq!(named["mcp"]["browser"]["command"],guard);
         assert_eq!(named["mcp"]["servers"],json!({"type":"local","command":["y"]}));
+        // Code Mode registers the managed entry as mcp.servers.agentbrowser; a user's browser entry stays untouched.
+        let mut code = json!({"mcp":{"servers":{"agentbrowser":managed.clone(),"browser":{"type":"remote","url":"https://example.test/mcp"}}}});
+        guard_browser_mcp(&mut code,"/run/WSL/9_interop",guard.clone()).unwrap();
+        assert_eq!(code["mcp"]["servers"]["agentbrowser"]["command"],guard);
+        assert_eq!(code["mcp"]["servers"]["agentbrowser"]["environment"]["WSL_INTEROP"],"/run/WSL/9_interop");
+        assert!(code["mcp"]["servers"]["browser"].get("command").is_none());
         assert!(guard_browser_mcp(&mut json!({"mcp":{}}),"/run/WSL/9_interop",guard).is_err(),"an overlay without the managed entry is rejected");
     }
     #[test]

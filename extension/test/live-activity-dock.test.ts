@@ -229,4 +229,21 @@ describe("LiveActivityDock", () => {
     );
     expect(phase.startedAt).toBe(5100);
   });
+
+  it("says code is running during execute and names the browser call the script is on", () => {
+    const toolCalls = [
+      { tool: "agentbrowser.browser_tabs", status: "completed", input: { action: "attach" } },
+      { tool: "agentbrowser.browser_fill", status: "running", input: { find: "Synthetic field", text: "synthetic" } },
+    ];
+    const messages = [
+      { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ type: "text", text: "합성 과제" }] },
+      { info: { id: "a1", role: "assistant", time: { created: 200 } }, parts: [{ type: "tool", tool: "execute", state: { status: "running", input: { code: "…" }, metadata: { toolCalls } } }] },
+    ];
+    const phase = deriveLivePhase(messages, { type: "busy" }, null);
+    expect(phase.kind).toBe("tool");
+    expect(phase.label).toBe("코드 실행 중");
+    expect(phase.detail).toBe("텍스트 입력 · \"Synthetic field\"");
+    expect(phase.toolCount).toBe(2);
+    expect(phase.completedTools).toBe(1);
+  });
 });

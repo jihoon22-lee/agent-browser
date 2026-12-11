@@ -20,6 +20,10 @@ pub struct RuntimeConfig {
     /// stands in when a later version check does not answer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub api_versions: BTreeMap<String, super::ApiVersion>,
+    /// The user's choice of Code Mode for the OpenCode v2 runtimes this Bridge starts; none means the
+    /// Bridge's default (`CODE_MODE_DEFAULT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<bool>,
 }
 fn version() -> u32 { 1 }
 

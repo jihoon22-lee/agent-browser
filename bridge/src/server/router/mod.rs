@@ -6,6 +6,7 @@ mod validate;
 
 pub use validate::validate;
 use batch::run_batch;
+pub(crate) use batch::BATCH_TOOLS;
 use tabs::{add_open_tabs, run_tabs};
 use validate::{check_url, invalid, summarize, timeout_for, validate_action, without_null_options};
 use super::{binding::Binding, confirm, conn::ServerState, now_ms, registry::{CommandClass, QueuedCommand}, timeline::TimelineEntry};

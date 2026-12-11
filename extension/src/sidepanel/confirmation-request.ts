@@ -1,7 +1,12 @@
 import type { Data } from "./workbench-state";
 
-/** The MCP server name AgentBrowser is registered under, by the installer and in the Bridge-run OpenCode. */
-const BROWSER_SERVER = "browser";
+import { nestedToolCalls } from "./tool-names";
+
+/**
+ * The MCP server names AgentBrowser is registered under: `browser` by the installer and in the Bridge-run
+ * OpenCode, `agentbrowser` when the Bridge starts a v2 runtime in Code Mode.
+ */
+const BROWSER_SERVERS = ["browser", "agentbrowser"];
 
 /**
  * The Bridge's question before an action the browser refused for the user's sake: closing a tab with edited
@@ -11,7 +16,7 @@ const BROWSER_SERVER = "browser";
 export function isBrowserConfirmation(request: Data): boolean {
   const fields = Array.isArray(request?.fields) ? request.fields : [];
   return request?.kind === "form" && request.sessionID === "global"
-    && request.metadata?.kind === "mcp-elicitation" && request.metadata?.server === BROWSER_SERVER
+    && request.metadata?.kind === "mcp-elicitation" && BROWSER_SERVERS.includes(request.metadata?.server)
     && fields.length === 1 && fields[0]?.key === "confirm" && fields[0]?.type === "boolean";
 }
 
@@ -35,8 +40,12 @@ export function confirmationHere(request: Data, directory: string): boolean {
 export function awaitsConfirmation(messages: Data[]): boolean {
   return messages.some(message => Array.isArray(message?.parts) && message.parts.some((part: Data) => {
     if (part?.type !== "tool" || !["pending", "running"].includes(part.state?.status)) return false;
+    // A Code Mode script's calls are reported as `<server>.<tool>` while it runs.
+    if (part.tool === "execute") return nestedToolCalls(part.state).some(call => call.status === "running" && asksFirst(call.tool.replace(/^(?:agent)?browser\.(?=browser_)/, ""), call.input as Data | undefined));
     // OpenCode prefixes an MCP tool with its server's name.
-    const tool = String(part.tool ?? "").replace(/^browser_(?=browser_)/, ""), input = part.state?.input ?? {};
-    return (tool === "browser_tabs" && input.action === "close") || (tool === "browser_dialog" && input.action === "respond" && input.accept === true);
+    return asksFirst(String(part.tool ?? "").replace(/^(?:agent)?browser_(?=browser_)/, ""), part.state?.input);
   }));
+}
+function asksFirst(tool: string, input: Data = {}): boolean {
+  return (tool === "browser_tabs" && input?.action === "close") || (tool === "browser_dialog" && input?.action === "respond" && input?.accept === true);
 }

@@ -6,7 +6,9 @@ use crate::server::{conn::ServerState, registry::CommandClass};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const BATCH_TOOLS: [&str; 10] = ["click", "fill", "select", "press", "scroll", "wait", "snapshot", "extract", "navigate", "tabs"];
+/// The tools a batch step may name. The schema leaves `tool` a free string so the names models reach
+/// for (`check`, `browser_fill`) arrive here to be read; the Code Mode guide lists these.
+pub(crate) const BATCH_TOOLS: [&str; 10] = ["click", "fill", "select", "press", "scroll", "wait", "snapshot", "extract", "navigate", "tabs"];
 const MAX_STEPS: usize = 20;
 /// Steps whose answer is what the model asked for: their `data` stays in the step.
 const READS: [&str; 3] = ["browser_snapshot", "browser_extract", "browser_wait"];

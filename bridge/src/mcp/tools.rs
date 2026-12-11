@@ -77,7 +77,7 @@ fn build() -> Vec<ToolDef> {
         ToolDef { name: "browser_click", title: "Click", read_only: false, description: "Click a ref from the latest snapshot, or find=its visible name; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (waitFor checks that tab).",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"newTab":{"type":"boolean"},
                 "mode":{"type":"string","enum":["click","double","right","hover","drag"]},"toRef":{"type":"string"},"waitFor":wait_for()},"additionalProperties":false}) },
-        ToolDef { name: "browser_fill", title: "Fill text", read_only: false, description: "Replace the text of an input, textarea or editable area (ref, or find=its visible name).",
+        ToolDef { name: "browser_fill", title: "Fill text", read_only: false, description: "Replace the text of an input, textarea or editable area, or set a slider to a number (ref, or find=its visible name).",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"text":{"type":"string"}},"required":["text"],"additionalProperties":false}) },
         ToolDef { name: "browser_select", title: "Select option", read_only: false, description: "Choose a select option by value or label, or set checked on a checkbox/radio (ref, or find=its visible name).",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"option":{"type":"string"},"checked":{"type":"boolean"}},"additionalProperties":false}) },

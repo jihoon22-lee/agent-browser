@@ -215,7 +215,7 @@
     "title": "Click"
   },
   {
-    "description": "Replace the text of an input, textarea or editable area (ref, or find=its visible name).",
+    "description": "Replace the text of an input, textarea or editable area, or set a slider to a number (ref, or find=its visible name).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

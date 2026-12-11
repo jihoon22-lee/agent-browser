@@ -630,7 +630,7 @@ export function toolOutcome(output: unknown): Data | null {
 export function operationBindings(messages: UiMessage[]): Record<string, string> {
   const bindings: Record<string, string> = {};
   for (const message of messages) for (const part of message.parts) {
-    if (part.type !== "tool" || !["browser_tabs", "browser_browser_tabs"].includes(part.tool) || part.state?.status !== "completed" || part.state?.input?.action !== "attach") continue;
+    if (part.type !== "tool" || !["browser_tabs", "browser_browser_tabs", "agentbrowser_browser_tabs"].includes(part.tool) || part.state?.status !== "completed" || part.state?.input?.action !== "attach") continue;
     const outcome = toolOutcome(part.state.output);
     if (outcome?.ok === true && outcome.tool === "browser_tabs" && typeof outcome.operationId === "string") bindings[outcome.operationId] = message.info.sessionID;
   }
