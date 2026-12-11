@@ -441,6 +441,10 @@ pub(super) fn operation_required(name: &str) -> ToolOutcome {
     )
 }
 
+/// Two single actions further apart than this had a model turn between them; calls a model sends
+/// together arrive within milliseconds.
+pub(crate) const SEPARATE_TURN: Duration = Duration::from_millis(400);
+
 /// How long a tool call waits while the user holds the browser; below the MCP reply window.
 pub(crate) const HANDOFF_WAIT: Duration = Duration::from_secs(45);
 
@@ -448,6 +452,7 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     let Some(op_id) = args["operationId"].as_str() else { return operation_required(name) };
     if name=="browser_pointer"&&!state.ops.input_connection_matches(op_id,caller.connection_id.as_deref()) {return ToolOutcome::rejected(name,Some(op_id),RpcError::new(ErrorCode::ForbiddenMethod,Retry::Never,"Visual input must use the MCP connection that attached this request. Start a new panel request after reconnecting."));}
     let started = tokio::time::Instant::now();
+    let arrived = std::time::Instant::now();
     let by_name = args.get("find").is_some_and(Value::is_string);
     // Reading the page for `find` takes up to FOLLOW_UP_TIMEOUT of the reply window: the hold wait gives it back.
     let handoff_wait = budget.map_or(HANDOFF_WAIT, |limit| HANDOFF_WAIT.min(limit)).saturating_sub(if by_name { FOLLOW_UP_TIMEOUT } else { Duration::ZERO });
@@ -485,6 +490,14 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     let origin = queued.origin.clone();
     let mut outcome = finish(state, name, op_id, class, &origin, queued.wait().await, !caller.defer_observation);
     if !resolved.is_null() { with_resolved(&mut outcome, resolved); }
+    // One field per model turn is the costly habit; the result of such a call is where the model
+    // decides its next one. Steps of a batch and calls sent together are not that habit.
+    if !caller.defer_observation && outcome.ok && matches!(name, "browser_click" | "browser_fill" | "browser_select")
+        && state.ops.note_action(op_id, arrived, SEPARATE_TURN) && name != "browser_click"
+    {
+        if !outcome.data.is_object() { outcome.data = if outcome.data.is_null() { json!({}) } else { json!({"result": outcome.data.take()}) }; }
+        outcome.data["hint"] = json!("Each separate call costs a model turn: send the remaining fields and the click together in ONE browser_batch call.");
+    }
     outcome
 }
 

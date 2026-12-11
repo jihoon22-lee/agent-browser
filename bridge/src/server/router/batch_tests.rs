@@ -1,7 +1,7 @@
 //! `browser_batch` and `find` against a fake browser that answers each command.
 use super::*;
 use crate::rpc::{parse_envelope, Envelope};
-use crate::server::router::{call_tool, call_tool_as};
+use crate::server::router::{call_tool, call_tool_as, SEPARATE_TURN};
 use std::sync::Arc;
 
 type Answer = Option<(Duration, Result<Value, RpcError>)>;
@@ -536,4 +536,39 @@ async fn a_batch_reads_the_step_names_models_reach_for() {
     assert_eq!((&run.sent[0].1["checked"], &run.sent[1].1["checked"]), (&json!(true), &json!(false)));
     let unknown = batch(json!([{"tool":"hover","ref":"s1f0e2"}]), |_, _, _, _| now(json!({}))).await;
     assert_eq!(unknown.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams);
+}
+
+#[tokio::test]
+async fn a_batch_reads_full_tool_names_as_step_names() {
+    let run = batch(json!([{"tool":"browser_fill","ref":"s1f0e1","text":"홍길동"},{"tool":"browser_check","ref":"s1f0e2"},{"tool":"browser_click","ref":"s1f0e4"}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.fill", "browser.select", "browser.click"]);
+}
+
+/// One field per model turn is the costly habit: the second such call is told about the batch.
+/// Calls a model sent together (they overlap, or arrive within moments) are not that habit.
+#[tokio::test]
+async fn a_second_field_filled_a_turn_later_is_told_to_batch() {
+    let home = tempfile::tempdir().unwrap();
+    let state = Arc::new(ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let conn = state.registry.register("A", tx);
+    let op = state.ops.attach(1, "A").unwrap().id;
+    let answering = state.clone();
+    tokio::spawn(async move {
+        while let Some(text) = rx.recv().await {
+            let Ok(Envelope::Req { id, .. }) = parse_envelope(&text) else { continue };
+            answering.registry.handle_response(conn, Envelope::ok(id, json!({"executed":true,"verified":{}})));
+        }
+    });
+    let fill = |r: &'static str| call_tool(&state, "browser_fill", json!({"operationId": op, "ref": r, "text": "x"}));
+    let (first, together) = tokio::join!(fill("s1f0e1"), fill("s1f0e2"));
+    assert!(first.ok && together.ok);
+    assert!(first.data.get("hint").is_none() && together.data.get("hint").is_none(), "sent together: {} {}", first.data, together.data);
+    tokio::time::sleep(SEPARATE_TURN + Duration::from_millis(100)).await;
+    let later = fill("s1f0e3").await;
+    assert!(later.data["hint"].as_str().is_some_and(|hint| hint.contains("ONE browser_batch")), "{}", later.data);
+    tokio::time::sleep(SEPARATE_TURN + Duration::from_millis(100)).await;
+    let in_a_batch = call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"fill","ref":"s1f0e1","text":"y"},{"tool":"fill","ref":"s1f0e2","text":"y"}]})).await;
+    assert!(in_a_batch.ok && !in_a_batch.data.to_string().contains("hint"), "{}", in_a_batch.data);
 }

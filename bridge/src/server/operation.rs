@@ -50,6 +50,9 @@ pub struct Operation {
     /// Explicitly visited targets, ordered for deterministic return after close.
     #[serde(skip)]
     recent_tabs: Vec<i64>,
+    /// When the last single page action (click, fill, select) of this operation finished.
+    #[serde(skip)]
+    last_action: Option<std::time::Instant>,
     /// Names the caller gave this operation instead of its id; each is the caller's own.
     #[serde(skip)]
     aliases: Vec<Alias>,
@@ -374,7 +377,7 @@ impl OperationGate {
             current_tab_closed: tab_id.is_none(),
             needs_observation:false,paused:false,handed_back:false,target_epoch:0,input_connection:None,caller_connection:None,session:None,runtime:None,
             request: request_id.map(String::from),
-            owned_tabs: tab_id.into_iter().collect(), closed_tabs: HashSet::new(), recent_tabs: tab_id.into_iter().collect(), aliases: vec![],
+            owned_tabs: tab_id.into_iter().collect(), closed_tabs: HashSet::new(), recent_tabs: tab_id.into_iter().collect(), last_action: None, aliases: vec![],
         };
         g.ops.push(op.clone());
         Ok(op)
@@ -513,6 +516,16 @@ impl OperationGate {
                 op.target_epoch+=1;op.needs_observation=true;op.handed_back=false;
             } else {op.current_tab_closed=true;}
         }
+    }
+
+    /// A single page action that arrived at `arrived` has finished. Returns whether the one before
+    /// it had finished more than `gap` earlier: the model spent a turn between two actions.
+    pub fn note_action(&self, id: &str, arrived: std::time::Instant, gap: std::time::Duration) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let Some(op) = g.op_mut(id) else { return false };
+        let separate = op.last_action.is_some_and(|before| arrived.checked_duration_since(before).is_some_and(|since| since > gap));
+        op.last_action = Some(std::time::Instant::now());
+        separate
     }
 
     pub fn observe_target(&self, origin: &Operation) {
