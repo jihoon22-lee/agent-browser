@@ -635,12 +635,18 @@ it("a slider says what it holds when the page keeps another number, and refuses 
 });
 
 it("select takes the one option a shorter or differently written label can mean", async () => {
-  document.body.innerHTML = `<select aria-label="Sort"><option>Sort by: Most Recent</option><option>Sort by: Most Helpful</option><option>R&amp;D  Tools</option></select>`;
+  document.body.innerHTML = `<select aria-label="Sort"><option>Sort by: Most Recent</option><option>Sort by: Most Helpful</option><option>R&amp;D  Tools</option></select><select aria-label="Per page"><option>10</option><option>20</option><option>50 rows</option></select>`;
   const el = document.querySelector("select")!;
   const ref = refOf("Sort");
   expect(await runAction("select", { ref, option: "Most Helpful", generation: 10 })).toMatchObject({ executed: true, verified: { matches: true, label: "Sort by: Most Helpful" } });
   expect(el.selectedIndex).toBe(1);
   expect(await runAction("select", { ref, option: "r&amp;d tools", generation: 10 })).toMatchObject({ verified: { matches: true, label: "R&D Tools" } });
+  // Part of a word or number is another option, not a shorter way to write this one.
+  const perPage = document.querySelectorAll("select")[1]!;
+  const miss = await runAction("select", { ref: refOf("Per page"), option: "5", generation: 10 }).catch(e => e);
+  expect(miss).toMatchObject({ code: "ELEMENT_NOT_FOUND" });
+  expect(perPage.selectedIndex).toBe(0);
+  expect(await runAction("select", { ref: refOf("Per page"), option: "50", generation: 10 })).toMatchObject({ verified: { matches: true, label: "50 rows" } });
   // "Sort by" fits two options: nothing is chosen for the model.
   await expect(runAction("select", { ref, option: "Sort by", generation: 10 })).rejects.toMatchObject({ code: "ELEMENT_NOT_FOUND" });
   expect(el.selectedIndex).toBe(2);

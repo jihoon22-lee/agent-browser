@@ -182,6 +182,15 @@ function foldLabel(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (_, name: string) => name === "#39" ? "'" : entities[name.toLowerCase()]!)
     .split(/\s+/).filter(Boolean).join(" ").toLowerCase();
 }
+/** Whether `label` holds `wanted` as whole words: not cut out of a longer word or number. */
+function containsWords(label: string, wanted: string): boolean {
+  const inWord = (char: string | undefined) => !!char && /[\p{L}\p{N}]/u.test(char);
+  for (let at = label.indexOf(wanted); at >= 0; at = label.indexOf(wanted, at + 1)) {
+    const before = [...label.slice(0, at)].pop(), after = [...label.slice(at + wanted.length)][0];
+    if (!(inWord(before) && inWord(wanted[0])) && !(inWord(after) && inWord([...wanted].pop()))) return true;
+  }
+  return false;
+}
 /** Up to `max` labels to offer when none matched: those sharing the most words with what was asked
  * for, in page order within the same score; the first labels when nothing is shared. */
 function closestLabels(labels: string[], wanted: string, max: number): string[] {
@@ -481,11 +490,11 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         const want = String(p.option);
         const all = [...el.options];
         // Exact value or label first. Then what a model plainly meant: the same label written with
-        // other case, spacing or HTML entities, or the one label that contains it ("Most Helpful"
-        // for "Sort by: Most Helpful"). Two labels that fit choose nothing.
+        // other case, spacing or HTML entities, or the one label that contains it as whole words
+        // ("Most Helpful" for "Sort by: Most Helpful", never "5" for "50"). Two labels that fit choose nothing.
         const folded = foldLabel(want), only = (fits: HTMLOptionElement[]) => fits.length === 1 ? fits[0] : undefined;
         const opt = all.find((o) => o.value === want) ?? all.find((o) => o.text.trim() === want)
-          ?? (folded ? only(all.filter(o => foldLabel(o.text) === folded)) ?? only(all.filter(o => foldLabel(o.text).includes(folded))) : undefined);
+          ?? (folded ? only(all.filter(o => foldLabel(o.text) === folded)) ?? only(all.filter(o => containsWords(foldLabel(o.text), folded))) : undefined);
         if (!opt) {
           const labels = closestLabels(all.map(option => option.text.trim()), folded, 20);
           throw new ProtocolError("ELEMENT_NOT_FOUND", `No option "${clipText(want, 128)}${want.length > 128 ? "…" : ""}".`, "never", {
