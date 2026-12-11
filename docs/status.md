@@ -2,6 +2,16 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## 모델 평가 업무 모음 (테스트 기반, 2026-12-11)
+
+모델 왕복을 줄이는 변경(`browser_batch` 확장, v2 Code Mode)을 비교하려고 결과만으로 채점하는 업무 6개, `run-agent.mjs --task`,
+`AB_TASK`, `run-suite.mjs`·`compare-suites.mjs`를 추가했다([testing.md](./testing.md#결과-채점-업무--task)). 제품 코드는 바꾸지 않았다.
+
+- **실행한 것:** `node --test tests/agent/*.test.mjs tests/fixtures/*.test.mjs` 74 통과. `pnpm test:agent-tasks`(v0.8.0 Linux Bridge·확장, Playwright Chromium) 6 통과, `--repeat-each 3`으로 18 통과.
+  모델 없이 실제 MCP 도구로 푼 호출 수(attach·release 포함): search-detail 12, order-form 22, board-collect 9, compare-cart 22, settings-tabs 23, inbox-track 15.
+  `run-suite.mjs`는 모델·OpenCode 없이(하네스가 시작 전에 거부) 실행해 증거 없음 처리와 표 출력만 확인했다.
+- **실행하지 않은 것:** 실제 OpenCode·모델로 `--task`·`AB_TASK`·`run-suite.mjs` 실행. `agent-metrics.spec.ts` 변경(AB_TASK, timeline 수집)은 타입 검사만 했다.
+
 ## v0.8.0 — 게시 완료 (2026-12-11)
 
 [v0.8.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.8.0)을 정식 Release(Latest, prerelease 아님)로 **2026-12-11 01:26:32 UTC / 10:26:32 KST**에 게시했다. 주석 태그는 [PR #81](https://github.com/jihoon22-lee/agent-browser/pull/81)의 main 병합 커밋 **`b01c9bd92e23ec59e176988f5213f1dab1474108`**을 가리킨다. 범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)이며, 아래 절은 묶음별로 실행한 검증만 적은 기록이다.
