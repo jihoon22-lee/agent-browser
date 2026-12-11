@@ -2,6 +2,13 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## 미병합 — v2 Code Mode 설정 (2026-12-11, Linux만, Windows 실행 없음)
+
+- **내용:** [v2 호환성 문서](./opencode-v2-compatibility.md#code-mode-설정-bridge가-시작한-v2-런타임-2026-12-11). 확장 설정 "코드 모드"(기본 꺼짐), Bridge가 시작한 v2 런타임만 `agentbrowser`/`codemode: true`로 등록(`browser`는 꺼진 항목으로 덮음), `AGENT_BROWSER_CODEMODE=1`인 MCP의 안내·값 결과·`page`, 사이드 패널의 중첩 호출 카드, 평가 실행기 `AB_CODEMODE=on`. 설치 프로그램은 바꾸지 않았다. 안내 3,497자(설정 모두 켬)/3,048자(끔).
+- **실행한 것(WSL, Linux 바이너리):** Bridge 전체 `cargo test --no-fail-fast` 435 통과(1 ignored), clippy `--all-targets -D warnings` 통과, 확장 vitest 107 파일 / 1,356 통과, `node --test tests/agent/*.test.mjs` 53 통과. 모델 없이 가짜 공급자 + OpenCode 2.5.1 + Linux Bridge로 안내 전달·카탈로그 줄·`execute`만 노출·스크립트가 객체 값을 받음·두 서버 중복과 꺼진 항목 덮기를 확인했다.
+- **허용 모델 실행 3회(OpenCode 2.5.1, Code Mode 켬, Linux Bridge·Playwright Chromium, 합성 fixture):** search-detail 성공(모델 8단계, execute 7, Bridge 호출 9, 실패 0), order-form 성공(12단계, execute 11, 호출 13), 안내 수정 후 order-form 성공(11단계, execute 10, 호출 17). 스크립트당 호출 1~5개, 스크립트 안 예외 0. attach 뒤 `operationId`를 생략한 중첩 호출이 모두 Bridge timeline에서 성공했다. 모델은 대부분 단계마다 스크립트 하나를 썼다(왕복 감소는 작다).
+- **실행하지 않은 것:** Windows exe 빌드·실행, WSL 런타임의 실제 Code Mode 시작(`WSLENV`는 단위 테스트만), 사이드 패널의 실제 브라우저 화면 확인(DOM 테스트만), 폼이 열린 동안의 `execute` 시간 한도, OpenCode 2.4.5에서의 실행.
+
 ## 모델 평가 업무 모음 (테스트 기반, 2026-12-11)
 
 모델 왕복을 줄이는 변경(`browser_batch` 확장, v2 Code Mode)을 비교하려고 결과만으로 채점하는 업무 6개, `run-agent.mjs --task`,

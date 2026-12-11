@@ -87,7 +87,7 @@
 | 프로토콜 세대 | 서버별 `protocol: "auto"`(기본)는 `server/discover`를 먼저 보내고, 응답하면 `initialize` 없이 2026-07-28 방식으로 계속한다(`subscriptions/listen`, 요청마다 `_meta`의 `io.modelcontextprotocol/protocolVersion`·`clientCapabilities`). `-32601`이면 `initialize 2025-11-25`로 내려간다. `"legacy"`·`"2026-07-28"`로 고정할 수 있다. |
 | Code Mode | 서버별 `codemode` 기본은 켬이다. 모델에는 도구 정의 대신 `- <server> (N tools, none shown)`만 가고, 모델이 `search`로 찾아 `execute` 안의 JS에서 `tools.<server>.<tool>(…)`로 부른다. `codemode: false`면 도구가 `<server>_<tool>` 이름으로 그대로 노출된다. |
 | 도구 메타데이터 | `title`·annotations는 모델에 가지 않는다. `outputSchema`는 Code Mode `search` 결과의 TS 반환 타입으로만 쓰인다. |
-| 결과 | 텍스트는 텍스트로, 이미지는 모든 모드에서 사용자 메시지 첨부로 전달된다. `structuredContent`는 일반 모드에서 버려지고 Code Mode에서는 텍스트 대신 JS 값이 된다(없으면 값은 JSON 문자열). `outputSchema` 대조 검증은 하지 않는다. |
+| 결과 | 텍스트는 텍스트로, 이미지는 모든 모드에서 사용자 메시지 첨부로 전달된다. `structuredContent`는 일반 모드에서 버려지고 Code Mode에서는 텍스트 대신 JS 값이 된다. 없으면 `outputSchema`가 없는 도구의 `{`·`[`로 시작하는 텍스트는 JSON으로 읽어 객체가 되고, 그 밖의 텍스트는 문자열이다(2.5.1 `mcp-tool.ts`, 2026-12-11 가짜 모델로 확인). `outputSchema` 대조 검증은 하지 않는다. |
 | `tools/list_changed` | 받으면 3–200ms 안에 목록을 다시 읽고 다음 모델 요청에 반영한다. Code Mode에서는 `<system-update>` 사용자 메시지가 추가된다. |
 | 사용자 확인(elicitation) | 폼·URL 모두 지원한다고 알린다. 폼은 `form.created` 이벤트로 오며 `data.form = {id, sessionID:"global", title, metadata:{kind:"mcp-elicitation", server, message}, fields}`다. `sessionID`가 실제 세션이 아니라 `"global"`이므로 `GET /api/form`에 보이고 `/api/session/{id}/form`에는 없다. 응답은 `POST /api/session/global/form/{fid}/reply {"answer":{…}}`(204), 취소는 `DELETE`다. 모르는 키는 400. 응답이 없으면 기본 150초 넘게 기다리고, 서버별 `timeout.execution`이 있으면 호출만 시간 초과되고 폼은 남는다. 2026-07-28 세대에서는 `inputResponses`와 `requestState`를 실어 `tools/call`을 다시 보낸다. |
 | 설정 키 | `mcp.servers.<name>.{codemode, protocol, timeout:{startup, catalog, execution}}`(ms), 권한은 `permissions:[{action, resource, effect}]`. |
@@ -133,3 +133,19 @@ v2는 MCP 서버마다 Code Mode가 기본으로 켜져 있다. 이때 모델은
 - `codemode: false`이면 도구가 `browser_browser_*` 이름의 일반 도구로, 설명·스키마와 함께 전달된다. 내장 브라우저 설명과 Code Mode 목록은 나오지 않고, 서버의 MCP instructions는 그대로 전달된다.
 
 **결정.** AgentBrowser가 쓰는 v2 설정에서는 `browser` 서버를 `codemode: false`로 둔다. 관리 실행 환경의 설정 overlay와 설치 프로그램의 v2 등록 항목이 여기에 해당한다. v1에는 Code Mode가 없으므로 v1과 v2에서 모델이 받는 도구 설명·스키마가 같아진다. 같은 목표 시나리오의 실제 모델 실행에서도 Code Mode를 끈 실행만 모든 검사를 통과했다. 사용자가 직접 등록하는 서버라면 `codemode: false`를 넣는 것을 권장한다.
+
+## Code Mode 설정 (Bridge가 시작한 v2 런타임, 2026-12-11)
+
+위 결정은 기본값으로 유지한다. 확장 **설정 → 코드 모드**(Bridge 상수 `CODE_MODE_DEFAULT = false`, 값은 Bridge 설정 파일에 저장)를 켜면 Bridge가 **다음에 시작하는** v2 런타임을 Code Mode로 띄운다.
+
+**이전 Code Mode 사용이 맞지 않던 점.** 서버 이름 `browser`에는 데스크톱 앱 내장 브라우저 설명이 붙는다. 도구 서명이 보이지 않아(`none shown`) 모델이 `search`부터 해야 한다. `isError` 결과는 스크립트 안에서 예외(ToolFailure)가 되어 남은 단계가 실패 원인 없이 끊긴다. 페이지는 `data.snapshot.frames[]` 안에 프레임별로 들어 있어 스크립트에서 다루기 어렵다.
+
+**바꾼 것.**
+
+- **설정 overlay:** v2이고 설정이 켜져 있으면 `mcp.servers.agentbrowser`(`codemode: true`, 같은 명령, 같은 환경 + `AGENT_BROWSER_CODEMODE=1`, WSL은 `WSLENV`에 `AGENT_BROWSER_CODEMODE/w` 추가)를 등록한다. 사용자 설정의 `browser` 항목과 두 서버가 함께 뜨는 것을 막으려고 `browser`는 `disabled: true`인 **완전한 항목**으로 덮는다. 부분 항목 `{disabled: true}`는 무시됐다(실측). 그래서 `/api/mcp`에 꺼진 `browser` 줄이 보인다. 꺼져 있거나 v1이면 overlay는 이전과 바이트 단위로 같다(테스트로 고정).
+- **이름 의존:** 런타임 기록에 시작할 때 쓴 서버 키(`mcpServer`, 기본 `browser`)를 남기고, 준비 확인(`/api/mcp` 연결 상태)·진단의 MCP 확인·WSL 설정 경로 확인이 그 키를 쓴다. 확장은 확인 폼의 서버 이름에 `agentbrowser`도 받고, 닫기·대화상자 수락이 `execute` 안에서 실행 중일 때도 확인을 그 대화에 묶는다.
+- **`browser-bridge mcp` (`AGENT_BROWSER_CODEMODE=1`):** MCP `instructions`로 Code Mode 안내를 보낸다. 안내는 `tools.rs`의 현재 노출 도구 스키마에서 만들어(숨긴 도구 제외) 서명이 어긋나지 않는다. 모든 설정을 켰을 때 3,497자, 끈 경우 3,048자(테스트 한도 3,500자). `isError`를 보내지 않고 실패도 `{ok:false, error}` 값으로 돌려준다. `structuredContent`는 쓰지 않는다(위 결과 규칙으로 JSON 텍스트가 이미 객체가 된다). 결과에 딸린 snapshot은 `page`(`url·title·tabId·snapshotId·text·elements`, 이어 읽기 `more`, 일치 없는 `queryMatched:false`)로 바뀌고, 크기 한도는 `page`를 먼저 빼는 방식으로 유지된다. 변경 목록(`since`) snapshot은 평탄화하지 않는다. 환경 변수가 없으면 응답은 이전과 같다.
+- **확인 폼:** 2.5.1의 elicitation 처리기는 연결 단위로 등록되므로 `execute` 중에도 폼이 뜬다. 폼을 못 받는 클라이언트는 이전처럼 `input_required`를 받고, 거절은 `ok:false` 값으로 돌아온다(stdio 테스트). 폼이 열린 동안의 `execute` 시간 한도 동작은 확인하지 않았다.
+- **사이드 패널:** `execute` 파트는 "코드 실행" 카드로, 그 아래에 `state.metadata.toolCalls`(또는 `metadata.metadata.toolCalls`)의 중첩 호출을 일반 도구 카드로 보인다. 실행 중에는 "코드 실행 중"과 현재 브라우저 동작을 상태 표시줄에 보인다. 중첩 호출은 결과가 오지 않으므로 카드에는 입력과 상태만 있다.
+
+**범위.** Bridge가 시작한 런타임에만 적용된다. 설치 프로그램이 등록하는 v2 항목과 사용자가 직접 띄운 서버는 이전처럼 `browser`/`codemode: false`이다. 패널은 중첩 attach 결과를 받지 못하므로 operation과 대화의 연결은 동시 operation이 하나일 때의 기존 대체 규칙에 기댄다.
