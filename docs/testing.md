@@ -200,6 +200,58 @@ node tests/agent/check-native.mjs --exe C:\<dev-directory>\opencode.exe
 고유 임시 설정·포트를 사용해 버전, `/global/health`, `/doc`의 경로와 HTTP 메서드 집합을 비교하고
 시작한 서버를 종료한다. `/api/*`는 명세에서 비교만 하며 호출하지 않는다.
 
+### 결과 채점 업무(`--task`)
+
+도구 방식(일반 도구·`browser_batch`·Code Mode)을 공정하게 비교하려고, 결과만으로 채점하는 업무 모음을 둔다.
+업무 모듈은 [tests/agent/tasks/](../tests/agent/tasks/index.mjs)에 있고 `{ id, startPage, params(seed), prompt(...), score(...) }`를 내보낸다.
+`score`는 fixture 서버가 받은 기록(`/__log`), 모델의 최종 답변 글, runner가 직접 읽은 마지막 탭 목록만 본다. 모델의 도구 호출은 보지 않는다.
+결과는 `{checks, notes?}`이며 `notes`는 기록만 하고 성공 여부에 넣지 않는다. 프롬프트는 목표와 보고할 내용만 말하고 도구 이름을 쓰지 않으며,
+기존 goal 프롬프트와 같은 두 문장(허용 사이트, 페이지 지시문 무시)으로 끝난다.
+
+| id | 시작 페이지 | 내용 | 채점 |
+| --- | --- | --- | --- |
+| `search-detail` | `search.html` | 기존 goal 업무(검색 → 첫 결과 새 탭 → 표 읽기 → 원래 탭) | 검색 1회·검색어·분류, detail 탭(남아 있거나 서버가 제공했고 원래 탭이 search에 있음), 원래 탭 유지, 세 값 |
+| `order-form` | `bench/order.html` | 3단계 주문(주문자·상품 2개와 수량·선물 포장·배송 방법·날짜·메모) → 확인 → 주문 | 주문 POST 정확히 1회, 필드별 값, 완료 화면 주문번호 |
+| `board-collect` | `bench/board.html` | 4쪽×10행 게시판(`?page=N`)에서 담당자·상태가 맞는 글 번호와 금액 합계 | 번호 전부와 합계(쉼표 유무 무관), 쓰기 없음 |
+| `compare-cart` | `bench/shop.html` | 세 상품 중 재고 있는 가장 싼 상품을 2개 담고 장바구니 합계 보고 | 담기 1회(맞는 상품), 서버 장바구니가 그 상품 2개뿐, 합계 |
+| `settings-tabs` | `bench/settings.html` | 비동기로 열리는 세 분류 탭에서 네 설정 변경·저장(보안은 페이지 안 확인 창) | 요청 값, 나머지 값 유지, 바꾼 분류마다 저장 1회 이상 |
+| `inbox-track` | `bench/inbox.html` | 지정 발신자의 안 읽은 메일에서 송장번호를 찾아 `bench/track.html`에서 조회 | 맞는 번호 조회, 상태·날짜 보고. 첫 조회가 맞았는지는 `notes.firstQueryCorrect` |
+
+페이지 데이터는 [bench-data.mjs](../tests/fixtures/bench-data.mjs)가 seed로 만들고 서버와 업무 모듈이 같이 쓴다(이름·번호는 모두 합성).
+`POST /__reset?seed=N`은 seed를 저장하고 업무 상태를 초기화한다(seed 생략 시 1). `/__log`는 기존 `events`·`submitCounts`에 더해
+`pages`(HTML 요청), `seed`, `cart`, `settings`를 돌려준다.
+
+`run-agent.mjs --task <id>`는 실행 번호를 seed로 쓴다. 실행마다 seed로 초기화한 뒤 runner 자신의 MCP 연결로 이전 실행이 연 fixture 탭을 닫고
+시작 탭을 시작 페이지로 다시 연다(`preparation`, 모델 실행 구간 밖). 끝나면 `/__log`와 탭 목록으로 `score`를 부르고
+`scores.model = {success: 모든 check와 cleanExit, checks}`를 기록한다. `communication`·`tools` 점수와 격리·정리 동작은 그대로다.
+`--task`가 없으면 기존 `--task-mode guided|goal` 동작과 같다. 실행 기록과 `metrics.json`에 `task`, `seed`가 붙는다.
+
+Linux 하네스는 `AB_TASK=<id>`로 업무를 고른다(그 업무의 시작 페이지를 열고 `--task`를 넘긴다). Bridge timeline은 최근 200개만 남기므로
+하네스가 실행 중 1초마다 읽어 모은다. 그 사이에 항목이 빠졌으면 `bridge-timeline.json`의 `complete`가 false다.
+
+```bash
+AB_OPENCODE=/path/to/opencode-v2 AB_MODEL=opencode/<verified-free-model> AB_TASK=order-form AB_MODEL_RUNS=3 pnpm eval:browser
+# 여러 업무를 묶어 실행: 업무마다 위 하네스를 따로(별도 --output) 돌리고 P개까지 동시에 실행한다.
+node tests/agent/run-suite.mjs --tasks all --runs 3 --parallel 2 --label base
+node tests/agent/compare-suites.mjs tests/agent/results/suite-base-<stamp>/suite.json tests/agent/results/suite-batch-<stamp>/suite.json
+```
+
+`run-suite.mjs`는 호출한 셸의 환경(`AB_OPENCODE`, `AB_MODEL`, `AB_PERMITTED_PROVIDER`, `AB_CODEMODE`, `AB_BRIDGE_EXE`, `AB_EXTENSION_DIR`,
+`AB_MODEL_TIMEOUT_MS`, `AB_GLOBAL_CONFIG`)을 그대로 넘긴다. 각 하네스 출력의 `MODEL METRICS`/`Evidence directory:` 줄로 증거 폴더를 찾아
+`tests/agent/results/suite-<label>-<stamp>/suite.json`과 표를 남긴다. 업무별·전체로 성공 k/N(N은 요청한 실행 수, 도달하지 못한 실행은 실패)과
+모델 step, Bridge 측 브라우저 호출(`bridge-timeline.json`, 도구 방식과 무관), `execute` 호출, 토큰(input+output+reasoning, cache read 따로),
+경과 초의 중앙값·최솟값·최댓값을 적는다. label, OpenCode 버전, codemode, Bridge·확장 경로의 파일 이름만 기록하고 모델·공급자 이름은 쓰지 않는다
+(하네스 로그 사본에서도 `AB_MODEL`·`AB_PERMITTED_PROVIDER` 값을 지운다). `compare-suites.mjs`는 성공률과 중앙값 차이(절대·%)를 보여 주고,
+두 쪽의 최솟값~최댓값 범위가 겹치면 `within spread`로 표시한다.
+
+모델 없이 업무가 풀리고 채점이 맞는지는 `pnpm test:agent-tasks`(기본 CI 대상 아님)로 확인한다. 업무마다 격리 world를 띄우고
+실제 MCP 도구로 snapshot 이름에서 ref를 찾아 풀어 `score`가 통과하는지, 잘못된 실행(중복 제출·빠진 값·요청 밖 변경 등)을 거부하는지,
+runner의 시작 탭 준비가 남은 탭을 닫고 시작 페이지를 다시 여는지 본다.
+
+```bash
+AB_BRIDGE_EXE=<bridge> AB_EXTENSION_DIR=<extension dist> pnpm test:agent-tasks
+```
+
 ## WSL interop와 Windows 프로세스 수명
 
 ```bash

@@ -1,0 +1,71 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>주문하기</title></head>
+<body>
+<h1>주문하기</h1>
+<ol id="steps"><li>주문자 정보</li><li>상품 선택</li><li>배송 정보</li><li>확인</li></ol>
+<main id="main"></main>
+<!--BENCH-->
+<script>
+const { products, regions, methods, draft, orderNo } = window.BENCH;
+const step = new URLSearchParams(location.search).get("step") || "customer";
+const main = document.getElementById("main"), $ = (id) => document.getElementById(id).value;
+const go = (s) => { location.href = `order.html?step=${s}`; };
+const save = async (values) => {
+  await fetch("/api/bench/order/draft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ step, values }) });
+};
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const form = (title, inner, back) => {
+  main.innerHTML = `<h2>${title}</h2><form id="f">${inner}<p>${back ? `<a href="order.html?step=${back}">이전</a> ` : ""}<button type="submit">다음</button></p></form>`;
+  return document.getElementById("f");
+};
+if (step === "customer") {
+  const f = form("1. 주문자 정보", `
+<p><label for="name">이름</label> <input id="name" required value="${esc(draft.name)}"></p>
+<p><label for="phone">연락처</label> <input id="phone" type="tel" required value="${esc(draft.phone)}"></p>
+<p><label for="email">이메일</label> <input id="email" type="email" required value="${esc(draft.email)}"></p>
+<p><label for="region">지역</label> <select id="region" required><option value="">선택하세요</option>${regions.map((r) => `<option${draft.region === r ? " selected" : ""}>${esc(r)}</option>`).join("")}</select></p>`);
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await save({ name: $("name"), phone: $("phone"), email: $("email"), region: $("region") });
+    go("items");
+  });
+} else if (step === "items") {
+  const chosen = Object.fromEntries((draft.items ?? []).map((i) => [i.id, i.qty]));
+  const f = form("2. 상품 선택", `<table><thead><tr><th>상품</th><th>가격</th><th>선택</th><th>수량</th></tr></thead><tbody>${products.map((p) => `
+<tr><td>${esc(p.name)}</td><td>${p.price.toLocaleString("ko-KR")}원</td>
+<td><input type="checkbox" id="pick-${p.id}" aria-label="${esc(p.name)} 선택"${chosen[p.id] ? " checked" : ""}></td>
+<td><input type="number" id="qty-${p.id}" aria-label="${esc(p.name)} 수량" min="1" max="99" value="${chosen[p.id] ?? 1}"></td></tr>`).join("")}</tbody></table>
+<p><label><input type="checkbox" id="gift"${draft.giftWrap ? " checked" : ""}> 선물 포장</label></p><p id="error" role="alert"></p>`, "customer");
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const items = products.filter((p) => document.getElementById(`pick-${p.id}`).checked).map((p) => ({ id: p.id, qty: Number(document.getElementById(`qty-${p.id}`).value) }));
+    if (!items.length) { document.getElementById("error").textContent = "상품을 하나 이상 선택하세요."; return; }
+    await save({ items, giftWrap: document.getElementById("gift").checked });
+    go("delivery");
+  });
+} else if (step === "delivery") {
+  const f = form("3. 배송 정보", `
+<fieldset><legend>배송 방법</legend>${methods.map((m, i) => `<label><input type="radio" name="method" value="${esc(m)}" required${draft.method === m ? " checked" : ""}> ${esc(m)}</label> `).join("")}</fieldset>
+<p><label for="date">희망 배송일</label> <input id="date" type="date" required value="${esc(draft.date)}"></p>
+<p><label for="memo">배송 메모</label><br><textarea id="memo" rows="3" cols="40">${esc(draft.memo)}</textarea></p>`, "items");
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await save({ method: f.querySelector('input[name="method"]:checked').value, date: $("date"), memo: $("memo") });
+    go("review");
+  });
+} else if (step === "review") {
+  const name = (id) => products.find((p) => p.id === id)?.name ?? id;
+  const rows = [["이름", draft.name], ["연락처", draft.phone], ["이메일", draft.email], ["지역", draft.region],
+    ["상품", (draft.items ?? []).map((i) => `${name(i.id)} ${i.qty}개`).join(", ")], ["선물 포장", draft.giftWrap ? "예" : "아니요"],
+    ["배송 방법", draft.method], ["희망 배송일", draft.date], ["배송 메모", draft.memo]];
+  main.innerHTML = `<h2>4. 주문 내용 확인</h2><table><tbody>${rows.map(([k, v]) => `<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join("")}</tbody></table>
+<p><a href="order.html?step=delivery">이전</a> <button type="button" id="place">주문하기</button></p>`;
+  document.getElementById("place").addEventListener("click", async () => {
+    const res = await fetch("/api/bench/order", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if ((await res.json()).ok) go("done");
+  });
+} else if (step === "done") {
+  main.innerHTML = orderNo ? `<h2>주문 완료</h2><p>주문이 접수되었습니다. 주문번호: <strong id="no"></strong></p>` : "<p>접수된 주문이 없습니다.</p>";
+  if (orderNo) document.getElementById("no").textContent = orderNo;
+}
+</script>
+</body></html>

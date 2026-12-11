@@ -35,3 +35,64 @@ test("rejects path traversal", async () => {
   const res = await fetch(`${base}/..%2f..%2fetc/passwd`);
   assert.equal(res.status, 404);
 });
+
+const post = (path, body) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json());
+const log = () => fetch(`${base}/__log`).then((r) => r.json());
+
+test("bench: reset stores the seed and pages render that seed's data", async () => {
+  const { board, catalogue } = await import("./bench-data.mjs");
+  await fetch(`${base}/__reset?seed=5`, { method: "POST" });
+  assert.equal((await log()).seed, 5);
+  const page2 = await (await fetch(`${base}/bench/board.html?page=2`)).text();
+  for (const row of board(5).rows.filter((r) => r.page === 2)) assert.ok(page2.includes(`"no":${row.no}`));
+  assert.ok(!page2.includes(`"no":${board(5).rows[0].no}`), "page 2 carries only its own rows");
+  const product = await (await fetch(`${base}/bench/product.html?id=P2`)).text();
+  assert.ok(product.includes(catalogue(5).products[1].name));
+  assert.ok(!page2.includes("<!--BENCH-->"));
+  // Page loads are logged apart from events, so legacy event assertions stay exact.
+  await fetch(`${base}/detail.html?id=1`);
+  const l = await log();
+  assert.deepEqual(l.events, []);
+  assert.ok(l.pages.some((p) => p.path === "/detail.html" && p.search === "?id=1"));
+  await fetch(`${base}/__reset`, { method: "POST" });
+  assert.equal((await log()).seed, 1, "reset without a seed returns to seed 1");
+});
+
+test("bench: order draft, one order with a seed-derived number, cart, settings and tracking", async () => {
+  const { orderNumber, settings, inbox, catalogue } = await import("./bench-data.mjs");
+  await fetch(`${base}/__reset?seed=3`, { method: "POST" });
+  await post("/api/bench/order/draft", { values: { name: "가", phone: "1" } });
+  await post("/api/bench/order/draft", { values: { items: [{ id: "O2", qty: 2 }], giftWrap: true } });
+  assert.deepEqual((await post("/api/bench/order", {})).orderNo, orderNumber(3, 1));
+  let l = await log();
+  const orders = l.events.filter((e) => e.type === "order");
+  assert.equal(orders.length, 1);
+  assert.deepEqual(orders[0].body, { name: "가", phone: "1", items: [{ id: "O2", qty: 2 }], giftWrap: true });
+  assert.equal(orders[0].orderNo, orderNumber(3, 1));
+  assert.ok(l.events.every((e) => e.method === "POST"));
+
+  const target = catalogue(3).target;
+  await post("/api/bench/cart/add", { id: target, qty: 1 });
+  await post("/api/bench/cart/add", { id: "P9", qty: 1 });
+  await post("/api/bench/cart/set", { id: target, qty: 2 });
+  assert.deepEqual((await log()).cart, { [target]: 2 }, "unknown products are refused");
+  await post("/api/bench/cart/set", { id: target, qty: 0 });
+  assert.deepEqual((await log()).cart, {});
+  const cart = await (await fetch(`${base}/bench/cart.html`)).text();
+  assert.ok(cart.includes('"lines":[]'));
+
+  const s = settings(3);
+  assert.deepEqual((await (await fetch(`${base}/api/bench/settings`)).json()).settings, s.initial);
+  await post("/api/bench/settings", { tab: "프로필", values: { displayName: "새 이름", twoFactor: "문자" } });
+  l = await log();
+  assert.deepEqual(l.settings, { ...s.initial, displayName: "새 이름" }, "a save changes only its own tab's fields");
+
+  const m = inbox(3);
+  const found = await post("/api/bench/track", { no: m.trackingNo.replace(/-/g, " ") });
+  assert.deepEqual(found, { found: true, status: m.status, date: m.date });
+  assert.deepEqual(await post("/api/bench/track", { no: "0000" }), { found: false });
+  assert.deepEqual((await log()).events.filter((e) => e.type === "track").map((e) => e.body.no), [m.trackingNo.replace(/-/g, " "), "0000"]);
+  await fetch(`${base}/__reset?seed=3`, { method: "POST" });
+  l = await log();
+  assert.deepEqual([l.events, l.cart, l.settings], [[], {}, s.initial]);
+});

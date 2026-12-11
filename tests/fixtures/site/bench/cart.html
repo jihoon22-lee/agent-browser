@@ -1,0 +1,30 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>장바구니</title></head>
+<body>
+<h1>장바구니</h1>
+<p><a href="shop.html">상품 목록</a></p>
+<table id="lines"><thead><tr><th>상품</th><th>단가</th><th>수량</th><th></th></tr></thead><tbody></tbody></table>
+<p id="total"></p>
+<!--BENCH-->
+<script>
+const { lines, total } = window.BENCH;
+const won = (n) => n.toLocaleString("ko-KR") + "원";
+const set = async (id, qty) => {
+  await fetch("/api/bench/cart/set", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, qty }) });
+  location.reload();
+};
+const body = document.querySelector("#lines tbody");
+if (!lines.length) body.innerHTML = '<tr><td colspan="4">장바구니가 비어 있습니다.</td></tr>';
+for (const l of lines) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td></td><td></td><td><input type="number" min="0" max="99"></td><td><button type="button" data-act="qty">수량 변경</button> <button type="button" data-act="remove">삭제</button></td>`;
+  tr.cells[0].textContent = l.name; tr.cells[1].textContent = won(l.price);
+  const input = tr.querySelector("input"); input.value = String(l.qty); input.setAttribute("aria-label", `${l.name} 수량`);
+  tr.querySelector('[data-act="qty"]').setAttribute("aria-label", `${l.name} 수량 변경`);
+  tr.querySelector('[data-act="remove"]').setAttribute("aria-label", `${l.name} 삭제`);
+  tr.querySelector('[data-act="qty"]').addEventListener("click", () => set(l.id, Number(input.value)));
+  tr.querySelector('[data-act="remove"]').addEventListener("click", () => set(l.id, 0));
+  body.append(tr);
+}
+document.getElementById("total").textContent = `합계: ${won(total)}`;
+</script>
+</body></html>

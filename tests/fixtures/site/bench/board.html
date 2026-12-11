@@ -1,0 +1,23 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>업무 게시판</title></head>
+<body>
+<h1>업무 게시판</h1>
+<p id="where"></p>
+<table id="list"><thead><tr><th>번호</th><th>제목</th><th>담당자</th><th>상태</th><th>금액</th></tr></thead><tbody></tbody></table>
+<nav id="pager" aria-label="페이지 이동"></nav>
+<!--BENCH-->
+<script>
+const { page, pages, rows } = window.BENCH;
+const won = (n) => n.toLocaleString("ko-KR") + "원";
+document.getElementById("where").textContent = `${pages}쪽 중 ${page}쪽`;
+document.querySelector("#list tbody").replaceChildren(...rows.map((r) => {
+  const tr = document.createElement("tr");
+  for (const v of [r.no, r.title, r.owner, r.status, won(r.amount)]) { const td = document.createElement("td"); td.textContent = v; tr.append(td); }
+  return tr;
+}));
+const link = (n, text) => { const a = document.createElement("a"); a.href = `board.html?page=${n}`; a.textContent = text; return a; };
+const pager = document.getElementById("pager");
+if (page > 1) pager.append(link(page - 1, "이전"), " ");
+for (let n = 1; n <= pages; n++) pager.append(n === page ? Object.assign(document.createElement("strong"), { textContent: `${n}쪽` }) : link(n, `${n}쪽`), " ");
+if (page < pages) pager.append(link(page + 1, "다음"));
+</script>
+</body></html>

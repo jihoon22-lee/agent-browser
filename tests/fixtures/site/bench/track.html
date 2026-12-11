@@ -1,0 +1,19 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>배송 조회</title></head>
+<body>
+<h1>배송 조회</h1>
+<p><a href="inbox.html">받은 편지함</a></p>
+<form id="f"><label for="no">송장번호</label> <input id="no" required placeholder="0000-0000-0000"> <button type="submit">조회</button></form>
+<div id="result" aria-live="polite"></div>
+<script>
+document.getElementById("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const no = document.getElementById("no").value, box = document.getElementById("result");
+  box.textContent = "조회하는 중…";
+  const out = await (await fetch("/api/bench/track", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ no }) })).json();
+  box.innerHTML = out.found ? "<p>송장번호: <span></span></p><p>배송 상태: <span></span></p><p>도착 예정일: <span></span></p>" : "<p>조회 결과가 없습니다: <span></span></p>";
+  const spans = box.querySelectorAll("span");
+  spans[0].textContent = no;
+  if (out.found) { spans[1].textContent = out.status; spans[2].textContent = out.date; }
+});
+</script>
+</body></html>

@@ -1,0 +1,14 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>합성 가전 상점</title></head>
+<body>
+<h1>합성 가전 상점</h1>
+<p>상품을 눌러 가격과 재고를 확인하세요.</p>
+<ul id="products"></ul>
+<p><a href="cart.html">장바구니 보기</a></p>
+<!--BENCH-->
+<script>
+document.getElementById("products").replaceChildren(...window.BENCH.products.map((p) => {
+  const li = document.createElement("li"), a = document.createElement("a");
+  a.href = `product.html?id=${p.id}`; a.textContent = p.name; li.append(a); return li;
+}));
+</script>
+</body></html>

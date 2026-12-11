@@ -62,6 +62,17 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
   return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},
     tools:{success:calls.length>0&&calls.every(c=>c.success),passed:calls.filter(c=>c.success).length,total:calls.length},model:{success:Object.values(checks).every(Boolean),checks}};
 }
+/** Outcome-only scoring of a task module (tests/agent/tasks). The task sees the fixture log, the final
+ * answer text and the runner's own final tab list, never the model's tool calls. */
+export function scoreTaskRun({task,params,events,fixtureLog,preflight,finalTabs,exitCode,initialTabId,fixtureUrl,paid=false}) {
+  const calls=extractCalls(events);
+  const finalText=events.filter(e=>e.type==='text').map(e=>e.part?.text??'').join('\n');
+  const {checks,notes}=task.score({fixtureLog,finalText,finalTabs,initialTabId,fixtureUrl,params});
+  const cleanExit=exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid);
+  return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},
+    tools:{success:calls.length>0&&calls.every(c=>c.success),passed:calls.filter(c=>c.success).length,total:calls.length},
+    model:{success:Object.values(checks).every(Boolean)&&cleanExit,checks:{...checks,cleanExit},...(notes?{notes}:{})}};
+}
 const escape=value=>String(value??'미측정').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function renderModelHtml(report) {
   const keys=['elapsedMs','modelSteps','toolCalls','failedTools','explicitSnapshots','consecutiveSnapshots','recoveryErrors','toolDurationMs','outputBytes'];
