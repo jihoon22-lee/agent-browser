@@ -333,7 +333,7 @@ async function main() {
   const expectedMode = family === 'v2' ? options.codemode ?? 'on' : 'off';
   const summary = { startedAt: new Date().toISOString(), model: alias, taskMode, ...(task ? { task: task.id } : {}), ...(live ? { liveTask: live.taskId } : {}), opencode: { family, version }, codemode: family === 'v2' ? options.codemode ?? 'default' : null, requestedRuns: options.runs, runs: [] };
   const saveMetrics = async () => {
-    const report = { model: alias, taskMode, ...(task ? { task: task.id } : {}), opencodeVersion: version, opencodeFamily: family, codemode: summary.codemode, requestedRuns: options.runs, runs: summary.runs.map(r => ({ index: r.index, ...(task ? { seed: r.seed } : {}), success: r.scores.model.success, checks: r.scores.model.checks ?? null, ...(r.scores.model.notes ? { notes: r.scores.model.notes } : {}), observedCodeMode: r.observedCodeMode ?? null, metrics: r.metrics ?? null })) };
+    const report = { model: alias, taskMode, ...(task ? { task: task.id } : {}), opencodeVersion: version, opencodeFamily: family, codemode: summary.codemode, requestedRuns: options.runs, runs: summary.runs.map(r => ({ index: r.index, ...(task ? { seed: r.seed } : {}), success: r.scores.model.success, checks: r.scores.model.checks ?? null, ...(r.scores.model.notes ? { notes: r.scores.model.notes } : {}), observedCodeMode: r.observedCodeMode ?? null, ...(r.toolLessAttempts ? { toolLessAttempts: r.toolLessAttempts } : {}), metrics: r.metrics ?? null })) };
     await jsonFile(join(resultDir, 'metrics.json'), report);
     await writeScrubbed(join(resultDir, 'report.html'), renderModelHtml(report));
   };
@@ -374,7 +374,16 @@ async function main() {
       // v1 logs ERROR lines so a silently retried model failure stops the run instead of reaching the deadline.
       const args = family === 'v1' ? ['run', '--pure', '--print-logs', '--log-level', 'ERROR', '--format', 'json', '--title', title, '--model', options.model, '--agent', 'browser-test', prompt]
         : ['run', '--standalone', '--format', 'json', '--title', title, '--agent', 'browser-test', prompt];
-      run = await executeAgent(options, args, env, workspace, { paid, budgetLeft: budget - spent });
+      // `opencode run` can send the prompt before it has connected the browser MCP server on a loaded
+      // machine; the model then answers that it has no browser tools. Nothing was done, so the same run
+      // is tried again (never a paid one), and the attempt is kept and counted.
+      let toolLess = 0;
+      for (;;) {
+        run = await executeAgent(options, args, env, workspace, { paid, budgetLeft: budget - spent });
+        if (paid || toolLess >= 2 || run.exitCode !== 0 || run.events.some(event => event.type === 'tool_use' || event.type === 'error')) break;
+        toolLess++;
+        await writeScrubbed(join(resultDir, 'run-' + index + '.toolless-' + toolLess + '.jsonl'), run.stdout);
+      }
       await writeScrubbed(join(resultDir, 'run-' + index + '.jsonl'), run.stdout);
       await writeScrubbed(join(resultDir, 'run-' + index + '.stderr.log'), run.stderr);
       const fixtureLog = live ? null : await fixtureRequest(options, '/__log');
@@ -385,7 +394,7 @@ async function main() {
       const sessionIds = [...new Set(run.events.map(event => event.sessionID ?? event.part?.sessionID).filter(Boolean))];
       const cost = runCost(run.events); spent += cost;
       const observed = observedCodeMode(run.events);
-      const record = { index, ...(live ? { liveTask: live.taskId, actions: actionHistory(run.events), answer: finalAnswer(run.events) } : {}), ...(task ? { task: task.id, seed, preparation, finalTabs: tabsOf(finalTabs).filter(tab => tab.url?.startsWith(options.fixtureUrl + '/')).map(({ tabId, url }) => ({ tabId, url })) } : {}), exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
+      const record = { index, ...(live ? { liveTask: live.taskId, actions: actionHistory(run.events), answer: finalAnswer(run.events) } : {}), ...(task ? { task: task.id, seed, preparation, finalTabs: tabsOf(finalTabs).filter(tab => tab.url?.startsWith(options.fixtureUrl + '/')).map(({ tabId, url }) => ({ tabId, url })) } : {}), exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, ...(toolLess ? { toolLessAttempts: toolLess } : {}), observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
       if (paid && spent >= budget) record.stopReason ??= 'Paid budget reached';
       // OpenCode silently falls back to native tools when Code Mode cannot run; that is not the requested measurement.
       if (observed !== 'unknown' && observed !== expectedMode) record.stopReason ??= 'Requested Code Mode ' + expectedMode + ', but the run used ' + observed;

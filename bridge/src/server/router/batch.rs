@@ -53,9 +53,10 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
     for (index, step) in steps.iter().enumerate() {
         let n = index + 1;
         // The names models reach for: a checkbox is "checked", text is "typed".
-        let (tool, checked) = match step["tool"].as_str().map(|tool| tool.strip_prefix("browser_").unwrap_or(tool)) { Some("check") => (Some("select"), Some(true)), Some("uncheck") => (Some("select"), Some(false)), Some("type") => (Some("fill"), None), other => (other, None) };
+        let (tool, checked) = match step["tool"].as_str().map(|tool| tool.trim_start_matches("browser_")) { Some("check") => (Some("select"), Some(true)), Some("uncheck") => (Some("select"), Some(false)), Some("type") => (Some("fill"), None), other => (other, None) };
         let Some(tool) = tool.filter(|tool| BATCH_TOOLS.contains(tool)) else {
-            return reject(format!("step {n} needs tool click, fill, select, press, scroll, wait, snapshot, extract, navigate or tabs"));
+            let given = step["tool"].as_str().map(|tool| format!(" (not `{}`)", tool.chars().take(40).collect::<String>())).unwrap_or_default();
+            return reject(format!("step {n} needs tool click, fill, select, press, scroll, wait, snapshot, extract, navigate or tabs{given}"));
         };
         let name = format!("browser_{tool}");
         let mut step_args = without_null_options(&name, step.clone());

@@ -55,7 +55,7 @@ createInterface({input:process.stdin}).on('line',line=>{
 async function fakeOpencode(w, family, mode = 'ok') {
   const path = join(w.root, `fake-opencode-${family}-${mode}.mjs`);
   await writeFile(path, `#!/usr/bin/env node
-import { readFileSync, writeFileSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 const argv=process.argv.slice(2), env=process.env, mode=${JSON.stringify(mode)}, probe=${JSON.stringify(w.probe)}, SECRET=${JSON.stringify(SECRET)};
 const cfg=()=>JSON.parse(readFileSync(env.OPENCODE_CONFIG,'utf8'));
@@ -87,6 +87,7 @@ else if(argv[0]==='serve'){
 else if(argv[0]==='run'){
  note('run-pid',process.pid);note('run-prompt',argv.at(-1));
  if(mode==='hang'){note('run-started',true);setInterval(()=>{},1000);}
+ else if(mode==='toolless-once'&&!existsSync(probe+'/toolless-seen')){note('toolless-seen',1);console.log(JSON.stringify({type:'step_start',sessionID:'synthetic-session',part:{}}));console.log(JSON.stringify({type:'text',sessionID:'synthetic-session',part:{text:'no browser tools are available'}}));console.log(JSON.stringify({type:'step_finish',part:{cost:0}}));}
  else {
  await fetch(${JSON.stringify(w.fixtureUrl + '/api/search')},{method:'POST',body:JSON.stringify({q:'합성 검색어 1',category:'도서'})});
  const leak='provider '+SECRET.id+' model '+SECRET.model+' ('+SECRET.modelName+' by '+SECRET.name+') at '+SECRET.baseURL+' key '+SECRET.key;
@@ -174,6 +175,19 @@ test('--task seeds the fixture, prepares the start tab, prompts from the task an
   assert.equal(metrics.task, 'search-detail'); assert.equal(metrics.runs[0].seed, 1);
   assert.equal(metrics.runs[0].success, true);
   assert.deepEqual(await readdir(w.tmp), []);
+});
+
+test('a run in which OpenCode offered no tools yet is run again and the attempt is recorded', async (t) => {
+  const w = await world(t);
+  const { stdout } = await runner(w, await fakeOpencode(w, 'v1', 'toolless-once'), ['opencode/synthetic-free', '1', '--task', 'search-detail'], {}, null);
+  const resultDir = stdout.match(/^Evidence directory: (.+)$/m)?.[1];
+  assert.ok(resultDir);
+  t.after(() => rm(resultDir, { recursive: true, force: true }));
+  const run = JSON.parse(await readFile(join(resultDir, 'summary.json'), 'utf8')).runs[0];
+  assert.equal(run.toolLessAttempts, 1);
+  assert.equal(run.scores.model.success, true, JSON.stringify(run.scores.model));
+  assert.match(await readFile(join(resultDir, 'run-1.toolless-1.jsonl'), 'utf8'), /no browser tools are available/);
+  assert.equal(JSON.parse(await readFile(join(resultDir, 'metrics.json'), 'utf8')).runs[0].toolLessAttempts, 1);
 });
 
 test('v2 runner copies only the permitted provider, writes it 0600, scrubs every output and names the model by alias', async (t) => {

@@ -540,9 +540,11 @@ async fn a_batch_reads_the_step_names_models_reach_for() {
 
 #[tokio::test]
 async fn a_batch_reads_full_tool_names_as_step_names() {
-    let run = batch(json!([{"tool":"browser_fill","ref":"s1f0e1","text":"홍길동"},{"tool":"browser_check","ref":"s1f0e2"},{"tool":"browser_click","ref":"s1f0e4"}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
+    let run = batch(json!([{"tool":"browser_fill","ref":"s1f0e1","text":"홍길동"},{"tool":"browser_check","ref":"s1f0e2"},{"tool":"browser_browser_click","ref":"s1f0e4"}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
     assert!(run.outcome.ok, "{:?}", run.outcome.error);
-    assert_eq!(methods(&run), ["browser.fill", "browser.select", "browser.click"]);
+    assert_eq!(methods(&run), ["browser.fill", "browser.select", "browser.click"], "also the name OpenCode shows the model, server prefix included");
+    let unknown = batch(json!([{"tool":"browser_hover","ref":"s1f0e2"}]), |_, _, _, _| now(json!({}))).await;
+    assert!(unknown.outcome.error.as_ref().unwrap().message.contains("`browser_hover`"), "the refusal names what it could not read");
 }
 
 /// One field per model turn is the costly habit: the second such call is told about the batch.
