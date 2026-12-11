@@ -306,6 +306,9 @@ node tests/agent/live/run-live.mjs --label baseline --set tests/agent/results/pr
 AB_BRIDGE_EXE=<다른 bridge> AB_EXTENSION_DIR=<다른 extension/dist> \
 node tests/agent/live/run-live.mjs --label final --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
 
+# 실패한 도구 호출을 arm별·종류별로 비교(건수만 출력, 과제 문장·페이지 내용은 출력하지 않음)
+node tests/agent/live/failed-calls.mjs --arm baseline=tests/agent/results/live-baseline-<stamp> --arm final=tests/agent/results/live-final-<stamp>
+
 # 이어서 실행·판정(같은 AB_BRIDGE_EXE/AB_EXTENSION_DIR로)
 node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge       # 남은 과제 실행 후 판정
 node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge-only  # 판정만(오류 판정 재시도 포함)
