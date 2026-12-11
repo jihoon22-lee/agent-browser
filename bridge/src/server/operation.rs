@@ -50,7 +50,27 @@ pub struct Operation {
     /// Explicitly visited targets, ordered for deterministic return after close.
     #[serde(skip)]
     recent_tabs: Vec<i64>,
+    /// Names the caller gave this operation instead of its id; each is the caller's own.
+    #[serde(skip)]
+    aliases: Vec<Alias>,
 }
+
+/// A model often keeps the operationId it made up at attach rather than the one returned.
+#[derive(Debug, Clone)]
+struct Alias { name: String, session: Option<String>, connection: Option<String> }
+
+impl Alias {
+    /// The same conversation: its session when both name one (v2), else its MCP connection.
+    fn of(&self, name: &str, session: Option<&str>, connection: Option<&str>) -> bool {
+        self.name == name && match (self.session.as_deref(), session) {
+            (Some(own), Some(calling)) => own == calling,
+            _ => connection.is_some() && self.connection.as_deref() == connection,
+        }
+    }
+}
+
+const MAX_ALIASES: usize = 4;
+const MAX_ALIAS_CHARS: usize = 64;
 
 #[derive(Debug)]
 pub struct AbortedOperation {
@@ -74,6 +94,8 @@ struct GateInner {
     /// Running operations, oldest first; at most `limit`.
     ops: Vec<Operation>,
     finished: Vec<(String, OpState)>, // last 50 ended operations, to answer CANCELLED vs OPERATION_INVALID
+    /// Names of the last ended operations, so a name answers how its operation ended and never starts another.
+    finished_aliases: std::collections::VecDeque<(Alias, String)>,
     /// Open panel requests, oldest first; at most `limit`.
     requests: Vec<RequestTarget>,
     /// The last 50 requests ended by their extension or by the user's Stop: they are never begun again.
@@ -118,7 +140,7 @@ impl GateInner {
 impl OperationGate {
     /// `limit` is how many operations, and how many panel requests, may run at once.
     pub fn with_limit(limit: usize) -> Self {
-        let inner = GateInner { generation: 0, ops: vec![], finished: vec![], requests: vec![], ended_requests: Default::default(), stopped_clients: Default::default(), limit: limit.max(1) };
+        let inner = GateInner { generation: 0, ops: vec![], finished: vec![], finished_aliases: Default::default(), requests: vec![], ended_requests: Default::default(), stopped_clients: Default::default(), limit: limit.max(1) };
         Self { inner: Mutex::new(inner), resumed: tokio::sync::Notify::new() }
     }
 
@@ -228,6 +250,47 @@ impl OperationGate {
         self.inner.lock().unwrap().op(id).is_some_and(|op| op.request.is_none() && op.session.as_deref()==Some(session))
     }
 
+    /// The session that made this running operation, inside or outside a panel request.
+    pub fn session_of(&self, id: &str) -> Option<String> {
+        self.inner.lock().unwrap().op(id).and_then(|op| op.session.clone())
+    }
+
+    /// The running operations this session made.
+    pub fn session_operations(&self, session: &str) -> Vec<String> {
+        self.inner.lock().unwrap().ops.iter().filter(|op| op.session.as_deref() == Some(session)).map(|op| op.id.clone()).collect()
+    }
+
+    /// Whether `id` is an operation's own id, running or ended; such an id is never a name.
+    pub fn known_id(&self, id: &str) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.op(id).is_some() || g.finished.iter().any(|(ended, _)| ended == id)
+    }
+
+    /// The operation this caller gave `name`: a running one, else the ended one so its end is reported.
+    /// A real running id is never read as a name.
+    pub fn resolve_alias(&self, name: &str, session: Option<&str>, connection: Option<&str>) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        if g.op(name).is_some() { return None; }
+        g.ops.iter().rev().find(|op| op.aliases.iter().any(|alias| alias.of(name, session, connection))).map(|op| op.id.clone())
+            .or_else(|| g.finished_aliases.iter().rev().find(|(alias, _)| alias.of(name, session, connection)).map(|(_, id)| id.clone()))
+    }
+
+    /// Lets this caller name a running operation `name`. Refused for a name that is too long, an
+    /// operation's own id, or an operation that already has four names.
+    pub fn add_alias(&self, id: &str, name: &str, session: Option<&str>, connection: Option<&str>) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let length = name.chars().count();
+        if length == 0 || length > MAX_ALIAS_CHARS || g.op(name).is_some() || g.finished.iter().any(|(ended, _)| ended == name)
+            || g.ops.iter().any(|op| op.id != id && op.aliases.iter().any(|alias| alias.of(name, session, connection))) { return false; }
+        // A name the caller gave an operation that ended now means this one.
+        g.finished_aliases.retain(|(alias, _)| !alias.of(name, session, connection));
+        let Some(op) = g.op_mut(id) else { return false };
+        if op.aliases.iter().any(|alias| alias.of(name, session, connection)) { return true; }
+        if op.aliases.len() >= MAX_ALIASES { return false; }
+        op.aliases.push(Alias { name: name.into(), session: session.map(String::from), connection: connection.map(String::from) });
+        true
+    }
+
     fn request_matches(g:&GateInner,id:Option<&str>,client:&str)->Result<(),RpcError> {
         if g.requests.is_empty() && id.is_none() && g.stopped_clients.get(client).is_some_and(|until| *until > std::time::Instant::now()) {
             return Err(RpcError::new(ErrorCode::Cancelled,Retry::Never,"A panel request was stopped. Unscoped attach is blocked for 30 seconds; wait for a new user request."));
@@ -311,7 +374,7 @@ impl OperationGate {
             current_tab_closed: tab_id.is_none(),
             needs_observation:false,paused:false,handed_back:false,target_epoch:0,input_connection:None,caller_connection:None,session:None,runtime:None,
             request: request_id.map(String::from),
-            owned_tabs: tab_id.into_iter().collect(), closed_tabs: HashSet::new(), recent_tabs: tab_id.into_iter().collect(),
+            owned_tabs: tab_id.into_iter().collect(), closed_tabs: HashSet::new(), recent_tabs: tab_id.into_iter().collect(), aliases: vec![],
         };
         g.ops.push(op.clone());
         Ok(op)
@@ -512,6 +575,8 @@ impl OperationGate {
         op.state = state;
         g.finished.push((op.id.clone(), state));
         if g.finished.len() > 50 { g.finished.remove(0); }
+        for alias in &op.aliases { g.finished_aliases.push_back((alias.clone(), op.id.clone())); }
+        while g.finished_aliases.len() > 50 { g.finished_aliases.pop_front(); }
         Some(op)
     }
 

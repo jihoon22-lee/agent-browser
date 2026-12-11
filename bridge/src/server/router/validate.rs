@@ -118,8 +118,9 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
     if name=="browser_screenshot" && ((args["scope"]=="region") != args["region"].is_object()) {return Err(invalid("region is required only for scope=region"));}
     if name=="browser_snapshot" && !args["since"].is_null() && !args["query"].is_null() {return Err(invalid("since reads what changed in the whole page; omit query"));}
     if let Some(wait) = args.get("waitFor").filter(|v| !v.is_null()) {
-        if !matches!(name,"browser_click"|"browser_press") || args["newTab"]==true {
-            return Err(invalid("waitFor is only for click/press in the same tab, without newTab"));
+        // With newTab the extension waits in the tab the link opened.
+        if !matches!(name,"browser_click"|"browser_press") {
+            return Err(invalid("waitFor is only for click/press"));
         }
         let fields=wait.as_object().ok_or_else(||invalid("waitFor must be an object"))?;
         if fields.keys().any(|k| !["text","textGone","urlIncludes","match","timeoutMs"].contains(&k.as_str())) {

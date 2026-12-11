@@ -244,10 +244,10 @@ async fn close_takes_the_current_tabs_own_id_and_says_how_to_close_another() {
     let own = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close", "tabId": 11}), "ses_a", json!({})).await;
     assert_eq!(own["error"]["code"], "ELEMENT_NOT_INTERACTABLE", "the close reached the browser, which refused for its own reason: {own}");
     assert_eq!(f.browser.sent("browser.tabs.close").len(), 1);
-    // Another tab is never closed by id; the refusal says what to do instead.
+    // A tab outside the operation is never closed by id; the refusal says which tabs it may close.
     let other = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close", "tabId": 12}), "ses_a", json!({})).await;
     assert_eq!(other["error"]["code"], "INVALID_PARAMS", "{other}");
     let message = other["error"]["message"].as_str().unwrap();
-    assert!(message.contains("11") && message.contains("switch") && message.contains("without tabId"), "{message}");
-    assert_eq!(f.browser.sent("browser.tabs.close").len(), 1, "nothing is closed by an id that is not the current tab");
+    assert!(message.contains("does not belong to this operation") && message.contains("11"), "{message}");
+    assert_eq!(f.browser.sent("browser.tabs.close").len(), 1, "nothing is closed by an id outside the operation");
 }
