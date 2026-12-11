@@ -82,12 +82,13 @@ export class McpDriver {
     });
   }
 
-  callRaw(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
-    return this.request("tools/call", { name, arguments: args });
+  /** `meta` is the request's `_meta`, as OpenCode v2 sends it (`ai.opencode/sessionID`). */
+  callRaw(name: string, args: Record<string, unknown> = {}, meta?: Record<string, unknown>): Promise<ToolResult> {
+    return this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) });
   }
 
-  async call(name: string, args: Record<string, unknown> = {}): Promise<ToolOutcome> {
-    const result = await this.callRaw(name, args);
+  async call(name: string, args: Record<string, unknown> = {}, meta?: Record<string, unknown>): Promise<ToolOutcome> {
+    const result = await this.callRaw(name, args, meta);
     const text = result.content.find((part) => part.type === "text")?.text;
     if (!text) throw new Error(`Missing ToolOutcome for ${name}`);
     return JSON.parse(text);
