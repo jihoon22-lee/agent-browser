@@ -14,6 +14,7 @@
   - `browser_downloads`에 `savePdf`를 추가했습니다. 현재 페이지를 PDF로 인쇄해 다운로드 폴더에 저장하고 파일 이름과 `size`를 돌려줍니다. 12 MiB를 넘는 PDF는 저장하지 않습니다.
   - 실험 설정 **페이지 WebMCP 도구 (실험)**(기본 꺼짐)을 켜면 `browser_webmcp`(`list`, `call`)로 페이지가 노출한 WebMCP 도구를 읽고 호출합니다. 사용자 확인이 필요하다고 표시된 도구와, 표시가 있지만 확인 필요 여부를 읽을 수 없는 도구(읽기 전용 표시가 있는 도구 제외)는 실행하지 않고 사용자 확인을 요청하도록 안내합니다. 페이지 도구가 실패하면 그 오류 문구는 `error.details.pageError`에 데이터로 담습니다.
   - `browser_tabs`·`browser_click`·`browser_press`·`browser_pointer`·`browser_dialog`·`browser_downloads` 설명을 다듬어 도구 목록 크기를 예산 안에 맞췄습니다.
+  - `browser_tabs`의 `close`가 현재 탭 자신의 `tabId`를 받습니다. 전에는 방금 전환한 탭을 ID로 지정해 닫으면 현재 탭인데도 거절해 에이전트가 같은 호출을 반복했습니다. 다른 탭의 ID에는 그 탭으로 전환한 뒤 `tabId` 없이 닫으라고 안내합니다.
   - 설정이나 선택 권한이 필요한 도구(`browser_bookmarks`·`browser_pointer`·`browser_dialog`·`browser_downloads`·`browser_webmcp`)는 선택한 브라우저에서 쓸 수 있는 동안에만 목록에 나타나며, 변경되면 `notifications/tools/list_changed`로 알립니다. 도구마다 `title`을 붙이고 읽기 전용 도구에는 `readOnlyHint`를 붙였습니다.
 - **사이드 패널 연결·프로젝트 관리 (OpenCode v1/v2):**
   - MCP 서버를 JSON 대신 상태 행(연결됨·연결 중·사용 안 함·실패·인증 필요)으로 보여 주고 **다시 연결**을 제공합니다. 연결된 서버는 프로세스가 재시작되므로 먼저 확인합니다.

@@ -235,3 +235,19 @@ async fn a_model_cannot_supply_the_confirmation_in_its_arguments() {
     assert_eq!(unknown["executed"], "no", "{unknown}");
     assert_eq!(f.browser.sent("browser.dialog").len(), 3, "a made-up handle runs nothing: {:?}", f.browser.sent("browser.dialog"));
 }
+
+#[tokio::test]
+async fn close_takes_the_current_tabs_own_id_and_says_how_to_close_another() {
+    let mut f = setup().await;
+    attach(&mut f).await;
+    // A model that just switched to a tab often names it again: that is the current tab, so it is closed.
+    let own = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close", "tabId": 11}), "ses_a", json!({})).await;
+    assert_eq!(own["error"]["code"], "ELEMENT_NOT_INTERACTABLE", "the close reached the browser, which refused for its own reason: {own}");
+    assert_eq!(f.browser.sent("browser.tabs.close").len(), 1);
+    // Another tab is never closed by id; the refusal says what to do instead.
+    let other = call_tool(&mut f.mcp, "browser_tabs", json!({"action": "close", "tabId": 12}), "ses_a", json!({})).await;
+    assert_eq!(other["error"]["code"], "INVALID_PARAMS", "{other}");
+    let message = other["error"]["message"].as_str().unwrap();
+    assert!(message.contains("11") && message.contains("switch") && message.contains("without tabId"), "{message}");
+    assert_eq!(f.browser.sent("browser.tabs.close").len(), 1, "nothing is closed by an id that is not the current tab");
+}
