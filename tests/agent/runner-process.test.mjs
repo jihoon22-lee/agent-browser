@@ -261,3 +261,48 @@ test('v2 runner deletes the copied config and stops OpenCode on SIGTERM', { skip
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.throws(() => process.kill(pid, 0), 'the OpenCode run process was stopped');
 });
+
+test('--live-task skips every fixture step, prompts in English on the given tab, records actions and answer, and leaves scoring to the judge', async (t) => {
+  const w = await world(t);
+  await writeGlobalConfig(w);
+  const taskFile = join(w.root, 'live-task.json');
+  await writeFile(taskFile, JSON.stringify({ taskId: 'synthetic_1', level: 'easy', task: 'Find the price of the synthetic widget.', website: 'https://shop.example.test/' }));
+  const env = { ...process.env, TMPDIR: w.tmp, HOME: w.home, AB_MODEL: SECRET.id + '/' + SECRET.model, AB_PERMITTED_PROVIDER: SECRET.id };
+  const live = (extra, overrides = {}) => exec(process.execPath, ['tests/agent/run-agent.mjs', '--opencode', overrides.opencode ?? join(w.root, 'none'), '--exe', w.exe, '--bridge-home', '/synthetic/home', '--bridge-port', '4317', '--price-source', 'refresh', ...extra], { timeout: 30000, env: { ...env, ...overrides.env } });
+  const refused = async (extra, pattern, overrides) => { const error = await live(extra, overrides).then(() => null, e => e); assert.ok(error, 'refused: ' + extra.join(' ')); assert.match(error.stderr, pattern); };
+  await refused(['1', '--live-task', taskFile], /needs --tab-id/);
+  await refused(['2', '--live-task', taskFile, '--tab-id', '1'], /runs once/);
+  await refused(['1', '--live-task', taskFile, '--tab-id', '1', '--task', 'search-detail'], /exclusive/);
+  const { AB_PERMITTED_PROVIDER, ...withoutProvider } = env;
+  const noProvider = await exec(process.execPath, ['tests/agent/run-agent.mjs', 'opencode/synthetic-free', '1', '--opencode', join(w.root, 'none'), '--exe', w.exe, '--bridge-home', '/synthetic/home', '--bridge-port', '4317', '--live-task', taskFile, '--tab-id', '1'], { timeout: 30000, env: withoutProvider }).then(() => null, e => e);
+  assert.match(noProvider?.stderr ?? '', /needs the permitted provider/);
+  const broken = join(w.root, 'broken.json');
+  await writeFile(broken, JSON.stringify({ taskId: 'x', level: 'easy', task: 'x', website: 'file:///etc/hosts' }));
+  await refused(['1', '--live-task', broken, '--tab-id', '1'], /Malformed live task: website/);
+  assert.deepEqual(await readdir(w.tmp), []);
+
+  // A non-fixture URL is accepted in live mode: the fixture rule does not apply.
+  const { stdout, stderr } = await live(['1', '--live-task', taskFile, '--tab-id', '1', '--codemode', 'off', '--fixture-url', 'https://elsewhere.example.test/x'], { opencode: await fakeOpencode(w, 'v2') });
+  const resultDir = stdout.match(/^Evidence directory: (.+)$/m)?.[1];
+  assert.ok(resultDir);
+  t.after(() => rm(resultDir, { recursive: true, force: true }));
+  assert.deepEqual(leaks(stdout + stderr), []);
+  for (const file of await allFiles(resultDir)) assert.deepEqual(leaks(await readFile(file, 'utf8')), [], 'scrubbed ' + file);
+  assert(!existsSync(join(resultDir, 'run-1-fixture.json')), 'no fixture log is read');
+  const summary = JSON.parse(await readFile(join(resultDir, 'summary.json'), 'utf8'));
+  assert.equal(summary.taskMode, 'live'); assert.equal(summary.liveTask, 'synthetic_1');
+  const run = summary.runs[0];
+  assert.equal(run.scores.model.success, null);
+  assert.deepEqual(run.scores.tools, { success: true, passed: 5, total: 5 });
+  assert.deepEqual(run.actions, ['attach tab', 'open new tab', 'extract table', 'switch to tab 1', 'release tab']);
+  assert.match(run.answer, /^에이전트 브라우저 \/ 12,000원/);
+  const prompt = JSON.parse(await readFile(join(w.probe, 'run-prompt'), 'utf8'));
+  assert.match(prompt, /^Find the price of the synthetic widget\.\n\nThe site is already open in the tab \(tabId=1\): https:\/\/shop\.example\.test\/\n\nUse only the browser tools\./);
+  const config = JSON.parse(await readFile(join(resultDir, 'opencode-config.json'), 'utf8'));
+  assert.doesNotMatch(config.agents['browser-test'].system, /fixture/);
+  assert.equal(JSON.parse(await readFile(join(resultDir, 'metrics.json'), 'utf8')).taskMode, 'live');
+  assert.deepEqual(await readdir(w.tmp), []);
+
+  // The tab must exist in the browser's tab list.
+  await refused(['1', '--live-task', taskFile, '--tab-id', '9', '--codemode', 'off'], /live task tab is not open/, { opencode: await fakeOpencode(w, 'v2') });
+});
