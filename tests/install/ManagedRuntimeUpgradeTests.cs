@@ -37,6 +37,9 @@ namespace AgentBrowser.Installer {
     pairing["pairedExtensionId"]="abcdefghijklmnopabcdefghijklmnop";NativeIO.WriteText(pairingPath,NativeIO.Json.Serialize(pairing));BridgeControl.Start(before);
     var env=new Dictionary<string,string>{{"XDG_CONFIG_HOME",args[3]+"/config"},{"XDG_DATA_HOME",args[3]+"/data"},{"XDG_STATE_HOME",args[3]+"/state"},{"XDG_CACHE_HOME",args[3]+"/cache"},{"OPENCODE_CONFIG",args[3]+"/opencode.json"},{"OPENCODE_DISABLE_AUTOUPDATE","true"},{"OPENCODE_DISABLE_MODELS_FETCH","true"},{"OPENCODE_DISABLE_DEFAULT_PLUGINS","true"}};
     var profile=new Dictionary<string,object>{{"id","upgrade-fixture"},{"name","Isolated upgrade fixture"},{"kind","wsl"},{"distribution",args.Length==7?args[4]:"Ubuntu"},{"user",args.Length==7?args[5]:"jihoon"},{"directory",args[3]},{"executable",args.Length==7?args[6]:"/home/jihoon/.opencode/bin/opencode"},{"env",env}};
+    // Without a port the Bridge starts OpenCode on its default 4096 when that is free: the port a developer's own server uses.
+    int runtimePort=port;while(runtimePort==port){var probe=new System.Net.Sockets.TcpListener(IPAddress.Loopback,0);probe.Start();runtimePort=((IPEndPoint)probe.LocalEndpoint).Port;probe.Stop();}
+    profile["port"]=runtimePort;
     ManagedProfile.Save(before,profile);
     BridgeControl.Invoke(before,new[]{"runtime","start","--profile","upgrade-fixture"},60000);
     var old=Record(before);Assert((string)old["bridgeExecutable"]==before.CurrentExe,"old MCP path mismatch");

@@ -84,8 +84,20 @@ namespace AgentBrowser.Installer {
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
         // The picture must be the window as Windows composes it. DrawToBitmap paints child controls in
         // another order than the screen does, so a label covering a field does not show in it.
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
+        // A window taller or wider than the screen is pictured as a user gets it: fitted to the screen, as the
+        // window's Shown handler does. Windows does not draw the part of a window that lies outside the screen.
+        static void CaptureAsShown(Form form, string path) {
+            var area = Screen.FromControl(form).WorkingArea; var size = form.Size; var location = form.Location;
+            form.Size = new Size(Math.Min(size.Width, area.Width), Math.Min(size.Height, area.Height)); form.Location = area.Location; Application.DoEvents();
+            Capture(form, path);
+            form.Size = size; form.Location = location; Application.DoEvents();
+        }
         static void Capture(Form form, string path) {
             form.Refresh();Application.DoEvents();form.Update();
+            // PrintWindow copies what the compositor last presented. Right after a resize that is still the
+            // old picture, so let two frames pass.
+            DwmFlush();DwmFlush();Application.DoEvents();
             using (var bitmap = new Bitmap(form.Width, form.Height)) {
                 bool drawn;
                 using (var graphics = Graphics.FromImage(bitmap)) { IntPtr dc = graphics.GetHdc(); try { drawn = PrintWindow(form.Handle, dc, 2); } finally { graphics.ReleaseHdc(dc); } }
@@ -115,7 +127,7 @@ namespace AgentBrowser.Installer {
                                 if (viewport.VerticalScroll.Visible || viewport.HorizontalScroll.Visible)
                                     throw new Exception("Page " + page + " scrolls at the default window size: viewport=" + viewport.ClientSize + " needs=" + viewport.AutoScrollMinSize);
                             }
-                            Capture(form, Path.Combine(args[0], "font-" + size + "-page-" + page + ".png"));
+                            CaptureAsShown(form, Path.Combine(args[0], "font-" + size + "-page-" + page + ".png"));
                         }
                         // The result of an update and of a removal that kept a modified file and skipped an item.
                         string install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentBrowser");
@@ -154,7 +166,7 @@ namespace AgentBrowser.Installer {
                         ((Notice)form.Controls.Find("Status", true)[0]).Fail(Friendly.Message(new IOException("An installed file was modified: " + Path.Combine(args[0], "synthetic-install", "extension", "manifest.json"))));
                         Application.DoEvents();Check(form);CheckBounds(form, size + "pt final actions");
                         foreach (string name in new [] {"FixChrome", "FixRuntime", "Recheck"}) CheckButton(form, name);
-                        Capture(form, Path.Combine(args[0], "font-" + size + "-final-actions.png"));
+                        CaptureAsShown(form, Path.Combine(args[0], "font-" + size + "-final-actions.png"));
                         Exception dialogError=null;
                         using(var timer=new Timer{Interval=100}) {
                             timer.Tick+=delegate {
