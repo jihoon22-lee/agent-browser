@@ -494,3 +494,20 @@ async fn a_batch_that_acted_and_then_failed_shows_the_page_it_left() {
     let first = batch(json!([{"tool":"wait","text":"저장됨"},{"tool":"click","ref":"s1f0e4"}]), |_, _, _, _| Some((Duration::ZERO, Err(RpcError::new(ErrorCode::Timeout, Retry::Safe, "not met"))))).await;
     assert_eq!(methods(&first), ["browser.wait"]);
 }
+
+#[tokio::test]
+async fn a_click_stopped_during_its_wait_reads_nothing_more() {
+    let stopped = || Some((Duration::ZERO, Err(RpcError::new(ErrorCode::Cancelled, Retry::Never, "Stopped after the action, before its expected page state was confirmed.").with_details(json!({"executed":true,"expectationMet":false})))));
+    let run = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "waitFor": {"text": "저장됨"}})).await
+    }), move |_, _, _, _| stopped()).await;
+    assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::Cancelled);
+    assert_eq!(methods(&run), ["browser.click"]);
+    assert!(run.outcome.data.get("snapshot").is_none() && run.outcome.data.get("snapshotError").is_none(), "{}", run.outcome.data);
+    let batched = batch(json!([{"tool":"fill","ref":"s1f0e1","text":"x"},{"tool":"click","ref":"s1f0e4","waitFor":{"text":"저장됨"}}]), move |_, _, method, _| match method {
+        "browser.click" => stopped(),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert_eq!(methods(&batched), ["browser.fill", "browser.click"]);
+    assert!(batched.outcome.data.get("snapshot").is_none() && batched.outcome.data.get("snapshotError").is_none(), "{}", batched.outcome.data);
+}

@@ -639,8 +639,9 @@ async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, o
         && outcome.verified["dialogPending"] != true
         && outcome.error.as_ref().is_some_and(|error| error.code == ErrorCode::StaleElement);
     // A click or key that ran without reaching its waitFor left a page the model has not seen.
+    // Not after a Stop during the wait: nothing more is read for a stopped call.
     let unmet_wait = !outcome.ok && outcome.executed == Executed::Yes && matches!(name, "browser_click" | "browser_press")
-        && outcome.error.as_ref().is_some_and(|error| error.details["expectationMet"] == false);
+        && outcome.error.as_ref().is_some_and(|error| error.code == ErrorCode::Timeout && error.details["expectationMet"] == false);
     if !(outcome.ok && wants_snapshot(name, args, outcome)) && !stale_write && !unmet_wait { return; }
     let Some(op_id) = outcome.operation_id.clone() else { return };
     if !outcome.data.is_object() {
