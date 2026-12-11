@@ -251,6 +251,30 @@ runner의 시작 탭 준비가 남은 탭을 닫고 시작 페이지를 다시 �
 ```bash
 AB_BRIDGE_EXE=<bridge> AB_EXTENSION_DIR=<extension dist> pnpm test:agent-tasks
 ```
+### 공개 벤치마크(Online-Mind2Web) 과제 목록과 판정
+
+과제 목록은 공개 저장소 `at-inc/aside-benchmarks`(MIT)의 `mind2web/results/<task_id>/result.json`에서 가져온다.
+원본 데이터셋은 OSU-NLP-Group/Online-Mind2Web(CC BY 4.0)이고, Hugging Face의 로그인 필요 파일은 쓰지 않는다.
+커밋은 `7cde728f6af4ba10065fc9e0557762d0e156d3dd`로 고정했다(300개: easy 80, medium 143, hard 77).
+`node tests/agent/live/tasks.mjs fetch`는 스크린샷 없이 `result.json`만 blobless sparse clone으로 받아
+ignored `tests/agent/results/live/`에 둔다. 과제 문장과 실행 기록은 그 폴더에만 남기고 커밋하지 않는다.
+`sample --n 100 --seed 1`은 level별 비율대로 seed 고정 표본을 뽑는다. 커밋하는 것은 ID와 level만 담은
+[sample-100.json](../tests/agent/live/sample-100.json)이다. aside 쪽 `outcome`·`durationMs`는 비교 열로만 쓴다.
+
+판정은 WebJudge(`src/methods/webjudge_online_mind2web.py`, MIT)의 세 단계를 그대로 옮겼다. 과제에서 핵심 조건을 뽑고,
+스크린샷마다 1–5점과 이유를 받은 뒤, 3점 이상(최대 50장)과 행동 기록으로 `Status: success|failure`를 받는다.
+최종 줄을 읽을 수 없으면 `error`이고 성공으로 세지 않는다. 우리 에이전트는 답을 글로 내므로
+기본값(`includeAnswer`)은 최종 답을 행동 기록 마지막 줄에 붙인다. `--no-answer`로 끌 수 있고, 어느 쪽인지 결과에 남긴다.
+
+```bash
+AB_MODEL='<provider-id>/<model-id>' AB_PERMITTED_PROVIDER='<provider-id>' TMPDIR=/tmp \
+node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --opencode /path/to/opencode-v2
+```
+
+결과 폴더는 `result.json`(`taskId`, `task`, `actions`: 문자열 목록, `answer`)과 `trajectory/*.png|jpg`(이름의 숫자 순서가 궤적 순서)로 되어 있고,
+판정은 같은 폴더의 `judge.json`에 쓴다. 모델 호출은 각각 별도의 `opencode run --standalone`이다. 위 격리 방식을 그대로 쓰되
+`judge` 에이전트 하나만 두고 MCP 서버 없이 모든 권한을 거부한다. 판정 모델은 벤치마크 공식 판정 모델이 아니라
+허용된 모델이다. 그래서 이 수치는 공개 leaderboard 수치와 직접 비교할 수 없다.
 
 ## WSL interop와 Windows 프로세스 수명
 
