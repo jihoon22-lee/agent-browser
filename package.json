@@ -6,7 +6,7 @@
     "test:ext": "pnpm --filter agent-browser-extension test",
     "build:ext": "pnpm --filter agent-browser-extension build",
     "test:fixtures": "node --test tests/fixtures/server.test.mjs tests/fixtures/bench-data.test.mjs",
-    "test:live": "node --test tests/agent/live/tasks.test.mjs tests/agent/live/judge.test.mjs",
+    "test:live": "node --test tests/agent/live/tasks.test.mjs tests/agent/live/judge.test.mjs tests/agent/live/live-lib.test.mjs tests/agent/live/probe-lib.test.mjs",
     "test:metrics": "node --test tests/e2e/metrics-report.test.mjs tests/agent/metrics.test.mjs tests/agent/tasks.test.mjs tests/agent/suite.test.mjs",
     "bench:browser": "pnpm --filter agent-browser-e2e exec playwright test --config metrics.config.ts",
     "eval:browser": "pnpm --filter agent-browser-e2e exec playwright test --config agent-metrics.config.ts",
