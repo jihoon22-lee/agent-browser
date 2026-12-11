@@ -126,8 +126,8 @@ test('driver arguments: a plain label, bounded limit and parallel, judge alone n
   assert.throws(() => parseLiveArgs(['--label', 'a', '--judge-only']), /needs --resume/);
   assert.deepEqual(parseLiveArgs(['--label', 'a', '--set', '/r/set.json']).set, '/r/set.json');
   assert.equal(parseLiveArgs(['--label', 'a', '--set', '/r/set.json']).sample, null);
-  assert.deepEqual(parseLiveArgs(['--probe']), { probe: true, label: 'probe', sample: 'tests/agent/live/sample-100.json', reserve: null });
+  assert.deepEqual(parseLiveArgs(['--probe']), { probe: true, label: 'probe', sample: 'tests/agent/live/sample-100.json', reserve: null, reuse: null });
   assert.equal(parseLiveArgs(['--probe', '--reserve', '12']).reserve, 12);
-  for (const bad of [['--probe', '--judge'], ['--probe', '--set', 'x'], ['--probe', '--reserve', '-1'], ['--label', 'a', '--reserve', '3'], ['--label', 'a', '--set', 'x', '--sample', 'y'], ['--resume', '/x', '--set', 'y']]) assert.throws(() => parseLiveArgs(bad));
+  for (const bad of [['--probe', '--judge'], ['--probe', '--set', 'x'], ['--probe', '--reserve', '-1'], ['--label', 'a', '--reserve', '3'], ['--label', 'a', '--reuse', '/p'], ['--label', 'a', '--set', 'x', '--sample', 'y'], ['--resume', '/x', '--set', 'y']]) assert.throws(() => parseLiveArgs(bad));
   for (const bad of [[], ['--label', '../x'], ['--label', 'a', '--limit', '0'], ['--label', 'a', '--parallel', '9'], ['--label', 'a', '--resume', '/x']]) assert.throws(() => parseLiveArgs(bad));
 });

@@ -130,7 +130,7 @@ export function renderLive(summary) {
 
 export const DEFAULT_SAMPLE = 'tests/agent/live/sample-100.json';
 export function parseLiveArgs(argv) {
-  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string' }, set: { type: 'string' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false }, probe: { type: 'boolean', default: false }, reserve: { type: 'string' } } });
+  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string' }, set: { type: 'string' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false }, probe: { type: 'boolean', default: false }, reserve: { type: 'string' }, reuse: { type: 'string' } } });
   const plain = label => /^[A-Za-z0-9_.-]{1,40}$/.test(label) && !label.startsWith('.');
   if (values.probe) {
     // Model-free reachability of the sample plus seeded reserves, and the fixed task set built from it.
@@ -138,9 +138,9 @@ export function parseLiveArgs(argv) {
     if (values.label !== undefined && !plain(values.label)) throw new Error('--label: letters, digits, _ . - only');
     const reserve = values.reserve === undefined ? null : Number(values.reserve);
     if (reserve !== null && (!Number.isInteger(reserve) || reserve < 0 || reserve > 100)) throw new Error('--reserve must be 0..100 tasks per level');
-    return { probe: true, label: values.label ?? 'probe', sample: values.sample ?? DEFAULT_SAMPLE, reserve };
+    return { probe: true, label: values.label ?? 'probe', sample: values.sample ?? DEFAULT_SAMPLE, reserve, reuse: values.reuse ?? null };
   }
-  if (values.reserve !== undefined) throw new Error('--reserve belongs to --probe');
+  if (values.reserve !== undefined || values.reuse !== undefined) throw new Error('--reserve and --reuse belong to --probe');
   if (values.set && values.sample) throw new Error('--set and --sample are exclusive');
   if (values['judge-only'] && !values.resume) throw new Error('--judge-only needs --resume <dir>');
   if (values.resume && (values.set || values.sample)) throw new Error('--resume keeps the task list of the run it continues');

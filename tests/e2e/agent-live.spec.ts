@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { startWorld, ROOT } from './harness';
 import { tabIdOf } from './live-pages';
-import { challengeIn } from '../agent/live/probe-lib.mjs';
+import { classifyVisit } from '../agent/live/probe-lib.mjs';
 const exec=promisify(execFile);
 declare const chrome:any;
 
@@ -74,8 +74,9 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
       if(!p)return;
       try{
         const image=await p.screenshot({type:'jpeg',quality:60,caret:'initial',timeout:5_000});
-        const marker=challengeIn(await p.title().catch(()=>''))??challengeIn(await p.evaluate(()=>(document.body?.innerText??'').slice(0,5000)).catch(()=>''));
-        if(marker)blocked('page: '+marker+' ('+new URL(p.url()).host+')');
+        // Same rule as the probe: a marker in the title or a strong one in the text (no status: only the page itself).
+        const seen=classifyVisit({title:await p.title().catch(()=>''),text:await p.evaluate(()=>(document.body?.innerText??'').slice(0,5000)).catch(()=>'')});
+        if(seen.verdict==='blocked')blocked((seen.reason??'')+' ('+new URL(p.url()).host+')');
         if(previous&&image.equals(previous))return;
         previous=image;shots++;
         const file=String(shots).padStart(3,'0')+'.jpg';

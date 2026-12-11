@@ -18,7 +18,7 @@ import { redactor } from '../suite-lib.mjs';
 import { assertNeutralPath } from '../runner-v2.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
-const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests/agent/live/sample-100.json] [--reserve N]   (model-free; writes probe.json and set.json)
+const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests/agent/live/sample-100.json] [--reserve N] [--reuse <earlier probe dir>]   (model-free; writes probe.json and set.json)
        node tests/agent/live/run-live.mjs --label <name> (--set <set.json> | --sample <manifest>) [--limit N] [--parallel P] [--judge]
        node tests/agent/live/run-live.mjs --resume <dir> [--judge]     (runs the tasks without result.json, then judges)
        node tests/agent/live/run-live.mjs --resume <dir> --judge-only  (judges only)`;
@@ -66,16 +66,22 @@ async function probe() {
   if (picked.join() !== LEVELS.flatMap(level => sample.tasks.filter(t => t.level === level).map(t => t.taskId)).join()) fail('The seeded order does not reproduce the sample manifest');
   const dir = join(ROOT, 'tests/agent/results', `${options.label}-${stamp}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const listFile = join(dir, 'probe-list.json'), raw = join(dir, 'probe-visits.json');
-  await writeFile(listFile, JSON.stringify(list.map(({ taskId, website }) => ({ taskId, website })), null, 2) + '\n', { mode: 0o600 });
-  console.log(`Probe: ${list.length} tasks (${picked.length} sampled + reserves) -> ${dir}`);
-  const { code } = await spawnLogged('pnpm', ['--filter', 'agent-browser-e2e', 'exec', 'playwright', 'test', '--config', 'agent-probe.config.ts', '--output', join(ROOT, 'tests/e2e/.artifacts', basename(dir))],
-    { ...process.env, AB_PROBE_LIST: listFile, AB_PROBE_OUT: raw }, join(dir, 'probe.log'), 'PROBE ');
-  const seen = (await readJson(raw)) ?? {};
+  const listFile = join(dir, 'probe-list.json'), raw = join(dir, 'probe-visits.json'), earlierFile = join(dir, 'probe-visits-reused.json');
+  // --reuse: visits of an earlier probe are kept (one visit per site); only new tasks on new hosts are opened.
+  const earlier = options.reuse ? await readJson(join(resolve(options.reuse), 'probe-visits.json')) : {};
+  if (options.reuse && !earlier) fail('No probe-visits.json in ' + options.reuse);
+  const todo = list.filter(t => !earlier[t.taskId]);
+  await writeFile(listFile, JSON.stringify(todo.map(({ taskId, website }) => ({ taskId, website })), null, 2) + '\n', { mode: 0o600 });
+  await writeFile(earlierFile, JSON.stringify(earlier, null, 2) + '\n', { mode: 0o600 });
+  console.log(`Probe: ${list.length} tasks (${picked.length} sampled + reserves), ${todo.length} to visit -> ${dir}`);
+  const { code } = todo.length ? await spawnLogged('pnpm', ['--filter', 'agent-browser-e2e', 'exec', 'playwright', 'test', '--config', 'agent-probe.config.ts', '--output', join(ROOT, 'tests/e2e/.artifacts', basename(dir))],
+    { ...process.env, AB_PROBE_LIST: listFile, AB_PROBE_OUT: raw, AB_PROBE_VISITED: earlierFile }, join(dir, 'probe.log'), 'PROBE ') : { code: 0 };
+  const seen = { ...earlier, ...((await readJson(raw)) ?? {}) };
+  await writeFile(raw, JSON.stringify(seen, null, 2) + '\n', { mode: 0o600 });
   const visits = {};
   for (const task of list) {
     const v = seen[task.taskId];
-    if (v) visits[task.taskId] = { ...classifyVisit({ error: v.error, status: v.status, title: v.title, text: v.marker }), host: v.host, finalHost: v.finalHost ?? null, status: v.status ?? null, title: v.title ?? null, ...(v.sharedWith ? { sharedWith: v.sharedWith } : {}) };
+    if (v) visits[task.taskId] = { ...classifyVisit({ error: v.error, status: v.status, title: v.title, text: (v.markers ?? (v.marker ? [v.marker] : [])).join(' | ') }), host: v.host, finalHost: v.finalHost ?? null, status: v.status ?? null, title: v.title ?? null, ...(v.sharedWith ? { sharedWith: v.sharedWith } : {}) };
   }
   const complete = list.every(t => visits[t.taskId]);
   const result = { source: SOURCE, sample: basename(options.sample), seed: sample.seed, n: sample.n, probedAt: new Date().toISOString(), complete, exitCode: code, builds: await builds(),

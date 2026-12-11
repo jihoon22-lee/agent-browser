@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyVisit, challengeIn, probeList, buildSet } from './probe-lib.mjs';
+import { classifyVisit, challengeIn, challengesIn, probeList, buildSet } from './probe-lib.mjs';
 import { parseResult, sample } from './tasks.mjs';
 
 test('the classifier: errors are unreachable, challenge pages and 403/429 are blocked, consent walls are reachable', () => {
@@ -16,6 +16,11 @@ test('the classifier: errors are unreachable, challenge pages and 403/429 are bl
   assert.deepEqual(classifyVisit({ status: 503, title: 'Maintenance', text: 'Back soon' }), { verdict: 'unreachable', reason: 'HTTP 503' });
   assert.deepEqual(classifyVisit({ status: 200, title: 'Shop', text: 'We use cookies. Accept all cookies or manage your consent preferences.' }), { verdict: 'reachable', reason: null });
   assert.deepEqual(classifyVisit({ status: 200, title: 'Robots and robotics news', text: 'A blocked drain and a captain.' }), { verdict: 'reachable', reason: null });
+  // Weak markers in the body of a normal page are not a block; a strong one later in the text still is.
+  assert.deepEqual(classifyVisit({ status: 200, title: 'Health news', text: 'This form is protected by reCAPTCHA.' }), { verdict: 'reachable', reason: null });
+  assert.deepEqual(classifyVisit({ status: 200, title: 'Store', text: 'access denied | unusual traffic' }), { verdict: 'blocked', reason: 'page: unusual traffic' });
+  assert.deepEqual(classifyVisit({ status: 200, title: 'Client Challenge', text: '' }), { verdict: 'blocked', reason: 'title: client challenge' });
+  assert.deepEqual(challengesIn('CAPTCHA, then captcha and Access Denied'), ['captcha', 'access denied']);
   assert.equal(challengeIn('Attention Required! | Cloudflare'), 'attention required');
   assert.equal(challengeIn('Pardon Our Interruption'), 'pardon our interruption');
   assert.equal(challengeIn('Fresh produce'), null);
