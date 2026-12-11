@@ -2,11 +2,15 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.8.0 — 진행 중 (2026-12-10 시작)
+## v0.8.0 — 게시 완료 (2026-12-11)
 
-<!-- RELEASE-FACTS: filled by the coordinator after publishing -->
+[v0.8.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.8.0)을 정식 Release(Latest, prerelease 아님)로 **2026-12-11 01:26:32 UTC / 10:26:32 KST**에 게시했다. 주석 태그는 [PR #81](https://github.com/jihoon22-lee/agent-browser/pull/81)의 main 병합 커밋 **`b01c9bd92e23ec59e176988f5213f1dab1474108`**을 가리킨다. 범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)이며, 아래 절은 묶음별로 실행한 검증만 적은 기록이다.
 
-범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)다. 묶음마다 PR 하나로 `main`에 병합하고, 실행한 검증만 여기에 적는다. 게시 전까지 이 절은 진행 기록이다.
+- **배포 ZIP:** **4,808,213 bytes / 40 files**, SHA256 **`63b8d3130dd3671e5425a5644ae6edf683092aeadf46f0f775e7eb8ee81ecc70`**. ZIP은 [배포 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/48686004608)의 Windows 작업이 만든 아티팩트다.
+- **CI:** PR #81의 첫 Windows 실행(`37108ab`)은 패키지 단계에서 실패했다(아래 "패키지 문서 링크"). 고친 head `3d7d163`의 [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/48681780865)(Linux 15m11s·Windows 28m22s)와 main CI(Linux 16m14s·Windows 28m07s)는 1차 실행에서 통과했다. main CI 수치: Linux `cargo test` **367 통과 / 1 제외**, 확장 Vitest **106 파일 / 1,342 테스트**, Linux E2E **315 통과 / 9 제외**, Windows Chrome **158.0.8127.108** E2E **317 통과 / 7 제외**, Windows `cargo test` **304 통과 / 8 제외**, `NativeEngineTests` **84 PASS**, `SetupDisplayTests` 4개 글꼴 크기, 관리 경로 검사 통과.
+- **게시본 검증:** CI 아티팩트에서 `package-manifest.json`(39개 파일 SHA-256 일치, `Version: "0.8.0"`), `extension/manifest.json`(`0.8.0`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.8.0`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트 일치(`cmp`) 및 `sha256sum -c`를 확인했다. 최종 파일은 `release/v0.8.0-main/`.
+- **후보 패키지와 게시본의 관계:** 아래 "게시 후보의 실제 Windows 검증"은 PR CI가 만든 ZIP으로 실행했다. PR CI의 병합 커밋과 배포 커밋은 트리가 같다(`294eb3e`). 두 ZIP은 다시 빌드된 `browser-bridge.exe`·`AgentBrowser-Setup.exe`(크기 동일)와 그 해시를 담은 manifest만 다르고 나머지 37개 파일은 바이트가 같다. 리허설과 실제 설치 업데이트는 게시본으로 했다.
+- **실행하지 않은 것:** OpenCode Zen 무료 모델 실행(하루 무료 한도 429, 아래), 2.4.5에서의 실제 모델 라이브 실행, 게시본 `AgentBrowser-Setup.exe` 자체의 화면 조작(후보 ZIP의 것으로 실행), 닫기 수정 뒤의 모델 재실행, 모니터 DPI 배율을 바꾼 화면 확인(글꼴 크기 4종으로 확인).
 
 ### 실측 (제품 코드 변경 전, 2026-12-10)
 
@@ -33,7 +37,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - 시작·진단은 고친 파일 때문에 멈추지 않는다(진단은 `DIAG_MODIFIED_FILES`로 표시). 해시가 다른 `browser-bridge.exe`는 계속 실행하지 않는다.
 - CI Windows 목록에 Rust `unreadable_response` 통합 테스트를 추가했다.
 - 실제 Windows(WSL interop)에서 실행해 통과: NativeEngineTests 84 PASS(REVIEW 74 포함), SetupFlowTests 34 PASS, SetupDisplayTests 글꼴 4종(10/12.5/15/20pt) PASS와 업데이트·제거 결과 화면 캡처 육안 확인, `install.tests.ps1`(프로세스 테스트 포함, 27 cases), `jsonc.tests.ps1` 4, `diagnostics.tests.ps1` 3, `security-review.tests.ps1` 1, `runtime-cleanup.tests.ps1` 4, `package.tests.ps1` 5, Rust `unreadable_response` 2 passed(Windows exe). ManagedPathTests·NativeCoreTests·SetupDisplayTests는 CI Windows에서도 실행한다.
-- 실행하지 않음: `recovery-package.tests.ps1`(이전 패키지·WSL 필요), `wizard-data-drive.tests.ps1`(CI 전용 인자), `wsl-settings.tests.ps1`(WSL 배포판 실행 필요), ManagedRuntimeUpgradeTests·GuiSmokeTests(릴리스 검증에서 실행).
+- 실행하지 않음: `recovery-package.tests.ps1`(이전 패키지·WSL 필요), `wizard-data-drive.tests.ps1`(CI 전용 인자), `wsl-settings.tests.ps1`(WSL 배포판 실행 필요), ManagedRuntimeUpgradeTests·GuiSmokeTests. 이 가운데 `wizard-data-drive`를 뺀 넷은 게시 후보로 실행했다(아래 "게시 후보의 실제 Windows 검증").
 - 상태 알림 잘림 수정: GUI 상단·하단 패널이 기본 폭 200px일 때 좌우 고정된 제목·안내·상태 알림을 넣어, 창 폭 720px에서 이 컨트롤들이 1176px로 늘어났다. 20pt 최종 작업 화면에서 상태 알림 글자가 창 오른쪽 밖까지 이어진 원인이다. 패널에 창 폭을 먼저 주도록 고쳤다. SetupDisplayTests는 레이블·텍스트 상자의 글자 높이만 재고 부모·창 경계는 보지 않아 통과했었다. 모든 화면·글꼴에서 보이는 레이블·텍스트 상자가 부모와 창의 클라이언트 영역 안에 있는지 검사를 추가했다(수정 전 코드에서 실패 확인). 수정 후 실제 Windows에서 SetupDisplayTests 10/12.5/15/20pt PASS, SetupFlowTests 34 PASS, 10pt·20pt 최종 작업 화면과 다른 화면 캡처를 육안 확인했다.
 - 단계 표시줄: 20pt에서 마지막 단계 이름이 2px 잘리던 문제(CI Windows에서 발견)를 고쳤다. 이름이 한 줄에 다 들어가지 않으면 현재 단계만 이름을 남기고 나머지는 번호·완료 표시만 보인다. 좁힌 창(600px)의 20pt 화면을 실제 Windows에서 캡처해 눈으로 확인했다.
 - 경계 검사와 좁은 화면: CI 러너 화면(1024×768)에서는 15pt·20pt 창이 설계 폭에 이르지 못해 페이지 영역과 고급 설정 창에 가로 스크롤이 생긴다. 검사가 이를 잘림으로 판정하던 것을, 화면 폭에 막힌 창에서 가로 스크롤이 실제로 보일 때는 닿을 수 있는 것으로 보도록 고쳤다.
@@ -132,7 +136,45 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **A2UI(프롬프트 3개, 각 1회, 모두 첫 시도에 렌더링):** ① 대시보드(StatCard 2개·KeyValue·Button), ② 폼(TextField·ChoicePicker·Button): 패널에서 입력하고 제출하자 `A2UI 액션 · submit_form` 칩에 입력값이 담겨 모델로 갔고 모델이 답했다. ③ DataTable 3열×5행. 검증 폴백 0건, 패널 오류 0건. 화면 캡처를 모두 눈으로 확인했고 440px에서 잘림·가로 넘침이 없었다.
 - **v2 예약 작업:** 현재 대화를 대상으로 프롬프트 작업 생성 → **지금 실행**(대화에 프롬프트와 모델의 답이 표시되고 서버가 `runCount: 1`) → 일시 정지 → 재개 → 확인 후 삭제. 단계마다 패널 표시와 서버의 `/api/experimental/automation` 목록이 일치했다. 예약 작업은 OpenCode 설정에서 켜야 서버가 받는다.
 - **이 실행에서 찾아 고친 것:** ① 서버에서 아티팩트 기능이 꺼져 있으면(`experimental.artifacts` 미설정) 경로가 명세에 있어도 목록 요청마다 403인데, 패널이 세션 전환·갱신 때마다 다시 물었다. 403을 받으면 그 연결에서는 기능을 끈다(500·네트워크 오류는 끄지 않음). ② 예약 작업의 마지막 결과에 서버 문구 `Prompted ses_…`가 그대로 보였다. 대화 제목(모르는 대화면 일반 문구)으로 바꿔 표시한다. 두 건 모두 실패하는 테스트를 먼저 썼다.
-- **실행하지 않음:** OpenCode Zen 무료 모델의 같은 실행(무료 모델 두 개 모두 서비스가 "Free usage limit reached" 429로 거절), 2.4.5에서의 같은 실행.
+- **실행하지 않음:** OpenCode Zen 무료 모델의 같은 실행(무료 모델 두 개 모두 서비스가 "Free usage limit reached" 429로 거절했고, 다시 시도했을 때는 재시도 안내가 약 24시간 뒤였다. 하루 무료 한도다), 2.4.5에서의 같은 실행.
+
+### 도구 설명 변경의 모델 평가 (2026-12-11)
+
+#79가 도구 설명을 줄이고 인수를 추가했으므로, 같은 과제를 이전 설명(`d6f7b6e`)과 새 설명(`28ed2e7`)으로 번갈아 실행해 비교했다. OpenCode **2.5.1**, Code Mode 끔, 사용자 허용 모델, Linux 하네스(Playwright Chromium·Linux Bridge·fixture 서버)이며 한 번에 하나씩 실행했다. 쪽당 2~4회라 작은 차이는 의미가 없다.
+
+- **표준 검색 과제(쪽당 4회):** 새 설명 3회 통과(나머지 1회도 브라우저 조작은 모두 맞았고, 모델이 요약의 `|`를 표 문법으로 이스케이프해 실행기의 요약 비교만 실패), 호출 36회 중 오류 3회. 이전 설명 2회 통과, 호출 32회 중 오류 7회(실패 1회는 모델 응답이 170초 멈춘 것, 1회는 `operationId` 누락 6회 뒤 제한 시간 초과).
+- **대화상자 과제(쪽당 2회, 고급 기능·신뢰 입력 켬):** 양쪽 모두 2/2. 새 설명 쪽은 인수 실수가 3회 더 있었다(`operationId` 없는 `respond`, `dialogId` 없는 `respond`, 알 수 없는 `operationId`의 클릭 — 실행 전에 거절돼 중복 클릭은 없었다). 대화상자를 연 클릭을 반복한 실행은 없었다.
+- **탭 열고 닫기 과제(쪽당 2회):** 새 설명 2/2(호출 36회 중 12회 실패, 14회 중 6회 실패), 이전 설명 0/2(제한 시간 초과, 탭이 열린 채 남음). 실패는 거의 전부 설명이 아니라 양쪽에 공통인 제품 결함이었다: `browser_tabs`의 `close`가 현재 탭 자신의 `tabId`도 거절했다. 실패하는 테스트를 먼저 쓰고 고쳤다(현재 탭의 ID는 받고, 다른 탭의 ID에는 전환 뒤 `tabId` 없이 닫으라고 안내). 고친 뒤의 모델 재실행은 하지 않았다.
+- **`since` 과제(쪽당 2회):** 양쪽 2/2. 새 설명 쪽에서 모델은 `since`를 한 번도 쓰지 않고 전체 스냅샷을 다시 읽었다. `since`의 동작은 단위·E2E 테스트로만 확인했다.
+- **평가하지 않은 것:** `browser_pointer`(이미지를 받는 패널 모델 필요), `browser_downloads`·`savePdf`(패널에서 다운로드를 묶어야 목록에 나옴), `browser_webmcp`, `browser_extract`의 새 종류, 나가기 경고 확인, `browser_press`.
+- **판단:** 줄인 설명 때문이라고 볼 만한 퇴행은 찾지 못했다.
+
+### 패키지 문서 링크 (CI Windows에서 발견, 2026-12-11)
+
+- PR #81의 첫 Windows CI가 패키지 단계에서 "Broken packaged documentation link: troubleshooting.md -> ./opencode-v1-compatibility.md#…"로 실패했다. 패키지에 들어가는 `docs/troubleshooting.md`가 패키지에 없는 문서로 링크했다. 링크 대신 측정한 사실을 그 자리에 적었다.
+- Linux 검사는 저장소 안에서 링크가 풀리는지만 봐서 이 문제를 잡지 못했고, Windows 실행 한 번이 들었다. `scripts/ci-checks.mjs`가 `build-release.ps1`의 패키지 파일 목록을 읽어, 패키지 문서가 패키지에 들어가는 파일로만 링크하는지 Linux에서 검사한다(문서 6개, 목록 파일 21개). 처음 쓴 검사는 스크립트 목록을 읽어 아무것도 검사하지 않았는데, 옛 문서를 넣어도 통과하는 것을 보고 찾아 고쳤다. 고친 검사는 옛 문서에서 실패한다.
+
+### 게시 후보의 실제 Windows 검증 (2026-12-11)
+
+PR CI가 만든 후보 ZIP(`3d7d163`)을 이 PC의 실제 Windows(WSL interop, 1920×1080, 96 DPI)에서 실행했다. 모두 새 격리 폴더만 썼고 운영 설치·전역 OpenCode 설정은 대상이 아니었다. 모델 호출은 없다.
+
+- **설치 마법사:** `SetupDisplayTests` 10/12.5/15/20pt PASS, `ManagedPathTests` **3 PASS**(관리 경로 설치·시작·재설치·제거, ACL·데이터 보존, 권한 변경을 거부하는 폴더), `SetupFlowTests` **34 PASS / 0 FAIL**.
+- **후보 ZIP의 `AgentBrowser-Setup.exe` 조작:** `GuiSmokeTests --uia --profiles` **6 PASS**(미리보기·취소, 설치와 WSL 설정 등록, WSL 실행 환경 저장, Chrome → 페어링 → OpenCode → 완료, 같은 버전 재적용, 제거). 게시된 v0.7.1 바이너리로 만든 설치를 `--resume --upgrade`로 0.8.0에 올리는 GUI 업데이트 **3 PASS**(설치 ID·페어링 보존, 설정 보존, 제거). 데스크톱은 잠겨 있지 않았다.
+- **화면 확인(직접 봄):** 실제 exe의 환영·설치 위치·고급 설정·업데이트 완료 화면, `SetupDisplayTests`의 10pt 업데이트 결과, 15pt 업데이트 결과·최종 작업 화면, 20pt 첫 페이지·업데이트 결과·제거 결과·최종 작업 화면·고급 설정. 한글이 빠짐없이 보이고 겹침·잘림이 없었다. 20pt 창은 화면보다 커서 화면에 맞춰지고 페이지가 스크롤된다. 글꼴 크기 검사이며 모니터 DPI 설정을 바꾼 검사는 아니다.
+- **화면 캡처 보정:** 처음 찍은 15·20pt의 업데이트 결과·최종 작업 그림 4장은 이름과 다른 이전 화면이었고, 20pt 페이지 그림은 화면 밖 부분이 그려지지 않았다. 창 크기를 바꾼 직후에는 `PrintWindow`가 합성기의 이전 그림을 돌려주고, Windows는 화면 밖 창 영역을 그리지 않기 때문이다. `SetupDisplayTests`가 두 프레임을 기다린 뒤 찍고, 화면보다 큰 창은 사용자가 보는 대로 화면에 맞춘 뒤 찍도록 고쳤다. 15·20pt 확인은 고친 뒤의 그림으로 했다. 기하 검사는 처음부터 통과였다.
+- **관리 런타임 업데이트:** `ManagedRuntimeUpgradeTests`로 게시된 0.7.1 → 0.8.0, 실제 WSL OpenCode **1.19.6**: PASS(새 런타임과 MCP 경로, browser MCP 연결, 설치 ID·페어링·프로필·세션 보존). 테스트의 프로필에 포트가 없어 Bridge가 OpenCode 기본 포트 4096을 잡으려 했다. 개발 PC의 OpenCode가 쓰는 포트이므로 테스트가 빈 포트를 지정하도록 고쳤고, 고친 테스트로 다시 통과했다.
+- **PowerShell 수동 검사:** `wsl-settings.tests.ps1` **6 PASS**, `recovery-package.tests.ps1`(이전 0.7.1) **2 PASS**.
+- **WSL 관리 런타임 시작(후보의 Windows `browser-bridge.exe`):** 실제 WSL OpenCode **1.19.6**(`apiVersion: v1`), **2.4.5**·**2.5.1**(`v2`) 모두 `state: ready`(약 5초), MCP 상태의 `browser`는 `connected`, `runtime stop-all` 뒤 프로세스 없음. 오버레이는 v1이 `mcp.browser`만, v2가 `mcp.servers.browser`만(`codemode: false`) 담고, 명령은 `/bin/sh -c … agent-browser-mcp …` 보호 래퍼이며 `environment.WSL_INTEROP`은 `runtime.json`의 keeper 소켓과 같았다. Chrome 확장은 붙이지 않았고 도구 호출은 없다. 새 데이터 폴더의 1.19.6 첫 시작 정지는 두 번의 시작에서 나타나지 않았다.
+- **기록해 둘 일:** 1.19.6의 첫 실행은 프로필에 포트를 적지 않아 Bridge가 검증용 OpenCode를 WSL loopback `127.0.0.1:4096`에 약 36초 띄웠다. 사용자의 OpenCode는 다른 인터페이스의 4096이라 겹치지 않았고 건드리지 않았다. 수동 절차([testing](./testing.md#실제-opencode-v2의-wsl-프로필-확인-수동))에 포트 지정 단계를 넣었다.
+
+### 운영 설치 업데이트 (2026-12-11)
+
+사용자 결정(2026-12-11)에 따라 이 PC의 운영 설치(`%LOCALAPPDATA%\AgentBrowser`, 0.1.6)를 게시본으로 올렸다.
+
+- **리허설:** 운영 설치를 임시 폴더에 복사해 설치 ID·포트를 바꾸고 Startup 없이 게시본 `setup.ps1`을 실행했다. 남아 있던 관리 런타임 기록 때문에 첫 실행은 변경 전에 거절됐고(의도한 동작), 설치돼 있던 0.1.6 Bridge의 `runtime stop-all`로 기록을 지운 뒤 0.8.0으로 올라갔다. 토큰·페어링·프로필 보존, `status`의 `serverVersion: 0.8.0`, 제거까지 확인했고 그동안 운영 설치의 manifest·`runtime.json`·Startup 바로 가기·Bridge 프로세스는 그대로였다.
+- **운영 설치:** 같은 순서로 실행했다. 기록된 `wsl-main` 런타임은 서버가 떠 있지 않은 묵은 기록이었다(`stoppedProfiles: []`). `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.8.0`, 포트 4317, Startup 바로 가기 유지, `Kept`·`Skipped` 없음. 설치 ID·토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필이 그대로이고 새 Bridge가 4317에서 듣는다. `doctor`는 `ok: true`(Bridge 0.8.0 인증, 프로필의 OpenCode는 v2 **2.5.1**, 런타임은 중지 상태)다.
+- **남은 사용자 동작:** `chrome://extensions`에서 AgentBrowser 확장 새로고침 한 번. 확인 시점에 확장은 Bridge에 연결돼 있지 않았다.
+- **게시 뒤 main에 반영한 것(다음 릴리스에 포함):** `setup.ps1`의 설치 완료 안내가 "OpenCode v1 installation"이라고만 하던 문구를 버전 표기 없이 고쳤다.
 
 ## v0.7.1 Windows preview — 게시 완료 (2026-12-10)
 

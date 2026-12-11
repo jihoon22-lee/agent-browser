@@ -423,7 +423,7 @@ fixture를 Windows 드라이브에 복사하거나 해당 배포판의 WSL UNC �
 `windows-runtime.mjs`의 WSL 시나리오는 합성 v1 서버를 쓰므로 v2 overlay 위치는 확인하지 못한다. 실제 v2는 다음처럼 확인한다(모델 호출 없음).
 
 1. Windows용 exe를 작업 전용 Windows 폴더에 복사하고, 그 안의 새 폴더를 `--home`으로 `pair`를 실행한다. 이 격리 `config.json`에만 `pairedExtensionId`(고정 확장 ID)와 사용하지 않는 `port`를 적는다.
-2. `kind: wsl` 프로필의 `env`에 `HOME`·`XDG_CONFIG_HOME`·`XDG_DATA_HOME`·`XDG_STATE_HOME`·`XDG_CACHE_HOME`을 임시 폴더로 지정해 `profile save` 후 `runtime start --profile <id>`를 실행한다. 결과가 `state: ready`, `apiVersion: v2`여야 한다.
+2. `kind: wsl` 프로필의 `env`에 `HOME`·`XDG_CONFIG_HOME`·`XDG_DATA_HOME`·`XDG_STATE_HOME`·`XDG_CACHE_HOME`을 임시 폴더로 지정하고 사용하지 않는 `port`를 적어(없으면 Bridge가 OpenCode를 기본 포트 4096부터 시도해 띄운다) `profile save` 후 `runtime start --profile <id>`를 실행한다. 결과가 `state: ready`, `apiVersion: v2`여야 한다.
 3. WSL에서 `opencode serve` 프로세스의 `OPENCODE_CONFIG_CONTENT`를 읽어 `mcp.servers.browser.command`가 `/bin/sh -c … agent-browser-mcp …`이고 `environment.WSL_INTEROP`이 `runtime.json`의 keeper 소켓과 같은지, 구형 `mcp.browser` 키가 없는지 확인한다. `GET /api/mcp`의 `browser`는 `connected`여야 한다.
 4. `runtime stop-all` 후 그 폴더의 exe로 뜬 `serve`만 종료하고 임시 폴더를 지운다. 비밀번호·토큰은 출력하지 않는다.
 
