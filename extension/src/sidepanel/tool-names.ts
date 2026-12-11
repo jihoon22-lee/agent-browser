@@ -9,14 +9,30 @@ const BROWSER_TOOLS: Record<string, string> = {
 const OPENCODE_TOOLS: Record<string, string> = {
   bash: "셸 명령", read: "파일 읽기", edit: "파일 수정", write: "파일 쓰기", grep: "내용 검색", glob: "파일 찾기",
   list: "폴더 목록", webfetch: "웹 가져오기", todowrite: "할 일 갱신", todoread: "할 일 읽기", task: "하위 작업",
+  execute: "코드 실행",
 };
 
-/** OpenCode prefixes MCP tools with the server name (`browser_browser_click`), so browser tools match by suffix. */
+/**
+ * OpenCode prefixes MCP tools with the server name (`browser_browser_click`), so browser tools match by suffix.
+ * Calls made inside Code Mode's `execute` are reported as `<server>.<tool>` (`agentbrowser.browser_click`).
+ */
 export function toolLabel(tool: string | undefined): string | undefined {
   if (!tool) return undefined;
   if (OPENCODE_TOOLS[tool]) return OPENCODE_TOOLS[tool];
-  for (const [name, label] of Object.entries(BROWSER_TOOLS)) if (tool === name || tool.endsWith(`_${name}`)) return label;
+  for (const [name, label] of Object.entries(BROWSER_TOOLS)) if (tool === name || tool.endsWith(`_${name}`) || tool.endsWith(`.${name}`)) return label;
   return undefined;
+}
+
+export type NestedToolCall = { tool: string; status?: string; input?: unknown };
+/**
+ * The tool calls an `execute` script made, as OpenCode reports them in the part's metadata:
+ * `state.metadata.toolCalls` in the v2 API, one level deeper in `opencode run --format json`.
+ * Only the name, status and input are reported; results stay inside the script.
+ */
+export function nestedToolCalls(state: { metadata?: unknown } | undefined): NestedToolCall[] {
+  const metadata = state?.metadata as { toolCalls?: unknown; metadata?: { toolCalls?: unknown } } | undefined;
+  const calls = metadata?.toolCalls ?? metadata?.metadata?.toolCalls;
+  return Array.isArray(calls) ? calls.filter((call): call is NestedToolCall => !!call && typeof call === "object" && typeof call.tool === "string") : [];
 }
 
 /** One argument shown beside a tool or batch step. A `find` target is an element's visible name, so it reads as a quoted name where a ref would show. */
