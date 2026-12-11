@@ -134,8 +134,8 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
         let mut entry = json!({"step": index + 1, "tool": name, "ok": outcome.ok, "executed": outcome.executed, "verified": outcome.verified, "error": outcome.error});
         if !resolved.is_null() { entry["resolved"] = resolved; }
         let data = if READS.contains(&name.as_str()) || matches!(name.as_str(), "browser_navigate" | "browser_tabs") { outcome.data.clone() } else {
-            // An action's answer is in verified; what it opened or raised stays with the step.
-            let kept: serde_json::Map<String, Value> = ["openedTabs", "currentTab", "operationTabs", "dialog"].iter()
+            // An action's answer is in verified; what it opened or raised, or how it was read, stays with the step.
+            let kept: serde_json::Map<String, Value> = ["openedTabs", "currentTab", "operationTabs", "dialog", "note"].iter()
                 .filter_map(|key| outcome.data.get(*key).map(|value| (key.to_string(), value.clone()))).collect();
             if kept.is_empty() { Value::Null } else { Value::Object(kept) }
         };

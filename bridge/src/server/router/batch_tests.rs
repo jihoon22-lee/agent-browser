@@ -647,6 +647,38 @@ async fn a_wait_for_written_as_a_list_is_read_as_its_one_condition() {
     }
 }
 
+/// A scroll whose ref is a word (`region`, `main-content`) rather than a snapshot ref scrolls the page, and says so.
+#[tokio::test]
+async fn a_scroll_whose_ref_is_no_element_ref_scrolls_the_page() {
+    let scrolled = |_: &ServerState, _: &str, method: &str, _: &Value| match method {
+        "browser.click" => now(json!({"executed":true,"verified":{"domChanged":true}})),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"page"})),
+        _ => now(json!({"executed":true,"verified":{"moved":true,"target":"document"}})),
+    };
+    let single = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_scroll", json!({"operationId": op, "direction": "down", "ref": "region"})).await
+    }), scrolled).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert_eq!(methods(&single), ["browser.scroll"]);
+    assert!(single.sent[0].1.get("ref").is_none(), "{}", single.sent[0].1);
+    assert_eq!(single.outcome.data["note"], "`ref` was not an element ref, so the page was scrolled");
+    // In a batch it is no ref from before a page change either, so the batch goes on.
+    let run = batch(json!([{"tool":"click","ref":"s1f0e4"},{"tool":"scroll","direction":"down","ref":"main-content"}]), scrolled).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(&methods(&run)[..2], ["browser.click", "browser.scroll"]);
+    assert!(run.sent[1].1.get("ref").is_none());
+    assert_eq!(run.outcome.data["steps"][1]["data"]["note"], "`ref` was not an element ref, so the page was scrolled");
+    // An element ref is used as given, whether or not the page still has it.
+    for r in ["s1f0e9", "s4h2kxf12e3", "sef0e1"] {
+        let kept = drive(|state, op| tokio::spawn(async move {
+            call_tool(&state, "browser_scroll", json!({"operationId": op, "direction": "down", "ref": r})).await
+        }), |_, _, _, _| fails(ErrorCode::StaleElement, "The element belongs to an old document. Take a new snapshot.")).await;
+        assert_eq!(kept.sent[0].1["ref"], r);
+        assert_eq!(kept.outcome.error.as_ref().map(|e| e.code), Some(ErrorCode::StaleElement));
+        assert!(kept.outcome.data.get("note").is_none());
+    }
+}
+
 /// A wait that names no condition is a pause of that long (the extension caps it), as a step and a call.
 #[tokio::test]
 async fn a_wait_with_only_a_time_is_a_pause() {

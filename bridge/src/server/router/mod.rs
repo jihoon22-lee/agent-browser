@@ -538,6 +538,10 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     let origin = queued.origin.clone();
     let mut outcome = finish(state, name, op_id, class, &origin, queued.wait().await, !caller.defer_observation);
     if !resolved.is_null() { with_resolved(&mut outcome, resolved); }
+    if outcome.ok && args[validate::IGNORED_REF] == true {
+        if !outcome.data.is_object() { outcome.data = if outcome.data.is_null() { json!({}) } else { json!({"result": outcome.data.take()}) }; }
+        outcome.data["note"] = json!("`ref` was not an element ref, so the page was scrolled");
+    }
     // One field per model turn is the costly habit; the result of such a call is where the model
     // decides its next one. Steps of a batch and calls sent together are not that habit.
     if !caller.defer_observation && outcome.ok && matches!(name, "browser_click" | "browser_fill" | "browser_select")
