@@ -445,3 +445,52 @@ async fn a_name_on_a_page_the_user_handled_is_not_read_for_the_model() {
     assert_eq!(run.sent[0].1["maxChars"], 1500);
     assert_eq!(run.outcome.data["snapshot"]["text"], "attached");
 }
+
+/// The click ran; its waitFor conditions did not come true.
+fn unmet() -> Answer {
+    Some((Duration::ZERO, Err(RpcError::new(ErrorCode::Timeout, Retry::Never, "The requested page conditions were not met.").with_details(json!({"executed":true,"expectationMet":false})))))
+}
+
+#[tokio::test]
+async fn a_click_whose_wait_was_not_met_shows_the_page_it_left() {
+    let run = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "waitFor": {"text": "저장됨"}})).await
+    }), |_, _, method, _| match method {
+        "browser.click" => unmet(),
+        _ => now(json!({"tabId":1,"frames":[],"text":"이름을 입력하세요"})),
+    }).await;
+    assert_eq!((run.outcome.ok, run.outcome.executed), (false, Executed::Yes));
+    assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::Timeout);
+    assert_eq!(methods(&run), ["browser.click", "browser.snapshot"], "the model sees why without another call");
+    assert_eq!(run.outcome.data["snapshot"]["text"], "이름을 입력하세요");
+    // A wait of its own that timed out changed nothing: no snapshot rides on it.
+    let waited = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_wait", json!({"operationId": op, "text": "저장됨"})).await
+    }), |_, _, _, _| Some((Duration::ZERO, Err(RpcError::new(ErrorCode::Timeout, Retry::Safe, "not met").with_details(json!({"executed":false,"expectationMet":false}))))) ).await;
+    assert_eq!(methods(&waited), ["browser.wait"]);
+}
+
+#[tokio::test]
+async fn a_batch_that_acted_and_then_failed_shows_the_page_it_left() {
+    let steps = json!([{"tool":"fill","ref":"s1f0e1","text":"홍길동"},{"tool":"click","ref":"s1f0e4","waitFor":{"text":"저장됨"}},{"tool":"extract","kind":"text"}]);
+    let run = batch(steps, |_, _, method, _| match method {
+        "browser.click" => unmet(),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"약관에 동의하세요"})),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert_eq!((run.outcome.ok, run.outcome.executed), (false, Executed::Yes));
+    assert_eq!(methods(&run), ["browser.fill", "browser.click", "browser.snapshot"]);
+    assert_eq!(run.outcome.data["snapshot"]["text"], "약관에 동의하세요");
+    assert_eq!(run.outcome.verified["completed"], 2);
+    // A wait step that timed out after the batch wrote: the page is shown too.
+    let waited = batch(json!([{"tool":"click","ref":"s1f0e4"},{"tool":"wait","text":"저장됨"}]), |_, _, method, _| match method {
+        "browser.wait" => Some((Duration::ZERO, Err(RpcError::new(ErrorCode::Timeout, Retry::Safe, "not met").with_details(json!({"executed":false,"expectationMet":false}))))),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"그대로"})),
+        _ => now(json!({"executed":true,"verified":{}})),
+    }).await;
+    assert_eq!(methods(&waited), ["browser.click", "browser.wait", "browser.snapshot"]);
+    assert_eq!(waited.outcome.data["snapshot"]["text"], "그대로");
+    // Nothing ran: the page is as the model last saw it.
+    let first = batch(json!([{"tool":"wait","text":"저장됨"},{"tool":"click","ref":"s1f0e4"}]), |_, _, _, _| Some((Duration::ZERO, Err(RpcError::new(ErrorCode::Timeout, Retry::Safe, "not met"))))).await;
+    assert_eq!(methods(&first), ["browser.wait"]);
+}

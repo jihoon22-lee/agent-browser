@@ -151,7 +151,10 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
     let stale = stop == Some("failed") && last.error.as_ref().is_some_and(|error| error.code == ErrorCode::StaleElement);
     // One snapshot of the page as the batch left it, unless a snapshot step already read it.
     let unseen_change = changed_at.is_some_and(|changed| snapshot_at.is_none_or(|read| read < changed));
-    let attach = !dialog_pending && !no_target && (unseen_change || stale || stop == Some("observe"));
+    // A batch that acted and then failed (an unmet waitFor, a wait that timed out, a name not found)
+    // left a page the model has not seen: showing it saves the snapshot call that would follow.
+    let acted_then_failed = stop == Some("failed") && executed == Executed::Yes;
+    let attach = !dialog_pending && !no_target && (unseen_change || stale || acted_then_failed || stop == Some("observe"));
     let mut outcome = match last.error.filter(|_| stop == Some("failed")) {
         Some(error) => {
             let mut failed = ToolOutcome::failure(NAME, Some(&op_id), last.delivered, error);
