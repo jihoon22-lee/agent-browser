@@ -211,7 +211,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
   const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
   // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
-  const table = new RefTable(o.snapshotId, o.frameId);
+  const table = new RefTable(o.snapshotId, o.frameId, offset);
   const elements: SnapElement[] = [];
   const nodes: Element[] = [];
   const limits = new Set<string>();

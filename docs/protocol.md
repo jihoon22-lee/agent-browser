@@ -258,7 +258,7 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 
 ## 결과에 붙는 스냅샷·탭 목록과 출력 예산 (2026-10-15)
 
-- **ref 형식:** `s<36진 snapshotId>f<frameId>e<index>`, frameRef는 `s<36진>f<frameId>`다. snapshotId는 2026-01-01 이후 0.1초 단위로 단조 증가한다. 이전 10진 ref는 바인딩이 없으므로 STALE_ELEMENT로 거부된다.
+- **ref 형식:** `s<36진 snapshotId>f<frameId>e<index>`, frameRef는 `s<36진>f<frameId>`다. `index`는 그 스냅샷이 넘겨 가며 보여 주는 요소 목록에서의 순서(1부터)여서, `elementOffset: 40`으로 읽은 부분의 첫 ref는 `e41`이다. 스냅샷은 남아 있지만 그 스냅샷이 내준 적 없는 번호의 ref는 `STALE_ELEMENT`에 `details: {ref, unlisted: true, elementOffset}`를 싣고, 메시지가 `browser_snapshot elementOffset=<값>`을 안내한다. 이때 쓰기 도구에 붙는 스냅샷은 그 `elementOffset`부터 읽은 것이다. snapshotId는 2026-01-01 이후 0.1초 단위로 단조 증가한다. 이전 10진 ref는 바인딩이 없으므로 STALE_ELEMENT로 거부된다.
 - **결과에 붙는 스냅샷(`data.snapshot`):** 다음 경우 Bridge가 같은 operation으로 `browser.snapshot`(`maxChars:1500`, `settleMs:6000`, `maxElements:40`)을 추가로 실행해 결과에 붙인다. 요소가 더 있으면 `elementsNextOffset`으로 이어 읽는다. 실패하면 `data.snapshotError{code,message}`가 붙는다.
   - `browser_click`이 성공하고 `verified.urlChanged`·`verified.domChanged`·`verified.expectationMet` 중 하나가 true이거나 작업 탭이 새 탭으로 옮겨 갔을 때
   - `browser_press`·`browser_navigate` 성공, `browser_tabs` attach·switch 성공, URL을 준 new 성공

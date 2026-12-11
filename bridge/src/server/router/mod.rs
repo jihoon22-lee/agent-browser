@@ -620,18 +620,27 @@ pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) ->
 /// needs more than the first screenful of controls, and elementsNextOffset says how to read on.
 pub(crate) const FOLLOW_UP_MAX_ELEMENTS: u64 = 40;
 
-async fn follow_up_snapshot(state: &ServerState, op_id: &str) -> Result<Value, RpcError> {
-    let (data, origin) = unobserved_follow_up(state, op_id).await?;
+async fn follow_up_snapshot(state: &ServerState, op_id: &str, element_offset: Option<u64>) -> Result<Value, RpcError> {
+    let (data, origin) = unobserved_follow_up(state, op_id, element_offset).await?;
     observe_shown(state, &origin, &data);
     Ok(data)
 }
 
+/// Where the list continues for a ref the snapshot never printed (a number counted on past a cut
+/// list): the follow-up reads that part, since the first part would not print the ref either.
+pub(super) fn unlisted_offset(error: Option<&RpcError>) -> Option<u64> {
+    let error = error.filter(|error| error.code == ErrorCode::StaleElement)?;
+    if error.details["unlisted"] != true { return None; }
+    error.details["elementOffset"].as_u64()
+}
+
 /// The attached snapshot, read without lifting the observation gate: a caller that may still drop it
 /// for size calls `observe_shown` only once it is sure the model receives it.
-pub(super) async fn unobserved_follow_up(state: &ServerState, op_id: &str) -> Result<(Value, super::operation::Operation), RpcError> {
+pub(super) async fn unobserved_follow_up(state: &ServerState, op_id: &str, element_offset: Option<u64>) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
     // link click finish committing the next document before it is read.
-    let params = json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
+    let mut params = json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
+    if let Some(offset) = element_offset { params.insert("elementOffset".into(), json!(offset)); }
     let queued = queue_operation_tool(state, op_id, "browser.snapshot", params, CommandClass::Read, FOLLOW_UP_TIMEOUT)?;
     let origin = queued.origin.clone();
     let result = queued.wait().await;
@@ -670,7 +679,7 @@ async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, o
     if !outcome.data.is_object() {
         outcome.data = if outcome.data.is_null() { json!({}) } else { json!({ "result": outcome.data.take() }) };
     }
-    match follow_up_snapshot(state, &op_id).await {
+    match follow_up_snapshot(state, &op_id, unlisted_offset(outcome.error.as_ref()).filter(|_| stale_write)).await {
         Ok(snapshot) => { if let Some(hint) = fields_hint(&snapshot) { outcome.data["hint"] = json!(hint); } outcome.data["snapshot"] = snapshot; }
         Err(error) => outcome.data["snapshotError"] = json!({ "code": error.code, "message": error.message }),
     }
@@ -1341,6 +1350,43 @@ mod issue8_tests {
         assert_eq!(outcome.data["snapshot"]["text"], "fresh");
         let last = state.timeline.entries().into_iter().last().unwrap();
         assert!(last.summary.contains("steps=2 (fill,click)"), "summary: {}", last.summary);
+    }
+
+    /// A ref counted on past a cut list was never printed. The snapshot that comes back with the
+    /// failure reads the part of the list that holds it, not the same first part again.
+    #[tokio::test]
+    async fn a_ref_past_the_listed_elements_gets_the_next_part_of_the_list() {
+        use crate::rpc::{Envelope, parse_envelope};
+        let home = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let conn = state.registry.register("A", tx);
+        let op = state.ops.attach(1, "A").unwrap();
+        for (tool, args) in [
+            ("browser_fill", json!({"operationId": op.id, "ref": "s1f0e41", "text": "abc"})),
+            ("browser_batch", json!({"operationId": op.id, "steps": [{"tool": "fill", "ref": "s1f0e41", "text": "abc"}]})),
+        ] {
+            let mut task = { let state = state.clone(); tokio::spawn(async move { call_tool(&state, tool, args).await }) };
+            let mut asked = Vec::new();
+            let outcome = loop {
+                tokio::select! {
+                    res = &mut task => break res.unwrap(),
+                    msg = rx.recv() => {
+                        let Envelope::Req { id, method, params, .. } = parse_envelope(&msg.unwrap()).unwrap() else { continue };
+                        let reply = match method.as_str() {
+                            "browser.fill" => Envelope::err(id, RpcError::new(ErrorCode::StaleElement, Retry::Never, "never listed")
+                                .with_details(json!({"ref": "s1f0e41", "unlisted": true, "elementOffset": 40}))),
+                            "browser.snapshot" => { asked.push(params["elementOffset"].clone()); Envelope::ok(id, json!({"tabId": 1, "elements": [], "text": "next part"})) }
+                            other => panic!("unexpected method {other}"),
+                        };
+                        state.registry.handle_response(conn, reply);
+                    }
+                }
+            };
+            assert_eq!(outcome.error.as_ref().map(|error| error.code), Some(ErrorCode::StaleElement), "{tool}");
+            assert_eq!(asked, vec![json!(40)], "{tool}");
+            assert_eq!(outcome.data["snapshot"]["text"], "next part", "{tool}");
+        }
     }
 
     #[tokio::test]

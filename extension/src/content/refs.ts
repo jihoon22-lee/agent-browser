@@ -37,24 +37,28 @@ export class RefTable {
   /** Older tables whose refs this snapshot reported as still valid (unchanged elements in a diff).
    * They stay resolvable while this table is kept, however many diffs follow. */
   carried = new Set<RefTable>();
-  constructor(public snapshotId: number, public frameId: number) {}
+  /** `offset`: how many of the frame's elements the snapshot skipped (`elementOffset`). A ref's number is
+   * the element's place in the list the snapshot pages through, so the page after e40 starts at e41. */
+  constructor(public snapshotId: number, public frameId: number, public offset = 0) {}
+  /** The first and last ref numbers this table gave out (`to < from` when it gave none). */
+  get listed() { return { from: this.offset + 1, to: this.offset + this.els.length }; }
   add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache): string {
     const root = recordRoot(el);
     const form = formOf(el);
     const observation = root ? recordObservation(root,records) : undefined;
     this.els.push({ node: new WeakRef(el), parent: el.parentNode ? new WeakRef(el.parentNode) : null, form: form ? new WeakRef(form) : null, identity: this.identity(el,names), ownIdentity: this.identity(el,names,true), record: root ? new WeakRef(root) : null, recordIdentity: observation?.identity ?? '', keyedIdentity: observation?.keyedIdentity ?? '', recordKey: recordKey(root) });
-    return `s${snapshotToken(this.snapshotId)}f${this.frameId}e${this.els.length}`;
+    return `s${snapshotToken(this.snapshotId)}f${this.frameId}e${this.offset + this.els.length}`;
   }
   /** Binds a ref that has no record of its own to the ancestor its snapshot `context` was read from.
    * Very large ancestors are left unbound: their text changes for reasons unrelated to the control. */
   bindContext(ref: string, root: Element, records = new Map<Element,RecordObservation>()) {
-    const parsed = RefTable.parse(ref), entry = parsed ? this.els[parsed.index - 1] : undefined;
+    const parsed = RefTable.parse(ref), entry = parsed ? this.els[parsed.index - 1 - this.offset] : undefined;
     if (!entry || entry.record || (root.textContent ?? '').length > 2000) return;
     const observation = recordObservation(root, records);
     Object.assign(entry, { record: new WeakRef(root), recordIdentity: observation.identity, keyedIdentity: observation.keyedIdentity, recordKey: recordKey(root), shown: true });
   }
   get(index: number, allowChanged = false, scope: RefScope = 'record'): Element | undefined {
-    const entry = this.els[index - 1], el = entry?.node.deref();
+    const entry = this.els[index - 1 - this.offset], el = entry?.node.deref();
     if (!el || allowChanged) return el;
     if ((entry!.form && !entry!.form.deref()) || (entry!.form?.deref() ?? null) !== formOf(el)) return undefined;
     const original = entry!.record?.deref() ?? null;
@@ -96,7 +100,7 @@ export class RefTable {
   }
   find(el: Element): string | undefined {
     for (let i = 0; i < this.els.length; i++) {
-      if (this.els[i]?.node.deref() === el) return `s${snapshotToken(this.snapshotId)}f${this.frameId}e${i + 1}`;
+      if (this.els[i]?.node.deref() === el) return `s${snapshotToken(this.snapshotId)}f${this.frameId}e${this.offset + i + 1}`;
     }
     return undefined;
   }
@@ -167,6 +171,12 @@ export function resolveRef(ref: string, allowDetached = false, scope: RefScope =
   const p = RefTable.parse(ref);
   if (!p) throw new ProtocolError("ELEMENT_NOT_FOUND", `"${ref}" is not an element ref. Use a ref like s3f0e12 from browser_snapshot.`);
   const t = findTable(p.snapshotId, p.frameId);
+  if (t && (p.index < t.listed.from || p.index > t.listed.to)) {
+    // A number the snapshot never printed, usually one counted on past the end of a cut list. Another
+    // snapshot of the same part would not print it either: say which part holds it.
+    const { from, to } = t.listed, elementOffset = Math.max(0, p.index > to ? to : p.index - 1);
+    throw new ProtocolError("STALE_ELEMENT", `Ref ${ref} was never listed: that snapshot printed ${to >= from ? `e${from} to e${to}` : "no elements"} for this frame, and a ref cannot be made by counting on. Read that part of the list with browser_snapshot elementOffset=${elementOffset}, then use a ref it prints.`, "never", { ref, unlisted: true, elementOffset });
+  }
   const el = t?.get(p.index, allowDetached, scope);
   if (!t || !el || (!allowDetached && !el.isConnected)) {
     throw new ProtocolError("STALE_ELEMENT", `Element ref ${ref} is no longer in the page. Take a new browser_snapshot.`, "never", { ref });

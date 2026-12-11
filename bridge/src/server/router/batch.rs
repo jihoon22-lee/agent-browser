@@ -1,5 +1,5 @@
 //! Batched multi-step browser tool execution (`browser_batch`).
-use super::{find::{self, Listing}, fields_hint, observe_shown, unobserved_follow_up, run_with_budget, validate::{invalid, validate, validate_action, without_null_options}, Caller, Executed, ToolOutcome, FOLLOW_UP_MAX_ELEMENTS, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT};
+use super::{find::{self, Listing}, fields_hint, observe_shown, unobserved_follow_up, unlisted_offset, run_with_budget, validate::{invalid, validate, validate_action, without_null_options}, Caller, Executed, ToolOutcome, FOLLOW_UP_MAX_ELEMENTS, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT};
 use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, registry::CommandClass};
@@ -185,7 +185,7 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
     };
     let mut attached = None;
     if attach {
-        match unobserved_follow_up(state, &op_id).await {
+        match unobserved_follow_up(state, &op_id, unlisted_offset(outcome.error.as_ref()).filter(|_| stale)).await {
             Ok((snapshot, target)) => {
                 if let Some(hint) = fields_hint(&snapshot) { outcome.data["hint"] = json!(hint); }
                 outcome.data["snapshot"] = snapshot.clone(); attached = Some((target, snapshot));
