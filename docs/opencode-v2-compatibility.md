@@ -148,4 +148,4 @@ v2는 MCP 서버마다 Code Mode가 기본으로 켜져 있다. 이때 모델은
 - **확인 폼:** 2.5.1의 elicitation 처리기는 연결 단위로 등록되므로 `execute` 중에도 폼이 뜬다. 폼을 못 받는 클라이언트는 이전처럼 `input_required`를 받고, 거절은 `ok:false` 값으로 돌아온다(stdio 테스트). 폼이 열린 동안의 `execute` 시간 한도 동작은 확인하지 않았다.
 - **사이드 패널:** `execute` 파트는 "코드 실행" 카드로, 그 아래에 `state.metadata.toolCalls`(또는 `metadata.metadata.toolCalls`)의 중첩 호출을 일반 도구 카드로 보인다. 실행 중에는 "코드 실행 중"과 현재 브라우저 동작을 상태 표시줄에 보인다. 중첩 호출은 결과가 오지 않으므로 카드에는 입력과 상태만 있다.
 
-**범위.** Bridge가 시작한 런타임에만 적용된다. 설치 프로그램이 등록하는 v2 항목과 사용자가 직접 띄운 서버는 이전처럼 `browser`/`codemode: false`이다. 패널은 중첩 attach 결과를 받지 못하므로 operation과 대화의 연결은 동시 operation이 하나일 때의 기존 대체 규칙에 기댄다.
+**범위.** Bridge가 시작한 런타임에만 적용된다. 설치 프로그램이 등록하는 v2 항목과 사용자가 직접 띄운 서버는 이전처럼 `browser`/`codemode: false`이다. 패널은 중첩 attach 결과를 받지 못하므로, Bridge가 상태의 operation에 싣는 `sessionId`(그 작업을 만든 세션)로 대화와 operation을 연결한다.

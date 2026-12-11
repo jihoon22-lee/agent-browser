@@ -2,31 +2,60 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## 미병합 — v2 Code Mode 설정 (2026-12-11, Linux만, Windows 실행 없음)
+## v0.9.0 — 모델 왕복 줄이기 (2026-12-11, 게시 전)
 
-- **내용:** [v2 호환성 문서](./opencode-v2-compatibility.md#code-mode-설정-bridge가-시작한-v2-런타임-2026-12-11). 확장 설정 "코드 모드"(기본 꺼짐), Bridge가 시작한 v2 런타임만 `agentbrowser`/`codemode: true`로 등록(`browser`는 꺼진 항목으로 덮음), `AGENT_BROWSER_CODEMODE=1`인 MCP의 안내·값 결과·`page`, 사이드 패널의 중첩 호출 카드, 평가 실행기 `AB_CODEMODE=on`. 설치 프로그램은 바꾸지 않았다. 안내 3,497자(설정 모두 켬)/3,048자(끔).
-- **실행한 것(WSL, Linux 바이너리):** Bridge 전체 `cargo test --no-fail-fast` 435 통과(1 ignored), clippy `--all-targets -D warnings` 통과, 확장 vitest 107 파일 / 1,358 통과, `tsc --noEmit` 통과, `node --test tests/agent/*.test.mjs` 53 통과. 모델 없이 가짜 공급자 + OpenCode 2.5.1 + Linux Bridge로 안내 전달·카탈로그 줄·`execute`만 노출·스크립트가 객체 값을 받음·두 서버 중복과 꺼진 항목 덮기를 확인했다.
-- **허용 모델 실행 3회(OpenCode 2.5.1, Code Mode 켬, Linux Bridge·Playwright Chromium, 합성 fixture):** search-detail 성공(모델 8단계, execute 7, Bridge 호출 9, 실패 0), order-form 성공(12단계, execute 11, 호출 13), 안내 수정 후 order-form 성공(11단계, execute 10, 호출 17). 스크립트당 호출 1~5개, 스크립트 안 예외 0. 1·3회차는 attach 뒤 모든 중첩 호출에서 `operationId`를 생략했고 Bridge timeline에서 모두 성공했다(2회차는 매번 명시). 앞의 두 번은 안내 수정(`page`가 없는 경우, `queryMatched`) 전 바이너리다. 모델은 대부분 단계마다 스크립트 하나를 썼다(왕복 감소는 작다). 이 실행들은 평가 실행기의 설정(`AB_CODEMODE=on`)을 썼고 Bridge의 설정 → 시작 → overlay 경로를 거치지 않았다.
-- **남은 제한:** 패널은 중첩 attach 결과를 받지 못해 Code Mode 대화와 operation을 연결하지 못한다(Bridge는 세션을 알지만 상태로 보내지 않는다). 동시 operation이 하나면 기존 대체 규칙으로 보이고, 둘 이상이면 그 대화 화면에 operation이 표시되지 않으며 "응답 중단"은 다른 세션이 작업 중일 때 브라우저 작업을 닫지 않는다(상단 정지 버튼은 그대로 동작). 설정을 켠 뒤 MCP 서버 목록의 꺼진 `browser` 줄에는 "OpenCode 설정에서 켠 뒤 사용할 수 있습니다" 안내가 그대로 보인다.
-- **실행하지 않은 것:** Windows exe 빌드·실행, 실제 OpenCode로 Bridge가 설정을 읽어 Code Mode 런타임을 시작하고 `agentbrowser` 키로 준비 확인하는 경로(단위 테스트만), WSL 런타임의 Code Mode 시작(`WSLENV`는 단위 테스트만), 사이드 패널의 실제 브라우저 화면 확인(DOM 테스트만), `execute` 안 확인 폼의 실제 표시(소스와 이전 `input_required` 실측 근거)와 폼이 열린 동안의 시간 한도, OpenCode 2.4.5에서의 실행. Playwright spec은 바꾸지 않았고 `agent-metrics.spec.ts`를 위 3회 실행에만 썼다.
+범위와 변경 내용은 [CHANGELOG](../CHANGELOG.md)의 0.9.0 항목, 동작 계약은 [browser-capabilities.md](./browser-capabilities.md)·[protocol.md](./protocol.md), Code Mode는 [v2 호환성 문서](./opencode-v2-compatibility.md#code-mode-설정-bridge가-시작한-v2-런타임-2026-12-11)에 있다. 아래는 실제로 실행한 것과 실행하지 않은 것이다.
 
-## 모델 평가 업무 모음 (테스트 기반, 2026-12-11)
+### 합성 업무 측정 (허용 모델, OpenCode 2.5.1, Linux Bridge·Playwright Chromium)
 
-모델 왕복을 줄이는 변경(`browser_batch` 확장, v2 Code Mode)을 비교하려고 결과만으로 채점하는 업무 6개, `run-agent.mjs --task`,
-`AB_TASK`, `run-suite.mjs`·`compare-suites.mjs`를 추가했다([testing.md](./testing.md#결과-채점-업무--task)). 제품 코드는 바꾸지 않았다.
+결과만으로 채점하는 업무 6종을 5회씩 실행했다(`tests/agent/run-suite.mjs`, [testing.md](./testing.md#결과-채점-업무--task)). 모델에는 합성 fixture만 보냈다. 값은 중앙값 [최소–최대]이며, 회당 편차가 커서 업무별 차이는 대부분 편차 범위 안이다(`compare-suites.mjs` 판정). 소요 시간은 공급자 부하가 실행마다 달라 arm 사이에 비교하지 않는다. 도구를 한 번도 부르지 않고 끝난 실행은 다시 돌리지 않고 실패로 센다.
 
-- **실행한 것:** `node --test tests/agent/*.test.mjs tests/fixtures/*.test.mjs` 74 통과. `pnpm test:agent-tasks`(v0.8.0 Linux Bridge·확장, Playwright Chromium) 7 통과(업무 6 + 시작 탭 준비 1), `--repeat-each 2`로 14 통과.
-  시작 탭 준비는 입력이 남은 추가 탭을 닫고, 끝난 클라이언트가 놓지 않은 operation(Bridge가 그대로 유지한다)을 `BROWSER_BUSY`의 `details.operationId`로 해제한다.
-  모델 없이 실제 MCP 도구로 푼 호출 수(attach·release 포함): search-detail 12, order-form 22, board-collect 9, compare-cart 22, settings-tabs 23, inbox-track 15.
-  `run-suite.mjs`는 모델·OpenCode 없이(하네스가 시작 전에 거부) 실행해 증거 없음 처리와 표 출력만 확인했다.
-- **실행하지 않은 것:** 실제 OpenCode·모델로 `--task`·`AB_TASK`·`run-suite.mjs` 실행. `agent-metrics.spec.ts` 변경(AB_TASK, timeline 수집)은 타입 검사만 했다.
+| arm | 빌드 | 성공 | 모델 단계 | Bridge 호출 | 토큰 | cacheRead |
+|---|---|---|---|---|---|---|
+| 기준 | v0.8.0 | 29/30 | 10 [1–29] | 9 | 20,900 | 44,928 |
+| native (기본) | `15c2b1f` | 30/30 | 8 [5–13] | 7 | 16,818 | 34,080 |
+| Code Mode (설정 켬) | `15c2b1f` | 25/30 | 7 [1–12] | 7.5 | 9,628 | 16,960 |
 
-## 미병합 — 이름으로 대상 지정(`find`)과 `browser_batch` 확장 (2026-12-11)
+업무별 모델 단계(기준 → native → Code Mode)와 성공:
 
-- **내용:** click·fill·select·press가 ref 대신 `find`(요소 이름)를 받고, Bridge가 요소 목록을 읽어 ref로 바꾼다. `browser_batch`는 10개 도구 1~20단계, 페이지가 바뀐 뒤에도 ref를 쓰지 않는 단계는 계속, 단계 결과 약 26KB 한도, 45초/75초 시간 한도. 묶음 안의 snapshot 단계·find용 요소 읽기는 관찰(넘겨받은 뒤·복원된 탭) 확인으로 치지 않고, 결과에 실제로 담긴 snapshot만 확인으로 친다.
-- **도구 예산:** 모든 설정을 켠 경우 8,755자(한도 8,800), 끈 경우 6,584자.
-- **실행한 검증(WSL, Linux):** Bridge 전체 `cargo test` 398 통과(1 ignored), clippy `-D warnings` 통과, 확장 vitest 1,345 통과, Playwright e2e journeys·scenarios·user-confirmation·input-safety·reliability·snapshot-since·batch-flow(신규 4건) 합계 104 통과.
-- **실행하지 않은 것:** Windows exe 빌드·실행, 실제 모델 호출.
+| 업무 | 기준 | native | Code Mode |
+|---|---|---|---|
+| search-detail | 9 (5/5) | 6 (5/5) | 6 (5/5) |
+| order-form | 19 (5/5) | 9 (5/5) | 8 (5/5) |
+| board-collect | 7 (5/5) | 5 (5/5) | 6 (5/5) |
+| compare-cart | 13 (4/5) | 10 (5/5) | 8 (4/5) |
+| settings-tabs | 20 (5/5) | 10 (5/5) | 7 (1/5) |
+| inbox-track | 9 (5/5) | 8 (5/5) | 7 (5/5) |
+
+- **native:** 기준의 실패 1건은 도구를 부르지 않은 실행이다. 양식 업무(order-form·settings-tabs)의 단계가 절반으로 줄었다.
+- **Code Mode 기본값 결정:** 측정 전에 정한 규칙은 "native보다 성공이 낮지 않고 전체 모델 단계 중앙값이 20% 이상 낮으며 한 업무도 1단계 넘게 나빠지지 않을 때만 v2 기본값으로 한다"였다. 성공이 낮고(25/30 대 30/30) 단계 차이는 12.5%여서 **기본 꺼짐(설정으로 켬)** 으로 둔다. native와 Code Mode는 같은 빌드로 같은 시각에 나란히(각 병렬 1) 실행했다.
+- **Code Mode 실패 5건의 내용:** 3건은 모델이 도구를 부르지 않고 도구 결과처럼 보이는 글만 쓴 실행이다(native는 30회 중 0건). settings-tabs의 2건은 스크립트가 마지막 선택·저장 클릭의 결과를 확인하지 않고 끝내, 반영되지 않은 설정을 완료로 보고했다. 토큰은 native보다 43% 적었다.
+- **중간 arm:** 안내문·힌트를 넣은 중간 빌드(`a275370` Bridge, `ddd7d08` 확장)는 28/30, 모델 단계 8이었다(거절 1건, 표를 잘못 읽은 1건).
+
+### 공개 벤치마크 측정 (Online-Mind2Web, 실사이트)
+
+<!-- LIVE-RESULTS -->
+
+### Code Mode의 실제 시작 경로 (Windows exe, 2026-12-11)
+
+MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 실제 Windows 프로세스로 실행했다(설치본과 4317 포트는 건드리지 않음).
+
+- **실행한 것:** `codeMode: true` 저장 → `runtime start`(WSL 프로필, OpenCode 2.5.1) 결과 `state: ready`·`apiVersion: v2`, 런타임 기록의 `mcpServer: agentbrowser`. `opencode serve` 프로세스의 overlay에서 `agentbrowser`가 `codemode: true`·`AGENT_BROWSER_CODEMODE=1`(`WSLENV`로 전달)이고 `browser`가 `disabled: true`임을 확인했다. `GET /api/mcp`는 `agentbrowser` connected·`browser` disabled, `doctor --json`의 bridge·wslPrerequisites·executable·opencode·mcp 항목 ok. 허용 모델로 요청 1회: 모델이 `execute`에서 `tools.agentbrowser.browser_tabs({action:"list"})`를 불렀고, Chrome을 붙이지 않은 상태의 결과가 예외가 아닌 값(`ok:false`, `BROWSER_DISCONNECTED`)으로 돌아와 그 값으로 답했다. 끝난 뒤 `runtime stop-all`, 그 폴더의 exe 프로세스만 종료, 폴더 삭제.
+- **실행하지 않은 것:** Code Mode에서 실제 Windows Chrome 사이드 패널로 클릭까지 가는 요청, Windows(비 WSL) 프로필의 Code Mode 시작, OpenCode 2.4.5, `execute` 안 확인 폼의 실제 표시와 폼이 열린 동안의 시간 한도. 사이드 패널의 중첩 호출 카드와 "코드 실행 중" 표시는 DOM 테스트만 했다.
+- 확장 설정 "코드 모드"는 Linux Chromium의 실제 설정 화면에서 켜고 끄며 Bridge 저장을 확인했고(`scenarios.spec.ts`), 한글 표시를 화면 캡처로 확인했다. 설정을 켠 뒤 OpenCode의 MCP 서버 목록에는 꺼진 `browser` 줄이 남는다.
+
+### 실사이트 기준 실행에서 찾아 고친 것
+
+기준(v0.8.0) 실사이트 실행의 실패 호출을 종류별로 세어 원인을 확인했다. 작업 ID 혼동(`OPERATION_REQUIRED`·`OPERATION_INVALID`)과 이미 작업이 있는 대화의 attach 거절(`BROWSER_BUSY`)이 가장 많았고, 이는 이번 버전의 작업 식별 관용으로 다룬다. 그 밖에 새로 고친 것:
+
+- 요금 계산기의 `<input type="range">`가 `textbox`로 나오고 `browser_fill`이 버튼용 안내로 거절해 한 과제에서 10번 실패했다 → `slider`로 표시하고 fill이 값을 맞춘다.
+- `browser_select`가 "Most Helpful"로 "Sort by: Most Helpful"을 고르지 못했고, option 298개 목록에서 실패하면 처음 20개만 알려 줬다 → 온전한 단어로 포함하는 단 하나의 label을 고르고, 실패하면 단어가 겹치는 option부터 알려 준다.
+
+이 두 수정은 아래 실사이트 측정과 같은 과제 집합의 기준 실행을 보고 만든 것이므로, 실사이트 변경 후 수치에는 그만큼 표본 내 개선이 섞여 있다.
+
+### 검증
+
+<!-- VERIFICATION -->
 
 ## v0.8.0 — 게시 완료 (2026-12-11)
 
