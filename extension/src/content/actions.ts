@@ -2,7 +2,7 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isRendered, walkDeep } from "./dom";
+import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isRendered, rangeBounds, walkDeep } from "./dom";
 import { findRef, resolveRef } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
@@ -402,6 +402,18 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const text = String(p.text ?? "");
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
         if (el instanceof HTMLInputElement && el.type === 'file') throw new ProtocolError('ELEMENT_NOT_INTERACTABLE','File upload is not supported by browser_fill; it cannot read a local path or choose a file.');
+        if (el instanceof HTMLInputElement && el.type === 'range') {
+          // A slider has no text to replace, but it holds one number: set it the way a drag would end.
+          const want = text.trim(), bounds = rangeBounds(el);
+          if (want === '' || !Number.isFinite(Number(want))) throw new ProtocolError('INVALID_PARAMS', `A slider takes a number from ${bounds.min} to ${bounds.max}.`);
+          focusForFill(el, p, signal);
+          nativeSet(el, want);
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          await afterInput(String(p.ref),signal);
+          const matches = Number(el.value) === Number(want);
+          return { executed: true, verified: { value: el.value, matches, ...(matches ? {} : bounds) } };
+        }
         if (el instanceof HTMLInputElement && !INPUT_TEXT.has(el.type)) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', el.type === 'checkbox' || el.type === 'radio' ? 'browser_fill only replaces text. Use browser_select with checked for this control.' : 'browser_fill only replaces text. Use browser_click for buttons.');
         if (el.readOnly) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The field is read-only.");
         focusForFill(el, p, signal);

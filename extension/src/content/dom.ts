@@ -84,6 +84,11 @@ export function isRendered(el: Element, opts: { checkLayout: boolean; cache?: St
   return el.getClientRects().length > 0 && (typeof el.checkVisibility !== "function" || el.checkVisibility({ checkVisibilityCSS: true }));
 }
 
+/** The numbers a native slider accepts, as the page wrote them (HTML defaults: 0 to 100, step 1). */
+export function rangeBounds(el: HTMLInputElement): { min: string; max: string; step?: string } {
+  return { min: el.min || "0", max: el.max || "100", ...(el.step && el.step !== "1" ? { step: el.step } : {}) };
+}
+
 export function roleOf(el: Element): string {
   const explicit = el.getAttribute("role");
   if (explicit) return explicit;
@@ -96,6 +101,7 @@ export function roleOf(el: Element): string {
     const t = (el as HTMLInputElement).type;
     if (t === "checkbox" || t === "radio") return t;
     if (t === "submit" || t === "button" || t === "reset") return "button";
+    if (t === "range") return "slider";
     return "textbox";
   }
   return (el as HTMLElement).isContentEditable ? "textbox" : tag;

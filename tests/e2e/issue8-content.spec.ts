@@ -30,6 +30,23 @@ test('F8 repeated fill and click keep unlabeled editable refs',async()=>{
   await world.ok('browser_click',{operationId,ref});
   expect(await page.locator('[contenteditable]').textContent()).toBe('hello again');
 });
+test('a native slider is listed as a slider and fill sets its number',async()=>{
+  const page=await world.open('board.html');
+  await page.evaluate(()=>{
+    document.body.innerHTML='<input type="range" aria-label="Storage" min="3" max="10000" step="1" value="100"><output id="out"></output>';
+    document.querySelector('input')!.addEventListener('input',event=>{document.getElementById('out')!.textContent=(event.target as HTMLInputElement).value+' TB';});
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const slider=snap.data.frames[0].elements.find((el:any)=>el.name==='Storage');
+  expect(slider).toMatchObject({role:'slider',value:'100',min:'3',max:'10000'});
+  const filled=await world.ok('browser_fill',{operationId,ref:slider.ref,text:'50'});
+  expect(filled.verified).toMatchObject({value:'50',matches:true});
+  expect(await page.locator('#out').textContent()).toBe('50 TB');
+  // Chrome keeps a slider inside its bounds: the result says what it holds instead of reporting a match.
+  const clamped=await world.ok('browser_fill',{operationId,find:'Storage',text:'99999'});
+  expect(clamped.verified).toMatchObject({value:'10000',matches:false,min:'3',max:'10000'});
+  expect((await world.mcp.call('browser_fill',{operationId,find:'Storage',text:'many'})).error?.code).toBe('INVALID_PARAMS');
+});
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{

@@ -647,7 +647,7 @@ pub(super) fn observe_shown(state: &ServerState, origin: &super::operation::Oper
 /// A model shown a form tends to fill it one call, and one model turn, per field. Said where it
 /// decides its next call: with the page that has the fields.
 pub(super) fn fields_hint(snapshot: &Value) -> Option<String> {
-    const FIELDS: [&str; 8] = ["textbox", "searchbox", "spinbutton", "combobox", "listbox", "checkbox", "radio", "switch"];
+    const FIELDS: [&str; 9] = ["textbox", "searchbox", "spinbutton", "slider", "combobox", "listbox", "checkbox", "radio", "switch"];
     let fields = snapshot["frames"].as_array().into_iter().flatten().flat_map(|frame| frame["elements"].as_array().into_iter().flatten())
         .filter(|element| element["role"].as_str().is_some_and(|role| FIELDS.contains(&role))).count();
     (fields >= 2).then(|| format!("This page has {fields} form fields: fill them and click in ONE browser_batch call (fill/select steps, then click with waitFor)."))

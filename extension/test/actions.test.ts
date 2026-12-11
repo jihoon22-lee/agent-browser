@@ -611,3 +611,25 @@ it('a click on a checkbox, radio or switch reports the state it left', async () 
   expect(((await runAction('click', { ref: refOf('Dark'), generation: 10 })) as any).verified.checked).toBe(true);
   expect('checked' in ((await runAction('click', { ref: refOf('Plain'), generation: 10 })) as any).verified).toBe(false);
 });
+
+it("a range input is listed as a slider with its bounds, and fill sets it", async () => {
+  document.body.innerHTML = `<input type="range" aria-label="Storage" min="3" max="10000" value="100">`;
+  const el = document.querySelector("input")!;
+  const heard: string[] = [];
+  controlledInput(el, v => heard.push(v));
+  expect(snap().elements[0]).toMatchObject({ role: "slider", name: "Storage", value: "100", min: "3", max: "10000" });
+  const r = await runAction("fill", { ref: refOf("Storage"), text: "50", generation: 10 });
+  expect(r).toMatchObject({ executed: true, verified: { value: "50", matches: true } });
+  expect(el.value).toBe("50");
+  expect(heard).toEqual(["50"]);
+});
+
+it("a slider says what it holds when the page keeps another number, and refuses what is not a number", async () => {
+  document.body.innerHTML = `<input type="range" aria-label="Storage" min="3" max="10000" value="100">`;
+  const el = document.querySelector("input")!;
+  el.addEventListener("input", () => { if (Number(el.value) > 500) Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "500"); });
+  const r = await runAction("fill", { ref: refOf("Storage"), text: "900", generation: 10 });
+  expect(r).toMatchObject({ executed: true, verified: { value: "500", matches: false, min: "3", max: "10000" } });
+  await expect(runAction("fill", { ref: refOf("Storage"), text: "a lot", generation: 10 })).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+  expect(el.value).toBe("500");
+});

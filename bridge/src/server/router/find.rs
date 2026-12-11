@@ -23,11 +23,11 @@ impl Listing {
 
 fn fold(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() }
 
-/// What each tool can act on: fill types into text entry, select chooses or checks.
+/// What each tool can act on: fill types into text entry or sets a native slider, select chooses or checks.
 fn acts_on(tool: &str, element: &Value) -> bool {
     let (role, tag) = (element["role"].as_str().unwrap_or_default(), element["tag"].as_str().unwrap_or_default());
     match tool {
-        "browser_fill" => matches!(role, "textbox" | "searchbox" | "spinbutton") || (role == "combobox" && tag != "select"),
+        "browser_fill" => matches!(role, "textbox" | "searchbox" | "spinbutton") || (role == "combobox" && tag != "select") || (role == "slider" && tag == "input"),
         "browser_select" => tag == "select" || matches!(role, "checkbox" | "radio" | "switch" | "listbox" | "combobox"),
         _ => true,
     }
@@ -161,6 +161,12 @@ mod tests {
         let missing = pick(&page(), "browser_fill", "저장").unwrap_err();
         assert_eq!(missing.code, ErrorCode::ElementNotFound);
         assert_eq!(missing.details["candidates"][0]["ref"], "s1f0e4", "what carries the name is offered");
+        let sliders = listing(json!([
+            {"ref": "s1f0e1", "role": "slider", "tag": "input", "name": "용량", "value": "100", "min": "3", "max": "10000"},
+            {"ref": "s1f0e2", "role": "slider", "tag": "div", "name": "밝기", "value": "40"},
+        ]));
+        assert_eq!(pick(&sliders, "browser_fill", "용량").unwrap()["ref"], "s1f0e1", "a native slider takes a number");
+        assert!(pick(&sliders, "browser_fill", "밝기").is_err(), "a drawn slider is moved by keys, not filled");
     }
 
     #[test]
