@@ -385,11 +385,13 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     elements.length = lo;
     nodes.length = lo;
     shown.length = lo;
+    table.keep(lo);
     limits.add("snapshot-size-limited");
   }
   const next = offset + elements.length;
   result.elementsTruncated = next < result.elementsTotal;
   result.elementsNextOffset = result.elementsTruncated ? next : null;
+  if (!query && !base) table.nextOffset = result.elementsNextOffset;
   result.limits = [...limits];
   if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: page.length <= BASELINE_TEXT ? page : null };
   registerTable(table);

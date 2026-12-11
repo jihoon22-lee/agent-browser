@@ -1353,7 +1353,8 @@ mod issue8_tests {
     }
 
     /// A ref counted on past a cut list was never printed. The snapshot that comes back with the
-    /// failure reads the part of the list that holds it, not the same first part again.
+    /// failure reads the part of the list that holds it, not the same first part again. Where the
+    /// extension names no part (the list was not cut, or was filtered), it is the ordinary snapshot.
     #[tokio::test]
     async fn a_ref_past_the_listed_elements_gets_the_next_part_of_the_list() {
         use crate::rpc::{Envelope, parse_envelope};
@@ -1362,10 +1363,11 @@ mod issue8_tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let conn = state.registry.register("A", tx);
         let op = state.ops.attach(1, "A").unwrap();
-        for (tool, args) in [
+        for (tool, args, part) in [
             ("browser_fill", json!({"operationId": op.id, "ref": "s1f0e41", "text": "abc"})),
             ("browser_batch", json!({"operationId": op.id, "steps": [{"tool": "fill", "ref": "s1f0e41", "text": "abc"}]})),
-        ] {
+        ].into_iter().flat_map(|(tool, args)| [Some(40), None].map(|part| (tool, args.clone(), part))) {
+            let details = match part { Some(offset) => json!({"ref": "s1f0e41", "unlisted": true, "elementOffset": offset}), None => json!({"ref": "s1f0e41", "unlisted": true}) };
             let mut task = { let state = state.clone(); tokio::spawn(async move { call_tool(&state, tool, args).await }) };
             let mut asked = Vec::new();
             let outcome = loop {
@@ -1375,7 +1377,7 @@ mod issue8_tests {
                         let Envelope::Req { id, method, params, .. } = parse_envelope(&msg.unwrap()).unwrap() else { continue };
                         let reply = match method.as_str() {
                             "browser.fill" => Envelope::err(id, RpcError::new(ErrorCode::StaleElement, Retry::Never, "never listed")
-                                .with_details(json!({"ref": "s1f0e41", "unlisted": true, "elementOffset": 40}))),
+                                .with_details(details.clone())),
                             "browser.snapshot" => { asked.push(params["elementOffset"].clone()); Envelope::ok(id, json!({"tabId": 1, "elements": [], "text": "next part"})) }
                             other => panic!("unexpected method {other}"),
                         };
@@ -1384,7 +1386,7 @@ mod issue8_tests {
                 }
             };
             assert_eq!(outcome.error.as_ref().map(|error| error.code), Some(ErrorCode::StaleElement), "{tool}");
-            assert_eq!(asked, vec![json!(40)], "{tool}");
+            assert_eq!(asked, vec![part.map_or(Value::Null, |offset| json!(offset))], "{tool} {part:?}");
             assert_eq!(outcome.data["snapshot"]["text"], "next part", "{tool}");
         }
     }

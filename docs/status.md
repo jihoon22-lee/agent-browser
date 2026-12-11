@@ -2,6 +2,12 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.9.0 게시 뒤 main에 반영한 것 (미게시, 2026-12-11)
+
+- **보여 준 적 없는 ref의 답이 없는 부분을 가리키던 문제:** v0.9.0의 `resolveRef`는 스냅샷 표의 범위를 벗어난 번호면 언제나 `elementOffset`을 안내했고 Bridge가 그 위치의 스냅샷을 붙였다. 게시 뒤 검토에서 두 경우를 실패 테스트로 재현했다. 요소 45개를 전부 보여 준 스냅샷의 `e50`은 `elementOffset=45`를 안내받아 빈 목록이 붙었고, `query`(또는 `since`)로 걸러 낸 스냅샷의 번호는 거르지 않고 찍는 후속 스냅샷의 위치와 맞지 않았다. 거르지 않은 스냅샷의 목록이 더 이어질 때(또는 `elementOffset`으로 건너뛴 앞부분의 번호일 때)만 안내하고, 그 밖에는 `details.elementOffset` 없이 평소의 첫 부분 스냅샷이 붙도록 고쳤다. 크기 제한(`snapshot-size-limited`)으로 잘린 뒤쪽 번호는 표에 남아 있어 보여 준 적 없는데도 해석되던 것을 같은 답으로 맞췄다.
+- **검증(Linux, 실제 실행):** `extension/test/snapshot-bounds.test.ts` 7개(새 테스트는 수정 전 `expected 45 to be undefined`로 실패 확인), Extension 단위 테스트 전체 107 files / 1,366 tests, `tsc --noEmit`, Bridge `a_ref_past_the_listed_elements_gets_the_next_part_of_the_list`(안내가 있는 경우와 없는 경우, 단일 fill과 batch), 실제 Linux Bridge·확장·Playwright Chromium의 `tests/e2e/issue8-content.spec.ts` 10개 통과. Windows exe와 실제 Windows Chrome에서는 실행하지 않았다. v0.9.0 게시본과 이 PC의 설치에는 들어 있지 않다.
+- **보관한 측정 결과의 비밀정보 확인:** `tests/agent/results`(ignored, 8,252 files)와 `release/`(42 files), 추적 파일 579개에서 허용 모델 공급자의 키·주소·호스트·표시 이름·모델 ID·모델 이름을 바이트 단위로 찾아 모두 0건임을 확인했다(값은 출력하지 않고 건수만 확인).
+
 ## v0.9.0 — 게시 완료 (2026-12-11)
 
 [v0.9.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.0)을 정식 Release(Latest, prerelease 아님)로 **2026-12-11 11:31:51 UTC / 20:31:51 KST**에 게시했다. 주석 태그는 [PR #82](https://github.com/jihoon22-lee/agent-browser/pull/82)의 main 병합 커밋 **`94f8134641d58184b5f48d8ad613082f450438f5`** 를 가리킨다. 모델 왕복을 줄이는 변경 묶음이다.
