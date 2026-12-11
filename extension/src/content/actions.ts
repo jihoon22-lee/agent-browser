@@ -176,6 +176,23 @@ function editorText(host: HTMLElement): string {
 /** Lines as a person reads them: editors add blank lines between paragraphs and use no-break spaces. */
 const shownLines = (value: string) => value.replace(/\r\n?/g, "\n").split("\n").map(line => line.replace(/\u00a0/g, " ").trimEnd()).filter(Boolean).join("\n");
 
+/** A label as a model may rewrite it: entities decoded, case and spacing ignored. */
+function foldLabel(text: string): string {
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (_, name: string) => name === "#39" ? "'" : entities[name.toLowerCase()]!)
+    .split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+}
+/** Up to `max` labels to offer when none matched: those sharing the most words with what was asked
+ * for, in page order within the same score; the first labels when nothing is shared. */
+function closestLabels(labels: string[], wanted: string, max: number): string[] {
+  const words = wanted.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 1);
+  const scored = labels.map((label, index) => {
+    const own = new Set(foldLabel(label).split(/[^\p{L}\p{N}]+/u));
+    return { label, index, score: words.filter(word => own.has(word)).length };
+  }).filter(entry => entry.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.length ? scored.slice(0, max).map(entry => entry.label) : labels.slice(0, max);
+}
+
 function nativeSet(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
@@ -462,9 +479,15 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         // Without this, a call that forgot `option` selected the empty placeholder and reported a match.
         if (p.option === undefined || p.option === null) throw new ProtocolError("INVALID_PARAMS", "browser_select on a <select> needs option (its value or visible label).");
         const want = String(p.option);
-        const opt = [...el.options].find((o) => o.value === want) ?? [...el.options].find((o) => o.text.trim() === want);
+        const all = [...el.options];
+        // Exact value or label first. Then what a model plainly meant: the same label written with
+        // other case, spacing or HTML entities, or the one label that contains it ("Most Helpful"
+        // for "Sort by: Most Helpful"). Two labels that fit choose nothing.
+        const folded = foldLabel(want), only = (fits: HTMLOptionElement[]) => fits.length === 1 ? fits[0] : undefined;
+        const opt = all.find((o) => o.value === want) ?? all.find((o) => o.text.trim() === want)
+          ?? (folded ? only(all.filter(o => foldLabel(o.text) === folded)) ?? only(all.filter(o => foldLabel(o.text).includes(folded))) : undefined);
         if (!opt) {
-          const labels = [...el.options].slice(0, 20).map(option => option.text.trim());
+          const labels = closestLabels(all.map(option => option.text.trim()), folded, 20);
           throw new ProtocolError("ELEMENT_NOT_FOUND", `No option "${clipText(want, 128)}${want.length > 128 ? "…" : ""}".`, "never", {
             options: labels.map(label => clipText(label, 128)), optionsTotal: el.options.length,
             optionsTruncated: el.options.length > labels.length || labels.some(label => label.length > 128),
