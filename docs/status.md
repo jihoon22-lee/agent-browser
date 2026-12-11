@@ -165,14 +165,14 @@ PR CI가 만든 후보 ZIP(`3d7d163`)을 이 PC의 실제 Windows(WSL interop, 1
 - **관리 런타임 업데이트:** `ManagedRuntimeUpgradeTests`로 게시된 0.7.1 → 0.8.0, 실제 WSL OpenCode **1.19.6**: PASS(새 런타임과 MCP 경로, browser MCP 연결, 설치 ID·페어링·프로필·세션 보존). 테스트의 프로필에 포트가 없어 Bridge가 OpenCode 기본 포트 4096을 잡으려 했다. 개발 PC의 OpenCode가 쓰는 포트이므로 테스트가 빈 포트를 지정하도록 고쳤고, 고친 테스트로 다시 통과했다.
 - **PowerShell 수동 검사:** `wsl-settings.tests.ps1` **6 PASS**, `recovery-package.tests.ps1`(이전 0.7.1) **2 PASS**.
 - **WSL 관리 런타임 시작(후보의 Windows `browser-bridge.exe`):** 실제 WSL OpenCode **1.19.6**(`apiVersion: v1`), **2.4.5**·**2.5.1**(`v2`) 모두 `state: ready`(약 5초), MCP 상태의 `browser`는 `connected`, `runtime stop-all` 뒤 프로세스 없음. 오버레이는 v1이 `mcp.browser`만, v2가 `mcp.servers.browser`만(`codemode: false`) 담고, 명령은 `/bin/sh -c … agent-browser-mcp …` 보호 래퍼이며 `environment.WSL_INTEROP`은 `runtime.json`의 keeper 소켓과 같았다. Chrome 확장은 붙이지 않았고 도구 호출은 없다. 새 데이터 폴더의 1.19.6 첫 시작 정지는 두 번의 시작에서 나타나지 않았다.
-- **기록해 둘 일:** 1.19.6의 첫 실행은 프로필에 포트를 적지 않아 Bridge가 검증용 OpenCode를 WSL loopback `127.0.0.1:4096`에 약 36초 띄웠다. 사용자의 OpenCode는 다른 인터페이스의 4096이라 겹치지 않았고 건드리지 않았다. 수동 절차([testing](./testing.md#실제-opencode-v2의-wsl-프로필-확인-수동))에 포트 지정 단계를 넣었다.
+- **기록해 둘 일:** 1.19.6의 첫 실행은 프로필에 포트를 적지 않아 Bridge가 검증용 OpenCode를 WSL loopback `127.0.0.1:4096`에 약 36초 띄웠다. 사용자의 OpenCode는 다른 인터페이스의 4096이라 겹치지 않았고 건드리지 않았다. 수동 절차([testing](./testing.md#실제-opencode-v2의-wsl-프로필-확인-수동))에 포트 지정 단계를 넣었다. 또 격리 설정 밖에서 `opencode --version`(1.19.6 빌드)을 실제 `HOME`으로 한 번 실행했다. 전역 설정 파일은 바뀌지 않았고, `~/.local/share/opencode`의 로그·DB에 흔적을 남겼는지는 사용자의 서비스도 같은 곳에 쓰고 있어 가릴 수 없었다.
 
 ### 운영 설치 업데이트 (2026-12-11)
 
 사용자 결정(2026-12-11)에 따라 이 PC의 운영 설치(`%LOCALAPPDATA%\AgentBrowser`, 0.1.6)를 게시본으로 올렸다.
 
 - **리허설:** 운영 설치를 임시 폴더에 복사해 설치 ID·포트를 바꾸고 Startup 없이 게시본 `setup.ps1`을 실행했다. 남아 있던 관리 런타임 기록 때문에 첫 실행은 변경 전에 거절됐고(의도한 동작), 설치돼 있던 0.1.6 Bridge의 `runtime stop-all`로 기록을 지운 뒤 0.8.0으로 올라갔다. 토큰·페어링·프로필 보존, `status`의 `serverVersion: 0.8.0`, 제거까지 확인했고 그동안 운영 설치의 manifest·`runtime.json`·Startup 바로 가기·Bridge 프로세스는 그대로였다.
-- **운영 설치:** 같은 순서로 실행했다. 기록된 `wsl-main` 런타임은 서버가 떠 있지 않은 묵은 기록이었다(`stoppedProfiles: []`). `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.8.0`, 포트 4317, Startup 바로 가기 유지, `Kept`·`Skipped` 없음. 설치 ID·토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필이 그대로이고 새 Bridge가 4317에서 듣는다. `doctor`는 `ok: true`(Bridge 0.8.0 인증, 프로필의 OpenCode는 v2 **2.5.1**, 런타임은 중지 상태)다.
+- **운영 설치:** 같은 순서로 실행했다. 기록된 `wsl-main` 런타임은 서버가 떠 있지 않은 묵은 기록이었다(`stoppedProfiles: []`). `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.8.0`, 포트 4317, Startup 바로 가기 유지, `Kept`·`Skipped` 없음. 설치 ID·토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필이 그대로이고 새 Bridge가 4317에서 듣는다. `doctor`는 `ok: true`(Bridge 0.8.0 인증, 프로필의 OpenCode는 v2 **2.5.1**, 런타임은 중지 상태)다. Startup 바로 가기는 업데이트 때 다시 쓰였고 해시가 설치 manifest와 같다. 대상은 버전과 무관한 `start-bridge.ps1`이고, 이 스크립트는 설치 상태의 현재 실행 파일(0.8.0)을 띄운다. 이전 버전 폴더는 `app\0.1.6-…`만 남았다.
 - **남은 사용자 동작:** `chrome://extensions`에서 AgentBrowser 확장 새로고침 한 번. 확인 시점에 확장은 Bridge에 연결돼 있지 않았다.
 - **게시 뒤 main에 반영한 것(다음 릴리스에 포함):** `setup.ps1`의 설치 완료 안내가 "OpenCode v1 installation"이라고만 하던 문구를 버전 표기 없이 고쳤다.
 
