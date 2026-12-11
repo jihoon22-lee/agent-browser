@@ -62,13 +62,18 @@ test('v2 fixture reconnects an MCP server as real 2.4.5/2.5.1 do: 204, pending t
   const request = client(fixture);
   fixture.state.mcp.push({ name: 'broken', status: { status: 'failed', error: 'exited' } });
   fixture.state.mcpBroken.add('broken');
+  // The server stays pending until the test settles it: a 5 ms timer was over before the next request
+  // on a loaded CI runner (2026-12-11).
+  fixture.state.mcpHeld = [];
   assert.equal((await request('/api/experimental/mcp/browser/connect?location[directory]=/synthetic/workspace-v2', 'POST')).status, 204);
   assert.equal((await request('/api/mcp')).body.data[0].status.status, 'pending');
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  fixture.state.mcpHeld.shift()();
   assert.deepEqual((await request('/api/mcp')).body.data.map((item) => item.status.status), ['connected', 'failed']);
+  // Without a hold the fixture settles by its own timer.
+  fixture.state.mcpHeld = null;
   assert.equal((await request('/api/experimental/mcp/broken/connect', 'POST')).status, 204);
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal((await request('/api/mcp')).body.data[1].status.status, 'failed');
+  const settled = async () => { for (let tries = 0; tries < 200; tries++) { const status = (await request('/api/mcp')).body.data[1].status; if (status.status !== 'pending') return status; await new Promise((resolve) => setTimeout(resolve, 10)); } throw new Error('still pending'); };
+  assert.deepEqual(await settled(), { status: 'failed', error: 'MCP error -32000: Connection closed' });
   const unknown = await request('/api/experimental/mcp/none/connect', 'POST');
   assert.equal(unknown.status, 404);
   assert.equal(unknown.body._tag, 'McpServerNotFoundError');

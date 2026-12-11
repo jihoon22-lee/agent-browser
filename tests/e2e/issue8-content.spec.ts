@@ -66,6 +66,16 @@ test('a ref counted on past a cut list is answered with the part of the list tha
   const batch=await world.mcp.call('browser_batch',{operationId,steps:[{tool:'fill',ref:last.replace(/e40$/,'e42'),text:'y'}]});
   expect(batch.error).toMatchObject({code:'STALE_ELEMENT',details:{unlisted:true,elementOffset:40}});
   expect((batch.data as any).snapshot.frames[0].elements[1]).toMatchObject({name:'field42'});
+  // A list printed to its end, or a filtered one, has no further part: the answer names none and the
+  // attached snapshot is the ordinary one, from the first element.
+  for(const args of [{maxElements:150},{maxElements:3,query:'field4'}]){
+    const taken=await world.ok('browser_snapshot',{operationId,...args}),ref=(taken.data.frames[0].elements[0].ref as string).replace(/e1$/,'e60');
+    const refused=await world.mcp.call('browser_fill',{operationId,ref,text:'z'});
+    expect(refused.error).toMatchObject({code:'STALE_ELEMENT',details:{unlisted:true}});
+    expect(refused.error!.details).not.toHaveProperty('elementOffset');
+    expect(refused.error!.message).not.toContain('elementOffset');
+    expect((refused.data as any).snapshot.frames[0].elements[0]).toMatchObject({name:'field1'});
+  }
 });
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');

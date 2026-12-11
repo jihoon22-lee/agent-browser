@@ -49,6 +49,27 @@ it("numbers refs by the element's place in the frame, and says where a ref past 
   try { resolveRef("s9f0e41"); } catch (thrown) { error = thrown; }
   expect(error.details.unlisted).toBeUndefined();
 });
+it("points at a next part only when a plain snapshot's list was cut", () => {
+  document.body.innerHTML = Array.from({ length: 45 }, (_, i) => `<input aria-label="field${i + 1}">`).join("");
+  const stale = (ref: string) => { try { resolveRef(ref); } catch (thrown) { return thrown as any; } throw new Error("resolved"); };
+  // The whole list was printed: there is no further part, so the follow-up stays the ordinary one.
+  takeSnapshot({ ...options, snapshotId: 3, maxElements: 150 });
+  const whole = stale("s3f0e50");
+  expect(whole).toMatchObject({ code: "STALE_ELEMENT", details: { ref: "s3f0e50", unlisted: true } });
+  expect(whole.details.elementOffset).toBeUndefined();
+  expect(whole.message).toContain("e1 to e45");
+  expect(whole.message).not.toContain("elementOffset");
+  // A filtered list: an offset into it means nothing to a snapshot taken without the filter.
+  const found = takeSnapshot({ ...options, snapshotId: 4, maxElements: 3, query: "field4" });
+  expect(found.elements.map(e => e.name)).toEqual(["field4", "field40", "field41"]);
+  expect(found.elementsTruncated).toBe(true);
+  const filtered = stale("s4f0e4");
+  expect(filtered.details).toEqual({ ref: "s4f0e4", unlisted: true });
+  expect(filtered.message).not.toContain("elementOffset");
+  const changed = takeSnapshot({ ...options, snapshotId: 5, maxElements: 40, since: 3 });
+  expect(changed.elementsTruncated).toBe(false);
+  expect(stale("s5f0e41").details.elementOffset).toBeUndefined();
+});
 it("pages the aggregate size bound without losing the next element", () => {
   document.body.innerHTML = Array.from({ length: 160 }, (_, i) => `<textarea aria-label='field${i}'>${"v".repeat(1000)}</textarea>`).join("");
   const first = takeSnapshot(options);
@@ -56,6 +77,10 @@ it("pages the aggregate size bound without losing the next element", () => {
   expect(first.elementsNextOffset).toBe(first.elements.length);
   const next = takeSnapshot({ ...options, snapshotId: 2, elementOffset: first.elementsNextOffset! });
   expect(next.elements[0]!.name).toBe(`field${first.elements.length}`);
+  // A number past the size cut was never printed: it is answered like any other unlisted ref.
+  const cut = `${first.elements[0]!.ref.replace(/e\d+$/, "")}e${first.elements.length + 1}`;
+  expect(() => resolveRef(cut)).toThrow(`e1 to e${first.elements.length} for this frame`);
+  expect(next.elements[0]!.ref.endsWith(`e${first.elements.length + 1}`)).toBe(true);
 });
 it("gives plain tables refs so a second table can be extracted", () => {
   document.body.innerHTML = "<table><tr><td>first</td></tr></table><table><caption>second</caption><tr><td>other</td></tr></table>";

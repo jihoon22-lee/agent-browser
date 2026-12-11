@@ -42,6 +42,12 @@ export class RefTable {
   constructor(public snapshotId: number, public frameId: number, public offset = 0) {}
   /** The first and last ref numbers this table gave out (`to < from` when it gave none). */
   get listed() { return { from: this.offset + 1, to: this.offset + this.els.length }; }
+  /** Set by a snapshot taken without `query` or `since`: the `elementOffset` that reads on from the part
+   * it printed, or null when it printed the list to its end. Unset for a filtered snapshot, whose
+   * positions mean nothing to a snapshot taken without the filter. */
+  nextOffset?: number | null;
+  /** Forgets the entries numbered after `count`: the snapshot cut them for size and never printed them. */
+  keep(count: number) { if (count < this.els.length) this.els.length = count; }
   add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache): string {
     const root = recordRoot(el);
     const form = formOf(el);
@@ -173,9 +179,13 @@ export function resolveRef(ref: string, allowDetached = false, scope: RefScope =
   const t = findTable(p.snapshotId, p.frameId);
   if (t && (p.index < t.listed.from || p.index > t.listed.to)) {
     // A number the snapshot never printed, usually one counted on past the end of a cut list. Another
-    // snapshot of the same part would not print it either: say which part holds it.
-    const { from, to } = t.listed, elementOffset = Math.max(0, p.index > to ? to : p.index - 1);
-    throw new ProtocolError("STALE_ELEMENT", `Ref ${ref} was never listed: that snapshot printed ${to >= from ? `e${from} to e${to}` : "no elements"} for this frame, and a ref cannot be made by counting on. Read that part of the list with browser_snapshot elementOffset=${elementOffset}, then use a ref it prints.`, "never", { ref, unlisted: true, elementOffset });
+    // snapshot of the same part would not print it either. Where a plain list has a part that could hold
+    // it, say which; an uncut or filtered list has none, and the answer must not point at one.
+    const { from, to } = t.listed, more = t.nextOffset;
+    const elementOffset = more === undefined || more === null && p.index > to || p.index < 1 ? undefined : p.index > to ? more! : p.index - 1;
+    const printed = to >= from ? `e${from} to e${to}${more === null ? ", up to the end of the list," : ""}` : "no elements";
+    const next = elementOffset === undefined ? "Use a ref a snapshot printed." : `Read that part of the list with browser_snapshot elementOffset=${elementOffset}, then use a ref it prints.`;
+    throw new ProtocolError("STALE_ELEMENT", `Ref ${ref} was never listed: that snapshot printed ${printed} for this frame, and a ref cannot be made by counting on. ${next}`, "never", { ref, unlisted: true, ...(elementOffset === undefined ? {} : { elementOffset }) });
   }
   const el = t?.get(p.index, allowDetached, scope);
   if (!t || !el || (!allowDetached && !el.isConnected)) {
