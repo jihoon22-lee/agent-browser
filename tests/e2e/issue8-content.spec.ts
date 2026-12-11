@@ -142,7 +142,7 @@ test('a target under a consent backdrop is answered with the controls of the ban
   });
   const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
   const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
-  const refused=await world.mcp.call('browser_click',{operationId,ref:idle});
+  const refused:any=await world.mcp.call('browser_click',{operationId,ref:idle});
   expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
   const covering=refused.error.details.coveredBy;
   expect(covering.controls.map((c:any)=>c.name)).toEqual(['Do Not Consent','I Consent']);
@@ -159,7 +159,7 @@ test('a target under a consent backdrop is answered with the controls of the ban
     wrap.innerHTML='<span id="badge" style="position:absolute;inset:0;z-index:2;cursor:pointer"></span><button id="quick" style="position:absolute;left:300px;top:0;z-index:3">Quick view</button>';
     wrap.prepend(idle);
   });
-  const badge=await world.mcp.call('browser_click',{operationId,ref:idle});
+  const badge:any=await world.mcp.call('browser_click',{operationId,ref:idle});
   expect(badge.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
   expect(badge.error.details.coveredBy.controls).toBeUndefined();
 });
@@ -175,7 +175,7 @@ test('a covering popup whose close mark is a bare icon lists it by its class',as
   });
   const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
   const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
-  const refused=await world.mcp.call('browser_click',{operationId,ref:idle});
+  const refused:any=await world.mcp.call('browser_click',{operationId,ref:idle});
   const controls=refused.error.details.coveredBy.controls;
   // Named buttons lead, then the unnamed marks; the mark with nothing to tell it by stays out.
   expect(controls.map((c:any)=>[c.role,c.name,c.hint])).toEqual([['button','Submit',undefined],['button','','x9f3a'],['clickable','','promo__close icon-exit'],['textbox','Email',undefined]]);
@@ -195,7 +195,7 @@ test('a target under a web-component dialog is answered with the controls slotte
   });
   const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
   const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
-  const refused=await world.mcp.call('browser_click',{operationId,ref:idle});
+  const refused:any=await world.mcp.call('browser_click',{operationId,ref:idle});
   expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
   const covering=refused.error.details.coveredBy;
   expect(covering.controls.map((c:any)=>c.name)).toEqual(['Accept All','Required Only']);
