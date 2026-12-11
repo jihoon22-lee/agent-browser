@@ -94,6 +94,9 @@ impl Default for OperationGate {
     fn default() -> Self { Self::with_limit(1) }
 }
 
+/// Sessions remembered as having made an operation.
+const STARTED_SESSIONS: usize = 512;
+
 struct GateInner {
     generation: u64,
     /// Running operations, oldest first; at most `limit`.
@@ -107,6 +110,9 @@ struct GateInner {
     /// A request reclaimed after its browser stayed away is not listed; the reconnected extension restores it.
     ended_requests: std::collections::VecDeque<String>,
     stopped_clients: std::collections::HashMap<String, std::time::Instant>,
+    /// The last sessions that made an operation, running or ended. A session's first page call may
+    /// attach for itself; one listed here already had its operation, and its end is not undone.
+    started_sessions: std::collections::VecDeque<String>,
     limit: usize,
 }
 
@@ -145,7 +151,7 @@ impl GateInner {
 impl OperationGate {
     /// `limit` is how many operations, and how many panel requests, may run at once.
     pub fn with_limit(limit: usize) -> Self {
-        let inner = GateInner { generation: 0, ops: vec![], finished: vec![], finished_aliases: Default::default(), requests: vec![], ended_requests: Default::default(), stopped_clients: Default::default(), limit: limit.max(1) };
+        let inner = GateInner { generation: 0, ops: vec![], finished: vec![], finished_aliases: Default::default(), requests: vec![], ended_requests: Default::default(), stopped_clients: Default::default(), started_sessions: Default::default(), limit: limit.max(1) };
         Self { inner: Mutex::new(inner), resumed: tokio::sync::Notify::new() }
     }
 
@@ -237,7 +243,18 @@ impl OperationGate {
         let mut g=self.inner.lock().unwrap();
         let Some(op)=g.op_mut(id) else { return };
         if let Some(connection)=connection { op.caller_connection=Some(connection.into()); }
-        if op.session.is_none() && let Some(session)=session { op.session=Some(session.into()); op.runtime=runtime.map(String::from); }
+        if op.session.is_none() && let Some(session)=session {
+            op.session=Some(session.into()); op.runtime=runtime.map(String::from);
+            if !g.started_sessions.iter().any(|started| started==session) {
+                if g.started_sessions.len()>=STARTED_SESSIONS { g.started_sessions.pop_front(); }
+                g.started_sessions.push_back(session.into());
+            }
+        }
+    }
+
+    /// Whether this session has made an operation, running or ended (among the last `STARTED_SESSIONS`).
+    pub fn session_started(&self, session: &str) -> bool {
+        self.inner.lock().unwrap().started_sessions.iter().any(|started| started==session)
     }
 
     /// Running operations outside every panel request: nothing but their caller ends them.

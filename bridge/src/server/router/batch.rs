@@ -79,6 +79,12 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
         fields.remove("tool"); fields.insert("operationId".into(), json!(op_id));
         if let Some(checked) = checked { fields.insert("checked".into(), json!(checked)); }
         if tool == "tabs" {
+            // An attach written as a step is a switch inside the batch's operation; without a tab
+            // it names the tab the operation is already on.
+            if fields.get("action").and_then(Value::as_str) == Some("attach") {
+                fields.insert("action".into(), json!("switch"));
+                if !fields.get("tabId").is_some_and(Value::is_i64) && let Ok(op) = state.ops.check_active(&op_id) { fields.insert("tabId".into(), json!(op.current_tab)); }
+            }
             match fields.get("action").and_then(Value::as_str) {
                 Some("new" | "switch" | "close") => {}
                 Some("release") if n == steps.len() => {}

@@ -297,10 +297,16 @@ async fn release_ends_a_batch_only_as_its_last_step() {
     let early = batch(json!([{"tool":"tabs","action":"release"},{"tool":"snapshot"}]), |_, _, _, _| None).await;
     assert!(early.outcome.error.as_ref().unwrap().message.contains("last step"));
     assert!(early.sent.is_empty(), "nothing ran");
-    for action in ["attach", "list"] {
-        let run = batch(json!([{"tool":"tabs","action":action}]), |_, _, _, _| None).await;
-        assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams, "{action}");
-    }
+    let run = batch(json!([{"tool":"tabs","action":"list"}]), |_, _, _, _| None).await;
+    assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams);
+    // An attach written as a step is a switch inside the batch's operation, to the tab it is on
+    // unless the step names another.
+    let run = batch(json!([{"tool":"tabs","action":"attach"},{"tool":"snapshot"}]), |_, _, method, _| match method {
+        "browser.snapshot" => now(form()),
+        "browser.tabs.get" => now(json!({"tabId":1,"windowId":1,"url":"https://example.test/","attachable":true})),
+        _ => now(json!({"executed":true})),
+    }).await;
+    assert!(run.outcome.ok, "{:?} sent {:?}", run.outcome.error, run.sent);
     let run = batch(json!([{"tool":"click","find":"저장"},{"tool":"tabs","action":"release"}]), |_, _, method, _| match method {
         "browser.snapshot" => now(form()),
         _ => now(json!({"executed":true,"verified":{"domChanged":true}})),
