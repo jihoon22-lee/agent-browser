@@ -313,6 +313,20 @@ it.each(['missing-frame','injection-fails'])('URL-only match-all waits without c
   await expect(h(request('browser.wait',{urlIncludes:'/ready',match:'all',timeoutMs:100}))).resolves.toMatchObject({executed:false,verified:{met:'all',conditions:['urlIncludes']}});
   expect(inject).not.toHaveBeenCalled();expect(w.sent).toHaveLength(0);
 });
+// A pause needs no page: it keeps running while the tab loads another document.
+it('a wait with no condition pauses in the background without reaching the page', async () => {
+  const w = world(), h = createHandlers(w.api, memorySessionStore());
+  w.frames.set(1, []);
+  const inject = vi.fn(async () => { throw Error('document unavailable'); }); w.api.inject = inject;
+  const began = Date.now();
+  await expect(h(request('browser.wait', { timeoutMs: 150 }))).resolves.toMatchObject({ executed: false, verified: { waitedMs: 150 } });
+  expect(Date.now() - began).toBeGreaterThanOrEqual(140);
+  expect(inject).not.toHaveBeenCalled(); expect(w.sent).toHaveLength(0);
+  const waiting = h(request('browser.wait', { timeoutMs: 5000 }, 'pausing'));
+  const failure = expect(waiting).rejects.toMatchObject({ code: 'CANCELLED' });
+  await h(request('browser.cancel', { operationId: 'op-1', generation: 2 }));
+  await failure;
+});
 it('cancelling a navigation with an unresolved Chrome API call removes its listeners',async()=>{
  const w=world(),h=createHandlers(w.api,memorySessionStore());await firstRef(h);let called=false;
  w.api.tabsUpdate=async()=>{called=true;return new Promise(()=>{});};

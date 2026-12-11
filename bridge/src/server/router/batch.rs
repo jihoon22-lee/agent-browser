@@ -218,8 +218,10 @@ async fn run_step(state: &ServerState, caller: &Caller, name: &str, args: &Value
     let left = || remaining.saturating_sub(started.elapsed());
     let mut planned = args.clone();
     // A wait gets the smaller of its own timeout and what is left (the Bridge adds 3 s to a wait).
+    // A wait naming no condition is a pause, one second unless it says how long.
     if name == "browser_wait" {
-        let own = planned["timeoutMs"].as_u64().unwrap_or(5000);
+        let pause = !["text", "textGone", "refGone", "urlIncludes"].iter().any(|key| planned.get(*key).is_some_and(|v| !v.is_null()));
+        let own = planned["timeoutMs"].as_u64().unwrap_or(if pause { 1000 } else { 5000 });
         let room = left().saturating_sub(Duration::from_millis(3500)).as_millis() as u64;
         planned["timeoutMs"] = json!(own.min(room).max(100));
     }

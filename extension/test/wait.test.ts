@@ -59,3 +59,17 @@ it('still notices a removed element at once: only the text reading is paced', as
     expect(answer).toMatchObject({ verified: { met: 'refGone' } });
   } finally { resolve.mockRestore(); }
 });
+// A wait that names no condition is a pause: the model asked to wait that long. Refusing it cost a turn.
+it('a wait with no condition waits its timeoutMs, at most ten seconds, one second when none is given', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  try {
+    for (const [p, ms] of [[{ timeoutMs: 3000 }, 3000], [{}, 1000], [{ timeoutMs: 30000 }, 10000]] as const) {
+      let answer: Record<string, unknown> | undefined;
+      void waitFor({ ...p }).then(value => { answer = value; });
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(answer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(answer).toMatchObject({ executed: false, verified: { waitedMs: ms } });
+    }
+  } finally { vi.useRealTimers(); }
+});

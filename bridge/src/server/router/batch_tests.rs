@@ -620,3 +620,17 @@ async fn arguments_a_model_plainly_meant_are_read_as_meant() {
     }), ok).await;
     assert_eq!(kept.sent[0].1["waitFor"], json!({"text":"저장됨"}));
 }
+
+/// A wait that names no condition is a pause of that long (the extension caps it), as a step and a call.
+#[tokio::test]
+async fn a_wait_with_only_a_time_is_a_pause() {
+    let paused = |_: &ServerState, _: &str, _: &str, params: &Value| now(json!({"executed":false,"verified":{"waitedMs":params["timeoutMs"]}}));
+    let run = batch(json!([{"tool":"wait","timeoutMs":3000},{"tool":"wait"}]), paused).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.wait", "browser.wait"]);
+    assert_eq!(run.sent[0].1["timeoutMs"], 3000);
+    assert_eq!(run.sent[1].1["timeoutMs"], 1000, "no condition and no time: one second, not a condition wait's five");
+    let single = drive(|state, op| tokio::spawn(async move { call_tool(&state, "browser_wait", json!({"operationId": op, "timeoutMs": 3000})).await }), paused).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert_eq!(methods(&single), ["browser.wait"]);
+}
