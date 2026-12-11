@@ -283,17 +283,35 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 새 브라우저 도구 호출이 보이면 그 operation의 탭(CDP target id로 Playwright 페이지에 대응)을 JPEG로 찍는다.
 과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
 
+측정 전에 모델 없이 시작 페이지 도달 여부를 한 번 확인하고, 두 측정 arm이 함께 쓸 과제 집합을 고정한다.
+`--probe`는 표본 100개와 level별 seeded 예비 과제(기본 max(5, quota/2))를 같은 격리 Chromium(같은 실행 옵션, extension 포함)으로
+사이트당 한 번, 2초 간격으로 순서대로 연다. 결과는 `reachable`·`blocked`(403/429, 또는 제목·본문에 bot check·CAPTCHA·접근 거부 표시)·
+`unreachable`(탐색 오류·시간 초과·그 밖의 4xx/5xx)이다. 쿠키 동의 화면은 막힘으로 보지 않는다. bot check를 우회하는 옵션·UA 변경·재시도는 쓰지 않는다.
+`probe.json`에는 제목과 일치한 표시어만 남긴다. `set.json`은 막히거나 열리지 않은 표본 과제를 같은 level의 다음 seeded 도달 가능 과제로 바꾼 목록이다.
+바뀐 원래 과제는 `live.json`의 `replaced`와 표의 `replaced blocked/unreachable` 열에 따로 남기고 모델 실패로 세지 않는다.
+실행 중에 막힌 경우(시작 페이지는 열렸으나 이후 403/429 문서나 bot check 화면)는 하네스가 화면 캡처 시점의 제목·본문 표시어와
+메인 문서 상태로 `blockedDuringRun`을 기록한다. 판정이 실패이고 이 기록이 있거나 답이 막힘을 말하면 `blockedDuringRun(of failure)`로 센다.
+
 ```bash
-AB_OPENCODE=/path/to/opencode-v2 AB_MODEL='<provider-id>/<model-id>' AB_PERMITTED_PROVIDER='<provider-id>' AB_CODEMODE=off \
-AB_BRIDGE_EXE=<bridge> AB_EXTENSION_DIR=<extension> TMPDIR=/tmp \
-node tests/agent/live/run-live.mjs --label <name> --parallel 2 --judge   # 기본 표본 sample-100.json
-node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<name>-<stamp> --judge      # 남은 과제 실행 후 판정
-node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<name>-<stamp> --judge-only # 판정만
+# 1) 모델 없이 도달 확인과 과제 집합 고정(한 번)
+AB_BRIDGE_EXE=$HOME/.cache/ab-m9/baseline/browser-bridge AB_EXTENSION_DIR=$HOME/.cache/ab-m9/baseline/extension TMPDIR=/tmp \
+node tests/agent/live/run-live.mjs --probe            # tests/agent/results/probe-<stamp>/{probe.json,set.json}
+
+# 2) 측정 arm(같은 set.json, 빌드만 다름). 공통: AB_OPENCODE, AB_MODEL, AB_PERMITTED_PROVIDER, AB_CODEMODE=off, TMPDIR=/tmp
+AB_BRIDGE_EXE=$HOME/.cache/ab-m9/baseline/browser-bridge AB_EXTENSION_DIR=$HOME/.cache/ab-m9/baseline/extension \
+node tests/agent/live/run-live.mjs --label baseline --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
+AB_BRIDGE_EXE=<다른 bridge> AB_EXTENSION_DIR=<다른 extension/dist> \
+node tests/agent/live/run-live.mjs --label final --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
+
+# 이어서 실행·판정(같은 AB_BRIDGE_EXE/AB_EXTENSION_DIR로)
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge       # 남은 과제 실행 후 판정
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge-only  # 판정만(오류 판정 재시도 포함)
 ```
 
 과제당 모델 제한 시간은 600초다(`AB_MODEL_TIMEOUT_MS`). 제한 시간에 걸린 실행도 남은 기록으로 판정한다.
-`live.json`과 출력 표에는 level별 성공·실패·`blocked`(판정 실패이면서 답에 CAPTCHA·접근 거부·로그인 필요가 적힌 경우, 실패에 포함),
-`notExecutable`, 판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
+판정은 과제 2개씩, 과제마다 이미지 2장씩 동시에 부르고, 공급자 rate limit(HTTP 429)은 30·60·120초 뒤 새 격리 폴더로 다시 시도한다.
+`live.json`에는 실제로 쓴 빌드(`builds`: Bridge 경로와 `--version`, extension 경로와 manifest 버전)가 남는다.
+표에는 level별 성공·실패·`blockedDuringRun`·`notExecutable`·판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
 같은 과제에 대해 aside가 공개한 자체 결과(성공 수, 시간 중앙값)도 비교 열로 붙인다.
 
 ## WSL interop와 Windows 프로세스 수명
