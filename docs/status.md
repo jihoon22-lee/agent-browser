@@ -2,6 +2,13 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## 미병합 — 이름으로 대상 지정(`find`)과 `browser_batch` 확장 (2026-12-11)
+
+- **내용:** click·fill·select·press가 ref 대신 `find`(요소 이름)를 받고, Bridge가 요소 목록을 읽어 ref로 바꾼다. `browser_batch`는 10개 도구 1~20단계, 페이지가 바뀐 뒤에도 ref를 쓰지 않는 단계는 계속, 단계 결과 약 26KB 한도, 45초/75초 시간 한도. 묶음 안의 snapshot 단계·find용 요소 읽기는 관찰(넘겨받은 뒤·복원된 탭) 확인으로 치지 않고, 결과에 실제로 담긴 snapshot만 확인으로 친다.
+- **도구 예산:** 모든 설정을 켠 경우 8,755자(한도 8,800), 끈 경우 6,584자.
+- **실행한 검증(WSL, Linux):** Bridge 전체 `cargo test` 398 통과(1 ignored), clippy `-D warnings` 통과, 확장 vitest 1,345 통과, Playwright e2e journeys·scenarios·user-confirmation·input-safety·reliability·snapshot-since·batch-flow(신규 4건) 합계 104 통과.
+- **실행하지 않은 것:** Windows exe 빌드·실행, 실제 모델 호출.
+
 ## v0.8.0 — 게시 완료 (2026-12-11)
 
 [v0.8.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.8.0)을 정식 Release(Latest, prerelease 아님)로 **2026-12-11 01:26:32 UTC / 10:26:32 KST**에 게시했다. 주석 태그는 [PR #81](https://github.com/jihoon22-lee/agent-browser/pull/81)의 main 병합 커밋 **`b01c9bd92e23ec59e176988f5213f1dab1474108`**을 가리킨다. 범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)이며, 아래 절은 묶음별로 실행한 검증만 적은 기록이다.
