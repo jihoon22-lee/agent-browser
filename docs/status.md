@@ -2,7 +2,23 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.9.0 — 모델 왕복 줄이기 (2026-12-11, 게시 전)
+## v0.9.0 — 게시 완료 (2026-12-11)
+
+[v0.9.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.0)을 정식 Release(Latest, prerelease 아님)로 **2026-12-11 11:31:51 UTC / 20:31:51 KST**에 게시했다. 주석 태그는 [PR #82](https://github.com/jihoon22-lee/agent-browser/pull/82)의 main 병합 커밋 **`94f8134641d58184b5f48d8ad613082f450438f5`** 를 가리킨다. 모델 왕복을 줄이는 변경 묶음이다.
+
+- **배포 ZIP:** **4,951,714 bytes / 40 files**, SHA256 **`da585a7c56cdaff98a7421318f83172ba10fc480f78d8002d7eb5ca9a6b4ea55`**. ZIP은 [배포 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/48769317145)의 Windows 작업이 만든 아티팩트다. main CI는 Linux 14m27s·Windows 27m49s, PR의 마지막 커밋 `dfe2c9b` CI는 Linux 16m20s·Windows 28m07s로 모두 통과했다.
+- **게시본 검증:** CI 아티팩트에서 `package-manifest.json`(39개 파일 SHA-256 일치, `Version: "0.9.0"`), `extension/manifest.json`(`0.9.0`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.9.0`, 격리 home)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트가 같고 `sha256sum -c`가 통과함을 확인했다.
+- **실행하지 않은 것:** 게시본 `AgentBrowser-Setup.exe`의 화면 조작과 설치 GUI·PowerShell 회귀(설치 프로그램은 이번 버전에서 바꾸지 않음), 실제 Windows Chrome의 headed 사이드 패널 스크립트, 측정 빌드 뒤에 넣은 두 변경(batch 단계의 `arguments`, 잘린 목록 뒤의 ref)을 반영한 실사이트 재측정.
+
+### 이 PC 설치 업데이트 (운영배포, 2026-12-11)
+
+사용자 결정(2026-12-11)에 따라 이 PC의 운영 설치(`%LOCALAPPDATA%\AgentBrowser`, 0.8.0)를 게시본으로 올렸다.
+
+- **리허설:** 운영 설치를 임시 폴더에 복사해 설치 ID·포트(4391)를 바꾸고 Startup 없이 게시본 `setup.ps1`을 실행했다. `Version 0.9.0`, `Kept`·`Skipped` 없음, 토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필 보존, `status`의 `serverVersion: 0.9.0`, `doctor` `ok: true`를 확인하고 복사본의 `uninstall.ps1 -RemoveData`로 제거했다. 0.8.0이 쓴 `runtime.json`에는 `codeMode` 항목이 없고 0.9.0이 그대로 읽었다(없으면 꺼짐). 리허설 전후로 운영 설치의 상태 파일·`runtime.json`·Startup 바로 가기·Bridge 프로세스는 그대로였다.
+- **운영 설치:** 관리 런타임 기록이 없어(`runtimes: {}`) `runtime stop-all`은 필요 없었다. `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.9.0`, 포트 4317, Startup 바로 가기 유지(해시가 설치 기록과 같음), `Kept`·`Skipped` 없음. 설치 ID·토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필(`runtime.json` 바이트 동일)이 그대로이고, 새 Bridge(`app\0.9.0-8f2b4f3b6501`)가 4317에서 듣는다. `status`는 `serverVersion: 0.9.0`, `doctor`는 `ok: true`(Bridge 0.9.0 인증, WSL 사전 조건 통과, 프로필의 OpenCode는 v2 2.5.1, 런타임은 중지 상태)다. 설치된 확장 폴더의 manifest는 0.9.0이다. 이전 버전 폴더는 `app\0.8.0-…`만 남았다. OpenCode 런타임은 시작하지 않았다.
+- **남은 사용자 동작:** `chrome://extensions`에서 AgentBrowser 확장 새로고침 한 번. 확인 시점에 확장은 Bridge에 연결돼 있지 않았다.
+
+### 측정과 검증 기록
 
 범위와 변경 내용은 [CHANGELOG](../CHANGELOG.md)의 0.9.0 항목, 동작 계약은 [browser-capabilities.md](./browser-capabilities.md)·[protocol.md](./protocol.md), Code Mode는 [v2 호환성 문서](./opencode-v2-compatibility.md#code-mode-설정-bridge가-시작한-v2-런타임-2026-12-11)에 있다. 아래는 실제로 실행한 것과 실행하지 않은 것이다.
 
@@ -82,7 +98,7 @@ MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 �
 - **WSL(Linux 바이너리), 버전 0.9.0:** Bridge 전체 `cargo test --no-fail-fast` 442 통과(1 ignored, 측정 빌드 뒤의 변경 전 기준. 그 뒤 변경은 아래 "측정 뒤 변경의 검증"), clippy `--all-targets -D warnings` 통과. 확장 vitest 107 파일 / 1,364 통과, `tsc --noEmit` 통과. `node --test`(tests/agent·tests/agent/live·tests/fixtures·metrics-report) 118 통과. 판정기 수정 뒤 `tests/agent/live` 37 통과. `scripts/ci-checks.mjs`와 그 테스트, `package_release_test.py` 통과.
 - **Playwright 기본 전체(Linux Chromium):** 324 통과, 9 건너뜀, 1 실패. 실패는 `S12 bridge restart and extension reconnect`로, 서비스 워커를 강제로 멈춘 직후의 snapshot이 `FRAME_UNAVAILABLE`(retry safe)로 끝났다. 측정 실행 세 개가 함께 돌던 중이었고(load 10 이상), 그 뒤 단독 5회와 병렬 24회에서는 재현되지 않았다. 원인은 확정하지 못했다.
 - **실제 Windows(Windows Node 24.18.1, 설치된 Chrome 158.0.8127.108, MSVC release exe, `scripts/test-windows.sh`):** 전체 실행 298 통과, 10 건너뜀, 6 실패, 20 미실행. 실패 6건은 제품이 아니라 검증 준비의 문제였다. 5건은 Windows 작업 폴더에 `docs/reference/opencode-2.4.5-openapi.json`·`protocol/fixtures/tools-list.json`이 복사되지 않아서였고, 1건(`save-pdf` P01)은 정리 단계에서 MCP 프록시가 Bridge보다 늦게 끝나 분리된 Bridge를 다시 띄우며 home 폴더를 잡은 것이었다(남은 프로세스는 그 폴더의 것만 종료). 준비 스크립트가 두 폴더를 복사하고 하네스가 MCP 프록시를 먼저 끝내도록 고친 뒤, 해당 6개 spec 파일을 다시 실행해 53 통과, 1 건너뜀(선택 권한이 필요한 P01), 남은 프로세스 0. 슬라이더와 "코드 모드" 설정 시험도 Windows에서 통과했다.
-- **측정 뒤 변경의 검증(batch 단계의 `arguments` 읽기, 잘린 목록 뒤의 ref):** WSL에서 Bridge 전체 `cargo test --no-fail-fast` 444 통과(1 ignored)·clippy 통과, 확장 vitest 1,365 통과·`tsc --noEmit` 통과, Playwright `issue8-content`·`scenarios`·`batch-flow` 42 통과. Playwright 전체와 실제 Windows는 이 변경 뒤 로컬에서 다시 돌리지 않았고 PR CI(Linux·Windows)로 확인했다.
+- **측정 뒤 변경의 검증(batch 단계의 `arguments` 읽기, 잘린 목록 뒤의 ref):** WSL에서 Bridge 전체 `cargo test --no-fail-fast` 444 통과(1 ignored)·clippy 통과, 확장 vitest 1,365 통과·`tsc --noEmit` 통과, Playwright `issue8-content`·`scenarios`·`batch-flow` 42 통과. 그 뒤 Playwright 기본 전체를 로컬(Linux Chromium)에서 다시 실행해 326 통과, 9 건너뜀, 실패 0이었다(앞의 `S12` 실패는 다시 나오지 않음). 실제 Windows는 이 변경 뒤 로컬에서 다시 돌리지 않았고 PR CI와 main CI의 Windows 작업으로 확인했다.
 - **실행하지 않은 것:** 설치 프로그램은 이번 버전에서 바꾸지 않았고 설치 GUI·PowerShell 회귀를 다시 실행하지 않았다. 실제 Windows Chrome의 headed 사이드 패널 스크립트(`opencode-panel.windows.mjs`)는 실행하지 않았다.
 
 
