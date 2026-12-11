@@ -486,10 +486,13 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         state.mcpConnects.push(server.name);
         server.status = { status: 'pending' };
         emit('mcp.status.changed', { server: server.name });
-        schedule(() => {
+        const settle = () => {
           server.status = state.mcpBroken.has(server.name) ? { status: 'failed', error: 'MCP error -32000: Connection closed' } : { status: 'connected' };
           emit('mcp.status.changed', { server: server.name });
-        });
+        };
+        // `mcpHeld`, when a test sets it to an array, keeps the server pending until the test calls the
+        // held function, so reading the pending state does not race a timer.
+        if (state.mcpHeld) state.mcpHeld.push(settle); else schedule(settle);
         res.writeHead(204);
         res.end();
         return;
