@@ -33,8 +33,10 @@ pub struct Operation {
     #[serde(skip)]
     pub caller_connection: Option<String>,
     /// The OpenCode session that made this operation and the runtime launch it runs in,
-    /// when the MCP client reported them (OpenCode v2 names the session on every call).
-    #[serde(skip)]
+    /// when the MCP client reported them (OpenCode v2 names the session on every call). The session
+    /// is published as `sessionId`: a conversation whose browser calls run inside a script (Code
+    /// Mode) shows the panel no attach result to learn its operation from.
+    #[serde(rename = "sessionId", skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(skip)]
     pub runtime: Option<String>,
@@ -727,6 +729,17 @@ impl OperationGate {
 mod tests {
     use super::*;
     use crate::rpc::ErrorCode;
+
+    #[test]
+    fn a_published_operation_names_the_session_that_made_it() {
+        let g = OperationGate::default();
+        let op = g.attach(12, "browser").unwrap();
+        assert!(serde_json::to_value(g.current().unwrap()).unwrap().get("sessionId").is_none(), "unknown until a caller names it");
+        g.note_caller(&op.id, Some("conn-1"), Some("ses_1"), Some("rid-1"));
+        let published = serde_json::to_value(g.all()).unwrap();
+        assert_eq!(published[0]["sessionId"], "ses_1", "the panel links a conversation to its operation by this");
+        assert!(published[0].get("runtime").is_none() && published[0].get("callerConnection").is_none());
+    }
 
     #[tokio::test]
     async fn paused_calls_wait_then_continue_after_resume() {

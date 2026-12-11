@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { OpenCodeApiError } from "../agents/opencode-v1/client";
 import { createAgentClient } from "../agents/factory";
 import type { AgentClient, ApiVersion, RuntimeCapabilities, VcsInfo } from "../agents/types";
-import { DELTA_EVENT_TYPES, MAX_SESSION_PAGES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, loadSessionPages, operationBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
+import { DELTA_EVENT_TYPES, MAX_SESSION_PAGES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, loadSessionPages, operationBindings, publishedBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
 import { extractToolText } from "../agents/opencode-v2/normalize";
 import { bridgeUnavailable } from "./error-text";
 
@@ -633,6 +633,15 @@ export function useWorkbench() {
     chrome.runtime.onMessage.addListener(listener);
     return () => { active = false; epoch.current++; stream.current?.abort(); clearDeltas(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearTimeout(offlineTimer.current); clearTimeout(vcsTimer.current); chrome.runtime.onMessage.removeListener(listener); };
   }, [connect, clearDeltas]);
+  // The Bridge's own record of who made an operation fills in what the messages did not show. Only
+  // sessions this runtime has are taken: another profile's session is not this client's to stop.
+  const notePublished = useCallback((operations: Array<{ id: string; sessionId?: unknown }> | undefined) => {
+    const api = client.current; if (!api) return;
+    const knows = (id: string) => id === selected.current || id in knownRef.current || id in latestState.current.messages || id in latestState.current.statuses;
+    for (const [operationID, sessionID] of Object.entries(publishedBindings(operations, knows))) {
+      if (!bindings.current.has(operationID)) bindings.current.set(operationID, { client: api, sessionID, profileId: currentProfile.current, directory: api.directory });
+    }
+  }, []);
   // Which panel session owns a browser operation: its session ID, "other" for a different runtime, or undefined if unproven.
   const operationOwner = useCallback((operationId: string): string | undefined => {
     const binding = bindings.current.get(operationId); if (!binding) return undefined;
@@ -761,5 +770,5 @@ export function useWorkbench() {
     }
   }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, notePublished, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
 }

@@ -636,6 +636,14 @@ export function operationBindings(messages: UiMessage[]): Record<string, string>
   }
   return bindings;
 }
+/** Operations whose session the Bridge published (OpenCode v2 names the session on every call) and
+ * this runtime knows. A conversation whose browser calls run inside a Code Mode script shows the panel
+ * no attach result, so `operationBindings` finds nothing for it. */
+export function publishedBindings(operations: Array<{ id: string; sessionId?: unknown }> | undefined, knows: (sessionID: string) => boolean): Record<string, string> {
+  const bindings: Record<string, string> = {};
+  for (const operation of operations ?? []) if (typeof operation.sessionId === "string" && knows(operation.sessionId)) bindings[operation.id] = operation.sessionId;
+  return bindings;
+}
 export const shouldSubmit = (event: { key: string; isComposing?: boolean; shiftKey?: boolean; keyCode?: number }) => event.key === "Enter" && !event.isComposing && !event.shiftKey && event.keyCode !== 229;
 export function dataUrlBytes(url: unknown): number | null {
   if (typeof url !== "string" || !url.startsWith("data:")) return null;

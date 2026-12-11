@@ -1,5 +1,5 @@
 import { OpenCodeV1Client } from "../src/agents/opencode-v1/client";
-import { initialWorkbench, workbenchReducer, availableModels, operationBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages, commandBaseline, commandAnchor, commandMessageLabels } from "../src/sidepanel/workbench-state";
+import { initialWorkbench, workbenchReducer, availableModels, operationBindings, publishedBindings, shouldSubmit, filePart, respondOnce, readPendingAndStatuses, loadSessionPages, commandBaseline, commandAnchor, commandMessageLabels } from "../src/sidepanel/workbench-state";
 
 it("updates parts by ID without mixing in another session", () => {
   let state = workbenchReducer(initialWorkbench, { type: "messages", sessionID: "ses-a", messages: [{ info: { id: "msg-a", sessionID: "ses-a", role: "assistant" }, parts: [{ id: "prt-a", messageID: "msg-a", sessionID: "ses-a", type: "text", text: "시작" }] }] });
@@ -226,4 +226,11 @@ it("labels the user message a command sent from the panel produced, without gues
   expect([...commandMessageLabels(sent, [...olderPage, ...after])]).toEqual([["msg_server", "/hello world"]]);
   // The anchor left the list (e.g. reverted): nothing proves which message the command made.
   expect(commandMessageLabels(sent, after.slice(1)).size).toBe(0);
+});
+
+it("links an operation to the session the Bridge names, when this runtime knows that session", () => {
+  // A Code Mode script's attach result never reaches the panel: the published session is the only link.
+  const operations = [{ id: "op-mine", sessionId: "ses-known" }, { id: "op-elsewhere", sessionId: "ses-foreign" }, { id: "op-plain" }, { id: "op-odd", sessionId: 7 }];
+  expect(publishedBindings(operations, id => id === "ses-known")).toEqual({ "op-mine": "ses-known" });
+  expect(publishedBindings(undefined, () => true)).toEqual({});
 });
