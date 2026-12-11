@@ -276,6 +276,26 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 `judge` 에이전트 하나만 두고 MCP 서버 없이 모든 권한을 거부한다. 판정 모델은 벤치마크 공식 판정 모델이 아니라
 허용된 모델이다. 그래서 이 수치는 공개 leaderboard 수치와 직접 비교할 수 없다.
 
+실행은 `run-live.mjs`가 맡는다. 과제마다 격리 world(Playwright Chromium, 새 프로필, 로그인 없음, extension, Bridge) 하나를 띄운다.
+`agent-live.spec.ts`는 시작 URL을 30초 안에 열고, 열리지 않으면 모델을 부르지 않고 `notExecutable`로 남긴다.
+열리면 `run-agent.mjs --live-task <파일> --tab-id <탭>`을 실행한다. live 모드는 fixture 단계와 채점을 건너뛰고,
+영어 프롬프트(과제, 열린 탭, 고정 규칙)를 허용된 모델에만 보낸다. 하네스는 Bridge timeline을 0.5초마다 읽는다.
+새 브라우저 도구 호출이 보이면 그 operation의 탭(CDP target id로 Playwright 페이지에 대응)을 JPEG로 찍는다.
+과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
+
+```bash
+AB_OPENCODE=/path/to/opencode-v2 AB_MODEL='<provider-id>/<model-id>' AB_PERMITTED_PROVIDER='<provider-id>' AB_CODEMODE=off \
+AB_BRIDGE_EXE=<bridge> AB_EXTENSION_DIR=<extension> TMPDIR=/tmp \
+node tests/agent/live/run-live.mjs --label <name> --parallel 2 --judge   # 기본 표본 sample-100.json
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<name>-<stamp> --judge      # 남은 과제 실행 후 판정
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<name>-<stamp> --judge-only # 판정만
+```
+
+과제당 모델 제한 시간은 600초다(`AB_MODEL_TIMEOUT_MS`). 제한 시간에 걸린 실행도 남은 기록으로 판정한다.
+`live.json`과 출력 표에는 level별 성공·실패·`blocked`(판정 실패이면서 답에 CAPTCHA·접근 거부·로그인 필요가 적힌 경우, 실패에 포함),
+`notExecutable`, 판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
+같은 과제에 대해 aside가 공개한 자체 결과(성공 수, 시간 중앙값)도 비교 열로 붙인다.
+
 ## WSL interop와 Windows 프로세스 수명
 
 ```bash
