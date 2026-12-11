@@ -19,5 +19,11 @@ export function toolLabel(tool: string | undefined): string | undefined {
   return undefined;
 }
 
+/** One argument shown beside a tool or batch step. A `find` target is an element's visible name, so it reads as a quoted name where a ref would show. */
+export function targetText(key: string, value: string, max: number): string {
+  const text = value.trim().replace(/\s+/g, " ");
+  return key === "find" ? `"${text.slice(0, max - 2)}"` : text.slice(0, max);
+}
+
 /** Timeline outcomes are "ok" or a protocol error code; the code is kept for diagnosis. */
 export const outcomeLabel = (outcome: string) => outcome === "ok" ? "성공" : `실패 · ${outcome}`;

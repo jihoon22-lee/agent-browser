@@ -147,10 +147,13 @@
     "title": "Navigate"
   },
   {
-    "description": "Click a ref from the latest snapshot; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (no waitFor).",
+    "description": "Click a ref from the latest snapshot, or find=its visible name; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (no waitFor).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "find": {
+          "type": "string"
+        },
         "mode": {
           "enum": [
             "click",
@@ -207,19 +210,19 @@
           "type": "object"
         }
       },
-      "required": [
-        "ref"
-      ],
       "type": "object"
     },
     "name": "browser_click",
     "title": "Click"
   },
   {
-    "description": "Replace the text of an input, textarea or editable area.",
+    "description": "Replace the text of an input, textarea or editable area (ref, or find=its visible name).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "find": {
+          "type": "string"
+        },
         "operationId": {
           "type": "string"
         },
@@ -231,7 +234,6 @@
         }
       },
       "required": [
-        "ref",
         "text"
       ],
       "type": "object"
@@ -240,12 +242,15 @@
     "title": "Fill text"
   },
   {
-    "description": "Choose a select option by value or label, or set checked on a checkbox/radio.",
+    "description": "Choose a select option by value or label, or set checked on a checkbox/radio (ref, or find=its visible name).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "checked": {
           "type": "boolean"
+        },
+        "find": {
+          "type": "string"
         },
         "operationId": {
           "type": "string"
@@ -257,19 +262,19 @@
           "type": "string"
         }
       },
-      "required": [
-        "ref"
-      ],
       "type": "object"
     },
     "name": "browser_select",
     "title": "Select option"
   },
   {
-    "description": "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref or focus; returns a snapshot. waitFor as in click.",
+    "description": "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref, find or focus; returns a snapshot. waitFor as in click.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "find": {
+          "type": "string"
+        },
         "key": {
           "maxLength": 10,
           "type": "string"
@@ -335,7 +340,7 @@
     "title": "Press key"
   },
   {
-    "description": "Run 1-6 click/fill/select/press steps in order in one call, each with that tool's arguments plus tool. Stops at a failure, page change or dialog; reports which steps ran.",
+    "description": "Several actions on a page, or a flow across pages, in one call: 1-20 steps of click/fill/select/press/scroll/wait/snapshot/extract/navigate/tabs, each that tool's arguments plus tool. After a page change, steps need find, not ref. Stops at a failure or dialog; reports which steps ran.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -350,7 +355,13 @@
                   "click",
                   "fill",
                   "select",
-                  "press"
+                  "press",
+                  "scroll",
+                  "wait",
+                  "snapshot",
+                  "extract",
+                  "navigate",
+                  "tabs"
                 ],
                 "type": "string"
               }
@@ -360,7 +371,7 @@
             ],
             "type": "object"
           },
-          "maxItems": 6,
+          "maxItems": 20,
           "type": "array"
         }
       },

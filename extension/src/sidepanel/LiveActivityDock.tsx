@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApiVersion } from "../agents/types";
-import { toolLabel } from "./tool-names";
+import { targetText, toolLabel } from "./tool-names";
 import { ChecklistIcon, CheckIcon, ChevronIcon, SparkleIcon, TabIcon } from "./Icons";
 import type { Operation } from "./status-store";
 import type { CompactionState, Data, UiMessage } from "./workbench-state";
@@ -19,9 +19,9 @@ export type LivePhase = {
 
 function toolHintOf(input: unknown): string {
   if (!input || typeof input !== "object") return "";
-  for (const key of ["url", "ref", "text", "query", "action", "selector", "command", "filePath", "path", "description"]) {
+  for (const key of ["url", "ref", "find", "text", "query", "action", "selector", "command", "filePath", "path", "description"]) {
     const value = (input as Data)[key];
-    if (typeof value === "string" && value.trim()) return value.trim().replace(/\s+/g, " ").slice(0, 64);
+    if (typeof value === "string" && value.trim()) return targetText(key, value, 64);
   }
   return "";
 }

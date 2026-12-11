@@ -150,4 +150,31 @@ describe("MessageCard rich tool viewers", () => {
     expect(host.querySelector(".rich-table-card")).not.toBeNull();
     expect(host.querySelector(".rich-table")?.textContent).toContain("사과");
   });
+
+  it("names a flow's step tools, shows a find target as its quoted name, and marks the steps that ran", async () => {
+    const steps = [
+      { tool: "fill", find: "검색어", text: "노트북" }, { tool: "click", find: "  다음\n쪽 " }, { tool: "wait", text: "2쪽" },
+      { tool: "extract", kind: "text" }, { tool: "navigate", url: "https://example.test/list" }, { tool: "tabs", action: "new" }, { tool: "scroll", direction: "down" }, { tool: "snapshot" },
+    ];
+    const output = JSON.stringify({ ok: true, tool: "browser_batch", verified: { completed: 3, total: 8, pageChanged: true }, data: { steps: [] } });
+    await act(async () => root.render(createElement(MessageCard, {
+      message: { info: { id: "m-flow", role: "assistant" }, parts: [{ id: "p-flow", type: "tool", tool: "browser_browser_batch", state: { status: "completed", input: { steps }, output } }] },
+      onFork: vi.fn(), onRevert: vi.fn(),
+    })));
+    const card = host.querySelector<HTMLDetailsElement>(".tool-card")!;
+    await act(async () => { card.open = true; card.dispatchEvent(new Event("toggle")); });
+    const items = [...host.querySelectorAll(".batch-steps > li")];
+    expect(items.map(item => item.querySelector("strong")?.textContent)).toEqual(["텍스트 입력", "클릭", "조건 대기", "내용 추출", "페이지 이동", "탭 관리", "스크롤", "페이지 읽기"]);
+    expect(items[0]!.querySelector(".batch-step-hint")?.textContent).toBe('"검색어"');
+    expect(items[1]!.querySelector(".batch-step-hint")?.textContent).toBe('"다음 쪽"');
+    expect(items.map(item => item.className)).toEqual(["done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped"]);
+  });
+
+  it("shows a single action's find target where its ref would show", async () => {
+    await act(async () => root.render(createElement(MessageCard, {
+      message: { info: { id: "m-find", role: "assistant" }, parts: [{ id: "p-find", type: "tool", tool: "browser_browser_click", state: { status: "completed", input: { find: "저장" }, output: "ok" } }] },
+      onFork: vi.fn(), onRevert: vi.fn(),
+    })));
+    expect(host.querySelector(".tool-hint")?.textContent).toBe('"저장"');
+  });
 });

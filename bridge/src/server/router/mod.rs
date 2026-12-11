@@ -1,5 +1,6 @@
 //! `tool.call` → browser command routing and outcome classification.
 mod batch;
+mod find;
 mod tabs;
 mod validate;
 
@@ -96,7 +97,10 @@ pub struct Caller { pub runtime_id: Option<String>, pub cwd: Option<String>, pub
     /// Set by serve: the browser may mark a refusal of this call as confirmable.
     pub may_confirm: bool,
     /// Set by serve: the user confirmed; the browser's marker goes back so it lifts only that check.
-    pub confirmed: Option<Value> }
+    pub confirmed: Option<Value>,
+    /// Set by a batch for its steps: a snapshot step is the model's look at the page only once the
+    /// batch delivers it, so the step itself does not lift the observation gate.
+    pub defer_observation: bool }
 
 pub async fn call_tool(state: &ServerState, name: &str, args: Value) -> ToolOutcome {
     call_tool_as(state, &Caller::default(), name, args).await
@@ -337,15 +341,24 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     let Some(op_id) = args["operationId"].as_str() else { return operation_required(name) };
     if name=="browser_pointer"&&!state.ops.input_connection_matches(op_id,caller.connection_id.as_deref()) {return ToolOutcome::rejected(name,Some(op_id),RpcError::new(ErrorCode::ForbiddenMethod,Retry::Never,"Visual input must use the MCP connection that attached this request. Start a new panel request after reconnecting."));}
     let started = tokio::time::Instant::now();
-    let handoff_wait = budget.map_or(HANDOFF_WAIT, |limit| HANDOFF_WAIT.min(limit));
+    let by_name = args.get("find").is_some_and(Value::is_string);
+    // Reading the page for `find` takes up to FOLLOW_UP_TIMEOUT of the reply window: the hold wait gives it back.
+    let handoff_wait = budget.map_or(HANDOFF_WAIT, |limit| HANDOFF_WAIT.min(limit)).saturating_sub(if by_name { FOLLOW_UP_TIMEOUT } else { Duration::ZERO });
     if let Err(error) = state.ops.wait_until_resumed(op_id, handoff_wait).await { return ToolOutcome::rejected(name, Some(op_id), error); }
+    let mut args = std::borrow::Cow::Borrowed(args);
+    let resolved = if by_name {
+        let limit = budget.map_or(FOLLOW_UP_TIMEOUT, |limit| FOLLOW_UP_TIMEOUT.min(limit.saturating_sub(started.elapsed()).max(Duration::from_millis(500))));
+        match find::resolve(state, op_id, name, args.to_mut(), None, limit).await { Ok(resolved) => resolved, Err(failed) => return *failed }
+    } else { Value::Null };
+    let args = args.as_ref();
     // Forward only what the published schema declares; the gate owns operation, generation and tab.
+    // A batch's snapshot step also sizes its element list, as a follow-up snapshot does.
     let declared = schema["properties"].as_object();
     let mut params: serde_json::Map<String, Value> = args
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(k, v)| !v.is_null() && declared.is_some_and(|d| d.contains_key(k.as_str())))
+        .filter(|(k, v)| !v.is_null() && (declared.is_some_and(|d| d.contains_key(k.as_str())) || (name == "browser_snapshot" && matches!(k.as_str(), "maxElements" | "settleMs"))))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     // The extension uploads only the attachments of the panel request that owns this operation; after a
@@ -363,7 +376,15 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
         Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
     };
     let origin = queued.origin.clone();
-    finish(state, name, op_id, class, &origin, queued.wait().await)
+    let mut outcome = finish(state, name, op_id, class, &origin, queued.wait().await, !caller.defer_observation);
+    if !resolved.is_null() { with_resolved(&mut outcome, resolved); }
+    outcome
+}
+
+/// What a `find` acted on, so the model knows the ref it may reuse.
+pub(super) fn with_resolved(outcome: &mut ToolOutcome, resolved: Value) {
+    if !outcome.data.is_object() { outcome.data = if outcome.data.is_null() { json!({}) } else { json!({"result": outcome.data.take()}) }; }
+    outcome.data["resolved"] = resolved;
 }
 
 /// `browser.<tool>`; an action the extension runs on its own path (and classifies differently) gets
@@ -401,7 +422,8 @@ fn queue_operation_tool<'a>(state: &'a ServerState, op_id: &str, method: &str, m
 
 /// Turns the browser's reply into an outcome, re-checking the gate so a stopped operation's late result
 /// is not handed to the model as fresh information.
-fn finish(state: &ServerState, name: &str, op_id: &str, class: CommandClass, origin: &super::operation::Operation, result: Result<Value, RpcError>) -> ToolOutcome {
+/// `observe`: a snapshot or capture in this answer reaches the model, so it is its look at the page.
+fn finish(state: &ServerState, name: &str, op_id: &str, class: CommandClass, origin: &super::operation::Operation, result: Result<Value, RpcError>, observe: bool) -> ToolOutcome {
     let cancellation = state.ops.check_active(op_id).err().filter(|e| e.code == ErrorCode::Cancelled);
     let aborted = cancellation.is_some();
     match result {
@@ -412,7 +434,7 @@ fn finish(state: &ServerState, name: &str, op_id: &str, class: CommandClass, ori
             cancellation.expect("captured cancellation"),
         ),
         Ok(mut data) => {
-            if (name=="browser_snapshot" && data["tabId"].as_i64()==Some(origin.current_tab)) || (name=="browser_screenshot" && data["captureId"].is_string() && data["geometry"]["tabId"].as_i64()==Some(origin.current_tab)) {state.ops.observe_target(origin);}
+            if observe && ((name=="browser_snapshot" && data["tabId"].as_i64()==Some(origin.current_tab)) || (name=="browser_screenshot" && data["captureId"].is_string() && data["geometry"]["tabId"].as_i64()==Some(origin.current_tab))) {state.ops.observe_target(origin);}
             if matches!(name,"browser_click"|"browser_press") {
                 let mut adopted = None;
                 if let Some(children) = data.get_mut("openedTabs").and_then(Value::as_array_mut) {
@@ -440,7 +462,7 @@ fn finish(state: &ServerState, name: &str, op_id: &str, class: CommandClass, ori
         Err(mut e) => {
             // A page that cannot be read has nothing unseen to act on: the answer itself is the
             // observation, so a blank or internal tab can still be navigated away from.
-            if name=="browser_snapshot" && e.code==ErrorCode::UnsupportedPage {state.ops.observe_target(origin);}
+            if observe && name=="browser_snapshot" && e.code==ErrorCode::UnsupportedPage {state.ops.observe_target(origin);}
             // If the extension reports the target tab no longer exists, reconcile the gate immediately
             // (matching browser_tabs switch) so the operation is not stranded on a dead tab when
             // Chrome's tab.closed event was missed or delayed.
@@ -464,7 +486,6 @@ pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) ->
     match name {
         "browser_click" | "browser_upload" => outcome.verified["expectationMet"] == true || outcome.verified["urlChanged"] == true || outcome.verified["domChanged"] == true || outcome.data["currentTab"].is_number(),
         "browser_press" | "browser_navigate" => true,
-        "browser_batch" => outcome.verified["pageChanged"] == true,
         "browser_tabs" => match args["action"].as_str() {
             Some("attach" | "switch") => true,
             Some("new") => args["url"].as_str().is_some_and(|url| url != "about:blank"),
@@ -479,19 +500,35 @@ pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) ->
 pub(crate) const FOLLOW_UP_MAX_ELEMENTS: u64 = 40;
 
 async fn follow_up_snapshot(state: &ServerState, op_id: &str) -> Result<Value, RpcError> {
+    let (data, origin) = unobserved_follow_up(state, op_id).await?;
+    observe_shown(state, &origin, &data);
+    Ok(data)
+}
+
+/// The attached snapshot, read without lifting the observation gate: a caller that may still drop it
+/// for size calls `observe_shown` only once it is sure the model receives it.
+pub(super) async fn unobserved_follow_up(state: &ServerState, op_id: &str) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
     // link click finish committing the next document before it is read.
     let params = json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
     let queued = queue_operation_tool(state, op_id, "browser.snapshot", params, CommandClass::Read, FOLLOW_UP_TIMEOUT)?;
     let origin = queued.origin.clone();
     let result = queued.wait().await;
-    let outcome = finish(state, "browser_snapshot", op_id, CommandClass::Read, &origin, result);
-    match outcome.error { Some(error) => Err(error), None => Ok(outcome.data) }
+    let outcome = finish(state, "browser_snapshot", op_id, CommandClass::Read, &origin, result, false);
+    match outcome.error { Some(error) => Err(error), None => Ok((outcome.data, origin)) }
+}
+
+/// A snapshot of `origin`'s target that reaches the model is its look at the page. The gate itself
+/// ignores it if the target changed since (another tab, a hand-back).
+pub(super) fn observe_shown(state: &ServerState, origin: &super::operation::Operation, snapshot: &Value) {
+    if snapshot["tabId"].as_i64() == Some(origin.current_tab) { state.ops.observe_target(origin); }
 }
 
 async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, outcome: &mut ToolOutcome) {
+    // A batch attaches its own: it knows whether a snapshot step already read the changed page.
+    if name == "browser_batch" { return; }
     let stale_write = !outcome.ok && tools::class_of(name, args) == CommandClass::Write
-        && (outcome.executed == Executed::No || name == "browser_batch")
+        && outcome.executed == Executed::No
         && outcome.verified["dialogPending"] != true
         && outcome.error.as_ref().is_some_and(|error| error.code == ErrorCode::StaleElement);
     if !(outcome.ok && wants_snapshot(name, args, outcome)) && !stale_write { return; }
@@ -608,7 +645,27 @@ mod tests {
         let click = &tools::find("browser_click").unwrap().schema;
         assert!(validate(click, &json!({"ref":"a","mode":null,"toRef":null,"newTab":null})).is_ok());
         assert!(validate_action("browser_click", &json!({"ref":"a","mode":null,"toRef":null})).is_ok());
-        assert!(validate(click, &json!({"ref":null})).is_err());
+        assert!(validate(click, &json!({"ref":null})).and_then(|_| validate_action("browser_click", &without_null_options("browser_click", json!({"ref":null})))).is_err());
+    }
+
+    #[test]
+    fn an_action_names_its_target_by_ref_or_by_find_but_not_both() {
+        for name in ["browser_click", "browser_fill", "browser_select"] {
+            let text = if name == "browser_fill" { json!("x") } else { Value::Null };
+            let with = |extra: Value| { let mut args = extra; if !text.is_null() { args["text"] = text.clone(); } args };
+            assert!(validate_action(name, &with(json!({"ref":"s1f0e1"}))).is_ok(), "{name}");
+            assert!(validate_action(name, &with(json!({"find":"저장"}))).is_ok(), "{name}");
+            let neither = validate_action(name, &with(json!({}))).unwrap_err();
+            assert!(neither.message.contains("ref") && neither.message.contains("find"), "{name}: the message says what to pass: {}", neither.message);
+            assert!(validate_action(name, &with(json!({"ref":"s1f0e1","find":"저장"}))).is_err(), "{name}");
+            for bad in ["", "   ", &"가".repeat(201)] { assert!(validate_action(name, &with(json!({"find":bad}))).is_err(), "{name} {bad:?}"); }
+            assert!(tools::find(name).unwrap().schema["required"].as_array().is_none_or(|r| !r.contains(&json!("ref"))), "{name}");
+        }
+        assert!(validate_action("browser_press", &json!({"key":"Enter"})).is_ok(), "press may use focus");
+        assert!(validate_action("browser_press", &json!({"key":"Enter","find":"검색어"})).is_ok());
+        assert!(validate_action("browser_press", &json!({"key":"Enter","find":"검색어","ref":"s1f0e1"})).is_err());
+        assert!(validate_action("browser_click", &json!({"find":"카드","mode":"drag","toRef":"s1f0e2"})).is_ok(), "toRef stays a ref");
+        assert!(validate(&tools::find("browser_click").unwrap().schema, &json!({"find":7})).is_err());
     }
 
     #[tokio::test]
@@ -930,7 +987,7 @@ mod tests {
         let op = state.ops.attach(1, "A").unwrap();
         state.ops.pause(&op.id, "A").unwrap();
         let held = state.ops.resume(&op.id, "A").unwrap();
-        let failed = |code| finish(&state, "browser_snapshot", &op.id, CommandClass::Read, &held, Err(RpcError::new(code, Retry::Never, "x")));
+        let failed = |code| finish(&state, "browser_snapshot", &op.id, CommandClass::Read, &held, Err(RpcError::new(code, Retry::Never, "x")), true);
         failed(ErrorCode::FrameUnavailable);
         assert!(state.ops.check(&op.id).unwrap().needs_observation);
         failed(ErrorCode::UnsupportedPage);
@@ -943,7 +1000,7 @@ mod tests {
         let state = ServerState::new(home.path().into(), crate::config::load_or_init(home.path()).unwrap());
         let op = state.ops.attach(1, "A").unwrap();
         let result = finish(&state, "browser_click", &op.id, CommandClass::Write, &op, Ok(json!({"executed":true,"verified":{"urlChanged":false,"domChanged":false},
-            "openedTabs":[{"tabId":3,"url":"chrome://settings","sourceTabId":1,"sourceFrameId":0}]})));
+            "openedTabs":[{"tabId":3,"url":"chrome://settings","sourceTabId":1,"sourceFrameId":0}]})), true);
         assert_eq!(result.data["openedTabs"][0]["adopted"], false);
         assert!(result.data.get("currentTab").is_none() && result.data.get("nextStep").is_none() && result.data.get("operationTabs").is_none(), "{}", result.data);
         assert!(!wants_snapshot("browser_click", &json!({}), &result), "nothing changed, so the old refs stay valid");
@@ -988,7 +1045,7 @@ mod issue8_tests {
         let result=finish(&state,"browser_click",&op.id,CommandClass::Write,&op,Ok(json!({"executed":true,"openedTabs":[
             {"tabId":2,"url":"","pendingUrl":"https://example.test/heavy","sourceTabId":1,"sourceFrameId":0},
             {"tabId":3,"url":"","pendingUrl":"chrome://settings","sourceTabId":1,"sourceFrameId":0}
-        ]})));
+        ]})),true);
         assert_eq!(result.data["openedTabs"][0]["adopted"],true);
         assert_eq!(result.data["openedTabs"][1]["adopted"],false);
         assert_eq!(state.ops.current().unwrap().tabs,vec![1,2]);

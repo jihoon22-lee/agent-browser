@@ -39,6 +39,13 @@ describe("deriveLivePhase", () => {
     expect(phase.toolCount).toBe(2);
   });
 
+  it("shows a find target as the element's quoted name, not the typed text", () => {
+    const messages = [{ info: { id: "a1", role: "assistant", time: { created: 200 } }, parts: [
+      { type: "tool", tool: "browser_browser_fill", state: { status: "running", input: { find: "검색어", text: "노트북" } } },
+    ] }];
+    expect(deriveLivePhase(messages, { type: "busy" }, null).detail).toBe('"검색어"');
+  });
+
   it("extracts latest reasoning preview when model is thinking", () => {
     const messages = [
       {

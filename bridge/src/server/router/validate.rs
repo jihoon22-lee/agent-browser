@@ -117,6 +117,17 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
     if name=="browser_webmcp" && args["action"]=="call" && !args["name"].is_string() {return Err(invalid("call requires the page tool's name from list"));}
     if name=="browser_screenshot" && ((args["scope"]=="region") != args["region"].is_object()) {return Err(invalid("region is required only for scope=region"));}
     if name=="browser_snapshot" && !args["since"].is_null() && !args["query"].is_null() {return Err(invalid("since reads what changed in the whole page; omit query"));}
+    if matches!(name,"browser_click"|"browser_fill"|"browser_select"|"browser_press") {
+        let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+        if args["find"].as_str().is_some_and(|text| text.trim().is_empty() || text.chars().count() > 200) {
+            return Err(invalid("`find` is the element's visible name as a snapshot lists it, 1-200 characters"));
+        }
+        match (given("ref"), given("find")) {
+            (true, true) => return Err(invalid("pass either `ref` or `find`, not both")),
+            (false, false) if name != "browser_press" => return Err(invalid("pass `ref` from the latest snapshot, or `find` with the element's visible name")),
+            _ => {}
+        }
+    }
     if let Some(wait) = args.get("waitFor").filter(|v| !v.is_null()) {
         if !matches!(name,"browser_click"|"browser_press") || args["newTab"]==true {
             return Err(invalid("waitFor is only for click/press in the same tab, without newTab"));
@@ -190,10 +201,11 @@ pub(super) fn summarize(name: &str, args: &Value) -> String {
         if !names.is_empty() { parts.push(format!("modifiers={}", names.join("+"))); }
     }
     if name == "browser_batch" && let Some(steps) = args.get("steps").and_then(Value::as_array) {
-        let names: Vec<&str> = steps.iter().filter_map(|step| step["tool"].as_str()).take(6).collect();
+        let names: Vec<&str> = steps.iter().filter_map(|step| step["tool"].as_str()).take(20).collect();
         parts.push(format!("steps={} ({})", steps.len(), names.join(",")));
     }
-    for key in ["text", "textGone", "option"] {
+    // A find names page text: only its length, as for typed text.
+    for key in ["find", "text", "textGone", "option"] {
         if let Some(s) = args.get(key).and_then(Value::as_str) {
             parts.push(format!("{key}({} chars)", s.chars().count()));
         }

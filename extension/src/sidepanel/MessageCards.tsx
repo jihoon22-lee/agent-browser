@@ -1,7 +1,7 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { SafeMarkdown, safeLink } from "./SafeMarkdown";
 import { download, toolOutcome, type Data, type UiMessage } from "./workbench-state";
-import { toolLabel } from "./tool-names";
+import { targetText, toolLabel } from "./tool-names";
 import { CopyButton } from "./CopyButton";
 import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
@@ -112,7 +112,8 @@ function ToolDetails({ part, raw, outcome, onOpenFile }: { part: Data; raw: unkn
   const state = part.state ?? {}, output = raw === undefined ? "" : typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);
   const table = outcome?.data && Array.isArray(outcome.data.rows) ? outcome.data : undefined;
   const batchSteps = Array.isArray(state.input?.steps) ? (state.input.steps as Data[]) : undefined;
-  const batchCompleted = typeof outcome?.data?.completedSteps === "number" ? outcome.data.completedSteps : undefined;
+  // The Bridge reports how many steps ran as verified.completed.
+  const batchCompleted = typeof outcome?.verified?.completed === "number" ? outcome.verified.completed : typeof outcome?.data?.completedSteps === "number" ? outcome.data.completedSteps : undefined;
   const error = outcome?.error ?? (state.status === "error" ? { message: typeof state.error === "string" ? state.error : "도구 실행에 실패했습니다." } : undefined);
   let details = output;
   if (error) { try { details = JSON.stringify(JSON.parse(output), null, 2); } catch { /* Plain OpenCode errors need no JSON decoding. */ } }
@@ -127,11 +128,11 @@ function ToolDetails({ part, raw, outcome, onOpenFile }: { part: Data; raw: unkn
     {(state.attachments ?? []).map((attachment: Data, index: number) => <FileResult key={attachment.id ?? index} part={attachment} onOpenFile={onOpenFile} />)}
   </>;
 }
-const HINT_KEYS = ["url", "ref", "text", "query", "action", "selector", "command", "filePath", "path", "pattern", "description"];
+const HINT_KEYS = ["url", "ref", "find", "text", "query", "action", "selector", "command", "filePath", "path", "pattern", "description"];
 // One short argument tells which page, element or file a call touched without opening the card.
 function toolHint(input: unknown): string {
   if (!input || typeof input !== "object") return "";
-  for (const key of HINT_KEYS) { const value = (input as Data)[key]; if (typeof value === "string" && value.trim()) return value.trim().replace(/\s+/g, " ").slice(0, 80); }
+  for (const key of HINT_KEYS) { const value = (input as Data)[key]; if (typeof value === "string" && value.trim()) return targetText(key, value, 80); }
   return "";
 }
 const hasText = (part: Data) => typeof part.text === "string" && part.text.trim() !== "" && !part.synthetic && !part.ignored;
