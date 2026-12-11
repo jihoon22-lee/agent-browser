@@ -72,10 +72,43 @@ export async function checkMarkdownLinks(root, files) {
   return failures;
 }
 
+/** The files the Windows package stages by name, at their package paths, as scripts/build-release.ps1 lists them.
+ * A list staged under a folder (`('examples\' + $name)`) takes that folder. The documents must be among them. */
+export function packagedFiles(buildScript) {
+  const files = [];
+  for (const line of buildScript.split(/\r?\n/)) {
+    const list = line.match(/foreach \(\$name in @\(('[^)]*')\)\)(.*)$/);
+    if (!list) continue;
+    const folder = list[2].match(/\$stage \('([^']+)\\' \+ \$name\)/)?.[1];
+    for (const name of list[1].matchAll(/'([^']+)'/g)) files.push(folder ? `${folder.replaceAll('\\', '/')}/${name[1]}` : name[1]);
+  }
+  if (!files.some(file => file.endsWith('.md'))) throw new Error('The packaged file list was not found in scripts/build-release.ps1.');
+  return files;
+}
+
+/** A packaged document must not link to a file the package leaves out: the reader has no such file.
+ * The Windows package test checks the built ZIP the same way; this catches it before a Windows run. */
+export async function checkPackagedLinks(root, packaged) {
+  const shipped = new Set(packaged.map(file => resolve(root, file)));
+  const failures = [];
+  for (const file of packaged.filter(name => name.endsWith('.md'))) {
+    const markdown = await readFile(resolve(root, file), 'utf8');
+    for (const target of localLinks(markdown)) {
+      const path = decodeURIComponent(target.split(/[?#]/, 1)[0]);
+      if (!shipped.has(resolve(root, file, '..', path))) failures.push(`${file}: ${target}: target is not in the package`);
+    }
+  }
+  return failures;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const files = execFileSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
   const failures = await checkMarkdownLinks(root, files);
   if (failures.length) { console.error(failures.join('\n')); process.exitCode = 1; }
   else console.log(`PASS local Markdown file links (${files.length} tracked files; remote URLs and anchors are not checked)`);
+  const packaged = packagedFiles(await readFile(resolve(root, 'scripts/build-release.ps1'), 'utf8'));
+  const outside = await checkPackagedLinks(root, packaged);
+  if (outside.length) { console.error(outside.join('\n')); process.exitCode = 1; }
+  else console.log(`PASS packaged documents link only to packaged files (${packaged.filter(name => name.endsWith('.md')).length} documents, ${packaged.length} listed files)`);
 }

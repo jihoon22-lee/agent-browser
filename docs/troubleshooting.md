@@ -157,7 +157,7 @@ WSL interop이 막혀 있거나 Windows에서 WSL localhost로 접근할 수 없
 
 ### OpenCode 1.19.x를 처음 시작한 직후 1분가량 응답이 없음
 
-설정 폴더가 비어 있는 상태에서 OpenCode 1.19.x를 처음 시작하면 OpenCode가 `@opencode-ai/plugin` 패키지를 설치하는 동안 서버가 약 75초 응답하지 않을 수 있습니다. AgentBrowser의 문제가 아니며 첫 시작이 끝날 때까지 기다리면 됩니다. 같은 설정 폴더로 다시 시작할 때는 나타나지 않았습니다. 측정 내용은 [OpenCode v1 호환성](./opencode-v1-compatibility.md#첫-시작-응답-정지-1196-실측-2026-12-11)을 참고하세요.
+설정 폴더가 비어 있는 상태에서 OpenCode 1.19.x를 처음 시작하면 OpenCode가 `@opencode-ai/plugin` 패키지를 설치하는 동안 서버가 약 75초 응답하지 않을 수 있습니다. AgentBrowser의 문제가 아니며 첫 시작이 끝날 때까지 기다리면 됩니다. 같은 설정 폴더로 다시 시작할 때는 나타나지 않았습니다. 1.19.6에서 측정했고 1.19.5에서도 같은 증상을 확인했습니다. `OPENCODE_DISABLE_*` 환경 변수로는 없어지지 않았습니다.
 
 ## 5. 브라우저 MCP·Bridge 포트 변경 문제
 
