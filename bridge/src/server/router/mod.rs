@@ -411,10 +411,10 @@ async fn attach_for_first_call(state: &ServerState, caller: &Caller, name: &str,
     let attach_step = steps.first().filter(|step| step_tool(step).as_deref() == Some("tabs") && step_field(step, "action") == "attach");
     let tab = attach_step.map(|step| step_field(step, "tabId")).filter(Value::is_i64);
     let rest = &steps[usize::from(attach_step.is_some()).min(steps.len())..];
-    // A batch runs when it starts by going somewhere, or only reads.
+    // A batch runs when it starts by going somewhere, or only reads; one that is nothing but the attach has no action to hold.
     let runs = tools::class_of(name, args) == CommandClass::Read || name == "browser_navigate"
         || rest.first().is_some_and(|step| step_tool(step).as_deref() == Some("navigate"))
-        || (!rest.is_empty() && rest.iter().all(|step| matches!(step_tool(step).as_deref(), Some("snapshot" | "extract" | "wait"))));
+        || (!steps.is_empty() && rest.iter().all(|step| matches!(step_tool(step).as_deref(), Some("snapshot" | "extract" | "wait"))));
     let mut attach = json!({"action":"attach"});
     if let Some(tab) = tab { attach["tabId"] = tab; }
     let mut attached = Box::pin(run_as(state, caller, "browser_tabs", &attach, !runs, None, false)).await;
@@ -1817,6 +1817,12 @@ mod conversation_tests {
         let read = call_tool_as(&state, &r, "browser_batch", json!({"operationId":"look","steps":[{"tool":"browser_snapshot"},{"tool":"browser_extract","kind":"text"}]})).await;
         assert!(read.ok, "{:?} {}", read.error, read.data);
         assert_eq!(read.data["attached"]["tab"]["tabId"], 1);
+        // And a batch that is nothing but the attach: there is no action to hold back.
+        let only = v2("lane-5", "ses_only_attach");
+        state.ops.release(read.operation_id.as_deref().unwrap()).unwrap();
+        let attached = call_tool_as(&state, &only, "browser_batch", json!({"operationId":"start","steps":[{"tool":"browser_tabs","action":"attach"}]})).await;
+        assert!(attached.ok, "{:?} {}", attached.error, attached.data);
+        assert_eq!(attached.data["attached"]["tab"]["tabId"], 1);
     }
 
     /// R6 changes only "no operation yet". After the session's operation ended (released, or stopped

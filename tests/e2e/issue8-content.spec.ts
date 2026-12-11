@@ -128,12 +128,13 @@ test('a target under a consent layer is answered with that layer\'s controls',as
 test('a target under a consent backdrop is answered with the controls of the banner beside it',async()=>{
   const page=await world.open('hit-target.html');
   // The usual consent manager: an empty backdrop takes the hit, the banner with the buttons is its sibling.
+  // The backdrop closes on a click of its own and says so with a pointer cursor: it is still no control of the layer.
   // A toolbar stacked under the backdrop is no part of what covers the target.
   await page.evaluate(()=>{
     const cmp=document.createElement('div');
     cmp.id='cmp';
     cmp.innerHTML='<div style="position:fixed;top:0;left:0;z-index:5"><button>Site menu</button></div>'
-      +'<div id="filter" style="position:fixed;inset:0;z-index:98;background:rgba(0,0,0,.4)"></div>'
+      +'<div id="filter" class="cmp-filter" style="position:fixed;inset:0;z-index:98;background:rgba(0,0,0,.4);cursor:pointer"></div>'
       +'<div id="prefs" style="position:fixed;display:none"><button>Save preferences</button></div>'
       +'<div id="banner" style="position:fixed;left:0;right:0;bottom:0;height:120px;z-index:99;background:#fff"><div role="dialog" aria-modal="true"><p>This website uses cookies.</p><button id="deny">Do Not Consent</button> <button id="ok">I Consent</button></div></div>';
     cmp.querySelector('#ok')!.addEventListener('click',()=>cmp.remove());
@@ -155,7 +156,7 @@ test('a target under a consent backdrop is answered with the controls of the ban
     const idle=document.getElementById('idle')!,wrap=document.createElement('span');
     wrap.style.cssText='position:relative;display:inline-block';
     idle.replaceWith(wrap);
-    wrap.innerHTML='<span id="badge" style="position:absolute;inset:0;z-index:2">New</span><button id="quick" style="position:absolute;left:300px;top:0;z-index:3">Quick view</button>';
+    wrap.innerHTML='<span id="badge" style="position:absolute;inset:0;z-index:2;cursor:pointer"></span><button id="quick" style="position:absolute;left:300px;top:0;z-index:3">Quick view</button>';
     wrap.prepend(idle);
   });
   const badge=await world.mcp.call('browser_click',{operationId,ref:idle});
@@ -168,7 +169,7 @@ test('a covering popup whose close mark is a bare icon lists it by its class',as
   await page.evaluate(()=>{
     const popup=document.createElement('div');
     popup.id='promo'; popup.style.cssText='position:fixed;inset:0;z-index:99;background:#fff';
-    popup.innerHTML='<span class="promo__close icon-exit" style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><span style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><p>Sign up to receive our letters.</p><input aria-label="Email"> <button>Submit</button>';
+    popup.innerHTML='<button class="x9f3a" style="width:24px;height:24px"></button><span class="promo__close icon-exit" style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><span style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><p>Sign up to receive our letters.</p><input aria-label="Email"> <button>Submit</button>';
     popup.querySelector('.promo__close')!.addEventListener('click',()=>popup.remove());
     document.body.append(popup);
   });
@@ -176,9 +177,9 @@ test('a covering popup whose close mark is a bare icon lists it by its class',as
   const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
   const refused=await world.mcp.call('browser_click',{operationId,ref:idle});
   const controls=refused.error.details.coveredBy.controls;
-  // The unnamed mark with nothing to tell it by stays out.
-  expect(controls.map((c:any)=>[c.role,c.name,c.hint])).toEqual([['button','Submit',undefined],['clickable','','promo__close icon-exit'],['textbox','Email',undefined]]);
-  await world.ok('browser_click',{operationId,ref:controls[1].ref});
+  // Named buttons lead, then the unnamed marks; the mark with nothing to tell it by stays out.
+  expect(controls.map((c:any)=>[c.role,c.name,c.hint])).toEqual([['button','Submit',undefined],['button','','x9f3a'],['clickable','','promo__close icon-exit'],['textbox','Email',undefined]]);
+  await world.ok('browser_click',{operationId,ref:controls[2].ref});
   expect(await page.locator('#promo').count()).toBe(0);
   await world.ok('browser_click',{operationId,ref:idle});
 });
