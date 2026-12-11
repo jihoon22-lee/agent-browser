@@ -91,7 +91,7 @@ test("B04 an ambiguous name runs nothing and its candidates' refs work in the ne
   expect(failed.ok).toBe(false);
   expect(failed.executed).toBe("no");
   expect(failed.error).toMatchObject({ code: "ELEMENT_NOT_FOUND", retry: "safe" });
-  const candidates = failed.error!.details.candidates as Array<{ ref: string; name: string }>;
+  const candidates = (failed.error!.details as { candidates: unknown }).candidates as Array<{ ref: string; name: string }>;
   expect(candidates.map(candidate => candidate.name)).toEqual(["상품 A · 12000", "상품 B · 18000"]);
   expect(page.url()).toMatch(/journey\.html$/);
   const clicked = await world.ok("browser_click", { operationId, ref: candidates[1]!.ref });
