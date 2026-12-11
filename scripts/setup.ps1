@@ -276,7 +276,7 @@ try {
         Write-Host ('Chrome: load the unpacked extension from ' + (Join-Path $root 'extension'))
         Write-Host ('Pairing: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'show-pairing.ps1') + '"')
         Write-Host ('Bridge URL: ws://127.0.0.1:' + $state.Port + '/extension')
-        Write-Host 'In Options, create a Windows or WSL profile for your existing OpenCode v1 installation and working directory.'
+        Write-Host 'In Options, create a Windows or WSL profile for your existing OpenCode installation and working directory.'
         Write-Host 'Existing model/provider/auth/session settings are preserved. No OpenCode installation or model request was performed.'
         if ($old) { Write-Host 'Reload AgentBrowser in chrome://extensions after this update.' }
         Write-KeptSummary $kept $skipped
