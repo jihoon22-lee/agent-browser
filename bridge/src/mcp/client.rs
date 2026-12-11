@@ -242,6 +242,18 @@ impl Lanes {
             None => {}
         }
     }
+    /// A call that named `given` came back as `operation`: the Bridge read the caller's name for it.
+    /// The name and the calling conversation follow the operation's lane, so visual input reaches
+    /// the link the operation is pinned to. A lane-0 operation gets no route (see `pick`).
+    fn named(&self, given: &str, operation: &str, lane: usize, session: Option<&str>) {
+        let mut routes = self.routes.lock().unwrap();
+        let owner = match routes.operations.iter().find(|(id, _)| id == operation).map(|(_, owner)| *owner) {
+            Some(owner) => owner,
+            None => { if lane > 0 { Self::remember(&mut routes.operations, operation, lane); } lane }
+        };
+        if owner > 0 { Self::remember(&mut routes.operations, given, owner); }
+        if let Some(session) = session { Self::remember(&mut routes.sessions, session, owner); }
+    }
     fn unbind_operation(&self, operation: &str) {
         self.routes.lock().unwrap().operations.retain(|(id, _)| id != operation);
     }
@@ -583,14 +595,16 @@ impl ServeClient {
                 let op_out = outcome.get("operationId").and_then(Value::as_str);
                 let is_release = name == "browser_tabs" && args["action"] == "release" && outcome["ok"] == true;
                 let ended = matches!(outcome["error"]["code"].as_str(), Some("OPERATION_INVALID" | "CANCELLED"));
+                let given = args.get("operationId").and_then(Value::as_str);
                 if is_release || ended {
-                    if let Some(op) = op_out.or_else(|| args.get("operationId").and_then(Value::as_str)) {
-                        self.lanes.unbind_operation(op);
-                    }
-                } else if let (None, Some(op)) = (args.get("operationId").and_then(Value::as_str), op_out) {
+                    // The operation and the name the call used for it both lose their route.
+                    for op in [op_out, given].into_iter().flatten() { self.lanes.unbind_operation(op); }
+                } else if let (None, Some(op)) = (given, op_out) {
                     // A new operation keeps the lane that created it; a known one stays where it is, and
                     // the calling conversation follows it there (the Bridge pins visual input to that link).
                     self.lanes.settle(op, lane, session);
+                } else if let (Some(given), Some(op)) = (given, op_out) && given != op {
+                    self.lanes.named(given, op, lane, session);
                 }
                 return Ok(outcome);
             }
@@ -753,6 +767,32 @@ mod auth_tests {
         assert_eq!(lanes.lane_for(&json!({"operationId":"op-x"}), Some("ses_parent")), parent, "explicit calls stay on the creating lane");
         assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_child")), parent, "the sub-session's next id-less call follows the operation");
         assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_parent")), parent);
+    }
+
+    #[test]
+    fn a_named_operation_and_its_conversation_follow_the_lane_it_was_made_on() {
+        // A name given at attach: the operation is made and pinned on lane 0.
+        let lanes = Lanes::default();
+        let made = lanes.lane_for(&json!({"action":"attach","operationId":"mine"}), Some("ses_1"));
+        assert_eq!(made, 0);
+        lanes.named("mine", "op-m", made, Some("ses_1"));
+        assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), 0, "the conversation's id-less calls stay with the operation");
+        assert_eq!(lanes.lane_for(&json!({"operationId":"mine"}), Some("ses_1")), 0);
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-m"}), Some("ses_1")), 0);
+        assert!(lanes.routes.lock().unwrap().operations.is_empty(), "no lane-0 routes: the v1 id-less rule reads the last one");
+        // An operation made id-less on a session lane, later named by attach on lane 0.
+        let lanes = Lanes::default();
+        let session_lane = lanes.lane_for(&json!({"action":"attach"}), Some("ses_2"));
+        assert!(session_lane > 0);
+        lanes.settle("op-w", session_lane, Some("ses_2"));
+        let naming = lanes.lane_for(&json!({"action":"attach","operationId":"work"}), Some("ses_2"));
+        assert_eq!(naming, 0, "an unknown name goes to the shared connection");
+        lanes.named("work", "op-w", naming, Some("ses_2"));
+        for args in [json!({"operationId":"work"}), json!({"operationId":"op-w"}), json!({"x":1})] {
+            assert_eq!(lanes.lane_for(&args, Some("ses_2")), session_lane, "{args}");
+        }
+        lanes.unbind_operation("work");
+        assert_eq!(lanes.lane_for(&json!({"operationId":"work"}), Some("ses_2")), 0, "an ended name loses its route");
     }
 
     #[tokio::test]
