@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +123,10 @@ if (args[0] === 'debug' && args[1] === 'agents') { console.log(JSON.stringify([{
 const system = config.agents.judge.system, prompt = args.at(-1);
 const files = args.flatMap((a, i) => a === '-f' ? [args[i + 1]] : []);
 for (const file of files) if (!fs.existsSync(file)) process.exit(3);
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+if (args[0] === 'run' && mode === 'hang') sleep(60000);
+if (mode === 'image-fail' && files[0] === 'image-1.png') process.exit(1);
+if (mode === 'image-fail' && files.length) sleep(300);
 let text;
 if (system.startsWith('You are an expert tasked')) text = '**Key Points**:\\n1. Open the item\\n2. Read the price';
 else if (system.startsWith('You are an expert evaluator')) text = '**Reasoning**: Image ' + files.join(',') + ' via ' + config.model + '\\n**Score**: ' + (prompt.includes('Task') ? (files[0].endsWith('-2.png') ? 2 : 5) : 1);
@@ -193,6 +197,34 @@ test('without the answer flag the history omits it; a crashed or garbled final s
   assertClean(JSON.stringify(crashed));
   assert.deepEqual(readdirSync(f.tmp), []);
   await assert.rejects(judgeTask({ ...options, permittedProvider: 'other' }), /permitted provider/);
+});
+
+test('a failed image call stops the remaining image calls before the temp root is deleted', async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.bin, 'mode'), 'image-fail');
+  const screenshots = Array.from({ length: 8 }, (_, i) => { const path = join(f.runDir, 'trajectory', 'extra-' + i + '.png'); writeFileSync(path, 'x'); return path; });
+  const result = await judgeTask({ task: 'Find X.', actions: ['Open'], screenshots, opencode: f.opencode, globalConfig: f.globalConfig, model, permittedProvider: 'synthvendor', concurrency: 2, tmp: f.tmp });
+  assert.equal(result.status, 'error');
+  assert.match(result.error, /exit 1/);
+  const count = f.calls().length;
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(f.calls().length, count, 'no model call starts after judgeTask returned');
+  assert(f.calls().filter(call => call.args[0] === 'run').length < 8, 'remaining images are not attempted');
+  assert.deepEqual(readdirSync(f.tmp), []);
+});
+
+test('SIGTERM during a call stops the process group and deletes the temp root', async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.bin, 'mode'), 'hang');
+  writeFileSync(join(f.runDir, 'result.json'), JSON.stringify({ taskId: 't1', task: 'Find X.', actions: ['Open'] }));
+  const cli = fileURLToPath(new URL('./judge.mjs', import.meta.url));
+  const child = spawn(process.execPath, [cli, '--run', f.runDir, '--opencode', f.opencode, '--global-config', f.globalConfig], { env: { PATH: process.env.PATH, TMPDIR: f.tmp, AB_MODEL: model, AB_PERMITTED_PROVIDER: 'synthvendor' }, stdio: 'ignore' });
+  const exited = new Promise(resolve => child.on('exit', (code, signal) => resolve({ code, signal })));
+  for (let i = 0; i < 100 && !(existsSync(join(f.bin, 'calls.log')) && f.calls().some(call => call.args[0] === 'run')); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert(f.calls().some(call => call.args[0] === 'run'), 'the hanging model call started');
+  child.kill('SIGTERM');
+  assert.deepEqual(await exited, { code: 143, signal: null });
+  assert.deepEqual(readdirSync(f.tmp), []);
 });
 
 test('writeJudgeFile scrubs what it writes', (t) => {

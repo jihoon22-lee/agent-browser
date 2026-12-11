@@ -178,10 +178,18 @@ async function verify({ opencode, root, config, timeoutMs }) {
   return judgePermissions(JSON.parse((await opencodeCommand(opencode, ['debug', 'agents', '--standalone'], env, work, timeoutMs)).stdout));
 }
 
+/** Bounded concurrency. After the first failure no new item starts, and it rethrows only once
+ * every running item has settled, so cleanup never races a call that is still writing. */
 async function pool(items, limit, work) {
   const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await work(items[i], i); } }));
+  let next = 0, failure = null;
+  await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failure && next < items.length) {
+      const i = next++;
+      try { out[i] = await work(items[i], i); } catch (error) { failure ??= error; }
+    }
+  }));
+  if (failure) throw failure;
   return out;
 }
 
