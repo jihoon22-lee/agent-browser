@@ -79,8 +79,8 @@ v0.9.0 실사이트 측정에서 브라우저 도구 호출의 약 20%가 실패
 ### 검증 (Linux, 실제 실행)
 
 - Bridge `cargo test` 전체(lib 305개), `cargo clippy --all-targets -- -D warnings`, Extension `tsc --noEmit`·단위 테스트 107 files / 1,383 tests, `node scripts/ci-checks.mjs`, `tests/agent/live/failed-calls.test.mjs` 3개 통과.
-- `tests/e2e/issue8-content.spec.ts` 15개 통과(측정 뒤 더한 3개는 수정 전 실패 확인: 컨트롤 없음 2건, `hint` 없음 1건).
-- 전체 E2E: 최종 커밋 `73915a0`에서 **331개 통과 / 9개 선택 실행 제외**(10.2분, Chromium 156.0.8078.4 headless, debug Bridge). 그 앞 커밋 `738a045`의 전체 실행은 판정 작업 두 개가 같이 돌던 중에 329개 통과·1개 실패였다. 실패한 것은 이번 변경과 무관한 사이드 패널 테스트 `V2-10`(이벤트 스트림 재연결 중의 답글)으로, 그 테스트만 30회·그 파일 전체 3회를 다시 돌려 모두 통과했고 원인은 재현하지 못했다.
+- `tests/e2e/issue8-content.spec.ts` 15개 통과(측정 뒤 더한 3개는 수정 전 실패 확인: 컨트롤 없음 2건, `hint` 없음 1건. 포인터 커서 배경막과 이름 있는 버튼 우선도 고치기 전 실패 확인). attach만 든 첫 batch는 Bridge 테스트 `r6_a_first_write_attaches_and_returns_the_page_without_acting`에 더해 고치기 전 실패를 확인했다.
+- 전체 E2E: 최종 코드 커밋 `79eb1bb`에서 **331개 통과 / 9개 선택 실행 제외**(10.3분, Chromium 156.0.8078.4 headless, debug Bridge). 그 앞의 `73915a0`도 같은 결과였다. `738a045`의 전체 실행은 판정 작업 두 개가 같이 돌던 중에 329개 통과·1개 실패였다. 실패한 것은 이번 변경과 무관한 사이드 패널 테스트 `V2-10`(이벤트 스트림 재연결 중의 답글)으로, 그 테스트만 30회·그 파일 전체 3회를 다시 돌려 모두 통과했고 원인은 재현하지 못했다.
 - 측정·확인 폴더(`tests/agent/results`, ignored, 15,573 files)와 추적 파일 580개에서 허용 모델 공급자의 키·주소·호스트·표시 이름·모델 ID·모델 이름을 바이트 단위로 찾아 모두 0건이었다(건수만 확인).
 - **실행하지 않은 것:** Windows exe와 실제 Windows Chrome에서의 이번 변경 확인(CI의 Windows 작업만), 측정 뒤 수정분의 100개 재측정.
 
