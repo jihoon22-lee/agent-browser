@@ -96,9 +96,9 @@ pub(crate) fn code_mode_guide(visible: &[&tools::ToolDef]) -> String {
     let ns = CODE_MODE_SERVER;
     let mut text = format!("Call these tools only inside `execute`, as `await tools.{ns}.browser_tabs({{action: 'attach'}})`. All tools and arguments are below (? = optional): no `search` needed.
 In a panel request, calls bind to it: omit requestId and operationId. Otherwise start with browser_tabs attach (current page) or new (url) with the Browser context requestId; after that, operationId may be omitted.
-Look first: one `execute` that only attaches (or opens) and returns its page. Read it, then ONE script with every step you can already determine. Do not script against names you have not seen, except ones the task gives (as find).
+Look first: one `execute` that only attaches (or opens) and returns its page. Read it, then ONE script with every step you can already determine. Script only names you have seen or the task gives (as find).
 Every call returns a value and never throws: {{ok, tool, operationId, verified, data, page?, error?}}. Check ok; if false, return error.code, error.message and page at once.
-page is the page after the call: {{url, title, tabId, text, elements: [{{ref, role, name, …}}], more?}} (more: snapshot offsets to read on). Target by ref from a page you were given, or by find = the visible name; find also works after the page changed.
+page is the page after the call: {{url, title, tabId, text, elements: [{{ref, role, name, …}}], more?}} (more: offsets to read on); a call that left the page unchanged (fill) returns no page. Target by ref from a page you saw, or find = the visible name (works after the page changed).
 Keep each result in its own const; return only what the answer needs.
 Example. First: return (await tools.{ns}.browser_tabs({{action: 'attach'}})).page
 Then:
@@ -126,6 +126,8 @@ pub(crate) fn page_view(snapshot: &serde_json::Value) -> Option<serde_json::Valu
     let mut page = serde_json::json!({"url": snapshot["url"], "title": snapshot["title"], "tabId": snapshot["tabId"],
         "snapshotId": snapshot["snapshotId"], "text": text.join("\n"), "elements": elements});
     if snapshot["loading"] == true { page["loading"] = serde_json::json!(true); }
+    // An empty page from a query is otherwise indistinguishable from an empty page.
+    if snapshot["queryMatched"] == false { page["queryMatched"] = serde_json::json!(false); }
     let top = frames.iter().find(|frame| frame["frameId"] == 0).or(frames.first());
     let mut more = serde_json::Map::new();
     if let Some(offset) = top.and_then(|frame| frame["text"]["nextOffset"].as_u64()) { more.insert("offset".into(), offset.into()); }
@@ -429,6 +431,20 @@ mod code_mode_tests {
         whole["framesNextOffset"] = json!(20);
         assert_eq!(page_view(&whole).unwrap()["more"], json!({"frameOffset": 20}));
         assert!(page_view(&json!({"text": "not a snapshot"})).is_none());
+    }
+
+    #[test]
+    fn a_query_that_matched_nothing_says_so_in_the_page() {
+        let mut read = snapshot();
+        read["queryMatched"] = json!(false);
+        assert_eq!(page_view(&read).unwrap()["queryMatched"], false);
+        assert!(page_view(&snapshot()).unwrap().get("queryMatched").is_none());
+    }
+
+    #[test]
+    fn the_guide_says_a_call_that_left_the_page_as_it_was_returns_no_page() {
+        let guide = code_mode_guide(&all_tools());
+        assert!(guide.contains("no page"), "{guide}");
     }
 
     #[test]
