@@ -237,6 +237,15 @@ fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
     };
     if name == "browser_select" && !map.contains_key("checked") { rename(map, "option", &["label", "value"]); }
     if name == "browser_fill" { rename(map, "text", &["value"]); }
+    // A waitFor written as a list of its one object, or as `[condition, text]`, is that object.
+    if matches!(name, "browser_click" | "browser_press") && let Some(Value::Array(list)) = map.get("waitFor") {
+        let meant = match list.as_slice() {
+            [one @ Value::Object(_)] => Some(one.clone()),
+            [Value::String(key), Value::String(text)] if CONDITIONS.contains(&key.as_str()) => Some(serde_json::json!({key: text})),
+            _ => None,
+        };
+        if let Some(meant) = meant { map.insert("waitFor".into(), meant); }
+    }
     // An empty condition is no condition, and a click or key left with none waits for nothing more
     // than it always does.
     if matches!(name, "browser_click" | "browser_press") && let Some(wait) = map.get_mut("waitFor").and_then(Value::as_object_mut) {

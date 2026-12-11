@@ -621,6 +621,32 @@ async fn arguments_a_model_plainly_meant_are_read_as_meant() {
     assert_eq!(kept.sent[0].1["waitFor"], json!({"text":"저장됨"}));
 }
 
+/// A waitFor written as a list holding one object, or as `[condition, text]`, is read as that object.
+#[tokio::test]
+async fn a_wait_for_written_as_a_list_is_read_as_its_one_condition() {
+    let ok = |_: &ServerState, _: &str, _: &str, _: &Value| now(json!({"executed":true,"verified":{}}));
+    let run = batch(json!([
+        {"tool":"click","ref":"s1f0e4","waitFor":[{"text":"Select a date","timeoutMs":10000}]},
+        {"tool":"press","key":"Enter","waitFor":["urlIncludes","search"]},
+        {"tool":"click","ref":"s1f0e4","waitFor":[{"textGone":""}]},
+    ]), ok).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(run.sent[0].1["waitFor"], json!({"text":"Select a date","timeoutMs":10000}));
+    assert_eq!(run.sent[1].1["waitFor"], json!({"urlIncludes":"search"}));
+    assert!(run.sent[2].1.get("waitFor").is_none(), "an empty condition inside the list is still no condition");
+    let single = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "waitFor": ["textGone", "Loading"]})).await
+    }), ok).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert_eq!(single.sent[0].1["waitFor"], json!({"textGone":"Loading"}));
+    // Any other list keeps its refusal: what it means is not plain.
+    for wait in [json!([{"text":"a"},{"text":"b"}]), json!(["refGone","s1f0e1"]), json!(["text","a","b"]), json!(["text", 3]), json!([])] {
+        let refused = batch(json!([{"tool":"click","ref":"s1f0e4","waitFor":wait.clone()}]), ok).await;
+        assert!(refused.outcome.error.as_ref().is_some_and(|e| e.message.contains("must be an object")), "{wait}: {:?}", refused.outcome.error);
+        assert!(refused.sent.is_empty());
+    }
+}
+
 /// A wait that names no condition is a pause of that long (the extension caps it), as a step and a call.
 #[tokio::test]
 async fn a_wait_with_only_a_time_is_a_pause() {
