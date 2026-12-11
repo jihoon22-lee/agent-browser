@@ -44,7 +44,21 @@ pub struct RuntimeRecord {
     pub bridge_executable: Option<String>,
     #[serde(default)]
     pub wsl_keeper: Option<interop::Keeper>,
+    /// The key the overlay registered the browser MCP server under for this launch. Records written
+    /// before Code Mode have none and used `browser`. A changed setting applies to the next launch only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server: Option<String>,
 }
+
+impl RuntimeRecord {
+    pub fn mcp_key(&self) -> &str { self.mcp_server.as_deref().unwrap_or(NATIVE_SERVER) }
+}
+
+/// The MCP server key of the browser tools everywhere but a Bridge-started v2 runtime in Code Mode.
+pub const NATIVE_SERVER: &str = "browser";
+/// Whether a Bridge-started OpenCode v2 runtime offers the browser tools through Code Mode when the
+/// user has not chosen. The only place the default is decided.
+pub const CODE_MODE_DEFAULT: bool = false;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PortReservation { pub port: u16, pub controller: Identity }
@@ -114,6 +128,22 @@ impl Manager {
     pub fn list(&self) -> Result<Value, RpcError> {
         let config = self.store.read()?;
         Ok(json!({"profiles":config.profiles.values().map(Profile::summary).collect::<Vec<_>>(),"defaultProfileId":config.default_profile_id}))
+    }
+    /// The settings of the runtimes this Bridge starts: the effective value, the Bridge's default, and
+    /// whether the user chose one.
+    pub fn settings(&self) -> Result<Value, RpcError> {
+        let chosen = self.store.read()?.code_mode;
+        Ok(json!({"codeMode":chosen.unwrap_or(CODE_MODE_DEFAULT),"codeModeDefault":CODE_MODE_DEFAULT,"codeModeChosen":chosen.is_some()}))
+    }
+    /// `codeMode`: true or false to choose, null to go back to the default. Applies from the next start.
+    pub fn save_settings(&self, params: &Value) -> Result<Value, RpcError> {
+        let code_mode = match params.get("codeMode") {
+            Some(Value::Bool(on)) => Some(*on),
+            Some(Value::Null) => None,
+            _ => return Err(invalid("codeMode must be true, false or null")),
+        };
+        self.store.update(|config| { config.code_mode = code_mode; Ok(()) })?;
+        self.settings()
     }
     pub fn save(&self, profile: Profile, make_default: bool) -> Result<Value, RpcError> { self.save_mode(profile,make_default,false) }
     pub fn save_new(&self, profile: Profile, make_default: bool) -> Result<Value, RpcError> { self.save_mode(profile,make_default,true) }
@@ -235,7 +265,8 @@ impl Manager {
         env.insert("OPENCODE_SERVER_USERNAME".into(), "opencode".into());
         env.insert("OPENCODE_SERVER_PASSWORD".into(), password.clone());
         env.insert("AGENT_BROWSER_RUNTIME_ID".into(), instance.clone());
-        self.overlay_for(profile, &mut env, api)?;
+        // Read at each launch, so a changed setting applies from the next start and survives a Bridge restart.
+        let server_key = self.overlay_for(profile, &mut env, api, self.store.read()?.code_mode.unwrap_or(CODE_MODE_DEFAULT))?;
         let mut serve_args = vec!["serve".into(), "--hostname".into(), "127.0.0.1".into(), "--port".into(), port.to_string(), "--cors".into(), origin.into()];
         if api == ApiVersion::V1 {
             serve_args.push("--pure".into());
@@ -248,8 +279,10 @@ impl Manager {
         } else {
             let (program, args) = native_command(executable, serve_args);
             let launcher = process::spawn(&program, &args, Some(&profile.directory), &env).map_err(os_failure("Cannot launch OpenCode; check the executable, working directory, and environment"))?;
-            RuntimeRecord {profile_id:profile.id.clone(),instance,base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher,server:None,wsl_owner_file:None,version:None,api_version:known_api,api_guess,capabilities:None,bridge_port:Some(self.port),bridge_executable:std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),wsl_keeper:None}
+            RuntimeRecord {profile_id:profile.id.clone(),instance,base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password,launcher,server:None,wsl_owner_file:None,version:None,api_version:known_api,api_guess,capabilities:None,bridge_port:Some(self.port),bridge_executable:std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),wsl_keeper:None,mcp_server:None}
         };
+        // Recorded only when it is not the usual one, so a native launch writes the record it always did.
+        record.mcp_server = (server_key != NATIVE_SERVER).then(|| server_key.to_string());
         if profile.kind != Kind::Wsl {
             // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
             if let Err(error) = self.store.update(|config| { config.reservations.remove(&profile.id); config.runtimes.insert(record.profile_id.clone(), record.clone()); Ok(()) }) {
@@ -327,36 +360,45 @@ impl Manager {
     }
     #[cfg(test)]
     fn overlay(&self, profile: &Profile, env: &mut BTreeMap<String,String>) -> Result<(), RpcError> {
-        self.overlay_for(profile, env, ApiVersion::V1)
+        self.overlay_for(profile, env, ApiVersion::V1, false).map(|_| ())
     }
-    fn overlay_for(&self, profile: &Profile, env: &mut BTreeMap<String,String>, api: ApiVersion) -> Result<(), RpcError> {
+    /// Writes the browser MCP server into the runtime's config overlay and returns the key it used:
+    /// `agentbrowser` with Code Mode for v2 when `code_mode` is on, `browser` with native tools otherwise.
+    fn overlay_for(&self, profile: &Profile, env: &mut BTreeMap<String,String>, api: ApiVersion, code_mode: bool) -> Result<&'static str, RpcError> {
+        let code_mode = code_mode && api == ApiVersion::V2;
         let existing = env.get("OPENCODE_CONFIG_CONTENT").cloned().or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok());
         let mut overlay: Value = existing.map(|text| serde_json::from_str(&text).map_err(|_| invalid("OPENCODE_CONFIG_CONTENT must be a JSON object"))).transpose()?.unwrap_or_else(|| json!({}));
         let object = overlay.as_object_mut().ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT must be a JSON object"))?;
         let mcp = object.entry("mcp").or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT.mcp must be an object"))?;
         let exe = std::env::current_exe().map_err(|_| failure("Cannot resolve the Bridge executable"))?.to_string_lossy().into_owned();
         let exe = if profile.kind == Kind::Wsl { process::windows_to_wsl(&exe).ok_or_else(|| invalid("The Bridge executable must be on a Windows drive for WSL profiles"))? } else { exe };
-        let mut mcp_env = json!({"AGENT_BROWSER_HOME":self.home.to_string_lossy(), "AGENT_BROWSER_PORT":self.port.to_string()});
         // The proxy names this launch so the server can bind a guarded panel request.
         let runtime_id = env.get("AGENT_BROWSER_RUNTIME_ID").cloned();
-        if let Some(id) = &runtime_id { mcp_env["AGENT_BROWSER_RUNTIME_ID"] = json!(id); }
         // A serve started by the proxy must not keep this profile's variables (see PROFILE_ENV_KEYS).
         // Keys the Bridge already has are not listed: the proxy cannot restore their original value.
         let added: Vec<&str> = profile.env.iter().flatten().map(|(key,_)| key.as_str()).filter(|key| *key != "OPENCODE_CONFIG_CONTENT" && std::env::var_os(key).is_none()).collect();
-        if !added.is_empty() { mcp_env[crate::mcp::client::PROFILE_ENV_KEYS] = json!(added.join(",")); }
-        if profile.kind == Kind::Wsl {
-            let forwarded: Vec<String> = mcp_env.as_object().into_iter().flatten().map(|(key,_)| format!("{key}/w")).collect();
-            mcp_env["WSLENV"] = json!(forwarded.join(":"));
-        }
-        if api == ApiVersion::V2 {
+        let mcp_env = mcp_environment(&self.home, self.port, runtime_id.as_deref(), &added, profile.kind == Kind::Wsl, code_mode);
+        let key = if api == ApiVersion::V2 {
             let servers = mcp.entry("servers").or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT.mcp.servers must be an object"))?;
-            // Native tools, not Code Mode: there OpenCode describes a server named `browser` as its own desktop-app
-            // browser and hides the tool schemas (2.4.5 and 2.5.1).
-            servers.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":false}));
+            if code_mode {
+                // Code Mode under its own name: OpenCode describes a server named `browser` as its own
+                // desktop-app browser (2.4.5 and 2.5.1). The `browser` entry the installer wrote into the
+                // user's own settings, or an inherited overlay's, would be a second copy of the same tools
+                // next to it. Only a whole entry with `disabled: true` turns it off; a partial one is
+                // ignored (2.5.1, measured 2026-12-11).
+                servers.insert(NATIVE_SERVER.into(), json!({"type":"local","command":[&exe,"mcp"],"disabled":true}));
+                servers.insert(crate::mcp::CODE_MODE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":true}));
+                crate::mcp::CODE_MODE_SERVER
+            } else {
+                // Native tools: in Code Mode OpenCode hides the tool schemas and describes `browser` as its own browser.
+                servers.insert(NATIVE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":false}));
+                NATIVE_SERVER
+            }
         } else {
-            mcp.insert("browser".into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"enabled":true}));
-        }
-        env.insert("OPENCODE_CONFIG_CONTENT".into(), overlay.to_string()); Ok(())
+            mcp.insert(NATIVE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"enabled":true}));
+            NATIVE_SERVER
+        };
+        env.insert("OPENCODE_CONFIG_CONTENT".into(), overlay.to_string()); Ok(key)
     }
     async fn inspect(&self, profile: &Profile, record: &mut RuntimeRecord) -> Result<Inspection,RpcError> {
         if profile.kind == Kind::Wsl {
@@ -479,7 +521,7 @@ impl Manager {
     fn record_for_tests(&self, profile: Value, instance: &str, base_url: &str, api_version: Option<ApiVersion>) {
         let profile: Profile = serde_json::from_value(profile).expect("test profile");
         let identity = process::identity(std::process::id()).expect("test process identity");
-        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord{profile_id:profile.id.clone(),instance:instance.into(),base_url:base_url.into(),username:"opencode".into(),password:"test".into(),launcher:identity,server:None,wsl_owner_file:None,version:None,api_version,api_guess:None,capabilities:None,bridge_port:Some(self.port),bridge_executable:None,wsl_keeper:None,mcp_server:None};
         self.store.update(|config| { config.profiles.insert(profile.id.clone(), profile); Ok(()) }).expect("store test profile");
         self.persist(&record).expect("store test runtime");
     }
@@ -666,7 +708,9 @@ impl Manager {
             if status["state"] == "ready" || status["httpReady"] == true {
                 let is_v2 = status["apiVersion"] == "v2";
                 let mcp = self.diagnostic_api(&profile, if is_v2 { "api/mcp" } else { "mcp" }, is_v2).await;
-                checks.push(diagnostics::mcp_check(&id,profile.kind != Kind::External,mcp.as_ref()));
+                // A managed runtime is checked under the key it was started with; an external one under `browser`.
+                let server = self.store.read().ok().and_then(|config| config.runtimes.get(&id).filter(|_| profile.kind != Kind::External).map(|record| record.mcp_key().to_string())).unwrap_or_else(|| NATIVE_SERVER.into());
+                checks.push(diagnostics::mcp_check(&id,profile.kind != Kind::External,&server,mcp.as_ref()));
                 let (providers_ok, provider_count, model_count) = if is_v2 {
                     let providers = self.diagnostic_api(&profile, "api/provider", true).await;
                     let models = self.diagnostic_api(&profile, "api/model", true).await;
@@ -768,6 +812,20 @@ fn ended(record: &RuntimeRecord) -> bool {
     record.wsl_owner_file.is_none() && process::exited(&record.launcher) && record.server.as_ref().is_none_or(process::exited)
 }
 fn starting(id: &str, profile: &Profile) -> Value { json!({"profileId":id,"state":"starting","directory":profile.directory,"owned":false,"reason":"PROFILE_OPERATION_IN_PROGRESS"}) }
+/// The browser MCP proxy's environment: where the Bridge is, which launch started it, the profile
+/// variables it must not pass on, and Code Mode. A WSL proxy gets each one through `WSLENV`.
+fn mcp_environment(home: &std::path::Path, port: u16, runtime_id: Option<&str>, added: &[&str], wsl: bool, code_mode: bool) -> Value {
+    let mut mcp_env = json!({"AGENT_BROWSER_HOME":home.to_string_lossy(), "AGENT_BROWSER_PORT":port.to_string()});
+    if let Some(id) = runtime_id { mcp_env["AGENT_BROWSER_RUNTIME_ID"] = json!(id); }
+    if !added.is_empty() { mcp_env[crate::mcp::client::PROFILE_ENV_KEYS] = json!(added.join(",")); }
+    if code_mode { mcp_env[crate::mcp::CODE_MODE_ENV] = json!("1"); }
+    if wsl {
+        let forwarded: Vec<String> = mcp_env.as_object().into_iter().flatten().map(|(key,_)| format!("{key}/w")).collect();
+        mcp_env["WSLENV"] = json!(forwarded.join(":"));
+    }
+    mcp_env
+}
+
 fn info(profile: &Profile, record: &RuntimeRecord, state: &str, secrets: bool, home: &std::path::Path) -> Value {
     let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"apiVersion":record.api_version.unwrap_or(ApiVersion::V1),"owned":true,"attachCommand":attach(&profile.id,home)});
     if let Some(capabilities) = &record.capabilities { value["capabilities"] = json!(capabilities); }
@@ -923,7 +981,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows","directory":"C:\\w","executable":"C:\\o\\opencode.exe"})).unwrap();
         manager.store.update(|config| { config.profiles.insert("p".into(), profile); Ok(()) }).unwrap();
-        manager.persist(&RuntimeRecord{profile_id:"p".into(),instance:"rid-now".into(),base_url:base,username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord{profile_id:"p".into(),instance:"rid-now".into(),base_url:base,username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None}).unwrap();
         let found = manager.busy_sessions("rid-now","C:\\w").await.unwrap();
         assert_eq!((found.profile_id.as_str(),found.wsl),("p",false));
         let mut busy = found.busy; busy.sort(); assert_eq!(busy,vec!["ses_a","ses_c"]);
@@ -1194,7 +1252,7 @@ mod tests {
         let manager = Manager::new(home.path().into(), 54321);
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":"/fixture","executable":"/fixture/opencode"})).unwrap();
         let mut env = BTreeMap::from([("OPENCODE_CONFIG_CONTENT".into(), json!({"mcp":{"servers":{"other":{"type":"local","command":["x"]}}}}).to_string())]);
-        manager.overlay_for(&profile, &mut env, ApiVersion::V2).unwrap();
+        manager.overlay_for(&profile, &mut env, ApiVersion::V2, false).unwrap();
         let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         assert_eq!(value["mcp"]["servers"]["other"]["type"], "local");
         assert_eq!(value["mcp"]["servers"]["browser"]["disabled"], false);
@@ -1209,17 +1267,100 @@ mod tests {
         let manager = Manager::new(home.path().into(), 54321);
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":"/fixture","executable":"/fixture/opencode"})).unwrap();
         let mut env = BTreeMap::new();
-        manager.overlay_for(&profile, &mut env, ApiVersion::V2).unwrap();
+        manager.overlay_for(&profile, &mut env, ApiVersion::V2, false).unwrap();
         let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         assert_eq!(value["mcp"]["servers"]["browser"]["codemode"], false);
         let mut v1 = BTreeMap::new();
-        manager.overlay_for(&profile, &mut v1, ApiVersion::V1).unwrap();
+        manager.overlay_for(&profile, &mut v1, ApiVersion::V1, false).unwrap();
         let value: Value = serde_json::from_str(&v1["OPENCODE_CONFIG_CONTENT"]).unwrap();
         assert!(value["mcp"]["browser"].get("codemode").is_none(), "v1 has no Code Mode option");
     }
 
+    fn fixture_profile() -> Profile {
+        serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":"/fixture","executable":"/fixture/opencode"})).unwrap()
+    }
+
+    #[test]
+    fn with_code_mode_off_or_on_v1_the_overlay_is_what_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::new(home.path().into(), 54321);
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let environment = json!({"AGENT_BROWSER_HOME":home.path().to_string_lossy(),"AGENT_BROWSER_PORT":"54321","AGENT_BROWSER_RUNTIME_ID":"rid-1"});
+        let run = |api, code_mode| {
+            let mut env = BTreeMap::from([("AGENT_BROWSER_RUNTIME_ID".to_string(),"rid-1".to_string())]);
+            let key = manager.overlay_for(&fixture_profile(), &mut env, api, code_mode).unwrap();
+            (key, env["OPENCODE_CONFIG_CONTENT"].clone())
+        };
+        let v2 = json!({"mcp":{"servers":{"browser":{"type":"local","command":[exe,"mcp"],"environment":environment,"disabled":false,"codemode":false}}}}).to_string();
+        let v1 = json!({"mcp":{"browser":{"type":"local","command":[exe,"mcp"],"environment":environment,"enabled":true}}}).to_string();
+        assert_eq!(run(ApiVersion::V2, false), ("browser", v2));
+        assert_eq!(run(ApiVersion::V1, false), ("browser", v1.clone()));
+        assert_eq!(run(ApiVersion::V1, true), ("browser", v1), "v1 has no Code Mode");
+    }
+
+    #[test]
+    fn code_mode_registers_one_agentbrowser_server_with_code_mode_on() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::new(home.path().into(), 54321);
+        let own = json!({"type":"local","command":["/old/bridge","mcp"],"environment":{"AGENT_BROWSER_HOME":"/old","AGENT_BROWSER_PORT":"1"},"disabled":false,"codemode":false});
+        let inherited = json!({"mcp":{"servers":{"browser":own,"other":{"type":"local","command":["x"]}}}}).to_string();
+        let mut env = BTreeMap::from([("OPENCODE_CONFIG_CONTENT".to_string(), inherited), ("AGENT_BROWSER_RUNTIME_ID".to_string(),"rid-1".to_string())]);
+        let key = manager.overlay_for(&fixture_profile(), &mut env, ApiVersion::V2, true).unwrap();
+        assert_eq!(key, crate::mcp::CODE_MODE_SERVER);
+        let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        let servers = value["mcp"]["servers"].as_object().unwrap();
+        let server = &servers["agentbrowser"];
+        assert_eq!(server["codemode"], true);
+        assert_eq!(server["disabled"], false);
+        assert_eq!(server["command"][1], "mcp");
+        assert_eq!(server["environment"]["AGENT_BROWSER_CODEMODE"], "1");
+        assert_eq!(server["environment"]["AGENT_BROWSER_RUNTIME_ID"], "rid-1");
+        assert_eq!(server["environment"]["AGENT_BROWSER_PORT"], "54321");
+        // The earlier entry, and the one the installer wrote into the user's own settings, would be a second
+        // active copy: a whole entry with disabled:true replaces it.
+        assert_eq!(servers["browser"], json!({"type":"local","command":[server["command"][0].clone(),"mcp"],"disabled":true}), "{value}");
+        assert_eq!(servers.values().filter(|entry| entry["disabled"] == false).count(), 1, "one active browser server: {value}");
+        assert_eq!(servers["other"]["command"], json!(["x"]), "other servers stay");
+    }
+
+    #[test]
+    fn a_wsl_proxy_gets_the_code_mode_variable_through_wslenv() {
+        let environment = mcp_environment(std::path::Path::new("/home"), 4317, Some("rid-1"), &["AB_ADDED"], true, true);
+        let forwarded: Vec<&str> = environment["WSLENV"].as_str().unwrap().split(':').collect();
+        for key in ["AGENT_BROWSER_HOME/w", "AGENT_BROWSER_PORT/w", "AGENT_BROWSER_RUNTIME_ID/w", "AGENT_BROWSER_PROFILE_ENV_KEYS/w", "AGENT_BROWSER_CODEMODE/w"] {
+            assert!(forwarded.contains(&key), "{key} in {forwarded:?}");
+        }
+        let native = mcp_environment(std::path::Path::new("/home"), 4317, Some("rid-1"), &[], true, false);
+        assert!(native.get("AGENT_BROWSER_CODEMODE").is_none() && !native["WSLENV"].as_str().unwrap().contains("CODEMODE"));
+        assert!(mcp_environment(std::path::Path::new("/home"), 4317, None, &[], false, true).get("WSLENV").is_none());
+    }
+
+    #[test]
+    fn the_code_mode_setting_starts_at_the_bridge_default_and_is_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::new(home.path().into(), 54321);
+        assert_eq!(manager.settings().unwrap(), json!({"codeMode":CODE_MODE_DEFAULT,"codeModeDefault":CODE_MODE_DEFAULT,"codeModeChosen":false}));
+        manager.save_settings(&json!({"codeMode":!CODE_MODE_DEFAULT})).unwrap();
+        let reopened = Manager::new(home.path().into(), 54321);
+        assert_eq!(reopened.settings().unwrap()["codeMode"], !CODE_MODE_DEFAULT);
+        assert_eq!(reopened.settings().unwrap()["codeModeChosen"], true);
+        assert!(reopened.save_settings(&json!({"codeMode":"yes"})).is_err());
+        // null goes back to the default.
+        assert_eq!(reopened.save_settings(&json!({"codeMode":null})).unwrap()["codeModeChosen"], false);
+        assert!(!std::fs::read_to_string(home.path().join("runtime.json")).unwrap().contains("codeMode"), "an unchosen setting is not written");
+    }
+
+    #[test]
+    fn a_record_names_the_server_it_was_started_with() {
+        let old: RuntimeRecord = serde_json::from_value(serde_json::to_value(native_record(process::identity(std::process::id()).unwrap())).unwrap()).unwrap();
+        assert_eq!(old.mcp_key(), "browser", "records from before Code Mode used browser");
+        assert!(serde_json::to_value(&old).unwrap().get("mcpServer").is_none());
+        let mut code = old.clone(); code.mcp_server = Some("agentbrowser".into());
+        assert_eq!(code.mcp_key(), "agentbrowser");
+    }
+
     fn native_record(launcher: Identity) -> RuntimeRecord {
-        RuntimeRecord{profile_id:"p".into(),instance:"rid".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"private".into(),launcher,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}
+        RuntimeRecord{profile_id:"p".into(),instance:"rid".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"private".into(),launcher,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None}
     }
     // No process can have this id: Linux caps PIDs far below it and Windows PIDs are multiples of four.
     fn gone() -> Identity { Identity{pid:4_000_000_001,created:1,image:"ended-fixture".into()} }
@@ -1365,7 +1506,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let owned = process::spawn("/bin/sleep",&["60".into()],None,&BTreeMap::new()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None};
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let result = manager.verify_listener(&profile,&mut record).await;
         let alive = process::matches(&owned);
@@ -1379,7 +1520,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let own = process::identity(std::process::id()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own.clone(),server:Some(own),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own.clone(),server:Some(own),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None};
         manager.persist(&record).unwrap();
         let file = || std::fs::metadata(home.path().join("runtime.json")).unwrap().ino();
         let before = file();
@@ -1394,7 +1535,7 @@ mod stop_all_tests {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),4317);
         let own = process::identity(std::process::id()).unwrap();
         let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap();
-        manager.persist(&RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:9".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:9".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:own,server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None}).unwrap();
         let held = manager.operation_lock("fixture").unwrap();
         let busy = manager.diagnostic_api(&profile,"mcp",false).await.unwrap_err();
         assert!(busy.message.contains("Another operation"),"{}",busy.message);
@@ -1410,7 +1551,7 @@ mod stop_all_tests {
         let external = process::spawn("/bin/sleep",&["60".into()],None,&BTreeMap::new()).unwrap();
         let managed: Profile = serde_json::from_value(json!({"id":"owned","name":"Owned fixture","kind":"windows","directory":home.path(),"executable":"/bin/sleep"})).unwrap(); manager.save(managed,false).unwrap();
         let other: Profile = serde_json::from_value(json!({"id":"external","name":"External fixture","kind":"external","directory":"/fixture","baseUrl":"http://127.0.0.1:65530"})).unwrap(); manager.save(other,false).unwrap();
-        manager.persist(&RuntimeRecord {profile_id:"owned".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord {profile_id:"owned".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture-private".into(),launcher:owned.clone(),server:Some(owned.clone()),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None}).unwrap();
         let result = manager.stop_all().await.unwrap();
         assert_eq!(result["stoppedProfiles"],json!(["owned"])); assert_eq!(result["skippedExternal"],json!(["external"])); assert_eq!(result["errors"],json!([]));
         assert!(!process::matches(&owned)); assert!(process::matches(&external)); assert!(!result.to_string().contains("fixture-private"));
@@ -1442,7 +1583,7 @@ mod overlay_identity_tests {
     #[test]
     fn overlay_reuse_requires_same_port_and_an_existing_original_bridge_executable() {
         let home = tempfile::tempdir().unwrap(); let manager = Manager::new(home.path().into(),54321); let executable = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:4096".into(),username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(54321),bridge_executable:Some(executable),wsl_keeper:None};
+        let mut record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:4096".into(),username:"opencode".into(),password:"private".into(),launcher:process::identity(std::process::id()).unwrap(),server:None,wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(54321),bridge_executable:Some(executable),wsl_keeper:None,mcp_server:None};
         assert!(manager.overlay_current(&record)); record.bridge_port = Some(4317); assert!(!manager.overlay_current(&record));
         record.bridge_port = Some(54321); record.bridge_executable = Some(home.path().join("removed-bridge.exe").to_string_lossy().into_owned()); assert!(!manager.overlay_current(&record));
     }
@@ -1578,7 +1719,7 @@ mod wsl_persist_failure_tests {
         args.extend(["--exec".into(),"/usr/bin/setsid".into(),"--wait".into(),"/bin/sh".into(),"-c".into(),format!("sleep 1; {WSL_LAUNCH}"),"fixture".into(),"/tmp".into(),mapped.clone(),"fixture".into(),"/bin/sh".into(),"-c".into(),"printf executed > \"$1\"; exec /bin/sleep 10".into(),"fixture".into(),executed_linux]);
         let mut env = BTreeMap::from([("AGENT_BROWSER_RUNTIME_ID".into(),"fixture".into())]); forward_wsl_env(&mut env);
         let launcher = process::spawn(&process::wsl_executable(),&args,None,&env).unwrap();
-        let record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture".into(),launcher,server:None,wsl_owner_file:Some(mapped),version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None};
+        let record = RuntimeRecord {profile_id:"fixture".into(),instance:"fixture".into(),base_url:"http://127.0.0.1:65531".into(),username:"opencode".into(),password:"fixture".into(),launcher,server:None,wsl_owner_file:Some(mapped),version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(4317),bridge_executable:None,wsl_keeper:None,mcp_server:None};
         let pending = std::fs::read_to_string(&owner).unwrap() == "pending fixture\n";
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let persist_failed = manager.persist(&record).is_err();
@@ -1639,7 +1780,7 @@ mod issue8_runtime_tests {
         let profile:Profile=serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":home.path(),"executable":home.path().join("absent-opencode.exe")})).unwrap();
         manager.save(profile,false).unwrap();
         let identity=process::identity(std::process::id()).unwrap();
-        manager.persist(&RuntimeRecord{profile_id:"fixture".into(),instance:"fixture".into(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password:"private-fixture-password".into(),launcher:identity.clone(),server:Some(identity),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(0),bridge_executable:Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),wsl_keeper:None}).unwrap();
+        manager.persist(&RuntimeRecord{profile_id:"fixture".into(),instance:"fixture".into(),base_url:format!("http://127.0.0.1:{port}"),username:"opencode".into(),password:"private-fixture-password".into(),launcher:identity.clone(),server:Some(identity),wsl_owner_file:None,version:None,api_version:None,api_guess:None,capabilities:None,bridge_port:Some(0),bridge_executable:Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),wsl_keeper:None,mcp_server:None}).unwrap();
         let status=manager.status("fixture").await.unwrap();
         assert_eq!(status["state"],"error");
         let doctor=manager.doctor(Some("fixture")).await.unwrap();server.abort();
@@ -1685,7 +1826,7 @@ mod issue8_runtime_tests {
             profile_id: "p1".into(), instance: "inst".into(), base_url: format!("http://127.0.0.1:{overlay_port}"),
             username: "opencode".into(), password: "pw".into(), launcher: identity.clone(), server: Some(identity),
             wsl_owner_file: None, version: None, api_version: None, api_guess: None, capabilities: None, bridge_port: Some(9999),
-            bridge_executable: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()), wsl_keeper: None,
+            bridge_executable: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()), wsl_keeper: None, mcp_server: None,
         }).unwrap();
         let st = manager.status("p1").await.unwrap();
         drop(overlay_listener);

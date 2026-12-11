@@ -67,7 +67,7 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run` |
+| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set` |
 | Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` |
 | serve → Extension | `browser.*` 명령(`browser.click` 등) |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
@@ -131,6 +131,8 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 | `runtime.status` | `{profileId:string, includeConnection?:boolean}` | 서버를 시작하지 않고 현재 상태 확인. 인증된 Extension이 includeConnection을 요청한 ready 응답만 HTTP 인증정보 포함 |
 | `runtime.stop` | `{profileId:string}` | 소유권이 확인된 관리 서버만 종료. `{stopped:boolean}` 반환 |
 | `doctor.run` | `{profileId?:string}` | 지정 프로필 또는 모든 프로필의 실행 파일·연결·MCP·모델 메타데이터 진단 |
+| `settings.get` | `{}` | Bridge가 시작하는 런타임의 설정. `{codeMode, codeModeDefault, codeModeChosen}` |
+| `settings.set` | `{codeMode:boolean\|null}` | 코드 모드 선택을 `runtime.json`에 저장(`null`은 Bridge 기본값으로 되돌림). 다음 런타임 시작부터 적용 |
 
 런타임 결과의 공통 필드는 `profileId`, `directory`, `state`, `owned`다. `state`는 `ready`, `stopped`, `starting`, `error`이고 연결 가능하면 `baseUrl`, `version`, `attachCommand`가 추가된다. 관리 서버 실패에는 `error` 설명이 추가된다. `runtime.ensure`는 정상 RPC 응답(`ok:true`) 안에 `state:"error"`를 반환할 수 있으므로 호출자는 두 상태를 구분해야 한다.
 

@@ -316,20 +316,24 @@ pub(super) async fn browser_mcp(profile: &Profile, record: &RuntimeRecord) -> Re
         return Err(failure("Browser MCP status returned an error"));
     }
     let value = limited_json(response, 1024 * 1024).await?;
-    let connected = if is_v2 {
-        value["data"]
-            .as_array()
-            .and_then(|servers| servers.iter().find(|entry| entry["name"].as_str() == Some("browser")))
-            .is_some_and(|entry| entry["status"]["status"].as_str() == Some("connected"))
-    } else {
-        value["browser"]["status"] == "connected"
-    };
-    if !connected {
+    if !server_connected(&value, is_v2, record.mcp_key()) {
         return Err(failure(
             "OpenCode HTTP is available but browser MCP is not connected; inspect WSL interop and the Bridge executable",
         ));
     }
     Ok(())
+}
+
+/// Whether the MCP status lists `server` (the key this launch registered) as connected. Another entry,
+/// such as the user's own `browser` beside a Code Mode `agentbrowser`, does not count.
+fn server_connected(value: &Value, is_v2: bool, server: &str) -> bool {
+    if is_v2 {
+        value["data"].as_array()
+            .and_then(|servers| servers.iter().find(|entry| entry["name"].as_str() == Some(server)))
+            .is_some_and(|entry| entry["status"]["status"].as_str() == Some("connected"))
+    } else {
+        value[server]["status"] == "connected"
+    }
 }
 
 pub(super) fn http_client(base: &str) -> Result<reqwest::Client, RpcError> {
@@ -360,4 +364,16 @@ pub(super) async fn limited_json(mut response: reqwest::Response, limit: usize) 
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| failure("OpenCode returned invalid JSON"))
+}
+
+#[cfg(test)]
+mod mcp_status_tests {
+    #[test]
+    fn readiness_waits_for_the_server_this_launch_registered() {
+        let status = serde_json::json!({"data":[{"name":"browser","status":{"status":"connected"}},{"name":"agentbrowser","status":{"status":"pending"}}]});
+        assert!(super::server_connected(&status, true, "browser"));
+        assert!(!super::server_connected(&status, true, "agentbrowser"), "the user's own browser entry is not this launch's server");
+        assert!(super::server_connected(&serde_json::json!({"browser":{"status":"connected"}}), false, "browser"));
+        assert!(!super::server_connected(&serde_json::json!({"data":[]}), true, "agentbrowser"));
+    }
 }
