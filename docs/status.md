@@ -55,7 +55,11 @@ MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 �
 
 ### 검증
 
-<!-- VERIFICATION -->
+- **WSL(Linux 바이너리), 버전 0.9.0:** Bridge 전체 `cargo test --no-fail-fast` 442 통과(1 ignored), clippy `--all-targets -D warnings` 통과. 확장 vitest 107 파일 / 1,364 통과, `tsc --noEmit` 통과. `node --test`(tests/agent·tests/agent/live·tests/fixtures·metrics-report) 118 통과. `scripts/ci-checks.mjs`와 그 테스트, `package_release_test.py` 통과.
+- **Playwright 기본 전체(Linux Chromium):** 324 통과, 9 건너뜀, 1 실패. 실패는 `S12 bridge restart and extension reconnect`로, 서비스 워커를 강제로 멈춘 직후의 snapshot이 `FRAME_UNAVAILABLE`(retry safe)로 끝났다. 측정 실행 세 개가 함께 돌던 중이었고(load 10 이상), 그 뒤 단독 5회와 병렬 24회에서는 재현되지 않았다. 원인은 확정하지 못했다.
+- **실제 Windows(Windows Node 24.18.1, 설치된 Chrome 158.0.8127.108, MSVC release exe, `scripts/test-windows.sh`):** 전체 실행 298 통과, 10 건너뜀, 6 실패, 20 미실행. 실패 6건은 제품이 아니라 검증 준비의 문제였다. 5건은 Windows 작업 폴더에 `docs/reference/opencode-2.4.5-openapi.json`·`protocol/fixtures/tools-list.json`이 복사되지 않아서였고, 1건(`save-pdf` P01)은 정리 단계에서 MCP 프록시가 Bridge보다 늦게 끝나 분리된 Bridge를 다시 띄우며 home 폴더를 잡은 것이었다(남은 프로세스는 그 폴더의 것만 종료). 준비 스크립트가 두 폴더를 복사하고 하네스가 MCP 프록시를 먼저 끝내도록 고친 뒤, 해당 6개 spec 파일을 다시 실행해 53 통과, 1 건너뜀(선택 권한이 필요한 P01), 남은 프로세스 0. 슬라이더와 "코드 모드" 설정 시험도 Windows에서 통과했다.
+- **실행하지 않은 것:** 설치 프로그램은 이번 버전에서 바꾸지 않았고 설치 GUI·PowerShell 회귀를 다시 실행하지 않았다. 실제 Windows Chrome의 headed 사이드 패널 스크립트(`opencode-panel.windows.mjs`)는 실행하지 않았다.
+
 
 ## v0.8.0 — 게시 완료 (2026-12-11)
 
