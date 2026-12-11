@@ -3,6 +3,7 @@ import { pageText } from "./snapshot";
 import { resolveRef } from "./refs";
 import { cancellationError } from "./cancellation";
 import { observePage } from "./observe";
+import { pauseMs } from "../protocol/conditions";
 
 /** Words as a person reads them: case, runs of spaces, the tab between table cells and a
  * non-breaking space do not matter. browser_snapshot's query reads the page the same way. */
@@ -23,6 +24,12 @@ export function textConditions(p: Record<string,unknown>): Record<string,boolean
 
 export function waitFor(p: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
   if (signal?.aborted) return Promise.reject(cancellationError());
+  const pause = pauseMs(p);
+  if (pause !== undefined) return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve({ executed: false, verified: { waitedMs: pause } }); }, pause);
+    const abort = () => { clearTimeout(timer); reject(cancellationError()); };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
   const conds: [string, (text: () => string) => boolean][] = [];
   if (typeof p.text === "string") conds.push(["text", text => shows(text(), p.text as string)]);
   if (typeof p.textGone === "string") conds.push(["textGone", text => !shows(text(), p.textGone as string)]);
@@ -34,7 +41,7 @@ export function waitFor(p: Record<string, unknown>, signal?: AbortSignal): Promi
     } catch (error) { return Promise.reject(error); }
   }
   if (typeof p.urlIncludes === "string") conds.push(["urlIncludes", () => location.href.includes(p.urlIncludes as string)]);
-  if (!conds.length) return Promise.reject(new ProtocolError("INVALID_PARAMS", "browser_wait needs text, textGone, refGone or urlIncludes."));
+  if (!conds.length) return Promise.reject(new ProtocolError("INVALID_PARAMS", "browser_wait conditions must be text."));
   const timeout = Math.min(Number(p.timeoutMs ?? 5000), 30_000);
   const start = Date.now();
   return new Promise((resolve, reject) => {

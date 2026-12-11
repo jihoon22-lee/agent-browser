@@ -46,9 +46,10 @@ pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, R
         ([], []) => {
             // Something of another kind may carry the name (a label, the button next to the field).
             let elsewhere: Vec<&Value> = enabled.iter().copied().filter(|e| name(e).contains(&wanted)).collect();
-            Err(not_found(format!("No enabled element {} \"{}\" was found and nothing ran. Use a ref from browser_snapshot{}.",
+            let missing = Err(not_found(format!("No enabled element {} \"{}\" was found and nothing ran. Use a ref from browser_snapshot{}.",
                 if tool == "browser_fill" || tool == "browser_select" { "that this tool can act on is named" } else { "is named" },
-                clip(text), if elsewhere.is_empty() { "" } else { ", or one of details.candidates" }), &elsewhere))
+                clip(text), if elsewhere.is_empty() { "" } else { ", or one of details.candidates" }), &elsewhere));
+            if elsewhere.is_empty() { missing.map_err(|error| with_closest(error, listing, tool, text)) } else { missing }
         }
         (many, _) if !many.is_empty() => Err(not_found(format!("{} elements are named \"{}\" and nothing ran. Pass the ref of the one you mean from details.candidates.", many.len(), clip(text)), many)),
         (_, many) => Err(not_found(format!("No element is named exactly \"{}\" and {} contain it; nothing ran. Pass the ref of the one you mean from details.candidates.", clip(text), many.len()), many)),
@@ -56,6 +57,31 @@ pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, R
 }
 
 fn clip(text: &str) -> String { text.chars().take(80).collect() }
+
+/// The distinct whole words of a name, case-insensitively.
+fn words(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// A refusal that found nothing, given the up to five listed elements `tool` can act on whose names
+/// share the most words with `text` (ties in list order). Unchanged when no name shares a word.
+fn with_closest(error: RpcError, listing: &Listing, tool: &str, text: &str) -> RpcError {
+    let wanted = words(text);
+    let mut scored: Vec<(usize, &Value)> = listing.elements.iter()
+        .filter(|e| e["disabled"] != true && e["ref"].is_string() && acts_on(tool, e))
+        .map(|e| (words(e["name"].as_str().unwrap_or_default()).intersection(&wanted).count(), e))
+        .filter(|(shared, _)| *shared > 0).collect();
+    if scored.is_empty() { return error; }
+    // A stable sort keeps list order among equal scores.
+    scored.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+    let closest: Vec<&Value> = scored.into_iter().map(|(_, e)| e).collect();
+    not_found(format!("{} Closest names are in details.candidates.", error.message), &closest)
+}
+
+/// Nothing matched and nothing near was listed: the refusal a wider listing may still improve.
+fn bare_miss(error: &RpcError) -> bool {
+    error.code == ErrorCode::ElementNotFound && error.details["candidates"].as_array().is_some_and(Vec::is_empty)
+}
 
 fn not_found(message: String, matches: &[&Value]) -> RpcError {
     let candidates: Vec<Value> = matches.iter().take(5).map(|e| {
@@ -90,9 +116,21 @@ pub(super) async fn resolve(state: &ServerState, op_id: &str, tool: &str, args: 
         Err(error) => return Err(Box::new(ToolOutcome::rejected(tool, Some(op_id), error))),
         Ok(_) => {}
     }
+    let started = tokio::time::Instant::now();
     let picked = match listing {
-        // A single call reads only what mentions the name.
-        None => pick(&read(state, op_id, tool, Some(&text), timeout).await?, tool, &text),
+        // A single call reads only what mentions the name. When nothing does, the names nearest to it
+        // are in an unfiltered read, made only if time is left; without it the refusal is as before.
+        None => {
+            let picked = pick(&read(state, op_id, tool, Some(&text), timeout).await?, tool, &text);
+            let left = timeout.saturating_sub(started.elapsed());
+            match picked {
+                Err(error) if bare_miss(&error) && left >= Duration::from_millis(500) => match read(state, op_id, tool, None, left).await {
+                    Ok(full) => Err(with_closest(error, &full, tool, &text)),
+                    Err(_) => Err(error),
+                },
+                picked => picked,
+            }
+        }
         Some(kept) => {
             let reused = kept.is_some();
             if !reused { *kept = Some(read(state, op_id, tool, None, timeout).await?); }
@@ -105,7 +143,9 @@ pub(super) async fn resolve(state: &ServerState, op_id: &str, tool: &str, args: 
             if !kept.as_ref().expect("read").complete && !picked.as_ref().is_ok_and(exact) {
                 picked = pick(&read(state, op_id, tool, Some(&text), timeout).await?, tool, &text);
             }
-            picked
+            // The read by query lists nothing near the name; the batch's own listing may.
+            let kept = kept.as_ref().expect("read");
+            picked.map_err(|error| if bare_miss(&error) { with_closest(error, kept, tool, &text) } else { error })
         }
     };
     let element = picked.map_err(|error| Box::new(ToolOutcome::failure(tool, Some(op_id), true, error)))?;
@@ -195,6 +235,33 @@ mod tests {
         let none = pick(&page(), "browser_click", "결제").unwrap_err();
         assert!(none.message.contains("No enabled element") && none.details["candidates"] == json!([]), "{}", none.message);
         assert!(pick(&page(), "browser_click", "보내기").is_err(), "a disabled button is not a target");
+    }
+
+    /// A name that matches nothing comes back with the listed names that share the most words with it.
+    #[test]
+    fn nothing_matching_offers_the_names_that_share_the_most_words() {
+        let site = listing(json!([
+            {"ref":"s1f0e1","role":"button","name":"Search hotels","tag":"button"},
+            {"ref":"s1f0e2","role":"link","name":"Flight status","tag":"a"},
+            {"ref":"s1f0e3","role":"button","name":"Search  FLIGHTS","tag":"button"},
+            {"ref":"s1f0e4","role":"button","name":"Sign in","tag":"button"},
+            {"ref":"s1f0e5","role":"button","name":"Search flights","tag":"button","disabled":true},
+            {"ref":"s1f0e6","role":"textbox","name":"Search for a city","tag":"input"},
+        ]));
+        let error = pick(&site, "browser_click", "search for flights").unwrap_err();
+        assert_eq!((error.code, error.details["executed"].clone()), (ErrorCode::ElementNotFound, json!(false)));
+        assert!(error.message.ends_with("Closest names are in details.candidates."), "{}", error.message);
+        assert_eq!(error.details["candidates"], json!([
+            {"ref":"s1f0e3","role":"button","name":"Search  FLIGHTS"},
+            {"ref":"s1f0e6","role":"textbox","name":"Search for a city"},
+            {"ref":"s1f0e1","role":"button","name":"Search hotels"}]), "most shared words first, then list order; never a disabled one");
+        let fill = pick(&site, "browser_fill", "city search box").unwrap_err();
+        assert_eq!(fill.details["candidates"], json!([{"ref":"s1f0e6","role":"textbox","name":"Search for a city"}]), "only what the tool can act on");
+        let many = listing(json!((0..9).map(|i| json!({"ref":format!("s1f0e{i}"),"role":"link","name":format!("보기 {i}"),"tag":"a"})).collect::<Vec<_>>()));
+        let five = pick(&many, "browser_click", "상세 보기").unwrap_err();
+        assert_eq!(five.details["candidates"].as_array().unwrap().iter().map(|c| c["ref"].as_str().unwrap()).collect::<Vec<_>>(), ["s1f0e0", "s1f0e1", "s1f0e2", "s1f0e3", "s1f0e4"]);
+        let none = pick(&site, "browser_click", "Checkout").unwrap_err();
+        assert!(none.details["candidates"] == json!([]) && !none.message.contains("Closest"), "{}", none.message);
     }
 
     #[test]

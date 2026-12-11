@@ -292,7 +292,12 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
     }
     let args_in = args;
     let named = own_name_resolved(state, caller, args).await;
-    let (mut args, implicit) = match bind_arguments(state, caller, name, &named).await { Ok(bound) => bound, Err(failed) => return *failed };
+    let (mut args, mut implicit) = match bind_arguments(state, caller, name, &named).await { Ok(bound) => bound, Err(failed) => return *failed };
+    // A session's first page call makes its operation itself; what it attached goes into the result.
+    let first_attached = if own && !implicit {
+        match attach_for_first_call(state, caller, name, &mut args).await { Ok(attached) => attached, Err(held) => return *held }
+    } else { None };
+    implicit |= first_attached.is_some();
     let tabs = name == "browser_tabs";
     let action = args["action"].as_str().map(str::to_string);
     // An id that names no operation, given to a call that starts one, is the caller's name for it.
@@ -378,7 +383,51 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
     created.id = None;
     implicit_guard.id = None;
     outcome.created_operation = implicit || (creates && outcome.ok);
+    if let (Some(tab), Some(id)) = (first_attached, outcome.operation_id.clone()) {
+        if !outcome.data.is_object() { outcome.data = json!({}); }
+        outcome.data["attached"] = json!({ "tab": tab, "note": format!("This conversation had no browser operation, so its active tab was attached as {id}. Keep using this operationId.") });
+    }
     outcome
+}
+
+/// A v2 session that has made no operation yet need not attach first: its first page call attaches
+/// the active tab (R6). `Ok(Some(tab))` is the attached tab of a call that goes on to run: a read, a
+/// navigation, or a batch that starts with a navigation or only reads. Any other action is held, as a panel request's first
+/// write is: the page it would act on has not been seen, so the attached page comes back instead.
+/// `Ok(None)` leaves the call as it was. That covers a caller without a session (v1 conversations
+/// share a connection), a session that already had an operation (the user's Stop is not undone), an
+/// id or name that belongs to an operation, and an attach that failed.
+async fn attach_for_first_call(state: &ServerState, caller: &Caller, name: &str, args: &mut Value) -> Result<Option<Value>, Box<ToolOutcome>> {
+    let Some(session) = caller.session.as_deref() else { return Ok(None) };
+    if !OPERATION_TOOLS.contains(&name) || state.ops.session_started(session) { return Ok(None); }
+    let given = args["operationId"].as_str().map(str::to_string);
+    if let Some(given) = given.as_deref()
+        && (state.ops.known_id(given) || given.chars().count() > 64 || state.ops.resolve_alias(given, Some(session), caller.connection_id.as_deref()).is_some()) { return Ok(None); }
+    if !matches!(super::binding::find(state, caller).await, Binding::Unbound) { return Ok(None); }
+    // A batch may spell the attach out as its first step; the tab it names is the one attached.
+    let steps = if name == "browser_batch" { args["steps"].as_array().map(Vec::as_slice).unwrap_or_default() } else { &[] };
+    let step_tool = |step: &Value| step["tool"].as_str().map(|tool| tool.trim_start_matches("browser_").to_string());
+    let step_field = |step: &Value, key: &str| ["arguments", "args"].iter().find_map(|nested| step[*nested].get(key)).or_else(|| step.get(key)).cloned().unwrap_or(Value::Null);
+    let attach_step = steps.first().filter(|step| step_tool(step).as_deref() == Some("tabs") && step_field(step, "action") == "attach");
+    let tab = attach_step.map(|step| step_field(step, "tabId")).filter(Value::is_i64);
+    let rest = &steps[usize::from(attach_step.is_some()).min(steps.len())..];
+    // A batch runs when it starts by going somewhere, or only reads; one that is nothing but the attach has no action to hold.
+    let runs = tools::class_of(name, args) == CommandClass::Read || name == "browser_navigate"
+        || rest.first().is_some_and(|step| step_tool(step).as_deref() == Some("navigate"))
+        || (!steps.is_empty() && rest.iter().all(|step| matches!(step_tool(step).as_deref(), Some("snapshot" | "extract" | "wait"))));
+    let mut attach = json!({"action":"attach"});
+    if let Some(tab) = tab { attach["tabId"] = tab; }
+    let mut attached = Box::pin(run_as(state, caller, "browser_tabs", &attach, !runs, None, false)).await;
+    let Some(id) = attached.operation_id.clone().filter(|_| attached.ok) else { return Ok(None) };
+    if let Some(given) = given.as_deref() { keep_name(state, caller, &id, given).await; }
+    if !runs {
+        let mut held = ToolOutcome::rejected(name, Some(&id), RpcError::new(ErrorCode::StaleElement, Retry::Safe,
+            format!("This conversation had no browser operation, so its active tab was attached as {id} and the action did not run. Review the attached snapshot, then repeat the action with this operationId.")));
+        held.data = std::mem::take(&mut attached.data); held.created_operation = true;
+        return Err(Box::new(held));
+    }
+    args["operationId"] = json!(id);
+    Ok(Some(attached.data["tab"].take()))
 }
 
 /// An operationId that is the caller's own name for an operation, replaced by the operation's id.
@@ -491,6 +540,10 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     let origin = queued.origin.clone();
     let mut outcome = finish(state, name, op_id, class, &origin, queued.wait().await, !caller.defer_observation);
     if !resolved.is_null() { with_resolved(&mut outcome, resolved); }
+    if outcome.ok && args[validate::IGNORED_REF] == true {
+        if !outcome.data.is_object() { outcome.data = if outcome.data.is_null() { json!({}) } else { json!({"result": outcome.data.take()}) }; }
+        outcome.data["note"] = json!("`ref` was not an element ref, so the page was scrolled");
+    }
     // One field per model turn is the costly habit; the result of such a call is where the model
     // decides its next one. Steps of a batch and calls sent together are not that habit.
     if !caller.defer_observation && outcome.ok && matches!(name, "browser_click" | "browser_fill" | "browser_select")
@@ -1205,7 +1258,11 @@ mod issue8_tests {
         assert!(validate(&press.schema, &json!({"key":"a","modifiers":"Control"})).is_err(), "modifiers must be an array");
         assert!(validate(&press.schema, &json!({"key":"a","modifiers":["Bogus"]})).is_err(), "invalid modifier enum");
         assert!(validate(&press.schema, &json!({"key":"Enter","modifiers":["Control","Shift","Alt","Meta","Control"]})).is_err(), "too many modifiers");
-        assert!(validate(&press.schema, &json!({"key":"12345678901"})).is_err(), "key exceeds maxLength");
+        assert!(validate(&press.schema, &json!({"key":"x".repeat(31)})).is_err(), "key exceeds maxLength");
+        // A key written with its modifiers (`Shift+Tab`) is read by the extension; the longest it names fits.
+        for key in ["Shift+Enter", "Shift+ArrowDown", "Control+Shift+ArrowDown", "Control+Backspace"] {
+            assert!(validate(&press.schema, &json!({"key":key})).is_ok(), "{key}");
+        }
 
         let snapshot = tools::find("browser_snapshot").unwrap();
         assert!(validate(&snapshot.schema, &json!({"query":"x".repeat(81)})).is_err(), "query exceeds maxLength");
@@ -1684,6 +1741,111 @@ mod conversation_tests {
         for caller in [v2("lane-1", "ses_2"), v1("lane-1")] {
             assert_eq!(code(&call_tool_as(&state, &caller, "browser_snapshot", json!({})).await), Some(ErrorCode::OperationRequired), "{caller:?}");
         }
+    }
+
+    /// R6: a v2 session that has made no operation yet does not need to attach first. A read or a
+    /// navigation attaches the active tab and runs; the result names the tab and the operation.
+    #[tokio::test]
+    async fn r6_a_sessions_first_call_attaches_the_active_tab_itself() {
+        let (_home, state) = fixture(); let sent = browser(&state);
+        let s = v2("lane-1", "ses_first");
+        let read = call_tool_as(&state, &s, "browser_snapshot", json!({})).await;
+        assert!(read.ok, "{:?}", read.error);
+        let op = read.operation_id.clone().expect("the read reports the operation it made");
+        assert!(op.starts_with("op-"), "{op}");
+        assert_eq!(read.data["attached"]["tab"]["tabId"], 1, "the result says which tab was attached: {}", read.data);
+        assert!(read.data["attached"]["note"].as_str().is_some_and(|note| note.contains(&op)), "{}", read.data);
+        assert!(read.created_operation);
+        // The next call without an id is the same operation, and attaches nothing.
+        let gets = |sent: &Sent| sent.lock().unwrap().iter().filter(|(method, _)| method == "browser.tabs.get").count();
+        let before = gets(&sent);
+        let again = call_tool_as(&state, &s, "browser_snapshot", json!({})).await;
+        assert_eq!((again.ok, again.operation_id.as_deref(), gets(&sent)), (true, Some(op.as_str()), before));
+        assert!(again.data.get("attached").is_none());
+        // A navigation as the first call runs too: it does not depend on what the tab shows.
+        let other = v2("lane-2", "ses_nav");
+        state.ops.release(&op).unwrap();
+        let went = call_tool_as(&state, &other, "browser_navigate", json!({"url":"https://example.test/x"})).await;
+        assert!(went.ok, "{:?}", went.error);
+        assert_eq!(went.data["attached"]["tab"]["tabId"], 1);
+        assert!(sent.lock().unwrap().iter().any(|(method, params)| method == "browser.navigate" && params["operationId"] == went.operation_id.as_deref().unwrap()));
+    }
+
+    /// R6: an id the session made up for an operation it does not have yet is that operation's name.
+    #[tokio::test]
+    async fn r6_a_made_up_id_on_the_first_call_names_the_operation() {
+        let (_home, state) = fixture(); let sent = browser(&state);
+        let s = v2("lane-1", "ses_named");
+        let read = call_tool_as(&state, &s, "browser_snapshot", json!({"operationId":"op_01"})).await;
+        assert!(read.ok, "{:?}", read.error);
+        let op = read.operation_id.clone().unwrap();
+        assert_ne!(op, "op_01");
+        let clicked = call_tool_as(&state, &s, "browser_click", json!({"operationId":"op_01","ref":"s1f0e1"})).await;
+        assert_eq!((clicked.ok, clicked.operation_id.as_deref()), (true, Some(op.as_str())), "{:?}", clicked.error);
+        assert!(sent.lock().unwrap().iter().any(|(method, params)| method == "browser.click" && params["operationId"] == op.as_str()));
+    }
+
+    /// R6: a first call that would act on the page does not run on a page the model has not seen.
+    /// The tab is attached and its page comes back, so the next call is the action, not an attach.
+    #[tokio::test]
+    async fn r6_a_first_write_attaches_and_returns_the_page_without_acting() {
+        let (_home, state) = fixture(); let sent = browser(&state);
+        for (session, tool, args) in [
+            ("ses_click", "browser_click", json!({"find":"Search"})),
+            ("ses_fill", "browser_fill", json!({"operationId":"made-up","find":"Search","text":"x"})),
+            ("ses_steps", "browser_batch", json!({"operationId":"made-up","steps":[{"tool":"click","find":"Search"}]})),
+        ] {
+            let held = call_tool_as(&state, &v2("lane-1", session), tool, args).await;
+            assert_eq!(code(&held), Some(ErrorCode::StaleElement), "{tool}: {:?}", held.error);
+            let op = held.operation_id.clone().expect("the operation exists");
+            assert!(state.ops.check_active(&op).is_ok(), "{tool}");
+            assert!(held.error.as_ref().unwrap().message.contains(&op), "{tool}: the refusal names the operation to use");
+            assert_eq!(held.data["tab"]["tabId"], 1, "{tool}: {}", held.data);
+            assert!(held.data["snapshot"].is_object(), "{tool}: the attached page comes back: {}", held.data);
+            assert!(!sent.lock().unwrap().iter().any(|(method, _)| matches!(method.as_str(), "browser.click" | "browser.fill")), "{tool}: nothing ran");
+            state.ops.release(&op).unwrap();
+        }
+        // A batch that starts by going somewhere runs: it attaches, navigates and goes on.
+        let b = v2("lane-3", "ses_batch");
+        let ran = call_tool_as(&state, &b, "browser_batch", json!({"operationId":"task-1","steps":[{"tool":"browser_tabs","action":"attach"},{"tool":"navigate","url":"https://example.test/y"},{"tool":"snapshot"}]})).await;
+        assert!(ran.ok, "{:?} {}", ran.error, ran.data);
+        assert_eq!(ran.data["attached"]["tab"]["tabId"], 1);
+        assert!(sent.lock().unwrap().iter().any(|(method, _)| method == "browser.navigate"));
+        // So does a batch that only reads.
+        let r = v2("lane-4", "ses_reads");
+        state.ops.release(ran.operation_id.as_deref().unwrap()).unwrap();
+        let read = call_tool_as(&state, &r, "browser_batch", json!({"operationId":"look","steps":[{"tool":"browser_snapshot"},{"tool":"browser_extract","kind":"text"}]})).await;
+        assert!(read.ok, "{:?} {}", read.error, read.data);
+        assert_eq!(read.data["attached"]["tab"]["tabId"], 1);
+        // And a batch that is nothing but the attach: there is no action to hold back.
+        let only = v2("lane-5", "ses_only_attach");
+        state.ops.release(read.operation_id.as_deref().unwrap()).unwrap();
+        let attached = call_tool_as(&state, &only, "browser_batch", json!({"operationId":"start","steps":[{"tool":"browser_tabs","action":"attach"}]})).await;
+        assert!(attached.ok, "{:?} {}", attached.error, attached.data);
+        assert_eq!(attached.data["attached"]["tab"]["tabId"], 1);
+    }
+
+    /// R6 changes only "no operation yet". After the session's operation ended (released, or stopped
+    /// by the user), a call without a usable id is refused as before: a Stop is not undone by the
+    /// next call. Callers without a session, and ids of ended operations, are refused as before too.
+    #[tokio::test]
+    async fn r6_only_a_session_that_never_had_an_operation_is_attached_for() {
+        let (_home, state) = fixture(); browser(&state);
+        let s = v2("lane-1", "ses_stopped");
+        let op = call_tool_as(&state, &s, "browser_snapshot", json!({})).await.operation_id.unwrap();
+        assert_eq!(state.ops.abort_user(Some(&op)).len(), 1);
+        assert_eq!(code(&call_tool_as(&state, &s, "browser_snapshot", json!({})).await), Some(ErrorCode::OperationRequired));
+        assert_eq!(code(&call_tool_as(&state, &s, "browser_snapshot", json!({"operationId":"anything"})).await), Some(ErrorCode::OperationInvalid));
+        assert_eq!(code(&call_tool_as(&state, &s, "browser_navigate", json!({"url":"https://example.test/"})).await), Some(ErrorCode::OperationRequired));
+        assert!(state.ops.all().is_empty(), "nothing was attached after the Stop");
+        // A caller without a session is not a conversation the Bridge can tell apart.
+        assert_eq!(code(&call_tool_as(&state, &v1("lane-9"), "browser_snapshot", json!({})).await), Some(ErrorCode::OperationRequired));
+        assert_eq!(code(&call_tool_as(&state, &v1("lane-9"), "browser_snapshot", json!({"operationId":"op_01"})).await), Some(ErrorCode::OperationInvalid));
+        // The id of an ended operation never starts another, whoever sends it.
+        let fresh = v2("lane-2", "ses_fresh");
+        let ended = call_tool_as(&state, &fresh, "browser_snapshot", json!({"operationId":op})).await;
+        assert!(matches!(code(&ended), Some(ErrorCode::OperationInvalid | ErrorCode::Cancelled)), "{:?}", ended.error);
+        assert!(state.ops.all().is_empty());
     }
 
     #[test]

@@ -83,7 +83,7 @@ fn build() -> Vec<ToolDef> {
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"option":{"type":"string"},"checked":{"type":"boolean"}},"additionalProperties":false}) },
         ToolDef { name: "browser_press", title: "Press key", read_only: false, description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref, find or focus; returns a snapshot. waitFor as in click.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),
-                "key":{"type":"string","maxLength":10},
+                "key":{"type":"string","maxLength":30},
                 "modifiers":{"type":"array","items":{"enum":["Control","Shift","Alt","Meta"]},"maxItems":4},"waitFor":wait_for()},
                 "required":["key"],"additionalProperties":false}) },
         ToolDef { name: "browser_batch", title: "Batch of actions", read_only: false, description: "Several actions on a page, or a flow across pages, in one call: 1-20 steps of click/fill/select/press/scroll/wait/snapshot/extract/navigate/tabs, each that tool's arguments plus tool. After a page change, steps need find, not ref. Stops at a failure or dialog; reports which steps ran.",

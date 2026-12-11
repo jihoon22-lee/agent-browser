@@ -98,6 +98,112 @@ test('a ref counted on past a cut list inside an iframe is answered with that fr
   await world.ok('browser_fill',{operationId,ref:listed[0].ref,text:'x'});
   expect(await child.locator('[aria-label="field41"]').inputValue()).toBe('x');
 });
+test('a target under a consent layer is answered with that layer\'s controls',async()=>{
+  const page=await world.open('hit-target.html');
+  await page.evaluate(()=>{
+    const layer=document.createElement('div');
+    layer.id='consent'; layer.style.cssText='position:fixed;inset:0;z-index:99;background:#fff';
+    layer.innerHTML='<div><p>We value your privacy. This site uses cookies.</p><a href="#policy">Cookie policy</a> <button id="accept">Accept all</button> <button id="reject">Reject</button></div>';
+    layer.querySelector('#accept')!.addEventListener('click',()=>layer.remove());
+    document.body.append(layer);
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
+  // The model's snapshot stays usable however often the covered click is refused.
+  let refused:any;
+  for(let i=0;i<7;i++) refused=await world.mcp.call('browser_click',{operationId,ref:idle});
+  expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  const covering=refused.error.details.coveredBy;
+  expect(covering.text).toContain('We value your privacy');
+  expect(covering.controls.map((c:any)=>c.name)).toEqual(['Accept all','Reject','Cookie policy']);
+  expect(covering.controls[0]).toMatchObject({role:'button'});
+  expect(refused.error.message).toContain('details.coveredBy.controls');
+  await world.ok('browser_click',{operationId,ref:covering.controls[0].ref});
+  expect(await page.locator('#consent').count()).toBe(0);
+  await world.ok('browser_click',{operationId,ref:idle});
+  // A control of the layer is an ordinary ref: one that is gone answers as stale.
+  const gone=await world.mcp.call('browser_click',{operationId,ref:covering.controls[1].ref});
+  expect(gone.error).toMatchObject({code:'STALE_ELEMENT'});
+});
+test('a target under a consent backdrop is answered with the controls of the banner beside it',async()=>{
+  const page=await world.open('hit-target.html');
+  // The usual consent manager: an empty backdrop takes the hit, the banner with the buttons is its sibling.
+  // The backdrop closes on a click of its own and says so with a pointer cursor: it is still no control of the layer.
+  // A toolbar stacked under the backdrop is no part of what covers the target.
+  await page.evaluate(()=>{
+    const cmp=document.createElement('div');
+    cmp.id='cmp';
+    cmp.innerHTML='<div style="position:fixed;top:0;left:0;z-index:5"><button>Site menu</button></div>'
+      +'<div id="filter" class="cmp-filter" style="position:fixed;inset:0;z-index:98;background:rgba(0,0,0,.4);cursor:pointer"></div>'
+      +'<div id="prefs" style="position:fixed;display:none"><button>Save preferences</button></div>'
+      +'<div id="banner" style="position:fixed;left:0;right:0;bottom:0;height:120px;z-index:99;background:#fff"><div role="dialog" aria-modal="true"><p>This website uses cookies.</p><button id="deny">Do Not Consent</button> <button id="ok">I Consent</button></div></div>';
+    cmp.querySelector('#ok')!.addEventListener('click',()=>cmp.remove());
+    document.body.append(cmp);
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
+  const refused:any=await world.mcp.call('browser_click',{operationId,ref:idle});
+  expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  const covering=refused.error.details.coveredBy;
+  expect(covering.controls.map((c:any)=>c.name)).toEqual(['Do Not Consent','I Consent']);
+  expect(covering.text).toContain('This website uses cookies');
+  expect(refused.error.message).toContain('details.coveredBy.controls');
+  await world.ok('browser_click',{operationId,ref:covering.controls[1].ref});
+  expect(await page.locator('#cmp').count()).toBe(0);
+  await world.ok('browser_click',{operationId,ref:idle});
+  // A plain element over the target is no backdrop: what is positioned beside it is not offered as its controls.
+  await page.evaluate(()=>{
+    const idle=document.getElementById('idle')!,wrap=document.createElement('span');
+    wrap.style.cssText='position:relative;display:inline-block';
+    idle.replaceWith(wrap);
+    wrap.innerHTML='<span id="badge" style="position:absolute;inset:0;z-index:2;cursor:pointer"></span><button id="quick" style="position:absolute;left:300px;top:0;z-index:3">Quick view</button>';
+    wrap.prepend(idle);
+  });
+  const badge:any=await world.mcp.call('browser_click',{operationId,ref:idle});
+  expect(badge.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  expect(badge.error.details.coveredBy.controls).toBeUndefined();
+});
+test('a covering popup whose close mark is a bare icon lists it by its class',async()=>{
+  const page=await world.open('hit-target.html');
+  // No role, no name, no onclick attribute: a pointer cursor and a class are all the page gives.
+  await page.evaluate(()=>{
+    const popup=document.createElement('div');
+    popup.id='promo'; popup.style.cssText='position:fixed;inset:0;z-index:99;background:#fff';
+    popup.innerHTML='<button class="x9f3a" style="width:24px;height:24px"></button><span class="promo__close icon-exit" style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><span style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><p>Sign up to receive our letters.</p><input aria-label="Email"> <button>Submit</button>';
+    popup.querySelector('.promo__close')!.addEventListener('click',()=>popup.remove());
+    document.body.append(popup);
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
+  const refused:any=await world.mcp.call('browser_click',{operationId,ref:idle});
+  const controls=refused.error.details.coveredBy.controls;
+  // Named buttons lead, then the unnamed marks; the mark with nothing to tell it by stays out.
+  expect(controls.map((c:any)=>[c.role,c.name,c.hint])).toEqual([['button','Submit',undefined],['button','','x9f3a'],['clickable','','promo__close icon-exit'],['textbox','Email',undefined]]);
+  await world.ok('browser_click',{operationId,ref:controls[2].ref});
+  expect(await page.locator('#promo').count()).toBe(0);
+  await world.ok('browser_click',{operationId,ref:idle});
+});
+test('a target under a web-component dialog is answered with the controls slotted into it',async()=>{
+  const page=await world.open('hit-target.html');
+  // The dialog lives in a shadow root; its text and buttons are light children shown through a slot.
+  await page.evaluate(()=>{
+    const host=document.createElement('x-consent');
+    host.attachShadow({mode:'open'}).innerHTML='<dialog open style="position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;z-index:99"><div class="scroller" style="position:absolute;inset:0"><slot></slot></div></dialog>';
+    host.innerHTML='<div style="position:absolute;left:0;right:0;bottom:0"><p>Select Accept All to allow these technologies.</p><button id="all">Accept All</button> <button id="some">Required Only</button></div>';
+    host.querySelector('#all')!.addEventListener('click',()=>host.remove());
+    document.body.append(host);
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
+  const refused:any=await world.mcp.call('browser_click',{operationId,ref:idle});
+  expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+  const covering=refused.error.details.coveredBy;
+  expect(covering.controls.map((c:any)=>c.name)).toEqual(['Accept All','Required Only']);
+  expect(covering.text).toContain('Select Accept All');
+  await world.ok('browser_click',{operationId,ref:covering.controls[0].ref});
+  expect(await page.locator('x-consent').count()).toBe(0);
+  await world.ok('browser_click',{operationId,ref:idle});
+});
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{

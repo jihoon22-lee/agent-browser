@@ -275,7 +275,7 @@
           "type": "string"
         },
         "key": {
-          "maxLength": 10,
+          "maxLength": 30,
           "type": "string"
         },
         "modifiers": {

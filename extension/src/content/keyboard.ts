@@ -7,14 +7,26 @@ const KEYS = new Set(["Enter", "Tab", "Escape", "Space", "Backspace", "Delete", 
 const MODIFIERS = ["Alt", "Control", "Meta", "Shift"];
 const CARET = new Set(["Home", "End", "ArrowLeft", "ArrowRight"]);
 
-/** The key and its modifiers, validated before any event: a letter or digit only with a modifier. */
+/** The names models write for a key, case-insensitively: each named key, and the short and old names. */
+const NAMED = new Map<string, string>([...[...KEYS, ...MODIFIERS].map(k => [k.toLowerCase(), k] as const),
+  ["down", "ArrowDown"], ["up", "ArrowUp"], ["left", "ArrowLeft"], ["right", "ArrowRight"],
+  ["return", "Enter"], ["esc", "Escape"], ["del", "Delete"], ["spacebar", "Space"]]);
+const named = (key: string) => key.length > 1 ? NAMED.get(key.toLowerCase()) ?? key : key;
+
+/** The key and its modifiers, validated before any event: a letter or digit only with a modifier.
+ * `Shift+Tab` written as the key is read as key Tab with modifiers Shift, then checked the same way. */
 export function keyOf(p: Record<string, unknown>): { key: string; modifiers: string[] } {
-  const key = String(p.key), raw = p.modifiers ?? [];
+  const raw = p.modifiers ?? [];
   if (!Array.isArray(raw) || raw.some(m => !MODIFIERS.includes(m)) || new Set(raw).size !== raw.length)
     throw new ProtocolError("INVALID_PARAMS", "modifiers may hold Control, Shift, Alt and Meta, each once.");
-  if (!KEYS.has(key) && !(raw.length > 0 && /^[a-zA-Z0-9]$/.test(key)))
+  const parts = String(p.key).length > 1 ? String(p.key).split("+") : [String(p.key)];
+  const written = parts.slice(0, -1).map(named);
+  if (written.some(m => !MODIFIERS.includes(m)))
+    throw new ProtocolError("INVALID_PARAMS", "modifiers may hold Control, Shift, Alt and Meta, each once.");
+  const key = named(parts.at(-1)!), modifiers = [...new Set([...raw as string[], ...written])];
+  if (!KEYS.has(key) && !(modifiers.length > 0 && /^[a-zA-Z0-9]$/.test(key)))
     throw new ProtocolError("INVALID_PARAMS", "Unsupported key. Use Enter, Tab, Escape, Space, Backspace, Delete, Home, End, PageUp, PageDown or an arrow; a letter or digit needs modifiers.");
-  return { key, modifiers: raw as string[] };
+  return { key, modifiers };
 }
 const codePointBefore = (value: string, at: number) => Array.from(value.slice(0, at)).at(-1)?.length ?? 1;
 const codePointAt = (value: string, at: number) => Array.from(value.slice(at, at + 2))[0]?.length ?? 1;

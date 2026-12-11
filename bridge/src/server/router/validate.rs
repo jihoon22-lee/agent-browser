@@ -225,6 +225,17 @@ pub(super) fn without_null_options(name: &str, mut args: Value) -> Value {
     args
 }
 
+/// Set on a scroll whose `ref` was dropped; not in the schema, so it never reaches the browser.
+pub(super) const IGNORED_REF: &str = "ignoredRef";
+
+/// The form of an element ref a snapshot gives: `s<snapshot id, base 36>f<frame>e<element>`.
+pub(super) fn element_ref(text: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((rest, element)) = text.strip_prefix('s').and_then(|rest| rest.rsplit_once('e')) else { return false };
+    let Some((snapshot, frame)) = rest.rsplit_once('f') else { return false };
+    digits(element) && digits(frame) && !snapshot.is_empty() && snapshot.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+}
+
 /// Arguments whose meaning is plain are read that way instead of refused: a refusal costs the model a
 /// turn and tells it nothing it did not mean. Only rewrites that cannot change what the call does.
 fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
@@ -237,6 +248,21 @@ fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
     };
     if name == "browser_select" && !map.contains_key("checked") { rename(map, "option", &["label", "value"]); }
     if name == "browser_fill" { rename(map, "text", &["value"]); }
+    // A scroll's ref that is a word (`region`, `main-content`), not a snapshot ref, names no element:
+    // the page is scrolled, as without a ref, and the result says so (IGNORED_REF is never forwarded).
+    if name == "browser_scroll" && map.get("ref").and_then(Value::as_str).is_some_and(|r| !element_ref(r)) {
+        map.remove("ref");
+        map.insert(IGNORED_REF.into(), Value::Bool(true));
+    }
+    // A waitFor written as a list of its one object, or as `[condition, text]`, is that object.
+    if matches!(name, "browser_click" | "browser_press") && let Some(Value::Array(list)) = map.get("waitFor") {
+        let meant = match list.as_slice() {
+            [one @ Value::Object(_)] => Some(one.clone()),
+            [Value::String(key), Value::String(text)] if CONDITIONS.contains(&key.as_str()) => Some(serde_json::json!({key: text})),
+            _ => None,
+        };
+        if let Some(meant) = meant { map.insert("waitFor".into(), meant); }
+    }
     // An empty condition is no condition, and a click or key left with none waits for nothing more
     // than it always does.
     if matches!(name, "browser_click" | "browser_press") && let Some(wait) = map.get_mut("waitFor").and_then(Value::as_object_mut) {

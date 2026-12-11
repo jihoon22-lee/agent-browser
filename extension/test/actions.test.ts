@@ -88,7 +88,7 @@ it("wait resolves when text appears and times out with TIMEOUT", async () => {
   setTimeout(() => { document.getElementById("slot")!.textContent = "로딩 완료"; }, 300);
   expect(await runAction("wait", { text: "로딩 완료", timeoutMs: 2000, generation: 1 })).toMatchObject({ verified: { met: "text" } });
   await expect(runAction("wait", { text: "절대 안 나옴", timeoutMs: 300, generation: 1 })).rejects.toMatchObject({ code: "TIMEOUT" });
-  await expect(runAction("wait", { timeoutMs: 300, generation: 1 })).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+  await expect(runAction("wait", { timeoutMs: 300, generation: 1 })).resolves.toMatchObject({ executed: false, verified: { waitedMs: 300 } });
 });
 
 it("fill never reports a password value back", async () => {

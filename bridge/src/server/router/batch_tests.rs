@@ -297,10 +297,16 @@ async fn release_ends_a_batch_only_as_its_last_step() {
     let early = batch(json!([{"tool":"tabs","action":"release"},{"tool":"snapshot"}]), |_, _, _, _| None).await;
     assert!(early.outcome.error.as_ref().unwrap().message.contains("last step"));
     assert!(early.sent.is_empty(), "nothing ran");
-    for action in ["attach", "list"] {
-        let run = batch(json!([{"tool":"tabs","action":action}]), |_, _, _, _| None).await;
-        assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams, "{action}");
-    }
+    let run = batch(json!([{"tool":"tabs","action":"list"}]), |_, _, _, _| None).await;
+    assert_eq!(run.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams);
+    // An attach written as a step is a switch inside the batch's operation, to the tab it is on
+    // unless the step names another.
+    let run = batch(json!([{"tool":"tabs","action":"attach"},{"tool":"snapshot"}]), |_, _, method, _| match method {
+        "browser.snapshot" => now(form()),
+        "browser.tabs.get" => now(json!({"tabId":1,"windowId":1,"url":"https://example.test/","attachable":true})),
+        _ => now(json!({"executed":true})),
+    }).await;
+    assert!(run.outcome.ok, "{:?} sent {:?}", run.outcome.error, run.sent);
     let run = batch(json!([{"tool":"click","find":"저장"},{"tool":"tabs","action":"release"}]), |_, _, method, _| match method {
         "browser.snapshot" => now(form()),
         _ => now(json!({"executed":true,"verified":{"domChanged":true}})),
@@ -432,6 +438,40 @@ async fn a_single_call_reads_only_what_mentions_the_name_and_says_what_it_clicke
     assert_eq!(run.outcome.data["resolved"], json!({"ref":"s1f0e4","role":"button","name":"저장"}));
     let last = run.state.timeline.entries().into_iter().last().unwrap();
     assert!(last.summary.contains("find(2 chars)") && !last.summary.contains("저장"), "{}", last.summary);
+}
+
+/// The read for a single call lists only what mentions the name; when nothing does, the closest names
+/// come from one unfiltered read. Nothing is clicked.
+#[tokio::test]
+async fn a_single_call_whose_name_matches_nothing_offers_the_closest_names() {
+    let call = |state: Arc<ServerState>, op: String| tokio::spawn(async move { call_tool(&state, "browser_click", json!({"operationId": op, "find": "저장 버튼"})).await });
+    let run = drive(call, |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[]]))),
+        "browser.snapshot" => now(form()),
+        other => panic!("{other} must not run"),
+    }).await;
+    let error = run.outcome.error.as_ref().unwrap();
+    assert_eq!((error.code, run.outcome.executed), (ErrorCode::ElementNotFound, Executed::No));
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.snapshot"]);
+    assert!(run.sent[1].1.get("query").is_none());
+    assert_eq!(error.details["candidates"], json!([{"ref":"s1f0e4","role":"button","name":"저장"}]));
+    assert!(error.message.ends_with("Closest names are in details.candidates."), "{}", error.message);
+    // The unfiltered read failing leaves today's refusal.
+    let failed = drive(call, |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[]]))),
+        "browser.snapshot" => fails(ErrorCode::Timeout, "slow"),
+        other => panic!("{other} must not run"),
+    }).await;
+    let error = failed.outcome.error.as_ref().unwrap();
+    assert_eq!((error.code, error.details["candidates"].clone()), (ErrorCode::ElementNotFound, json!([])));
+    // A batch whose listing was cut re-reads by query; the closest names still come from its full listing.
+    let cut = batch(json!([{"tool":"click","find":"저장 버튼"}]), |_, _, method, params| match method {
+        "browser.snapshot" if params["query"].is_string() => now(listed(json!([[]]))),
+        "browser.snapshot" if is_listing(method, params) => { let mut page = form(); page["frames"][0]["elementsTruncated"] = json!(true); now(page) }
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"page"})),
+        other => panic!("{other} must not run"),
+    }).await;
+    assert_eq!(cut.outcome.error.as_ref().unwrap().details["candidates"], json!([{"ref":"s1f0e4","role":"button","name":"저장"}]));
 }
 
 #[tokio::test]
@@ -613,4 +653,76 @@ async fn arguments_a_model_plainly_meant_are_read_as_meant() {
         call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "waitFor": {"text": "저장됨", "textGone": ""}})).await
     }), ok).await;
     assert_eq!(kept.sent[0].1["waitFor"], json!({"text":"저장됨"}));
+}
+
+/// A waitFor written as a list holding one object, or as `[condition, text]`, is read as that object.
+#[tokio::test]
+async fn a_wait_for_written_as_a_list_is_read_as_its_one_condition() {
+    let ok = |_: &ServerState, _: &str, _: &str, _: &Value| now(json!({"executed":true,"verified":{}}));
+    let run = batch(json!([
+        {"tool":"click","ref":"s1f0e4","waitFor":[{"text":"Select a date","timeoutMs":10000}]},
+        {"tool":"press","key":"Enter","waitFor":["urlIncludes","search"]},
+        {"tool":"click","ref":"s1f0e4","waitFor":[{"textGone":""}]},
+    ]), ok).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(run.sent[0].1["waitFor"], json!({"text":"Select a date","timeoutMs":10000}));
+    assert_eq!(run.sent[1].1["waitFor"], json!({"urlIncludes":"search"}));
+    assert!(run.sent[2].1.get("waitFor").is_none(), "an empty condition inside the list is still no condition");
+    let single = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e4", "waitFor": ["textGone", "Loading"]})).await
+    }), ok).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert_eq!(single.sent[0].1["waitFor"], json!({"textGone":"Loading"}));
+    // Any other list keeps its refusal: what it means is not plain.
+    for wait in [json!([{"text":"a"},{"text":"b"}]), json!(["refGone","s1f0e1"]), json!(["text","a","b"]), json!(["text", 3]), json!([])] {
+        let refused = batch(json!([{"tool":"click","ref":"s1f0e4","waitFor":wait.clone()}]), ok).await;
+        assert!(refused.outcome.error.as_ref().is_some_and(|e| e.message.contains("must be an object")), "{wait}: {:?}", refused.outcome.error);
+        assert!(refused.sent.is_empty());
+    }
+}
+
+/// A scroll whose ref is a word (`region`, `main-content`) rather than a snapshot ref scrolls the page, and says so.
+#[tokio::test]
+async fn a_scroll_whose_ref_is_no_element_ref_scrolls_the_page() {
+    let scrolled = |_: &ServerState, _: &str, method: &str, _: &Value| match method {
+        "browser.click" => now(json!({"executed":true,"verified":{"domChanged":true}})),
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"page"})),
+        _ => now(json!({"executed":true,"verified":{"moved":true,"target":"document"}})),
+    };
+    let single = drive(|state, op| tokio::spawn(async move {
+        call_tool(&state, "browser_scroll", json!({"operationId": op, "direction": "down", "ref": "region"})).await
+    }), scrolled).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert_eq!(methods(&single), ["browser.scroll"]);
+    assert!(single.sent[0].1.get("ref").is_none(), "{}", single.sent[0].1);
+    assert_eq!(single.outcome.data["note"], "`ref` was not an element ref, so the page was scrolled");
+    // In a batch it is no ref from before a page change either, so the batch goes on.
+    let run = batch(json!([{"tool":"click","ref":"s1f0e4"},{"tool":"scroll","direction":"down","ref":"main-content"}]), scrolled).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(&methods(&run)[..2], ["browser.click", "browser.scroll"]);
+    assert!(run.sent[1].1.get("ref").is_none());
+    assert_eq!(run.outcome.data["steps"][1]["data"]["note"], "`ref` was not an element ref, so the page was scrolled");
+    // An element ref is used as given, whether or not the page still has it.
+    for r in ["s1f0e9", "s4h2kxf12e3", "sef0e1"] {
+        let kept = drive(|state, op| tokio::spawn(async move {
+            call_tool(&state, "browser_scroll", json!({"operationId": op, "direction": "down", "ref": r})).await
+        }), |_, _, _, _| fails(ErrorCode::StaleElement, "The element belongs to an old document. Take a new snapshot.")).await;
+        assert_eq!(kept.sent[0].1["ref"], r);
+        assert_eq!(kept.outcome.error.as_ref().map(|e| e.code), Some(ErrorCode::StaleElement));
+        assert!(kept.outcome.data.get("note").is_none());
+    }
+}
+
+/// A wait that names no condition is a pause of that long (the extension caps it), as a step and a call.
+#[tokio::test]
+async fn a_wait_with_only_a_time_is_a_pause() {
+    let paused = |_: &ServerState, _: &str, _: &str, params: &Value| now(json!({"executed":false,"verified":{"waitedMs":params["timeoutMs"]}}));
+    let run = batch(json!([{"tool":"wait","timeoutMs":3000},{"tool":"wait"}]), paused).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.wait", "browser.wait"]);
+    assert_eq!(run.sent[0].1["timeoutMs"], 3000);
+    assert_eq!(run.sent[1].1["timeoutMs"], 1000, "no condition and no time: one second, not a condition wait's five");
+    let single = drive(|state, op| tokio::spawn(async move { call_tool(&state, "browser_wait", json!({"operationId": op, "timeoutMs": 3000})).await }), paused).await;
+    assert!(single.outcome.ok, "{:?}", single.outcome.error);
+    assert_eq!(methods(&single), ["browser.wait"]);
 }

@@ -1,5 +1,5 @@
 import { takeSnapshot } from "../src/content/snapshot";
-import { resetRegistry, resolveRef } from "../src/content/refs";
+import { resetRegistry, resolveRef, sideRefs } from "../src/content/refs";
 const options = { snapshotId: 1, frameId: 0, maxChars: 200, offset: 0, checkLayout: false };
 beforeEach(() => { document.body.innerHTML = ""; resetRegistry(); });
 it("bounds giant field values, option labels, hrefs and aggregate snapshot JSON", () => {
@@ -69,6 +69,20 @@ it("points at a next part only when a plain snapshot's list was cut", () => {
   const changed = takeSnapshot({ ...options, snapshotId: 5, maxElements: 40, since: 3 });
   expect(changed.elementsTruncated).toBe(false);
   expect(stale("s5f0e41").details.elementOffset).toBeUndefined();
+});
+it("gives side refs that resolve like the latest snapshot's own and evict nothing", () => {
+  document.body.innerHTML = "<button id='a'>one</button><button id='b'>two</button><button id='c'>three</button>";
+  const first = takeSnapshot({ ...options, snapshotId: 11 });
+  const held = first.elements[0]!.ref;
+  for (let round = 0; round < 8; round++) {
+    const [ref] = sideRefs([document.querySelector("#c")!]);
+    // The id of the latest snapshot, numbered far past any list position.
+    expect(ref).toMatch(/^sbf0e1\d{6}$/);
+    expect(resolveRef(ref!)).toBe(document.querySelector("#c"));
+  }
+  expect(resolveRef(held)).toBe(document.querySelector("#a"));
+  // A number nobody gave out stays unlisted.
+  expect(() => resolveRef("sbf0e1999999")).toThrow("was never listed");
 });
 it("pages the aggregate size bound without losing the next element", () => {
   document.body.innerHTML = Array.from({ length: 160 }, (_, i) => `<textarea aria-label='field${i}'>${"v".repeat(1000)}</textarea>`).join("");

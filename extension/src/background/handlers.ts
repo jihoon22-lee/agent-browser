@@ -12,7 +12,7 @@ import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
 import { trackCreatedTabs } from './tab-routing';
-import { pageConditions, CONDITION_KEYS } from '../protocol/conditions';
+import { pageConditions, CONDITION_KEYS, pauseMs } from '../protocol/conditions';
 import { readSnapshot } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
@@ -475,6 +475,15 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 off();
                 offUpdate();
             }
+        }
+        const pause = req.method === 'browser.wait' ? pauseMs(p) : undefined;
+        if (pause !== undefined) {
+            // A wait naming no condition is a pause: no page is read, so a loading tab does not end it.
+            const ms = Math.max(0, within(run, pause));
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try { await interruptible(new Promise(r => { timer = setTimeout(r, ms); }), signal); }
+            finally { clearTimeout(timer); }
+            return { executed: false, verified: { waitedMs: ms } };
         }
         if (CONTENT.has(req.method)) {
             // Resolve the attachment before touching the page: an unknown name never reaches it.

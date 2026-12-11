@@ -79,6 +79,12 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
         fields.remove("tool"); fields.insert("operationId".into(), json!(op_id));
         if let Some(checked) = checked { fields.insert("checked".into(), json!(checked)); }
         if tool == "tabs" {
+            // An attach written as a step is a switch inside the batch's operation; without a tab
+            // it names the tab the operation is already on.
+            if fields.get("action").and_then(Value::as_str) == Some("attach") {
+                fields.insert("action".into(), json!("switch"));
+                if !fields.get("tabId").is_some_and(Value::is_i64) && let Ok(op) = state.ops.check_active(&op_id) { fields.insert("tabId".into(), json!(op.current_tab)); }
+            }
             match fields.get("action").and_then(Value::as_str) {
                 Some("new" | "switch" | "close") => {}
                 Some("release") if n == steps.len() => {}
@@ -128,8 +134,8 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
         let mut entry = json!({"step": index + 1, "tool": name, "ok": outcome.ok, "executed": outcome.executed, "verified": outcome.verified, "error": outcome.error});
         if !resolved.is_null() { entry["resolved"] = resolved; }
         let data = if READS.contains(&name.as_str()) || matches!(name.as_str(), "browser_navigate" | "browser_tabs") { outcome.data.clone() } else {
-            // An action's answer is in verified; what it opened or raised stays with the step.
-            let kept: serde_json::Map<String, Value> = ["openedTabs", "currentTab", "operationTabs", "dialog"].iter()
+            // An action's answer is in verified; what it opened or raised, or how it was read, stays with the step.
+            let kept: serde_json::Map<String, Value> = ["openedTabs", "currentTab", "operationTabs", "dialog", "note"].iter()
                 .filter_map(|key| outcome.data.get(*key).map(|value| (key.to_string(), value.clone()))).collect();
             if kept.is_empty() { Value::Null } else { Value::Object(kept) }
         };
@@ -212,8 +218,10 @@ async fn run_step(state: &ServerState, caller: &Caller, name: &str, args: &Value
     let left = || remaining.saturating_sub(started.elapsed());
     let mut planned = args.clone();
     // A wait gets the smaller of its own timeout and what is left (the Bridge adds 3 s to a wait).
+    // A wait naming no condition is a pause, one second unless it says how long.
     if name == "browser_wait" {
-        let own = planned["timeoutMs"].as_u64().unwrap_or(5000);
+        let pause = !["text", "textGone", "refGone", "urlIncludes"].iter().any(|key| planned.get(*key).is_some_and(|v| !v.is_null()));
+        let own = planned["timeoutMs"].as_u64().unwrap_or(if pause { 1000 } else { 5000 });
         let room = left().saturating_sub(Duration::from_millis(3500)).as_millis() as u64;
         planned["timeoutMs"] = json!(own.min(room).max(100));
     }

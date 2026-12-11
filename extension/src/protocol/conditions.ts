@@ -1,6 +1,12 @@
 import { ProtocolError } from './errors';
 export type PageConditions = {text?:string;textGone?:string;urlIncludes?:string;match:'all'|'any';timeoutMs:number};
 export const CONDITION_KEYS = ['text','textGone','urlIncludes'] as const;
+/** browser_wait naming no condition is a pause of timeoutMs: one second unless given, ten at most. */
+export function pauseMs(p: Record<string, unknown>): number | undefined {
+  if ([...CONDITION_KEYS, 'refGone'].some(key => p[key] != null)) return undefined;
+  const asked = Number(p.timeoutMs ?? 1000);
+  return Math.min(Number.isFinite(asked) ? Math.max(0, asked) : 1000, 10_000);
+}
 export function pageConditions(value: unknown): PageConditions {
   const fail=()=>new ProtocolError('INVALID_PARAMS','waitFor needs nonempty text, textGone or urlIncludes; match is all/any and timeoutMs is 100..30000.');
   if (!value || typeof value!=='object' || Array.isArray(value)) throw fail();
