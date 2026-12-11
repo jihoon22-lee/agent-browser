@@ -259,8 +259,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         const { req, controller } = run, p = req.params, signal = controller.signal;
         await check(req, signal);
         const expected = p.waitFor == null ? undefined : pageConditions(p.waitFor);
-        if(expected && (!['browser.click','browser.press'].includes(req.method)||p.newTab===true))
-            throw new ProtocolError('INVALID_PARAMS','waitFor is for click/press in the same tab; newTab does not support it.');
+        if(expected && !['browser.click','browser.press'].includes(req.method))
+            throw new ProtocolError('INVALID_PARAMS','waitFor is for click/press.');
         if(req.method==='browser.wait'&&p.match==='all'&&p.refGone!==undefined)
             throw new ProtocolError('INVALID_PARAMS','match=all supports text, textGone and urlIncludes. Wait for refGone separately.');
         if(req.method==='browser.downloads'){
@@ -534,7 +534,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 if (!created.id) throw new ProtocolError('EXECUTION_UNKNOWN','New tab ID was not returned. Inspect tabs before retrying.','unsafe');
                 // Register the created tab with the operation immediately. Loading
                 // and page readiness are observed by later snapshot/wait calls.
-                return {executed:true,openedTabs:[{...describeTab(created),pendingUrl:created.pendingUrl??(!isWeb(created.url)?url:undefined),sourceTabId:tabId,sourceFrameId:frame.frameId}]};
+                const opened = {executed:true,openedTabs:[{...describeTab(created),pendingUrl:created.pendingUrl??(!isWeb(created.url)?url:undefined),sourceTabId:tabId,sourceFrameId:frame.frameId}]};
+                if (!expected) return opened;
+                run.confirmed = opened;
+                return waitInOpenedTab(created.id, expected, run, opened);
             }
             const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS } : p, run);
             if((result as any)?.verified?.dialogPending)return result;
@@ -551,6 +554,27 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     });
     const waitForConditions = (tabId: number, original: FrameInfo, expected: ReturnType<typeof pageConditions>, run: Running, action?: any, sourceUrl?: string) =>
         runWaitForConditions(waitDeps(run), tabId, original, expected, run, action, sourceUrl);
+    /** waitFor of a newTab click is about the page the link opened. Whatever the wait finds, the
+     * result names the opened tab, so the operation still takes it and the model sees it. */
+    async function waitInOpenedTab(tabId: number, expected: ReturnType<typeof pageConditions>, run: Running, opened: {executed: boolean; openedTabs: unknown[]}) {
+        const signal = run.controller.signal, deadline = Date.now() + Math.max(50, within(run, expected.timeoutMs));
+        try {
+            // A new tab has no web address until its first navigation commits.
+            while (!isWeb((await interruptible(getTab(api, tabId), signal)).url)) {
+                if (Date.now() >= deadline) throw new ProtocolError('TIMEOUT', 'The new tab did not load in time.', 'never');
+                await interruptible(new Promise(r => setTimeout(r, 100)), signal);
+            }
+            const top = (await interruptible(frames.list(tabId), signal)).find(f => f.frameId === 0);
+            if (!top) throw new ProtocolError('FRAME_UNAVAILABLE', 'The new tab has no readable document yet.');
+            // An empty documentId makes the waiter inject the content script into this document first.
+            const waited: any = await waitForConditions(tabId, {...top, documentId: ''}, {...expected, timeoutMs: Math.max(50, deadline - Date.now())}, run, {executed: true});
+            return {...opened, verified: {expectationMet: true, met: waited.verified?.met, conditions: waited.verified?.conditions}, elapsedMs: waited.elapsedMs};
+        } catch (error) {
+            aborted(signal);
+            const e = asError(error);
+            return {...opened, verified: {expectationMet: false}, waitError: {code: e.code, message: e.message}};
+        }
+    }
     const urlWait = (tabId: number, p: Record<string, unknown>, run: Running, prepare: () => Promise<FrameInfo>) =>
         runUrlWait(waitDeps(run), tabId, p, run, prepare);
     async function execute(run: Running) {
