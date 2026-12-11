@@ -808,11 +808,21 @@ export class OpenCodeV2Adapter implements AgentClient {
     });
   }
   async listArtifacts(sessionId?: string): Promise<Data[]> {
-    const res = await this.request<{ data: Data[] }>("GET", "/api/experimental/artifacts", {
-      includeLocation: true,
-      query: sessionId ? { sessionID: sessionId } : undefined,
-    });
-    return res?.data ?? [];
+    try {
+      const res = await this.request<{ data: Data[] }>("GET", "/api/experimental/artifacts", {
+        includeLocation: true,
+        query: sessionId ? { sessionID: sessionId } : undefined,
+      });
+      return res?.data ?? [];
+    } catch (error) {
+      // The path is in the spec even when experimental.artifacts is unset; the server then answers 403 (ForbiddenError)
+      // to every read. That is learned only here, so switch the capability off for this connection and show nothing.
+      if (error instanceof OpenCodeApiError && error.status === 403) {
+        this._capabilities = { ...this._capabilities, artifacts: false };
+        return [];
+      }
+      throw error;
+    }
   }
 
   /** `GET /api/project` (no location) → `[{id, canonical, vcs, time, sandboxes}]`, a bare array in the spec. */

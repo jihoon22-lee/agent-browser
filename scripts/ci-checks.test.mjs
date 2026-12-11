@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkMarkdownLinks } from './ci-checks.mjs';
+import { checkMarkdownLinks, checkPackagedLinks, packagedFiles } from './ci-checks.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'agent-browser-doc-links-'));
@@ -45,4 +45,28 @@ test('multi-backtick inline code spans do not swallow following broken links', a
   const failures = await checkMarkdownLinks(root, ['README.md']);
   assert.equal(failures.length, 1);
   assert.match(failures[0], /missing\.md/);
+});
+
+test('a packaged document may link only to files the package ships', async t => {
+  const root = await fixture(t);
+  await writeFile(join(root, 'docs', 'guide.md'), '[shipped](./trouble.md#part)\n[license](../LICENSE)\n[kept back](./internal.md#measured)\n');
+  await writeFile(join(root, 'docs', 'trouble.md'), '[web](https://example.com) [here](#top)');
+  await writeFile(join(root, 'docs', 'internal.md'), '# measured');
+  await writeFile(join(root, 'LICENSE'), 'text');
+  const failures = await checkPackagedLinks(root, ['docs/guide.md', 'docs/trouble.md', 'LICENSE']);
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /docs\/guide\.md.*internal\.md.*not in the package/);
+});
+
+test('the packaged file list is every staged list in the release build script, at its package path', () => {
+  const script = [
+    "    foreach ($name in @('setup.ps1','diagnose.cmd')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $stage $name) }",
+    "    foreach ($name in @('README-install.md','LICENSE','docs/user-guide.md')) {",
+    "        Copy-Item -LiteralPath $source -Destination $destination",
+    "    }",
+    "    foreach ($name in @('profile-wsl.json.template')) { Copy-Item -LiteralPath (Join-Path $repo ('examples\\' + $name)) -Destination (Join-Path $stage ('examples\\' + $name)) }",
+  ].join('\n');
+  assert.deepEqual(packagedFiles(script), ['setup.ps1', 'diagnose.cmd', 'README-install.md', 'LICENSE', 'docs/user-guide.md', 'examples/profile-wsl.json.template']);
+  assert.throws(() => packagedFiles('nothing here'), /packaged file list/);
+  assert.throws(() => packagedFiles("foreach ($name in @('setup.ps1')) { }"), /packaged file list/);
 });

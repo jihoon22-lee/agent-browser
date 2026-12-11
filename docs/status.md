@@ -4,6 +4,8 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 ## v0.8.0 — 진행 중 (2026-12-10 시작)
 
+<!-- RELEASE-FACTS: filled by the coordinator after publishing -->
+
 범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)다. 묶음마다 PR 하나로 `main`에 병합하고, 실행한 검증만 여기에 적는다. 게시 전까지 이 절은 진행 기록이다.
 
 ### 실측 (제품 코드 변경 전, 2026-12-10)
@@ -48,6 +50,89 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **Linux Chromium E2E:** U01(편집 입력이 있는 탭 닫기: 거부 시 보존, 허용 시 닫힘)·U02(에이전트 클릭이 띄운 나가기 경고: 거부 시 머묾, 허용 시 이동) 통과. 닫기·대화상자 회귀(board-navigation·advanced-browser·dialog-input·journeys) 116 통과, 3 제외(선택 실행).
 - **실제 OpenCode:** 격리한 실제 OpenCode **2.4.5·2.5.1**, 실제 사이드 패널, Linux Bridge, 로컬 결정적 공급자(attach→snapshot→close)로 실행했다. 두 버전 모두 패널의 대화에 "브라우저 작업 확인" 카드가 Bridge 문장(사이트 호스트만 포함)으로 떴고, **진행 허용** 뒤 탭이 닫혔다(`verified.closed:true`). 2.4.5에서 **거부**하면 모델은 원래 거절만 받았고 탭과 입력은 남았다. 모델이 받은 내용에 처리 번호·확인 표지는 없었다. 리뷰 수정 뒤 2.5.1 허용·2.4.5 거부를 다시 실행해 같은 결과를 확인했다. 실제 모델 호출은 하지 않았다.
 - **실행하지 않음:** Windows Chrome에서의 E2E(PR CI에서 실행), 실제 LLM으로 같은 흐름.
+
+### 브라우저 도구 확장 ([PR #79](https://github.com/jihoon22-lee/agent-browser/pull/79))
+
+- **`browser_snapshot`의 `since`:** 같은 문서의 이전 `snapshotId` 이후 추가·변경된 요소(새 ref), 제거된 요소(모델이 가진 ref, 최대 20개), 추가·제거된 텍스트 줄만 돌려준다. 문서가 바뀌었거나(이동·새로고침·다른 `documentId`) ID를 모르거나 만료됐으면 전체 스냅샷과 `since {diff:false, reason}`을 돌려준다. `query`와 함께 쓰면 거절한다.
+- **`browser_extract`의 `console`·`network`·`accessibility`:** 디버거를 붙이는 고급 기능(Chrome 125+)과 신뢰 입력이 켜져 있어야 하고, 아니면 빠진 설정을 밝혀 `FORBIDDEN_METHOD`로 거절한다. 기록은 디버거가 붙은 시점부터 쌓고 분리·서비스 워커 재시작·고급 기능 끄기 때 지운다. `network`는 `{method, url, status, type}`만 담는다(헤더 값·본문 없음). `accessibility`는 Chrome 자체 트리의 개요이고 ref가 없다. 종류마다 탭당 500건까지 둔다.
+- **`browser_downloads`의 `savePdf`:** 작업 페이지를 `Page.printToPDF`로 인쇄해 다운로드 폴더에 저장하고 기본 이름과 `size`를 돌려준다. 쓰기로 분류해 두 번 저장하지 않으며, 인쇄 중 최상위 문서가 바뀌었거나 PDF가 12 MiB를 넘으면 저장하지 않는다.
+- **`browser_webmcp`(`list`, `call`):** 실험 설정 **페이지 WebMCP 도구 (실험)**(기본 꺼짐)이 켜져 있을 때만 목록에 오른다. `list` 결과는 페이지 데이터로 표시하고 페이지 도구를 MCP 도구로 만들지 않는다. `call`은 사용자 확인이 필요한 도구를 실행하지 않고 거절한다. WebMCP가 없는 Chrome은 `UNSUPPORTED_PAGE`다.
+- **도구 예산(PR 본문, `main` 병합 전 측정):** 테스트 계산식으로 전체 목록 8,142 → **8,432**자(한도 8,500), 기본 목록 6,146 → 6,261자. `main`·#80과 합친 뒤 도구 fixture를 다시 만들었고 내용은 같았다(한도 검사를 포함한 Bridge `mcp::` 24 통과).
+- **검증(PR 본문, 리뷰 수정 head `b9e4ec0`):** 확장 단위 테스트 90 파일 / 1,204 통과, 확장 빌드(tsc 포함), e2e 타입 검사, Linux 전체 E2E(Chromium 156) 296 통과 / 9 제외, Bridge `mcp::` 24 통과. 같은 head의 수동 CI(run 48661946293): Linux 전체 E2E 296 통과 / 9 제외, Windows(설치된 Chrome 158.0.8127.89, headless) 298 통과 / 7 제외(W01–W04 실행·통과), 양쪽 다운로드 단계 3 통과. 리뷰 전 로컬 `cargo test -p agent-browser-bridge`는 350 통과 / 1 실패 / 1 제외였고, 실패는 이 기계의 다른 프로세스가 4096 포트를 쓰고 있어 생긴 `runtime_management` 테스트다(PR CI Linux에서는 통과).
+- **리뷰 후속 (2026-12-11):**
+  - `since` 차분이 그대로 유효하다고 알린 ref는 그 스냅샷 바인딩을 차분 자신의 바인딩만큼(10분 한도와 200개 상한 모두) 유지한다.
+  - 이전 스냅샷이 세기만 하고 목록에 싣지 않은 요소는 추가로 보고한다(`since-unshown-added`).
+  - WebMCP 중대 표시(`consequentialHint`)를 Chromium 151/153/156과 Chrome 158에서 측정한 모든 도구 객체 형태에서 읽고, 주석으로 판단할 수 없는 도구는 읽기 전용이 아니면 거절한다.
+  - 실패한 페이지 도구의 오류 문구는 `error.details.pageError`로 돌려준다.
+  - `Network.enable`이 응답 본문을 보관하지 않고, 기록한 콘솔 객체를 해제한다.
+  - 스냅샷 지문 비용을 줄였다. CI browser-metrics의 snapshot-5000 p50은 Linux 50.3 ms(main) → 56.4 ms, Windows 80.4 → 102.5 ms다(5회 표본, 실행 사이 러너·Chrome 패치가 다름). PR 본문의 판단도 회귀가 "줄었지만 없어지지 않았다"이다.
+  - PR을 쌓아 병합하는 중에, 페이지 WebMCP 도구 목록 읽기가 실행 중인 요소 선택을 끝내던 문제를 찾았다. 읽기이므로 선택을 끝내지 않도록 고쳤다(실패하는 테스트 먼저).
+- **실행하지 않음:** 사람이 쓰는 Windows 데스크톱 Chrome(headed)과 WSL interop 경로, 확장 안의 `chrome.debugger`를 통한 콘솔 객체 해제(raw CDP로만 측정), Chromium 151/153에서의 제품 실행(형태 측정과 단위 테스트만), 스위치 없는 Chrome의 WebMCP, "다운로드 전 저장 위치 확인"을 켠 `savePdf`, 모델 호출.
+
+### Bridge: MCP 핸드셰이크·세션 귀속·도구 목록 ([#64](https://github.com/jihoon22-lee/agent-browser/pull/64), [#68](https://github.com/jihoon22-lee/agent-browser/pull/68), [#70](https://github.com/jihoon22-lee/agent-browser/pull/70), [#74](https://github.com/jihoon22-lee/agent-browser/pull/74))
+
+- **핸드셰이크 (#64):** `browser-bridge mcp`가 상주 Bridge를 기다리지 않고 `initialize`·`tools/list`에 바로 답한다(전에는 닿지 않는 Bridge가 핸드셰이크를 약 13초 붙잡았다). 관리 런타임은 자기가 띄운 프록시가 이 Bridge에 연결된 뒤에야 `ready`다. rmcp 3.5.1 → 3.13.0. 로컬: `cargo test --workspace`(시간에 민감한 `interop_tests`는 기계 부하로 따로 재실행), clippy `-D warnings`, `cargo xwin build --release`. PR CI(Linux·Windows) 통과.
+- **세션 귀속 (#68):** OpenCode v2가 `tools/call`마다 보내는 `_meta["ai.opencode/sessionID"]`로 요청 ID 없는 호출을 그 세션(또는 하위 세션을 시작한 대화, 최대 8단계)의 패널 요청에 묶는다. 열린 요청이 없는 세션은 소거법으로 묶지 않고 `BROWSER_BUSY`를 받는다. 대화마다 별도 프록시 레인을 쓴다. 패널 요청 없이 시작한 작업은 마지막으로 쓴 MCP 연결이 10초 넘게 닫혀 있거나, 그 세션과 상위 세션이 유휴이고 새 요청·작업이 브라우저를 필요로 할 때 끝난다. `tab.replaced`로 바뀐 탭 ID에 작업과 요청을 옮긴다. Linux `cargo test --workspace -- --test-threads=4` 전체 통과(lib 205, `request_binding` 28, `mcp_stdio` 13 등), clippy 통과, PR CI(Linux·Windows) 통과. **실행하지 않음:** 패널의 세션 ID와 실제 OpenCode 2.4.5/2.5.1이 보내는 ID가 만나는 실제 실행(fixture로 배관만 확인).
+- **설정에 따른 도구 목록 (#70):** `browser_bookmarks`·`browser_pointer`·`browser_dialog`·`browser_downloads`는 선택한 브라우저에서 쓸 수 있을 때만 목록에 오르고, 바뀌면 `notifications/tools/list_changed`를 보낸다(initialize 세대와 2026-07-28 세대 모두). 도구마다 `title`, 읽기만 하는 다섯 도구에 `readOnlyHint`. `mcp_stdio` 15 통과, `tool-availability.test.ts` 33(32개 설정 조합 교차 검사), 확장 전체 1,044 중 1,043 통과(실패 1은 #67이 고친 `wait.test.ts` 타이밍 flake, 단독 실행 통과), Playwright `scenarios.spec.ts` 26 통과, PR CI(Linux·Windows) 통과.
+- **v2에 네이티브 도구 제공 (#74):** v2는 서버별 Code Mode가 기본이고, 이름이 `browser`인 서버의 카탈로그 줄에 OpenCode 데스크톱 앱 브라우저 설명을 붙인다(가짜 모델로 2.4.5·2.5.1 요청 본문 기록). 관리 런타임 오버레이와 GUI 설치 프로그램·PowerShell의 v2 등록에 `codemode: false`를 넣었다. 소유한 v2 항목은 다음 업데이트에서 다시 쓰고 v1 항목은 그대로다. 새 Rust 테스트(변경 전 실패), `NativeCoreTests`의 새 검사를 실제 Windows에서 변경 전 실패·변경 후 통과로 확인, Bridge lib 206 통과, clippy 통과, PR CI(Linux·Windows) 통과.
+
+### 사이드 패널: MCP 상태·브랜치·패널 열고 닫기·예약 작업 ([PR #78](https://github.com/jihoon22-lee/agent-browser/pull/78))
+
+- MCP 서버를 상태 행(연결됨·연결 중·사용 안 함·실패·인증 필요)으로 보여 주고 **다시 연결**을 제공한다. 연결된 서버는 프로세스가 다시 시작되므로 먼저 묻는다. Git 브랜치 배지를 v1(`GET /vcs`)과 v2(`GET /api/vcs`, `vcs.branch.updated`) 모두에서 표시한다.
+- `chrome.sidePanel.onOpened`(Chrome 141)·`onClosed`(Chrome 142)를 기능 감지로 쓰고(최소 버전 116 유지), 열고 닫을 때 끝난 요청의 브라우저 임대 정리를 바로 실행한다. `requests.reconcile()`이 실행 중에 들어온 호출을 버리던 문제를 고쳤다.
+- v2 예약 작업(automation): 서버 명세에 `/api/experimental/automation`이 있을 때만 작업 도구에 보인다. 주기·cron·일회성 작업 생성, 일시 중지·재개·지금 실행·확인 후 삭제. Bridge 변경 없음.
+- **검증(`origin/main` 9217956 위로 rebase 후):** 확장 단위 테스트 90 파일 / 1,156 통과, `tsc`, 빌드, e2e 타입 검사, fixture Node 테스트 9 통과, Playwright `workbench`·`workbench-v2`·`panel-tools`(T01–T06)·`issue8-requests` 50 통과, T05 20회 반복 통과. PR CI(Linux·Windows) 통과.
+- **리뷰 후속 (2026-12-11):** 연결 revision이 바뀌면 MCP 행의 상태(실패·진행 중·다시 시작 확인)를 초기화한다. 작업 폴더가 없으면 예약 작업 목록을 읽지 않고(서버가 모든 프로젝트의 예약 작업을 돌려주기 때문) 패널에 그 이유를 표시한다.
+- **실행하지 않음:** Windows Chrome에서의 `onOpened`/`onClosed`(E2E는 Playwright 번들 Chromium 156 headless와 합성 fixture), 실제 OpenCode 서버 전부(패널의 `/openapi.json` 탐지, 서버가 `every`/`cron`/`at` 문자열을 받는지, `?directory=` 필터, `disabled`/`needs_auth`/`pending` 서버 다시 연결, v1 `/vcs` 읽기).
+
+### 사이드 패널: 프로젝트 전환·요소 선택·커맨드/스킬 저장 ([PR #80](https://github.com/jihoon22-lee/agent-browser/pull/80))
+
+- **프로젝트 전환:** 환경 서랍에 서버의 프로젝트 목록(v1 `GET /project`, v2 `GET /api/project`)을 보이고, 고르면 그 폴더로 패널을 다시 연결한다. v1의 Git이 아닌 전역 항목(worktree `/`)은 뺀다.
+- **요소 선택:** 입력창의 **요소 선택**은 패널 창의 활성 탭에서 고른다(작업 탭이 아님). 고른 요소는 역할·접근 가능한 이름·짧은 본문·최신 스냅샷의 ref로 `선택요소.txt` 첨부가 되며, 페이지에서 온 줄은 관찰 데이터 머리말 아래에 둔다. 컨트롤 값은 읽지 않는다. 새 MCP 도구나 Bridge 변경은 없다.
+- **커맨드·스킬로 저장:** 항상 경로와 내용을 먼저 보여 준다. v2에서 서버 명세에 `fs/write`가 있으면 **이 내용으로 저장** 뒤에만 `.opencode/command/<이름>.md` 또는 `.opencode/skill/<이름>/SKILL.md`에 쓰고, 이미 있는 이름·파일은 미리보기 전과 쓰기 직전 두 번 확인해 거절한다. v1과 `fs/write`가 없는 v2는 경로·내용 복사만 제공한다.
+- **검증(PR 본문, head `3071fbb`):** 확장 단위 테스트 97 파일 / 1,232 통과, `tsc`, 빌드, e2e 타입 검사, `pnpm test:fixtures` 3 통과, Playwright `panel-picker`·`panel-save`·`panel-tools`·`workbench`·`workbench-v2` 49 통과(당시 K01–K03), `trusted-input` 8 통과, `panel-picker`·`input-safety`·`pointer-keys-upload` 26 통과(K01–K05 포함). 리뷰 전 head의 CI(run 48610313147)는 Linux·Windows 통과.
+- **리뷰 후속 (2026-12-11):**
+  - 요소 선택을 다시 설계했다. 최상위 프레임이 투명한 확장 페이지를 top layer로 탭 전체에 덮고, 모든 누름은 그 페이지에 떨어져 페이지 요소에는 닿지 않는다. 백그라운드가 그 지점을 프레임을 따라 내려가며 찾고, 들어갈 수 없는 프레임(sandbox, `data:`, 오류 페이지, shadow root 안의 iframe)은 iframe 요소로 고른다.
+  - 선택은 패널 창의 활성 탭에서 실행되고, 탭 전환·이동·닫힘·Esc·시간 초과(2분)나 에이전트의 입력이 시작될 때 끝난다. 에이전트 입력이 전달되는 동안에는 선택을 시작하지 않는다.
+  - Windows 장치 이름(`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`)을 커맨드·스킬 이름으로 쓰지 못하게 했다. 프로젝트를 바꾼 뒤 끝난 저장 미리보기는 버린다.
+  - E2E K01–K06(K06: COEP `require-corp`와 `credentialless`의 교차 출처 격리 페이지)이 Linux Chromium에서 로컬 통과.
+- **실행하지 않음:** 실제 사이드 패널의 창 찾기(E2E는 패널을 탭으로 연다), headed Chrome. PR 본문 기준으로 탭 전환·이동·닫힘으로 끝나는 경우는 단위 테스트로만 확인했다. 실제 OpenCode 서버(실제 프로젝트 목록, 쓴 커맨드·스킬 파일을 서버가 읽어 목록에 올리는지, `.opencode` 폴더가 없는 프로젝트의 `GET /api/fs/read` 404, v1이 읽는 폴더 이름)도 실행하지 않았다.
+
+### 수명 주기: OpenCode 버전 확인·확장 생명주기·요청 임대 ([#66](https://github.com/jihoon22-lee/agent-browser/pull/66), [#67](https://github.com/jihoon22-lee/agent-browser/pull/67), [#75](https://github.com/jihoon22-lee/agent-browser/pull/75))
+
+- **Bridge 버전 확인·doctor·끊긴 뒤 요청 (#66):** 실패한 `opencode --version`을 v1로 보지 않는다. 한 번 재시도한 뒤 프로필에 기록된 API 버전을 쓰고 진단에 `API_VERSION_UNVERIFIED`를 표시하며, 시작한 서버가 다른 버전이거나 일찍 끝나면 맞는 옵션으로 한 번 다시 시작한다. `doctor`는 프로필 하나의 오류로 보고를 멈추지 않는다. 확장은 Bridge 연결이 인증되면 아직 실행 중인 패널 요청을 다시 시작하고, 이미 끝난 요청은 `OPERATION_INVALID`로 거절된다. #64 위에 rebase한 브랜치에서 `cargo test -p agent-browser-bridge --lib --test runtime_management --test request_binding --test mcp_stdio` 205 + 12 + 19 + 21 통과, `panel-requests` Vitest 53 통과, `tsc`. Windows는 PR CI(Linux·Windows 통과). **알려진 제한:** 느린 WSL 시작의 최악 경우(18초 버전 확인 2회, 60초 시작 2회)는 확장의 `runtime.ensure` 150초 제한을 넘을 수 있다.
+- **확장 생명주기 (#67):** 의심 결함 다섯 건을 테스트로 먼저 확인해 네 건을 재현하고 고쳤다. 서비스 워커 재시작 뒤 남은 디버거 세션을 찾아 이어받거나 해제한다. 폐기된 작업 탭은 읽기 때 한 번 다시 불러오고 쓰기는 실행 없이 `STALE_ELEMENT`로 돌려주며, Chrome이 탭 ID를 바꾸면 `tab.replaced`를 보낸다. 앞으로/뒤로 캐시에서 복원된 페이지의 작업 표시를 지운다. 페이지에 닿지 못한 명령을 "실행됨"으로 보고하던 문제를 고쳤다. 확장 제자리 업데이트 뒤 콘텐츠 스크립트 문제는 재현되지 않아 회귀 테스트만 남겼다. Linux: Vitest 1012/1012, `tsc`, 빌드, BFCache를 켠 Playwright `extension-lifecycle`(9)과 T01–T32·B07 17/17, `dialog-input` D14/D17·`reliability` V01 4/4. `extension-lifecycle.spec.ts`를 CI 목록에 넣었다(BFCache 사례는 `AB_TEST_BFCACHE=1`, 폐기 사례는 Windows에서 제외). 로컬 Windows 실행 없음, PR CI(Linux·Windows) 통과.
+- **v2 기록·요청 임대·실제 v2 형태 (#75):** v2의 오래된 기록을 위로 스크롤할 때 커서로 이어 불러오고, 서버가 보내는 세션 누적 토큰·비용을 표시한다. 이번 턴의 답변이 있고 세션이 유휴이면 대기 질문·권한·인박스가 없을 때 임대를 바로 끝내고, 잃어버린 `request-finish` 응답은 백오프(0.5–8초, 최대 20회)로 다시 보낸다. 실제 2.4.5·2.5.1에서 잰 형태에 맞춰 권한 카드의 요청 도구, 보낸 커맨드 표시, 실패한 압축의 "실패" 표시, 재연결 뒤 답변 중복, 목록에 없는 커맨드의 재조회와 404 처리를 고쳤다. 모델·에이전트 변경 뒤 "다음 메시지부터 적용"을 표시한다. 확장 Vitest 1,043 통과, `tsc`·e2e 타입 검사, Playwright `workbench`·`workbench-v2`·`issue8-requests` 43 통과, fixture Node 테스트 5 통과, PR CI(Linux·Windows) 통과. **실행하지 않음:** 실제 서버에서의 기록 페이지 넘김, 커맨드 재조회, 재연결 중복 제거.
+
+### A2UI 렌더링·파싱 ([#65](https://github.com/jihoon22-lee/agent-browser/pull/65), [#73](https://github.com/jihoon22-lee/agent-browser/pull/73), [#76](https://github.com/jihoon22-lee/agent-browser/pull/76))
+
+- **모델 JSON·폼·표 (#65):** 문자열 안 제어 문자 이스케이프와 문자열 밖 `/* */` 주석 제거, 폼 입력을 id·라벨 순으로 액션 필드에 연결, 펜스 문법만으로 닫는 `a2ui` 펜스 인식, `value` 없는 `updateDataModel` 무시, 10만 셀이 넘는 표의 페이지 단위 추출, 맨 위 배열의 컴포넌트 묶음을 한 화면으로, 숫자 필드 `when`, A2UI 액션이 입력창 초안을 대체하던 문제. Vitest 12 파일 230 통과, 확장 빌드와 `tsc`, Playwright `scenarios.spec.ts -g "R2[34]"` 3 통과(새 큰 표 사례 포함). PR CI(Linux·Windows) 통과.
+- **@a2ui 0.17 (#73):** `@a2ui/react`·`@a2ui/web_core` 0.17.0, `@a2ui/markdown-it` 0.2.5. 중첩 깊이를 라이브러리 한도(50)로 제한하고, 처리 오류가 메시지 목록을 무너뜨리지 않게 했으며, v0.9 경로·호출 바인딩을 v1.0 `@path`·`@call`로 바꾸고, Modal을 320px 패널에 맞췄다. Vitest 1,036 중 1,035 통과(실패 1은 #67이 고친 `wait.test.ts` flake), Playwright W21·W21b·V2-08·R24·R24b 통과, PR CI(Linux·Windows) 통과. zod 권고 GHSA-mrhx-c7xc-m3w5(알림 #11, #12)는 수정이 zod 4에만 있고 @a2ui 0.17이 zod 4를 지원하지 않아 열어 두었다.
+- **안내·폴백 (#76):** `A2UI_SYSTEM_PROMPT`와 `SKILL.md`를 0.17 카탈로그에 맞추고, 컴포넌트가 인라인된 v0.9 `createSurface`를 렌더링하며, 폴백 카드에 구체적인 검증 문제를 최대 3개 표시한다. v0.9 스트림의 폼 입력은 `updateDataModel`과 `{path}`로 묶는다. 확장 83 파일 / 1,082 통과, `tsc`·e2e 타입 검사, 빌드, Playwright W21·W21b 통과, PR CI(Linux·Windows) 통과.
+
+### 테스트 실행기: OpenCode v2 모델 실행 ([PR #71](https://github.com/jihoon22-lee/agent-browser/pull/71))
+
+- `tests/agent`가 v1(1.18–1.19)과 함께 v2(2.4/2.5)도 돌린다. `--codemode on|off`, 사용자 전역 v2 설정에서 허용된 공급자 블록 하나를 실행 중에만 임시 설정(0600, 오류·SIGTERM 때도 삭제)으로 복사하는 `--permitted-provider`를 추가했다. `browser_*`(Code Mode면 `execute`도)만 허용하고, 네이티브 호출과 Code Mode 호출을 OpenCode의 `execute` 메타데이터로 센다. OpenCode가 실패한 모델 스트림을 조용히 다시 시도하면 v1 실행을 바로 멈춘다(전에는 마감 시간까지 기다렸다).
+- `node --test` 네 파일 40/40 통과, Zen 무료 모델로 실제 2.4.5·2.5.1 `--check-only` 통과(모델 호출 없음). 목표 시나리오 실제 실행 각 1회: v2 2.4.5 + 허용 모델·Code Mode 꺼짐 통과(11회 호출, Bridge도 11회), Code Mode 켜짐은 32회 호출 중 Bridge가 29회를 받았고(OpenCode 자체 인자 검증이 3회 거절) 검색을 두 번 제출, 2.5.1 기본값은 35회 호출에 반환·해제 검사 실패, v1 1.19.6 + Zen은 공급자의 무료 사용 한도로 거절. 허용 공급자의 식별자·주소·키·모델이 diff·커밋 메시지·결과 파일에 나온 횟수 0. PR CI(Linux·Windows) 통과.
+
+### 문서: 범위 결정과 실측 ([PR #69](https://github.com/jihoon22-lee/agent-browser/pull/69))
+
+- 2026-12-10 범위 결정(`AGENTS.md`·`handoff.md`), 실제 2.5.1의 OpenAPI 명세, 1.19.6·2.4.5·2.5.1의 MCP 클라이언트 동작과 패널용 HTTP API 실측, 이 절의 실측 기록을 추가했다. 제품 코드 변경 없음, `node scripts/ci-checks.mjs` 통과.
+
+### 병합 절차 (2026-12-11)
+
+- 열린 PR들이 서로 짝지어 충돌해, 병합 커밋으로 #77 → #72 → #78 → #80 → #79 순서로 쌓고 각자 쌓인 head에서 자기 Linux·Windows CI를 통과한 뒤 병합했다. 다섯 PR 모두 병합됐다.
+- 쌓은 head의 PR CI: #78(`f60d509`), #80(`f31332d`), #79(`1788722`) 모두 Linux·Windows 통과. #79를 합친 트리는 로컬에서도 확장 단위 테스트 106 파일 / 1,336 통과, `tsc`, e2e 타입 검사, clippy `-D warnings`, `cargo test --workspace` 366 통과를 확인했다.
+- **패키징 허용 목록(CI Windows에서 발견):** #80·#79의 첫 Windows CI가 패키지 단계에서 "Unrecognized extension output path: picker-sink.js"로 실패했다. 요소 선택의 확장 페이지(`picker-sink.js`, `src/picker/sink.html`)가 `scripts/build-release.ps1`과 `scripts/package-release.py`의 확장 산출물 허용 목록에 없었다. 두 목록에 추가했고 다시 실행한 CI가 통과했다.
+
+### 실제 모델 라이브 검증 (2026-12-11)
+
+격리한 실제 OpenCode **2.5.1**, 실제 사이드 패널(Playwright Chromium 156, 440px), Linux Bridge, 사용자 허용 모델로 실행했다. 대상 커밋은 `f60d509`(main + #78)이다. 공급자 블록은 실행 중에만 임시 설정으로 복사했고 임시 폴더는 삭제했다. 모델에는 합성 프롬프트만 보냈다.
+
+- **A2UI(프롬프트 3개, 각 1회, 모두 첫 시도에 렌더링):** ① 대시보드(StatCard 2개·KeyValue·Button), ② 폼(TextField·ChoicePicker·Button): 패널에서 입력하고 제출하자 `A2UI 액션 · submit_form` 칩에 입력값이 담겨 모델로 갔고 모델이 답했다. ③ DataTable 3열×5행. 검증 폴백 0건, 패널 오류 0건. 화면 캡처를 모두 눈으로 확인했고 440px에서 잘림·가로 넘침이 없었다.
+- **v2 예약 작업:** 현재 대화를 대상으로 프롬프트 작업 생성 → **지금 실행**(대화에 프롬프트와 모델의 답이 표시되고 서버가 `runCount: 1`) → 일시 정지 → 재개 → 확인 후 삭제. 단계마다 패널 표시와 서버의 `/api/experimental/automation` 목록이 일치했다. 예약 작업은 OpenCode 설정에서 켜야 서버가 받는다.
+- **이 실행에서 찾아 고친 것:** ① 서버에서 아티팩트 기능이 꺼져 있으면(`experimental.artifacts` 미설정) 경로가 명세에 있어도 목록 요청마다 403인데, 패널이 세션 전환·갱신 때마다 다시 물었다. 403을 받으면 그 연결에서는 기능을 끈다(500·네트워크 오류는 끄지 않음). ② 예약 작업의 마지막 결과에 서버 문구 `Prompted ses_…`가 그대로 보였다. 대화 제목(모르는 대화면 일반 문구)으로 바꿔 표시한다. 두 건 모두 실패하는 테스트를 먼저 썼다.
+- **실행하지 않음:** OpenCode Zen 무료 모델의 같은 실행(무료 모델 두 개 모두 서비스가 "Free usage limit reached" 429로 거절), 2.4.5에서의 같은 실행.
 
 ## v0.7.1 Windows preview — 게시 완료 (2026-12-10)
 

@@ -278,7 +278,7 @@ export function useWorkbench() {
                 if (revision === epoch.current && id === selected.current) dispatch({ type: "jobs", sessionID: id, jobs });
               }).catch(() => {});
             }
-            if (caps.artifacts && api.listArtifacts) {
+            if (api.capabilities.artifacts && api.listArtifacts) {
               void api.listArtifacts(id).then(list => {
                 if (revision === epoch.current && id === selected.current) setArtifacts(list);
               }).catch(() => {});
@@ -416,7 +416,7 @@ export function useWorkbench() {
           const sid = selected.current;
           if (sid && caps.inbox && api.listInbox) void api.listInbox(sid).then(items => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "inbox", sessionID: sid, items }); }).catch(() => {});
           if (sid && caps.jobs && api.listJobs) void api.listJobs(sid).then(jobs => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "jobs", sessionID: sid, jobs }); }).catch(() => {});
-          if (sid && caps.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
+          if (sid && api.capabilities.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }).catch(() => {});
       // Keys the Bridge does not report (automation) come from the server's spec later; the reads above never wait.
@@ -555,7 +555,7 @@ export function useWorkbench() {
         if (event.type === "session.execution.succeeded" && api.getUsageLimits && capabilitiesRef.current.usageLimits) {
           void api.getUsageLimits().then(next => { if (revision === epoch.current) setUsageLimits(next); }).catch(() => {});
         }
-        if (event.type === "artifact.updated" && api.listArtifacts && capabilitiesRef.current.artifacts) {
+        if (event.type === "artifact.updated" && api.listArtifacts && api.capabilities.artifacts) {
           const sid = selected.current;
           if (sid) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }

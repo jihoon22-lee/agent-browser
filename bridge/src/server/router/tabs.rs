@@ -186,11 +186,13 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
         }
         "close" => {
             let Some(op_id) = args["operationId"].as_str() else { return operation_required(NAME) };
-            // Target is the current operation tab; never accept an arbitrary tabId.
+            // Target is the current operation tab; never accept an arbitrary tabId. Naming the current tab is the same request.
             let queued = state.ops.with_checked(op_id, true, |op| {
                 ensure_not_held(op)?;
                 if op.needs_observation {return Err(observation_required(op));}
-                if args.get("tabId").is_some() { return Err(invalid("close targets the current tab; switch first")); }
+                if args.get("tabId").is_some_and(|named| named.as_i64() != Some(op.current_tab)) {
+                    return Err(invalid(format!("close takes no tabId: it closes the operation's current tab ({}). To close another tab, switch to it first, then call close without tabId.", op.current_tab)));
+                }
                 let mut params = json!({"operationId":op.id,"generation":op.generation,"tabId":op.current_tab}).as_object().cloned().expect("object");
                 confirm_params(caller, &mut params);
                 reply_within(&mut params, DEFAULT_TIMEOUT);
