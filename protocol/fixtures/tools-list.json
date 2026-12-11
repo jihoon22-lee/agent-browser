@@ -1,6 +1,6 @@
 [
   {
-    "description": "list/windows read tabs. attach (no tabId: the request's tab) or new (url) with the Browser context requestId, then reuse operationId; a panel request may omit both. Returns a snapshot and openTabs. about:blank tabs cannot be closed.",
+    "description": "list/windows read tabs. attach (no tabId: the request's tab) or new (url) with the Browser context requestId, then reuse operationId; a panel request may omit both. Returns a snapshot and openTabs. close: the current tab or, by tabId, another tab of the operation. about:blank tabs cannot be closed.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -20,7 +20,6 @@
           "type": "string"
         },
         "requestId": {
-          "description": "From Browser context",
           "type": "string"
         },
         "tabId": {
@@ -147,7 +146,7 @@
     "title": "Navigate"
   },
   {
-    "description": "Click a ref from the latest snapshot, or find=its visible name; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (no waitFor).",
+    "description": "Click a ref from the latest snapshot, or find=its visible name; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (waitFor checks that tab).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
