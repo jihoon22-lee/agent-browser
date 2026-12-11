@@ -95,7 +95,7 @@ export const isBlocked = (status, answer) => status === 'failure' && typeof answ
 /** One summary row from a task's `result.json`, its `judge.json` (or null) and the reference record. */
 export function liveEntry(result, judge, reference) {
   const status = result.notExecutable ? 'notExecutable' : judge?.status ?? 'unjudged';
-  return { taskId: result.taskId, level: result.level, status, blocked: isBlocked(status, result.answer), notExecutable: result.notExecutable ?? null, metrics: result.metrics ?? null,
+  return { taskId: result.taskId, level: result.level, status, blocked: isBlocked(status, result.answer) || (status === 'failure' && Boolean(result.blockedDuringRun)), notExecutable: result.notExecutable ?? null, metrics: result.metrics ?? null,
     reference: { success: reference?.outcome === 'success', durationSec: Number.isFinite(reference?.durationMs) ? Math.round(reference.durationMs / 100) / 10 : null } };
 }
 
@@ -106,33 +106,48 @@ export function stats(values) {
 }
 export const LIVE_METRICS = ['modelSteps', 'bridgeCalls', 'tokens', 'elapsedSec'];
 export const REFERENCE_LABEL = 'reference agent (its own published result)';
-function group(entries) {
+/** `replaced`: originals of the fixed task set that the probe found blocked or unreachable (never model failures). */
+function group(entries, replaced = []) {
   const count = status => entries.filter(e => e.status === status).length;
   return {
-    counts: { tasks: entries.length, success: count('success'), failure: count('failure'), blocked: entries.filter(e => e.blocked).length, notExecutable: count('notExecutable'), judgeError: count('error'), unjudged: count('unjudged') },
+    counts: { tasks: entries.length, success: count('success'), failure: count('failure'), blockedDuringRun: entries.filter(e => e.blocked).length, notExecutable: count('notExecutable'), judgeError: count('error'), unjudged: count('unjudged') },
     ...Object.fromEntries(LIVE_METRICS.map(k => [k, stats(entries.map(e => e.metrics?.[k]))])),
+    replacedBeforeRun: { blocked: replaced.filter(r => r.verdict === 'blocked').length, unreachable: replaced.filter(r => r.verdict === 'unreachable').length },
     reference: { label: REFERENCE_LABEL, success: entries.filter(e => e.reference.success).length, tasks: entries.length, durationSec: stats(entries.map(e => e.reference.durationSec)) },
   };
 }
-export const summarizeLive = entries => ({ overall: group(entries), levels: Object.fromEntries(LEVELS.map(level => [level, group(entries.filter(e => e.level === level))])) });
+export const summarizeLive = (entries, replaced = []) => ({ overall: group(entries, replaced), levels: Object.fromEntries(LEVELS.map(level => [level, group(entries.filter(e => e.level === level), replaced.filter(r => r.level === level))])) });
 
 const fmt = v => v === null ? '-' : String(Math.round(v * 10) / 10);
 const range = s => s.n ? `${fmt(s.median)} [${fmt(s.min)}-${fmt(s.max)}]` : '-';
 const table = rows => { const w = rows[0].map((_, i) => Math.max(...rows.map(r => String(r[i]).length))); return rows.map(r => r.map((c, i) => String(c).padEnd(w[i])).join('  ').trimEnd()).join('\n'); };
 export function renderLive(summary) {
-  const row = (name, g) => [name, g.counts.tasks, g.counts.success, g.counts.failure, g.counts.blocked, g.counts.notExecutable, g.counts.judgeError, g.counts.unjudged, ...LIVE_METRICS.map(k => range(g[k])), `${g.reference.success}/${g.reference.tasks}`, range(g.reference.durationSec)];
-  return table([['level', 'tasks', 'success', 'failure', 'blocked(of failure)', 'notExecutable', 'judgeError', 'unjudged', ...LIVE_METRICS.map(k => k + ' med [min-max]'), 'ref success', 'ref sec med [min-max]'],
+  const row = (name, g) => [name, g.counts.tasks, g.counts.success, g.counts.failure, g.counts.blockedDuringRun, g.counts.notExecutable, g.counts.judgeError, g.counts.unjudged, ...LIVE_METRICS.map(k => range(g[k])), `${g.reference.success}/${g.reference.tasks}`, range(g.reference.durationSec), `${g.replacedBeforeRun.blocked}/${g.replacedBeforeRun.unreachable}`];
+  return table([['level', 'tasks', 'success', 'failure', 'blockedDuringRun(of failure)', 'notExecutable', 'judgeError', 'unjudged', ...LIVE_METRICS.map(k => k + ' med [min-max]'), 'ref success', 'ref sec med [min-max]', 'replaced blocked/unreachable'],
     ...LEVELS.map(level => row(level, summary.levels[level])), row('overall', summary.overall)])
     + `\nref = ${REFERENCE_LABEL}, for the same tasks; judged here by WebJudge on the permitted model, not comparable with leaderboard figures.`;
 }
 
+export const DEFAULT_SAMPLE = 'tests/agent/live/sample-100.json';
 export function parseLiveArgs(argv) {
-  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string', default: 'tests/agent/live/sample-100.json' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false } } });
+  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string' }, set: { type: 'string' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false }, probe: { type: 'boolean', default: false }, reserve: { type: 'string' } } });
+  const plain = label => /^[A-Za-z0-9_.-]{1,40}$/.test(label) && !label.startsWith('.');
+  if (values.probe) {
+    // Model-free reachability of the sample plus seeded reserves, and the fixed task set built from it.
+    if (values.resume || values.set || values.judge || values['judge-only'] || values.limit) throw new Error('--probe takes only --sample, --reserve and --label');
+    if (values.label !== undefined && !plain(values.label)) throw new Error('--label: letters, digits, _ . - only');
+    const reserve = values.reserve === undefined ? null : Number(values.reserve);
+    if (reserve !== null && (!Number.isInteger(reserve) || reserve < 0 || reserve > 100)) throw new Error('--reserve must be 0..100 tasks per level');
+    return { probe: true, label: values.label ?? 'probe', sample: values.sample ?? DEFAULT_SAMPLE, reserve };
+  }
+  if (values.reserve !== undefined) throw new Error('--reserve belongs to --probe');
+  if (values.set && values.sample) throw new Error('--set and --sample are exclusive');
   if (values['judge-only'] && !values.resume) throw new Error('--judge-only needs --resume <dir>');
-  if (values.resume ? values.label !== undefined : !values.label || !/^[A-Za-z0-9_.-]{1,40}$/.test(values.label) || values.label.startsWith('.')) throw new Error(values.resume ? '--resume continues an existing run; do not pass --label' : '--label <name> is required: letters, digits, _ . - only');
+  if (values.resume && (values.set || values.sample)) throw new Error('--resume keeps the task list of the run it continues');
+  if (values.resume ? values.label !== undefined : !values.label || !plain(values.label)) throw new Error(values.resume ? '--resume continues an existing run; do not pass --label' : '--label <name> is required: letters, digits, _ . - only');
   const limit = values.limit === undefined ? null : Number(values.limit), parallel = Number(values.parallel);
   if (limit !== null && (!Number.isInteger(limit) || limit < 1)) throw new Error('--limit must be a positive integer');
   if (!Number.isInteger(parallel) || parallel < 1 || parallel > 4) throw new Error('--parallel must be 1..4');
-  return { label: values.label ?? null, sample: values.sample, limit, parallel, resume: values.resume ?? null, judge: values.judge || values['judge-only'], judgeOnly: values['judge-only'] };
+  return { probe: false, label: values.label ?? null, sample: values.set ? null : values.sample ?? DEFAULT_SAMPLE, set: values.set ?? null, limit, parallel, resume: values.resume ?? null, judge: values.judge || values['judge-only'], judgeOnly: values['judge-only'] };
 }
 

@@ -100,9 +100,14 @@ test('summary counts by level, keeps blocked and errors in the denominator and a
     liveEntry(result('e', 'hard'), null, ref('failure', null)),
   ];
   assert.deepEqual(entries[1], { taskId: 'b', level: 'easy', status: 'failure', blocked: true, notExecutable: null, metrics: entries[1].metrics, reference: { success: false, durationSec: 120 } });
-  const s = summarizeLive(entries);
-  assert.deepEqual(s.overall.counts, { tasks: 5, success: 1, failure: 1, blocked: 1, notExecutable: 1, judgeError: 1, unjudged: 1 });
-  assert.deepEqual(s.levels.easy.counts, { tasks: 2, success: 1, failure: 1, blocked: 1, notExecutable: 0, judgeError: 0, unjudged: 0 });
+  const harness = liveEntry(result('f', 'medium', { blockedDuringRun: { reason: 'title: just a moment' } }), { status: 'failure' }, ref('failure', 1000));
+  assert.equal(harness.blocked, true, 'a challenge seen by the harness counts without the answer saying so');
+  assert.equal(liveEntry(result('g', 'medium', { blockedDuringRun: { reason: 'x' } }), { status: 'success' }, null).blocked, false);
+  const s = summarizeLive(entries, [{ taskId: 'z', level: 'easy', verdict: 'blocked' }, { taskId: 'y', level: 'hard', verdict: 'unreachable' }]);
+  assert.deepEqual(s.overall.replacedBeforeRun, { blocked: 1, unreachable: 1 });
+  assert.deepEqual(s.levels.easy.replacedBeforeRun, { blocked: 1, unreachable: 0 });
+  assert.deepEqual(s.overall.counts, { tasks: 5, success: 1, failure: 1, blockedDuringRun: 1, notExecutable: 1, judgeError: 1, unjudged: 1 });
+  assert.deepEqual(s.levels.easy.counts, { tasks: 2, success: 1, failure: 1, blockedDuringRun: 1, notExecutable: 0, judgeError: 0, unjudged: 0 });
   assert.deepEqual(s.overall.modelSteps, { median: 4, min: 2, max: 4, n: 4 });
   assert.deepEqual(s.overall.elapsedSec, { median: 30, min: 10, max: 30, n: 4 });
   assert.deepEqual(s.overall.reference, { label: 'reference agent (its own published result)', success: 3, tasks: 5, durationSec: { median: 75, min: 30, max: 120, n: 4 } });
@@ -113,11 +118,16 @@ test('summary counts by level, keeps blocked and errors in the denominator and a
 });
 
 test('driver arguments: a plain label, bounded limit and parallel, judge alone needs resume', () => {
-  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { label: 'r1', sample: 'tests/agent/live/sample-100.json', limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
+  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
   assert.deepEqual(parseLiveArgs(['--label', 'r1', '--limit', '3', '--parallel', '2', '--judge']).limit, 3);
   assert.equal(parseLiveArgs(['--resume', '/x/live-r1-1']).resume, '/x/live-r1-1');
   assert.equal(parseLiveArgs(['--resume', '/x', '--judge']).judge, true);
   assert.deepEqual([parseLiveArgs(['--resume', '/x', '--judge-only']).judge, parseLiveArgs(['--resume', '/x', '--judge-only']).judgeOnly], [true, true]);
   assert.throws(() => parseLiveArgs(['--label', 'a', '--judge-only']), /needs --resume/);
+  assert.deepEqual(parseLiveArgs(['--label', 'a', '--set', '/r/set.json']).set, '/r/set.json');
+  assert.equal(parseLiveArgs(['--label', 'a', '--set', '/r/set.json']).sample, null);
+  assert.deepEqual(parseLiveArgs(['--probe']), { probe: true, label: 'probe', sample: 'tests/agent/live/sample-100.json', reserve: null });
+  assert.equal(parseLiveArgs(['--probe', '--reserve', '12']).reserve, 12);
+  for (const bad of [['--probe', '--judge'], ['--probe', '--set', 'x'], ['--probe', '--reserve', '-1'], ['--label', 'a', '--reserve', '3'], ['--label', 'a', '--set', 'x', '--sample', 'y'], ['--resume', '/x', '--set', 'y']]) assert.throws(() => parseLiveArgs(bad));
   for (const bad of [[], ['--label', '../x'], ['--label', 'a', '--limit', '0'], ['--label', 'a', '--parallel', '9'], ['--label', 'a', '--resume', '/x']]) assert.throws(() => parseLiveArgs(bad));
 });

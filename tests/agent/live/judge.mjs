@@ -156,7 +156,20 @@ async function prepare(root, name, config, files) {
 }
 
 const ARG_LIMIT = 120 * 1024;
-async function ask({ opencode, root, name, config, prompt, files = [], timeoutMs }) {
+const RATE_LIMITED = /rate limit|HTTP 429/i;
+/** A provider rate limit (shared model, other measurements running) waits and retries in a fresh isolated root;
+ * any other failure, or a limit that persists, fails the task as `error`. */
+async function ask({ retryDelaysMs = [30000, 60000, 120000], ...call }) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await askOnce({ ...call, name: attempt ? call.name + '-retry' + attempt : call.name }); }
+    catch (error) {
+      if (!RATE_LIMITED.test(error.message) || attempt >= retryDelaysMs.length) throw error;
+      await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt]));
+    }
+  }
+}
+
+async function askOnce({ opencode, root, name, config, prompt, files = [], timeoutMs }) {
   if (Buffer.byteLength(prompt) > ARG_LIMIT) throw new Error('The ' + name + ' prompt exceeds the command-line limit');
   const { env, work } = await prepare(root, name, config, files);
   const args = ['run', '--standalone', '--format', 'json', '--title', 'judge', '--agent', 'judge', ...files.flatMap(file => ['-f', file.name]), prompt];
@@ -199,7 +212,7 @@ const scrubDeep = (value, scrub) => typeof value === 'string' ? scrub(value) : A
  * Judges one trajectory. `screenshots` are file paths in trajectory order; `actions` are strings.
  * Returns `{ status: 'success'|'failure'|'error', thoughts, keyPoints, images, used, ... }`, scrubbed.
  */
-export async function judgeTask({ task, actions, answer, screenshots = [], includeAnswer = true, opencode, globalConfig = join(homedir(), '.config', 'opencode', 'opencode.json'), model, permittedProvider, concurrency = 4, timeoutMs = 300000, threshold = SCORE_THRESHOLD, maxImages = MAX_IMAGE, tmp = tmpdir() }) {
+export async function judgeTask({ task, actions, answer, screenshots = [], includeAnswer = true, opencode, globalConfig = join(homedir(), '.config', 'opencode', 'opencode.json'), model, permittedProvider, concurrency = 4, timeoutMs = 300000, threshold = SCORE_THRESHOLD, maxImages = MAX_IMAGE, tmp = tmpdir(), retryDelaysMs }) {
   if (typeof task !== 'string' || !task.trim()) throw new Error('task must be a non-empty string');
   const history = actionHistory(actions, answer, includeAnswer);
   if (!opencode) throw new Error('Pass the OpenCode v2 executable');
@@ -217,7 +230,7 @@ export async function judgeTask({ task, actions, answer, screenshots = [], inclu
     // The working directory reaches the system prompt; it must carry no user or project name.
     assertNeutralPath(root, [userInfo().username, homedir(), 'agent-browser', 'agentbrowser', fileURLToPath(new URL('../../..', import.meta.url))]);
     const config = system => buildJudgeConfig({ model, permitted, system });
-    const common = { opencode, root, timeoutMs };
+    const common = { opencode, root, timeoutMs, ...(retryDelaysMs ? { retryDelaysMs } : {}) };
     await verify({ ...common, config: config(KEY_POINTS_SYSTEM) });
     const record = (step, ms) => result.calls.push({ step, ms });
 

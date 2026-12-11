@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { startWorld, ROOT } from './harness';
 import { tabIdOf } from './live-pages';
+import { challengeIn } from '../agent/live/probe-lib.mjs';
 const exec=promisify(execFile);
 declare const chrome:any;
 
@@ -35,6 +36,13 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
     const started=performance.now();
     const page=await world.context.newPage();
     let status:number|null=null;
+    // Cheap blocked-during-run evidence: a 403/429 main document, or a bot check named in a captured page's title or text.
+    let blockedDuringRun:{reason:string;atMs:number}|null=null;
+    const blocked=(reason:string)=>{blockedDuringRun??={reason,atMs:Date.now()};};
+    world.context.on('response',response=>{try{
+      const frame=response.frame();
+      if(response.request().isNavigationRequest()&&frame===frame.page().mainFrame()&&[403,429].includes(response.status()))blocked('HTTP '+response.status()+' from '+new URL(response.url()).host);
+    }catch{}});
     try{status=(await page.goto(task.website,{timeout:30_000,waitUntil:'domcontentloaded'}))?.status()??null;}
     catch(error){
       // Did not load at all: no model call.
@@ -66,6 +74,8 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
       if(!p)return;
       try{
         const image=await p.screenshot({type:'jpeg',quality:60,caret:'initial',timeout:5_000});
+        const marker=challengeIn(await p.title().catch(()=>''))??challengeIn(await p.evaluate(()=>(document.body?.innerText??'').slice(0,5000)).catch(()=>''));
+        if(marker)blocked('page: '+marker+' ('+new URL(p.url()).host+')');
         if(previous&&image.equals(previous))return;
         previous=image;shots++;
         const file=String(shots).padStart(3,'0')+'.jpg';
@@ -113,7 +123,7 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
       tokens:t&&[t.input,t.output,t.reasoning].every(Number.isFinite)?t.input+t.output+t.reasoning:null,cacheRead:t?.cacheRead??null,
       elapsedSec:Number.isFinite(run?.metrics?.elapsedMs)?Math.round(run.metrics.elapsedMs/100)/10:Math.round((performance.now()-started)/100)/10};
     const stopReason=run?.stopReason??(run?null:'The runner did not start the model run: '+stderr.trim().split('\n').slice(-2).join(' ').slice(0,300));
-    await save({...base,actions:run?.actions??[],answer:run?.answer??'',...(status&&status>=400?{httpStatus:status}:{}),metrics,stopReason,evidenceDir:evidence?relative(ROOT,evidence):null,screenshots:shotLog});
+    await save({...base,actions:run?.actions??[],answer:run?.answer??'',...(status&&status>=400?{httpStatus:status}:{}),metrics,stopReason,evidenceDir:evidence?relative(ROOT,evidence):null,screenshots:shotLog,...(blockedDuringRun?{blockedDuringRun}:{})});
     console.log('LIVE RESULT '+JSON.stringify({taskId:task.taskId,shots,stopReason:stopReason?redact(stopReason).slice(0,200):null,modelSteps:metrics.modelSteps,bridgeCalls:metrics.bridgeCalls}));
     expect(run,'the runner recorded the run').toBeTruthy();
   }finally{await world.stop();}
