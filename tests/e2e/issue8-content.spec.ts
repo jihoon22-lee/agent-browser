@@ -77,6 +77,27 @@ test('a ref counted on past a cut list is answered with the part of the list tha
     expect((refused.data as any).snapshot.frames[0].elements[0]).toMatchObject({name:'field1'});
   }
 });
+test('a ref counted on past a cut list inside an iframe is answered with that frame\'s next part',async()=>{
+  const page=await world.open('frames.html');
+  await page.evaluate(()=>{document.body.innerHTML='<button>one</button><button>two</button><button>three</button><iframe src="form.html" style="width:600px;height:400px"></iframe>';});
+  const child=page.frameLocator('iframe');
+  await expect(child.getByRole('button',{name:'저장'})).toBeVisible();
+  await page.frames()[1]!.evaluate(()=>{document.body.innerHTML=Array.from({length:45},(_,i)=>`<input aria-label="field${i+1}">`).join('');});
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId,maxElements:40});
+  const frames=snap.data.frames as any[],inner=frames.find(frame=>frame.elements.some((e:any)=>e.name==='field1'));
+  // The limit is counted per frame: the parent's three buttons do not use up the iframe's 40.
+  expect(frames.find(frame=>frame.frameId===0).elements).toHaveLength(3);
+  expect(inner).toMatchObject({elementsTotal:45,elementsNextOffset:40});
+  const last=inner.elements.at(-1).ref as string;
+  expect(last).toMatch(/e40$/);
+  const failed=await world.mcp.call('browser_fill',{operationId,ref:last.replace(/e40$/,'e41'),text:'x'});
+  expect(failed.error).toMatchObject({code:'STALE_ELEMENT',details:{unlisted:true,elementOffset:40}});
+  const listed=((failed.data as any).snapshot.frames as any[]).find(frame=>frame.frameId===inner.frameId).elements;
+  expect(listed[0]).toMatchObject({name:'field41'});
+  expect(listed[0].ref).toMatch(new RegExp(`f${inner.frameId}e41$`));
+  await world.ok('browser_fill',{operationId,ref:listed[0].ref,text:'x'});
+  expect(await child.locator('[aria-label="field41"]').inputValue()).toBe('x');
+});
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{
