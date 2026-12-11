@@ -14,11 +14,23 @@ export async function prepareTaskTab(call, { fixtureUrl, startPage, tabId, tabs,
     return outcome;
   };
   const extras = tabs.filter(tab => tab.tabId !== tabId && !keep.has(tab.tabId) && fixtureTabOf(tab, fixtureUrl)).map(tab => tab.tabId);
-  const { operationId } = await step('browser_tabs', { action: 'attach', tabId });
+  // The previous run's client has exited, but a Code Mode script need not return the operation id the runner's
+  // post-run cleanup releases by, and the Bridge keeps such an operation. BROWSER_BUSY names it; release it once.
+  let attached = await step('browser_tabs', { action: 'attach', tabId }, ['BROWSER_BUSY']);
+  const stale = attached.ok ? null : attached.error?.details?.operationId;
+  if (!attached.ok) {
+    if (typeof stale !== 'string') throw new Error('Task tab preparation failed at browser_tabs attach: BROWSER_BUSY without an operation id');
+    await step('browser_tabs', { action: 'release', operationId: stale });
+    attached = await step('browser_tabs', { action: 'attach', tabId });
+  }
+  const { operationId } = attached;
   let failure;
   try {
     for (const extra of extras) {
       await step('browser_tabs', { action: 'switch', operationId, tabId: extra });
+      await step('browser_snapshot', { operationId, maxChars: 200 });
+      // Close refuses a tab with typed form input, so leave such a page first (index.html has no form).
+      await step('browser_navigate', { operationId, url: fixtureUrl + '/index.html' });
       await step('browser_snapshot', { operationId, maxChars: 200 });
       await step('browser_tabs', { action: 'close', operationId });
     }
@@ -30,5 +42,5 @@ export async function prepareTaskTab(call, { fixtureUrl, startPage, tabId, tabs,
   // A held operation would make the model's first attach fail with BROWSER_BUSY.
   try { await step('browser_tabs', { action: 'release', operationId }); } catch (error) { failure ??= error; }
   if (failure) throw failure;
-  return { closedTabs: extras, steps };
+  return { closedTabs: extras, releasedStale: stale ?? null, steps };
 }

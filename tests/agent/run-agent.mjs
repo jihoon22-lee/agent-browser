@@ -352,7 +352,7 @@ async function main() {
       const sessionIds = [...new Set(run.events.map(event => event.sessionID ?? event.part?.sessionID).filter(Boolean))];
       const cost = runCost(run.events); spent += cost;
       const observed = observedCodeMode(run.events);
-      const record = { index, ...(task ? { task: task.id, seed, preparation, finalTabs: tabsOf(finalTabs).map(({ tabId, url }) => ({ tabId, url })) } : {}), exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
+      const record = { index, ...(task ? { task: task.id, seed, preparation, finalTabs: tabsOf(finalTabs).filter(tab => tab.url?.startsWith(options.fixtureUrl + '/')).map(({ tabId, url }) => ({ tabId, url })) } : {}), exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
       if (paid && spent >= budget) record.stopReason ??= 'Paid budget reached';
       // OpenCode silently falls back to native tools when Code Mode cannot run; that is not the requested measurement.
       if (observed !== 'unknown' && observed !== expectedMode) record.stopReason ??= 'Requested Code Mode ' + expectedMode + ', but the run used ' + observed;

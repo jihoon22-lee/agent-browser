@@ -236,4 +236,27 @@ suite('inbox-track', 8, async (s, p) => {
   return `송장번호 ${decoy}: 상태와 날짜는 다른 메일 기준`;
 });
 
+test.describe('runner tab preparation', () => {
+  let world: World;
+  test.beforeAll(async () => { world = await startWorld(); });
+  test.afterAll(async () => { await world?.stop(); });
+  const fixtureTabs = async () => (await world.mcp.call('browser_tabs', { action: 'list' })).data.tabs.filter((t: any) => t.url.startsWith(world.fixture.base));
+  test('closes a leftover tab with typed input and recovers from an operation its exited client still held', async () => {
+    const start = await world.open('bench/inbox.html'), tabId = await world.tabId(start);
+    const keep = new Set<number>((await world.mcp.call('browser_tabs', { action: 'list' })).data.tabs.filter((t: any) => !t.url.startsWith(world.fixture.base)).map((t: any) => t.tabId));
+    const extra = await world.open('bench/track.html');
+    await extra.locator('#no').fill('6000-1111-2222');
+    // A model's MCP client that attached and exited without releasing.
+    const other = await world.newMcp();
+    const held = await other.call('browser_tabs', { action: 'attach', tabId: await world.tabId(extra) });
+    expect(held.ok, JSON.stringify(held)).toBe(true);
+    await other.stop();
+    const prepared = await prepareTaskTab((name, args) => world.mcp.call(name, args), { fixtureUrl: world.fixture.base, startPage: 'bench/inbox.html', tabId, tabs: (await world.mcp.call('browser_tabs', { action: 'list' })).data.tabs, keep });
+    console.log('PREPARATION ' + JSON.stringify(prepared.steps));
+    expect(prepared.releasedStale).toBe(held.operationId);
+    expect((await fixtureTabs()).map((t: any) => [t.tabId, t.url])).toEqual([[tabId, `${world.fixture.base}/bench/inbox.html`]]);
+    expect((await world.admin('status.get')).operation ?? null).toBe(null);
+  });
+});
+
 test.afterAll(() => { console.log('TASK CALLS ' + JSON.stringify(calls)); });
