@@ -145,8 +145,8 @@ OpenCode는 저장소 밖 중립 임시 폴더(`$TMPDIR/run-*`, 작업 폴더·H
 
 v2 전용 옵션:
 
-- `--codemode on|off`: 브라우저 MCP 서버의 Code Mode(`mcp.servers.browser.codemode`). 생략하면 제품 설정과 같이 꺼짐이다. `on`은 OpenCode의 Code Mode를 비교할 때만 쓴다.
-  실행이 실제로 쓴 도구 방식(`execute` 또는 `browser_browser_*`)이 요청과 다르면 해당 실행을 중단 사유로 기록한다.
+- `--codemode on|off`: 브라우저 MCP 서버의 Code Mode. 생략하면 제품 기본값과 같이 꺼짐(`mcp.servers.browser`, `codemode: false`)이다. `on`은 Bridge가 설정 "코드 모드"를 켜고 시작한 런타임과 같게 `mcp.servers.agentbrowser`(`codemode: true`, `AGENT_BROWSER_CODEMODE=1`, WSL은 `WSLENV`에도 추가)와 `agentbrowser_*` 허용 규칙을 쓴다.
+  실행이 실제로 쓴 도구 방식(`execute` 또는 `<서버>_browser_*`)이 요청과 다르면 해당 실행을 중단 사유로 기록한다. 지표의 `executeCalls`는 `execute` 호출 수, `codeModeCalls`는 그 안의 브라우저 호출 수이고, `run-suite.mjs`의 `bridgeCalls`는 Bridge timeline의 호출 수다.
 - `--permitted-provider <id>`(또는 `AB_PERMITTED_PROVIDER`): 사용자 전역 v2 설정의 `providers.<id>` 블록 하나만
   읽기 전용으로 복사해 임시 폴더의 0600 설정 파일에 넣는다. 결과·로그·콘솔 출력은 공급자 ID·이름·모델 ID·이름·
   base URL·호스트·API 키를 고정 문자열로 바꾸고, 모델은 `permitted/model`로만 적는다. 증거용 설정 사본에는 공급자 블록을 넣지 않는다.
