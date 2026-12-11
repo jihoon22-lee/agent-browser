@@ -290,7 +290,7 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
         return ToolOutcome::rejected(name, operation_id, e);
     }
     let args_in = args;
-    let named = own_name_resolved(state, caller, args);
+    let named = own_name_resolved(state, caller, args).await;
     let (mut args, implicit) = match bind_arguments(state, caller, name, &named).await { Ok(bound) => bound, Err(failed) => return *failed };
     let tabs = name == "browser_tabs";
     let action = args["action"].as_str().map(str::to_string);
@@ -366,7 +366,7 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
     }
     if let Some(id) = outcome.operation_id.as_deref() { state.ops.note_caller(id, caller.connection_id.as_deref(), caller.session.as_deref(), caller.runtime_id.as_deref()); }
     if creates && outcome.ok && let (Some(id), Some(alias)) = (outcome.operation_id.as_deref(), alias.as_deref()) {
-        state.ops.add_alias(id, alias, caller.session.as_deref(), caller.connection_id.as_deref());
+        keep_name(state, caller, id, alias).await;
     }
     if creates && outcome.ok && let (Some(id),Some(conn))=(outcome.operation_id.as_deref(),caller.connection_id.as_deref()){state.ops.pin_input_connection(id,conn);}
     let mut created = CreatedOperation { state, id: if creates && outcome.ok { outcome.operation_id.clone() } else { None } };
@@ -381,14 +381,28 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
 }
 
 /// An operationId that is the caller's own name for an operation, replaced by the operation's id.
-fn own_name_resolved(state: &ServerState, caller: &Caller, args: &Value) -> Value {
+async fn own_name_resolved(state: &ServerState, caller: &Caller, args: &Value) -> Value {
     let mut args = args.clone();
     if let Some(given) = args["operationId"].as_str()
         && let Some(id) = state.ops.resolve_alias(given, caller.session.as_deref(), caller.connection_id.as_deref())
+        && (caller.session.is_some() || v1_request_operation(state, caller).await.as_deref() == Some(id.as_str()))
     {
         args["operationId"] = json!(id);
     }
     args
+}
+
+/// A name is kept for a v2 session, and for a v1 caller only for its bound panel request's
+/// operation: v1 conversations of one server share a connection, so a name kept by connection
+/// alone would carry one conversation into another's tab.
+async fn keep_name(state: &ServerState, caller: &Caller, id: &str, name: &str) -> bool {
+    if caller.session.is_none() && v1_request_operation(state, caller).await.as_deref() != Some(id) { return false; }
+    state.ops.add_alias(id, name, caller.session.as_deref(), caller.connection_id.as_deref())
+}
+
+/// The operation of the panel request a sessionless caller is bound to.
+async fn v1_request_operation(state: &ServerState, caller: &Caller) -> Option<String> {
+    super::binding::find(state, caller).await.request()?.operation
 }
 
 /// The one running operation of the calling v2 session. Never without a session: two v1
@@ -411,7 +425,7 @@ async fn attach_within(state: &ServerState, caller: &Caller, op: &super::operati
     let switch = json!({"action":"switch","operationId":op.id,"tabId":tab});
     let mut outcome = Box::pin(run_with_budget(state, caller, NAME, &switch, follow_up, budget)).await;
     if !outcome.ok { return outcome; }
-    if let Some(alias) = alias { state.ops.add_alias(&op.id, &alias, caller.session.as_deref(), caller.connection_id.as_deref()); }
+    if let Some(alias) = alias { keep_name(state, caller, &op.id, &alias).await; }
     if !outcome.data.is_object() { outcome.data = json!({}); }
     outcome.data["operationId"] = json!(op.id);
     outcome.data["note"] = json!("This conversation already holds this operation; attach switched to the tab inside it. Keep using this operationId.");
@@ -1376,7 +1390,7 @@ mod conversation_tests {
     #[tokio::test]
     async fn r1_a_name_given_at_attach_reaches_the_operation_for_its_caller_only() {
         let (_home, state) = fixture(); let sent = browser(&state);
-        let a = v1("conn-a");
+        let a = v2("conn-a", "ses_a");
         let attached = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"attach-search-tab"})).await;
         assert!(attached.ok, "{:?}", attached.error);
         let real = attached.operation_id.clone().unwrap();
@@ -1385,8 +1399,8 @@ mod conversation_tests {
         assert!(selected.ok, "{:?}", selected.error);
         assert_eq!(selected.operation_id.as_deref(), Some(real.as_str()));
         assert!(sent.lock().unwrap().iter().any(|(method, params)| method == "browser.select" && params["operationId"] == real.as_str()));
-        let stranger = call_tool_as(&state, &v1("conn-b"), "browser_select", json!({"operationId":"attach-search-tab","ref":"s1f0e1","option":"x"})).await;
-        assert_eq!(code(&stranger), Some(ErrorCode::OperationInvalid), "another connection's name is unknown to this caller");
+        let stranger = call_tool_as(&state, &v2("conn-b", "ses_b"), "browser_select", json!({"operationId":"attach-search-tab","ref":"s1f0e1","option":"x"})).await;
+        assert_eq!(code(&stranger), Some(ErrorCode::OperationInvalid), "another session's name is unknown to this caller");
         state.ops.release(&real).unwrap();
         let ended = call_tool_as(&state, &a, "browser_snapshot", json!({"operationId":"attach-search-tab"})).await;
         assert_eq!(code(&ended), Some(ErrorCode::OperationInvalid), "a name dies with its operation");
@@ -1401,7 +1415,7 @@ mod conversation_tests {
     #[tokio::test]
     async fn r1_a_name_used_again_after_its_operation_ended_names_the_new_one() {
         let (_home, state) = fixture(); let sent = browser(&state);
-        let a = v1("conn-a");
+        let a = v2("conn-a", "ses_a");
         let first = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"search"})).await.operation_id.unwrap();
         state.ops.release(&first).unwrap();
         let second = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"search"})).await;
@@ -1420,6 +1434,67 @@ mod conversation_tests {
         assert!(sent.lock().unwrap().iter().any(|(method, params)| method == "browser.click" && params["operationId"] == third.as_str()), "batch steps reach the real operation");
     }
 
+    /// v1 conversations of one OpenCode server share one connection: outside a panel request a v1
+    /// name is not kept, so one conversation's name never reaches another's operation.
+    #[tokio::test]
+    async fn r1_a_v1_name_outside_a_panel_request_is_not_kept() {
+        let (_home, state) = fixture(); browser(&state);
+        let (a, b) = (v1("shared"), v1("shared"));
+        let attached = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"op1"})).await;
+        let real = attached.operation_id.clone().unwrap_or_else(|| panic!("attach still succeeds: {:?}", attached.error));
+        assert_eq!(code(&call_tool_as(&state, &b, "browser_snapshot", json!({"operationId":"op1"})).await), Some(ErrorCode::OperationInvalid));
+        let joined = call_tool_as(&state, &b, "browser_tabs", json!({"action":"attach","operationId":"op1","tabId":2})).await;
+        assert_ne!(joined.operation_id.as_deref(), Some(real.as_str()), "B never enters A's operation: {:?}", joined.error);
+        assert_eq!(state.ops.check_active(&real).unwrap().current_tab, 1, "A's tab is unchanged");
+        assert_eq!(code(&call_tool_as(&state, &a, "browser_snapshot", json!({"operationId":"op1"})).await), Some(ErrorCode::OperationInvalid), "the cost: A cannot use it either");
+        state.ops.release(&real).unwrap();
+        let created = call_tool_as(&state, &a, "browser_tabs", json!({"action":"new","operationId":"tab-x","url":"https://example.test/n"})).await;
+        assert!(created.ok, "new with a made-up id still runs: {:?}", created.error);
+        assert_eq!(code(&call_tool_as(&state, &a, "browser_snapshot", json!({"operationId":"tab-x"})).await), Some(ErrorCode::OperationInvalid));
+    }
+
+    const DIR: &str = "C:\\w";
+
+    /// A managed v1 runtime for `DIR` whose sessions are all idle, so its proxy binds to the panel request.
+    async fn v1_runtime(state: &ServerState) -> Caller {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = vec![0; 4096];
+                let _ = stream.read(&mut buffer).await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
+            }
+        });
+        state.runtime.record_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-now", &base);
+        Caller { runtime_id: Some("rid-now".into()), cwd: Some(DIR.into()), connection_id: Some("proxy".into()), ..Default::default() }
+    }
+
+    fn begin(state: &ServerState, request: &str) {
+        let scope = super::super::operation::RequestScope { profile: "p".into(), session: "ses_panel".into(), directory: DIR.into() };
+        state.ops.begin_scoped_request(request, "A", Some(1), Some(scope)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn r1_a_v1_name_lives_in_its_panel_request_only() {
+        let (_home, state) = fixture(); browser(&state);
+        let caller = v1_runtime(&state).await;
+        begin(&state, "req-1");
+        let attached = call_tool_as(&state, &caller, "browser_tabs", json!({"action":"attach","requestId":"req-1","operationId":"op1"})).await;
+        let first = attached.operation_id.clone().unwrap_or_else(|| panic!("{:?}", attached.error));
+        let read = call_tool_as(&state, &caller, "browser_snapshot", json!({"operationId":"op1"})).await;
+        assert_eq!(read.operation_id.as_deref(), Some(first.as_str()), "bound to the request whose operation it named: {:?}", read.error);
+        let back = call_tool_as(&state, &caller, "browser_tabs", json!({"action":"attach","operationId":"op1","tabId":2})).await;
+        assert_eq!((back.operation_id.as_deref(), back.data["tab"]["tabId"].as_i64()), (Some(first.as_str()), Some(2)), "{:?}", back.error);
+        state.ops.end_request("req-1", "A").unwrap();
+        begin(&state, "req-2");
+        let second = call_tool_as(&state, &caller, "browser_tabs", json!({"action":"attach","requestId":"req-2"})).await.operation_id.unwrap();
+        assert_ne!(first, second);
+        let stale = call_tool_as(&state, &caller, "browser_snapshot", json!({"operationId":"op1"})).await;
+        assert_eq!(code(&stale), Some(ErrorCode::OperationInvalid), "another request's name does not resolve: {:?}", stale.operation_id);
+    }
+
     #[tokio::test]
     async fn r1_a_session_s_name_works_on_any_of_its_connections_and_for_no_other_session() {
         let (_home, state) = fixture(); browser(&state);
@@ -1434,7 +1509,7 @@ mod conversation_tests {
     #[tokio::test]
     async fn r1_a_standalone_new_takes_the_name_it_was_given() {
         let (_home, state) = fixture(); browser(&state);
-        let a = v1("conn-a");
+        let a = v2("conn-a", "ses_a");
         let created = call_tool_as(&state, &a, "browser_tabs", json!({"action":"new","operationId":"tab-x","url":"https://example.test/n"})).await;
         assert!(created.ok && created.created_operation, "{:?}", created.error);
         let real = created.operation_id.clone().unwrap();
@@ -1465,7 +1540,7 @@ mod conversation_tests {
     #[tokio::test]
     async fn r2_attach_by_the_operation_s_own_caller_switches_within_it() {
         let (_home, state) = fixture(); let sent = browser(&state);
-        let a = v1("conn-a");
+        let a = v2("conn-a", "ses_a");
         let real = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"work"})).await.operation_id.unwrap();
         let back = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","operationId":"work","tabId":2})).await;
         assert!(back.ok, "{:?}", back.error);
@@ -1478,7 +1553,9 @@ mod conversation_tests {
         let current = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","operationId":real})).await;
         assert_eq!((current.ok, current.data["tab"]["tabId"].as_i64()), (true, Some(2)), "without tabId, the current tab: {:?}", current.error);
         assert!(!sent.lock().unwrap().iter().any(|(method, _)| method == "browser.tabs.create"));
-        let busy = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":3})).await;
+        let by_id = call_tool_as(&state, &v1("conn-a"), "browser_tabs", json!({"action":"attach","operationId":real,"tabId":1})).await;
+        assert_eq!((by_id.ok, by_id.data["tab"]["tabId"].as_i64()), (true, Some(1)), "v1 naming the real running id still switches: {:?}", by_id.error);
+        let busy = call_tool_as(&state, &v1("conn-a"), "browser_tabs", json!({"action":"attach","tabId":3})).await;
         assert_eq!(code(&busy), Some(ErrorCode::BrowserBusy), "v1 without an id is not recognised by its connection");
     }
 
