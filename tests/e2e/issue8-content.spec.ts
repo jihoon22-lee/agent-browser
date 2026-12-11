@@ -162,6 +162,26 @@ test('a target under a consent backdrop is answered with the controls of the ban
   expect(badge.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
   expect(badge.error.details.coveredBy.controls).toBeUndefined();
 });
+test('a covering popup whose close mark is a bare icon lists it by its class',async()=>{
+  const page=await world.open('hit-target.html');
+  // No role, no name, no onclick attribute: a pointer cursor and a class are all the page gives.
+  await page.evaluate(()=>{
+    const popup=document.createElement('div');
+    popup.id='promo'; popup.style.cssText='position:fixed;inset:0;z-index:99;background:#fff';
+    popup.innerHTML='<span class="promo__close icon-exit" style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><span style="cursor:pointer;display:inline-block;width:24px;height:24px"></span><p>Sign up to receive our letters.</p><input aria-label="Email"> <button>Submit</button>';
+    popup.querySelector('.promo__close')!.addEventListener('click',()=>popup.remove());
+    document.body.append(popup);
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const idle=snap.data.frames[0].elements.find((e:any)=>e.name==='Does nothing').ref as string;
+  const refused=await world.mcp.call('browser_click',{operationId,ref:idle});
+  const controls=refused.error.details.coveredBy.controls;
+  // The unnamed mark with nothing to tell it by stays out.
+  expect(controls.map((c:any)=>[c.role,c.name,c.hint])).toEqual([['button','Submit',undefined],['clickable','','promo__close icon-exit'],['textbox','Email',undefined]]);
+  await world.ok('browser_click',{operationId,ref:controls[1].ref});
+  expect(await page.locator('#promo').count()).toBe(0);
+  await world.ok('browser_click',{operationId,ref:idle});
+});
 test('a target under a web-component dialog is answered with the controls slotted into it',async()=>{
   const page=await world.open('hit-target.html');
   // The dialog lives in a shadow root; its text and buttons are light children shown through a slot.
