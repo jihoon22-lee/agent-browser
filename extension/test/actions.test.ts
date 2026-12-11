@@ -598,3 +598,67 @@ describe("Track 1-B action regressions", () => {
     await expect(runAction("close-check", {})).resolves.toMatchObject({ executed: false });
   });
 });
+
+it('a click on a checkbox, radio or switch reports the state it left', async () => {
+  document.body.innerHTML = '<label><input type="checkbox"> Mail</label><label><input type="radio" name="r"> Fast</label><button role="switch" aria-checked="false">Dark</button><button>Plain</button>';
+  const dark = document.querySelector('[role=switch]')!;
+  dark.addEventListener('click', () => dark.setAttribute('aria-checked', String(dark.getAttribute('aria-checked') !== 'true')));
+  const on: any = await runAction('click', { ref: refOf('Mail'), generation: 10 });
+  expect(on.verified.checked).toBe(true);
+  const off: any = await runAction('click', { ref: refOf('Mail'), generation: 10 });
+  expect(off.verified.checked).toBe(false);
+  expect(((await runAction('click', { ref: refOf('Fast'), generation: 10 })) as any).verified.checked).toBe(true);
+  expect(((await runAction('click', { ref: refOf('Dark'), generation: 10 })) as any).verified.checked).toBe(true);
+  expect('checked' in ((await runAction('click', { ref: refOf('Plain'), generation: 10 })) as any).verified).toBe(false);
+});
+
+it("a range input is listed as a slider with its bounds, and fill sets it", async () => {
+  document.body.innerHTML = `<input type="range" aria-label="Storage" min="3" max="10000" value="100">`;
+  const el = document.querySelector("input")!;
+  const heard: string[] = [];
+  controlledInput(el, v => heard.push(v));
+  expect(snap().elements[0]).toMatchObject({ role: "slider", name: "Storage", value: "100", min: "3", max: "10000" });
+  const r = await runAction("fill", { ref: refOf("Storage"), text: "50", generation: 10 });
+  expect(r).toMatchObject({ executed: true, verified: { value: "50", matches: true } });
+  expect(el.value).toBe("50");
+  expect(heard).toEqual(["50"]);
+});
+
+it("a slider says what it holds when the page keeps another number, and refuses what is not a number", async () => {
+  document.body.innerHTML = `<input type="range" aria-label="Storage" min="3" max="10000" value="100">`;
+  const el = document.querySelector("input")!;
+  el.addEventListener("input", () => { if (Number(el.value) > 500) Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "500"); });
+  const r = await runAction("fill", { ref: refOf("Storage"), text: "900", generation: 10 });
+  expect(r).toMatchObject({ executed: true, verified: { value: "500", matches: false, min: "3", max: "10000" } });
+  await expect(runAction("fill", { ref: refOf("Storage"), text: "a lot", generation: 10 })).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+  expect(el.value).toBe("500");
+});
+
+it("select takes the one option a shorter or differently written label can mean", async () => {
+  document.body.innerHTML = `<select aria-label="Sort"><option>Sort by: Most Recent</option><option>Sort by: Most Helpful</option><option>R&amp;D  Tools</option></select><select aria-label="Per page"><option>10</option><option>20</option><option>50 rows</option></select>`;
+  const el = document.querySelector("select")!;
+  const ref = refOf("Sort");
+  expect(await runAction("select", { ref, option: "Most Helpful", generation: 10 })).toMatchObject({ executed: true, verified: { matches: true, label: "Sort by: Most Helpful" } });
+  expect(el.selectedIndex).toBe(1);
+  expect(await runAction("select", { ref, option: "r&amp;d tools", generation: 10 })).toMatchObject({ verified: { matches: true, label: "R&D Tools" } });
+  // Part of a word or number is another option, not a shorter way to write this one.
+  const perPage = document.querySelectorAll("select")[1]!;
+  const miss = await runAction("select", { ref: refOf("Per page"), option: "5", generation: 10 }).catch(e => e);
+  expect(miss).toMatchObject({ code: "ELEMENT_NOT_FOUND" });
+  expect(perPage.selectedIndex).toBe(0);
+  expect(await runAction("select", { ref: refOf("Per page"), option: "50", generation: 10 })).toMatchObject({ verified: { matches: true, label: "50 rows" } });
+  // "Sort by" fits two options: nothing is chosen for the model.
+  await expect(runAction("select", { ref, option: "Sort by", generation: 10 })).rejects.toMatchObject({ code: "ELEMENT_NOT_FOUND" });
+  expect(el.selectedIndex).toBe(2);
+});
+
+it("select that finds no option offers the closest ones of a long list, not its first twenty", async () => {
+  const subjects = Array.from({ length: 120 }, (_, i) => `Subject ${String(i).padStart(3, "0")}`);
+  subjects.splice(90, 0, "Computer Science & Engineerg", "Computer & Information Sci");
+  document.body.innerHTML = `<select aria-label="Subject Area">${subjects.map(s => `<option>${s.replace(/&/g, "&amp;")}</option>`).join("")}</select>`;
+  const error = await runAction("select", { ref: refOf("Subject Area"), option: "Computer Science &amp; Engineering", generation: 10 }).catch(e => e);
+  expect(error).toMatchObject({ code: "ELEMENT_NOT_FOUND" });
+  expect(error.details.options.slice(0, 2)).toEqual(["Computer Science & Engineerg", "Computer & Information Sci"]);
+  expect(error.details).toMatchObject({ optionsTotal: 122, optionsTruncated: true });
+  expect(error.details.options.length).toBeLessThanOrEqual(20);
+});

@@ -1,17 +1,21 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify, parseArgs } from 'node:util';
 import { mkdir, mkdtemp, writeFile, readFile, access } from 'node:fs/promises';
-import { rmSync } from 'node:fs';
+import { rmSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, verifyPricedModel, runCost, scoreRun, stopReason, verifyOfficialPricing, parseOutcome, extractCalls, observedCodeMode } from './runner-lib.mjs';
-import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, ALIAS } from './runner-v2.mjs';
+import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, catalogueLists, serverName, ALIAS } from './runner-v2.mjs';
 import { McpProbe } from './mcp-probe.mjs';
-import { collectModelMetrics, scoreGoalRun, renderModelHtml } from './metrics.mjs';
+import { collectModelMetrics, scoreGoalRun, scoreTaskRun, renderModelHtml } from './metrics.mjs';
 import { fetchOfficialPricing } from './pricing.mjs';
+import { getTask, TASK_IDS } from './tasks/index.mjs';
+import { prepareTaskTab } from './task-tab.mjs';
+import { tabsOf } from './tasks/common.mjs';
+import { readLiveTask, livePrompt, LIVE_SYSTEM, actionHistory, finalAnswer } from './live/live-lib.mjs';
 
 const exec = promisify(execFile);
 const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge executable> --bridge-home <isolated home> --bridge-port <port>
@@ -21,10 +25,14 @@ const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge execu
   --fixture-via-windows-node [--windows-node <interop path>]
   --price-source official|refresh (Zen: official pricing + live model list + installed metadata)
   --task-mode guided|goal (goal gives the objective without a prescribed tool sequence)
+  --task <id>   An outcome-graded task from tests/agent/tasks (${TASK_IDS.join(', ')}); seed = run index.
+                Replaces --task-mode. The tab is the one on the task's start page, reloaded before every run.
+  --live-task <json file>  One live Online-Mind2Web task ({taskId, level, task, website}) on the tab --tab-id.
+                No fixture steps and no scoring (the judge decides later). Needs v2 and the permitted provider; 1 run.
   --check-only   Verify isolated config and model evidence; do not start MCP or call an LLM.
 OpenCode v1 (1.18-1.19) or v2 (2.4-2.5) is detected from --version.
   v2 only:
-  --codemode on|off            Code Mode for the browser MCP server (default: off, as AgentBrowser configures v2)
+  --codemode on|off            v2 only. on: Code Mode as a Bridge-started runtime has it (server agentbrowser, AGENT_BROWSER_CODEMODE=1); off (default): native browser tools, as the installers configure v2
   --permitted-provider <id>    Copy this one provider block from the global v2 config (or AB_PERMITTED_PROVIDER)
   --global-config <path>       Global config to copy it from (default ~/.config/opencode/opencode.json, read only)
   v1 only: --paid-budget <dollars> admits one budgeted paid openai/opencode model.
@@ -58,6 +66,8 @@ function argumentsForRun() {
     'fixture-via-windows-node': { type: 'boolean', default: false }, 'windows-node': { type: 'string', default: '/mnt/c/Program Files/nodejs/node.exe' },
     'price-source': { type: 'string', default: 'official' },
     'task-mode': { type: 'string', default: 'guided' },
+    task: { type: 'string' },
+    'live-task': { type: 'string' },
     'paid-budget': { type: 'string' },
     codemode: { type: 'string' },
     'permitted-provider': { type: 'string' },
@@ -76,6 +86,7 @@ function argumentsForRun() {
   if (options.paidBudget !== undefined && !(options.paidBudget > 0 && options.paidBudget <= 2)) throw new Error('paid-budget must be more than 0 and at most 2 dollars');
   options.taskMode = values['task-mode'];
   if (!['guided', 'goal'].includes(options.taskMode)) throw new Error('task-mode must be guided or goal');
+  options.task = values.task === undefined ? undefined : getTask(values.task);
   if (!['official', 'refresh'].includes(options.priceSource)) throw new Error('price-source must be official or refresh');
   options.codemode = values.codemode;
   if (options.codemode !== undefined && !['on', 'off'].includes(options.codemode)) throw new Error('codemode must be on or off');
@@ -86,6 +97,17 @@ function argumentsForRun() {
   if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 900000) throw new Error('timeout-ms must be 1000..900000');
   if (options.tabId !== undefined && (!Number.isInteger(options.tabId) || options.tabId < 0)) throw new Error('tab-id must be a nonnegative integer');
   if (!options.exe || !options.bridgeHome || !Number.isInteger(options.bridgePort) || options.bridgePort < 1 || options.bridgePort > 65535) throw new Error('Explicit Bridge executable, isolated home and port are required');
+  if (values['live-task'] !== undefined) {
+    // Live mode: the site is a public one in the isolated browser; only the permitted model may see it (AGENTS.md).
+    if (options.task) throw new Error('--live-task and --task are exclusive');
+    if (options.tabId === undefined) throw new Error('--live-task needs --tab-id');
+    if (options.runs !== 1) throw new Error('--live-task runs once');
+    if (options.permittedProvider === undefined) throw new Error('--live-task needs the permitted provider (--permitted-provider or AB_PERMITTED_PROVIDER)');
+    let json;
+    try { json = JSON.parse(readFileSync(values['live-task'], 'utf8')); } catch { throw new Error('The live task file could not be read as JSON'); }
+    options.live = readLiveTask(json);
+    return options;
+  }
   const fixture = new URL(values['fixture-url']);
   if (fixture.protocol !== 'http:' || fixture.hostname !== '127.0.0.1' || fixture.pathname !== '/' || fixture.search || fixture.hash || fixture.username || fixture.password) throw new Error('Fixture URL must be an http://127.0.0.1:<port> origin');
   options.fixtureUrl = fixture.origin;
@@ -129,14 +151,17 @@ async function v2Catalogue(options, env, cwd) {
   try {
     const auth = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');
     const url = `http://127.0.0.1:${port}/api/model?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`;
+    let latest;
     for (const deadline = Date.now() + 60000; Date.now() < deadline;) {
       await new Promise(resolve => setTimeout(resolve, 500));
       try {
         const response = await fetch(url, { headers: { authorization: auth }, signal: AbortSignal.timeout(5000) });
         const body = response.ok ? await response.json() : null;
-        if (Array.isArray(body?.data) && body.data.length) return body.data;
+        // A first answer can list other providers before the selected one; keep the latest and read on.
+        if (Array.isArray(body?.data) && body.data.length) { latest = body.data; if (catalogueLists(options.model, latest)) return latest; }
       } catch {}
     }
+    if (latest) return latest;
     throw new Error('The isolated OpenCode v2 model catalogue did not load');
   } finally {
     killGroup(child, 'SIGTERM');
@@ -165,12 +190,12 @@ async function fixtureRequest(options, endpoint, method = 'GET') {
   return response.json();
 }
 
-function fixtureTab(preflight, options) {
+function fixtureTab(preflight, options, page = 'search.html') {
   const data = preflight.tabs?.data;
   const tabs = Array.isArray(data) ? data : data?.tabs;
   if (!Array.isArray(tabs)) throw new Error('Browser tab list has an unknown shape');
-  const matches = tabs.filter(tab => tab.url?.startsWith(options.fixtureUrl + '/search.html') && (options.tabId === undefined || tab.tabId === options.tabId));
-  if (matches.length !== 1) throw new Error('Open one isolated fixture search tab or select it explicitly with --tab-id');
+  const matches = tabs.filter(tab => tab.url?.startsWith(options.fixtureUrl + '/' + page) && (options.tabId === undefined || tab.tabId === options.tabId));
+  if (matches.length !== 1) throw new Error('Open one isolated fixture tab on ' + page + ' or select it explicitly with --tab-id');
   return matches[0].tabId;
 }
 
@@ -211,6 +236,13 @@ function executeAgent(options, args, env, cwd, { paid, budgetLeft }) {
       resolveRun({ stdout, stderr, events, exitCode, signal, elapsedMs: performance.now() - started, window: { startMs: startedAt, endMs: Date.now() }, stopReason: stopped ?? stopReason(events, stderr, paid) });
     });
   });
+}
+
+/** Live tasks keep the communication and tool scores; the model outcome is left to the judge. */
+function liveScores(preflight, events) {
+  const calls = extractCalls(events);
+  return { communication: { success: preflight?.initialized === true && preflight?.toolsListed === true && preflight?.browserConnected === true },
+    tools: { success: calls.length > 0 && calls.every(call => call.success), passed: calls.filter(call => call.success).length, total: calls.length }, model: { success: null } };
 }
 
 async function main() {
@@ -263,6 +295,8 @@ async function main() {
     };
   } else {
     config = buildConfigV2({ ...options, permitted });
+    // The default system text names the synthetic fixture; a live task gets the same rules without it.
+    if (options.live) config.agents['browser-test'].system = LIVE_SYSTEM;
     // The copied provider block lives only in this 0600 file inside the temp root.
     await writeFile(configPath, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
     env = isolatedEnvironmentV2(process.env, tempRoot, configPath, { permitted: Boolean(permitted) });
@@ -272,7 +306,7 @@ async function main() {
     const rules = effectivePermissions(JSON.parse((await cli(options, ['debug', 'agents', '--standalone'], env, workspace)).stdout), options.codemode);
     await jsonFile(join(resultDir, 'effective-permissions.json'), { agent: 'browser-test', codemode: options.codemode ?? 'default', rules });
     say('Effective browser-test rules (last match wins): ' + rules.map(rule => rule.action + ':' + rule.resource + ':' + rule.effect).join(' '));
-    mcpEnvironment = config.mcp.servers.browser.environment;
+    mcpEnvironment = config.mcp.servers[serverName(options.codemode)].environment;
     verifyModel = async () => {
       const records = await v2Catalogue(options, env, workspace);
       if (permitted) return { ...verifyPermittedModelV2(options.model, records), source: { kind: 'isolated-v2-catalogue-permitted-provider' } };
@@ -293,28 +327,49 @@ async function main() {
   if (options.checkOnly) { say('Check only; no MCP or LLM process was started. ' + resultDir); return; }
   await access(options.exe);
   const mcpEnv = { ...env, ...mcpEnvironment };
-  const template = await readFile(new URL(options.taskMode === 'goal' ? './goal-prompt.md' : './prompt.md', import.meta.url), 'utf8');
+  const { task, live } = options;
+  const template = task || live ? null : await readFile(new URL(options.taskMode === 'goal' ? './goal-prompt.md' : './prompt.md', import.meta.url), 'utf8');
+  const taskMode = live ? 'live' : task ? 'task' : options.taskMode;
   const expectedMode = family === 'v2' ? options.codemode ?? 'on' : 'off';
-  const summary = { startedAt: new Date().toISOString(), model: alias, taskMode: options.taskMode, opencode: { family, version }, codemode: family === 'v2' ? options.codemode ?? 'default' : null, requestedRuns: options.runs, runs: [] };
+  const summary = { startedAt: new Date().toISOString(), model: alias, taskMode, ...(task ? { task: task.id } : {}), ...(live ? { liveTask: live.taskId } : {}), opencode: { family, version }, codemode: family === 'v2' ? options.codemode ?? 'default' : null, requestedRuns: options.runs, runs: [] };
   const saveMetrics = async () => {
-    const report = { model: alias, taskMode: options.taskMode, opencodeVersion: version, opencodeFamily: family, codemode: summary.codemode, runs: summary.runs.map(r => ({ index: r.index, success: r.scores.model.success, checks: r.scores.model.checks ?? null, observedCodeMode: r.observedCodeMode ?? null, metrics: r.metrics ?? null })) };
+    const report = { model: alias, taskMode, ...(task ? { task: task.id } : {}), opencodeVersion: version, opencodeFamily: family, codemode: summary.codemode, requestedRuns: options.runs, runs: summary.runs.map(r => ({ index: r.index, ...(task ? { seed: r.seed } : {}), success: r.scores.model.success, checks: r.scores.model.checks ?? null, ...(r.scores.model.notes ? { notes: r.scores.model.notes } : {}), observedCodeMode: r.observedCodeMode ?? null, metrics: r.metrics ?? null })) };
     await jsonFile(join(resultDir, 'metrics.json'), report);
     await writeScrubbed(join(resultDir, 'report.html'), renderModelHtml(report));
   };
   let spent = 0;
+  // A task keeps its start tab across runs; tabs open before the first run are never closed.
+  const taskTab = { tabId: undefined, keep: new Set() };
   for (let index = 1; index <= options.runs; index++) {
     if (index > 1) await recordModel();
     const probe = new McpProbe(options.exe, mcpEnv);
-    let run, preflight;
+    const seed = task ? index : undefined;
+    let run, preflight, preparation, params;
     try {
       preflight = await probe.initialize();
       if (!preflight.browserConnected) throw new Error('MCP initialized, but the browser is not connected');
-      const tabId = fixtureTab(preflight, options);
-      await fixtureRequest(options, '/__reset', 'POST');
-      const query = '합성 검색어 ' + index;
-      const category = '도서';
-      const prompt = template.replaceAll('{{FIXTURE_URL}}', options.fixtureUrl).replaceAll('{{TAB_ID}}', String(tabId)).replaceAll('{{QUERY}}', query).replaceAll('{{CATEGORY}}', category);
-      const title = 'AgentBrowser synthetic run ' + index;
+      let tabId, prompt, query, category;
+      if (live) {
+        // No fixture steps: the harness opened the site in this tab and the runner only checks it is there.
+        if (!tabsOf(preflight.tabs).some(tab => tab.tabId === options.tabId)) throw new Error('The live task tab is not open');
+        tabId = options.tabId;
+        prompt = livePrompt({ ...live, tabId });
+      } else if (task) {
+        if (taskTab.tabId === undefined) { taskTab.tabId = fixtureTab(preflight, options, task.startPage); taskTab.keep = new Set(tabsOf(preflight.tabs).map(tab => tab.tabId)); }
+        tabId = taskTab.tabId;
+        await fixtureRequest(options, '/__reset?seed=' + seed, 'POST');
+        // Load the start page after the seeded reset so it shows this run's data and no state of an earlier run.
+        preparation = await prepareTaskTab((name, args) => probe.call(name, args), { fixtureUrl: options.fixtureUrl, startPage: task.startPage, tabId, tabs: tabsOf(preflight.tabs), keep: taskTab.keep });
+        params = task.params(seed);
+        prompt = task.prompt({ fixtureUrl: options.fixtureUrl, tabId, params });
+      } else {
+        tabId = fixtureTab(preflight, options);
+        await fixtureRequest(options, '/__reset', 'POST');
+        query = '합성 검색어 ' + index;
+        category = '도서';
+        prompt = template.replaceAll('{{FIXTURE_URL}}', options.fixtureUrl).replaceAll('{{TAB_ID}}', String(tabId)).replaceAll('{{QUERY}}', query).replaceAll('{{CATEGORY}}', category);
+      }
+      const title = (live ? 'AgentBrowser live run ' : 'AgentBrowser synthetic run ') + index;
       // v2 takes the model from the isolated config, so no id is on the command line.
       // v1 logs ERROR lines so a silently retried model failure stops the run instead of reaching the deadline.
       const args = family === 'v1' ? ['run', '--pure', '--print-logs', '--log-level', 'ERROR', '--format', 'json', '--title', title, '--model', options.model, '--agent', 'browser-test', prompt]
@@ -322,13 +377,15 @@ async function main() {
       run = await executeAgent(options, args, env, workspace, { paid, budgetLeft: budget - spent });
       await writeScrubbed(join(resultDir, 'run-' + index + '.jsonl'), run.stdout);
       await writeScrubbed(join(resultDir, 'run-' + index + '.stderr.log'), run.stderr);
-      const fixtureLog = await fixtureRequest(options, '/__log');
-      const finalTabs = options.taskMode === 'goal' ? await probe.call('browser_tabs', { action: 'list' }) : undefined;
-      const scores = (options.taskMode === 'goal' ? scoreGoalRun : scoreRun)({ events: run.events, fixtureLog, preflight, exitCode: run.exitCode, query, category, fixtureUrl: options.fixtureUrl, initialTabId: tabId, finalTabs, paid });
+      const fixtureLog = live ? null : await fixtureRequest(options, '/__log');
+      const finalTabs = live ? undefined : task || options.taskMode === 'goal' ? await probe.call('browser_tabs', { action: 'list' }) : undefined;
+      // A live task is judged later from its trajectory; the runner does not score it.
+      const scores = live ? liveScores(preflight, run.events) : task ? scoreTaskRun({ task, params, events: run.events, fixtureLog, preflight, finalTabs, exitCode: run.exitCode, initialTabId: tabId, fixtureUrl: options.fixtureUrl, paid })
+        : (options.taskMode === 'goal' ? scoreGoalRun : scoreRun)({ events: run.events, fixtureLog, preflight, exitCode: run.exitCode, query, category, fixtureUrl: options.fixtureUrl, initialTabId: tabId, finalTabs, paid });
       const sessionIds = [...new Set(run.events.map(event => event.sessionID ?? event.part?.sessionID).filter(Boolean))];
       const cost = runCost(run.events); spent += cost;
       const observed = observedCodeMode(run.events);
-      const record = { index, exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
+      const record = { index, ...(live ? { liveTask: live.taskId, actions: actionHistory(run.events), answer: finalAnswer(run.events) } : {}), ...(task ? { task: task.id, seed, preparation, finalTabs: tabsOf(finalTabs).filter(tab => tab.url?.startsWith(options.fixtureUrl + '/')).map(({ tabId, url }) => ({ tabId, url })) } : {}), exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
       if (paid && spent >= budget) record.stopReason ??= 'Paid budget reached';
       // OpenCode silently falls back to native tools when Code Mode cannot run; that is not the requested measurement.
       if (observed !== 'unknown' && observed !== expectedMode) record.stopReason ??= 'Requested Code Mode ' + expectedMode + ', but the run used ' + observed;
@@ -350,7 +407,7 @@ async function main() {
           record.stopReason ??= 'Operation cleanup could not be confirmed';
         }
       }
-      await jsonFile(join(resultDir, 'run-' + index + '-fixture.json'), fixtureLog);
+      if (!live) await jsonFile(join(resultDir, 'run-' + index + '-fixture.json'), fixtureLog);
       await jsonFile(join(resultDir, 'run-' + index + '.json'), record);
       summary.runs.push(record);
       await jsonFile(join(resultDir, 'summary.json'), summary);
@@ -359,8 +416,8 @@ async function main() {
       if (record.stopReason || run.exitCode !== 0 || run.events.some(event => event.type === 'error')) break;
     } catch (error) {
       const metrics = run ? collectModelMetrics(run.events, run.elapsedMs) : null;
-      const failed = { index, exitCode: run?.exitCode ?? null, stopReason: error.message, window: run?.window ?? null, metrics,
-        scores: { communication: { success: preflight?.browserConnected === true }, tools: { success: false, passed: metrics ? metrics.toolCalls - metrics.failedTools : 0, total: metrics?.toolCalls ?? 0 }, model: { success: false } } };
+      const failed = { index, ...(live ? { liveTask: live.taskId, actions: run ? actionHistory(run.events) : [], answer: run ? finalAnswer(run.events) : '' } : {}), ...(task ? { task: task.id, seed, preparation: preparation ?? null } : {}), exitCode: run?.exitCode ?? null, stopReason: error.message, window: run?.window ?? null, metrics,
+        scores: { communication: { success: preflight?.browserConnected === true }, tools: { success: false, passed: metrics ? metrics.toolCalls - metrics.failedTools : 0, total: metrics?.toolCalls ?? 0 }, model: { success: live ? null : false } } };
       await jsonFile(join(resultDir, 'run-' + index + '.json'), failed);
       summary.runs.push(failed);
       await jsonFile(join(resultDir, 'summary.json'), summary);
@@ -374,7 +431,8 @@ async function main() {
   }
   console.table(['communication', 'tools', 'model'].map(kind => ({ outcome: kind, passed: summary.runs.filter(run => run.scores[kind].success).length, total: summary.runs.length })));
   say('Evidence: ' + resultDir);
-  if (summary.runs.length !== options.runs || summary.runs.some(run => !run.scores.model.success)) process.exitCode = 1;
+  // A live run has no score here; it fails only when it did not complete cleanly.
+  if (summary.runs.length !== options.runs || summary.runs.some(run => live ? Boolean(run.stopReason) || run.exitCode !== 0 : !run.scores.model.success)) process.exitCode = 1;
 }
 
 main().catch(error => { console.error(scrub(error.message)); process.exitCode = 1; }).finally(cleanupSync);

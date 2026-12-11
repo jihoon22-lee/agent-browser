@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, scoreRun, stopReason, verifyOfficialPricing } from './runner-lib.mjs';
-import { detectVersion, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, assertNeutralPath, permissionsFor, ALIAS } from './runner-v2.mjs';
+import { detectVersion, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, assertNeutralPath, permissionsFor, serverName, catalogueLists, ALIAS } from './runner-v2.mjs';
 
 const selected = 'opencode/synthetic-free';
 const options = { model: selected, exe: '/mnt/c/Agent Browser 테스트/browser-bridge.exe', bridgeHome: 'C:\\Agent Browser 테스트\\home', bridgePort: 4317 };
@@ -166,16 +166,21 @@ test('version detection maps 1.18-1.19 to v1 and 2.4-2.5 to v2, refusing everyth
 test('v2 config keeps only the browser MCP server and its tools, with Code Mode on, off or default', () => {
   for (const codemode of ['on', 'off', undefined]) {
     const config = buildConfigV2({ ...v2Options, codemode });
-    const server = config.mcp.servers.browser;
-    assert.deepEqual(Object.keys(config.mcp.servers), ['browser']);
+    // Code Mode as the Bridge starts it: server agentbrowser, its guide and value results switched on by the variable.
+    const name = codemode === 'on' ? 'agentbrowser' : 'browser';
+    assert.equal(serverName(codemode), name);
+    const server = config.mcp.servers[name];
+    assert.deepEqual(Object.keys(config.mcp.servers), [name]);
     assert.deepEqual(server.command, ['/x/browser-bridge', 'mcp']);
     assert.equal(server.type, 'local'); assert.equal(server.disabled, false);
-    assert.deepEqual(server.environment, { AGENT_BROWSER_HOME: '/x/home', AGENT_BROWSER_PORT: '4317', WSLENV: 'AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w' });
+    assert.deepEqual(server.environment, codemode === 'on'
+      ? { AGENT_BROWSER_HOME: '/x/home', AGENT_BROWSER_PORT: '4317', AGENT_BROWSER_CODEMODE: '1', WSLENV: 'AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w:AGENT_BROWSER_CODEMODE/w' }
+      : { AGENT_BROWSER_HOME: '/x/home', AGENT_BROWSER_PORT: '4317', WSLENV: 'AGENT_BROWSER_HOME/w:AGENT_BROWSER_PORT/w' });
     assert.deepEqual(server.timeout, { startup: 30000, catalog: 30000, execution: 65000 });
     assert.equal(server.codemode, codemode === undefined ? undefined : codemode === 'on');
     assert.equal(Object.hasOwn(server, 'codemode'), codemode !== undefined);
     const rules = config.permissions.map(r => `${r.action}:${r.resource}:${r.effect}`);
-    assert.deepEqual(rules, ['*:*:deny', 'browser_*:*:allow', ...(codemode === 'off' ? [] : ['execute:*:allow'])]);
+    assert.deepEqual(rules, ['*:*:deny', `${name}_*:*:allow`, ...(codemode === 'off' ? [] : ['execute:*:allow'])]);
     assert.deepEqual(config.agents['browser-test'].permissions, config.permissions);
     for (const name of ['build', 'plan', 'general', 'explore']) assert.equal(config.agents[name].disabled, true);
     assert.equal(config.default_agent, 'browser-test');
@@ -257,7 +262,7 @@ test('effective permissions end with deny-all and browser rules; built-in traili
   const widened = agents('off'); widened[0].permissions.push({ action: 'shell', resource: '*', effect: 'allow' });
   assert.throws(() => effectivePermissions(widened, 'off'), /widens/);
   assert.throws(() => effectivePermissions([...agents('off'), { id: 'build', permissions: [] }], 'off'), /Unexpected active/);
-  assert.throws(() => effectivePermissions(agents('on'), 'off'), /widens/, 'execute allowed while Code Mode is off');
+  assert.throws(() => effectivePermissions(agents('on'), 'off'), /widens|deny-all/, 'Code Mode rules while Code Mode is off');
   assert.throws(() => effectivePermissions(agents('off'), 'on'), /deny-all/);
 });
 
@@ -272,4 +277,12 @@ test('v2 model catalogue evidence: Zen tiers all free; permitted model resolves 
   assert(!JSON.stringify(evidence).includes('synthvendor') && !JSON.stringify(evidence).includes('Synth Model'));
   assert.throws(() => verifyPermittedModelV2('synthvendor/Synth Model 7', []), /did not resolve/);
   assert.throws(() => verifyPermittedModelV2('synthvendor/Synth Model 7', [permitted, zen]), /Another provider/);
+});
+
+test('the v2 catalogue is read again until the selected model is listed', () => {
+  const partial = [{ providerID: 'other', id: 'x' }], full = [{ providerID: 'synthvendor', id: 'Synth Model 7', capabilities: { tools: true } }];
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', []), false);
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', partial), false, 'another provider loaded first');
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', full), true);
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', [{ providerID: 'synthvendor', modelID: 'Synth Model 7' }]), true);
 });

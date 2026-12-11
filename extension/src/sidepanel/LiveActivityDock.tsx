@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApiVersion } from "../agents/types";
-import { toolLabel } from "./tool-names";
+import { nestedToolCalls, targetText, toolLabel } from "./tool-names";
 import { ChecklistIcon, CheckIcon, ChevronIcon, SparkleIcon, TabIcon } from "./Icons";
 import type { Operation } from "./status-store";
 import type { CompactionState, Data, UiMessage } from "./workbench-state";
@@ -19,9 +19,9 @@ export type LivePhase = {
 
 function toolHintOf(input: unknown): string {
   if (!input || typeof input !== "object") return "";
-  for (const key of ["url", "ref", "text", "query", "action", "selector", "command", "filePath", "path", "description"]) {
+  for (const key of ["url", "ref", "find", "text", "query", "action", "selector", "command", "filePath", "path", "description"]) {
     const value = (input as Data)[key];
-    if (typeof value === "string" && value.trim()) return value.trim().replace(/\s+/g, " ").slice(0, 64);
+    if (typeof value === "string" && value.trim()) return targetText(key, value, 64);
   }
   return "";
 }
@@ -98,8 +98,13 @@ export function deriveLivePhase(
     }
   }
 
-  const toolCount = tools.length;
-  const completedTools = tools.filter(t => t.state?.status === "completed" || t.state?.status === "error").length;
+  // A Code Mode script counts by the browser calls it made, which OpenCode reports while it runs.
+  const steps = tools.flatMap(t => {
+    const nested = nestedToolCalls(t.state);
+    return nested.length ? nested.map(call => call.status) : [t.state?.status];
+  });
+  const toolCount = steps.length;
+  const completedTools = steps.filter(status => status === "completed" || status === "error").length;
 
   if (operation?.paused) {
     return { kind: "paused", label: "직접 조작 대기 중", detail: "완료 후 [이어서 진행]을 누르세요", toolCount, completedTools, startedAt, ttftMs };
@@ -130,6 +135,22 @@ export function deriveLivePhase(
         completedTools,
         startedAt,
         ttftMs,
+      };
+    }
+    if (activeTool.tool === "execute") {
+      const nested = nestedToolCalls(activeTool.state);
+      const call = [...nested].reverse().find(c => c.status === "running") ?? nested.at(-1);
+      const callName = call ? toolLabel(call.tool) ?? call.tool : "";
+      const callHint = call ? toolHintOf(call.input) : "";
+      return {
+        kind: "tool",
+        label: "코드 실행 중",
+        detail: [callName, callHint].filter(Boolean).join(" · ") || undefined,
+        toolCount,
+        completedTools,
+        startedAt,
+        ttftMs,
+        canBackground: true,
       };
     }
     const progress = extractProgress(activeTool.state);

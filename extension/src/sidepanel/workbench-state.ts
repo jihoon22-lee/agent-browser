@@ -630,10 +630,18 @@ export function toolOutcome(output: unknown): Data | null {
 export function operationBindings(messages: UiMessage[]): Record<string, string> {
   const bindings: Record<string, string> = {};
   for (const message of messages) for (const part of message.parts) {
-    if (part.type !== "tool" || !["browser_tabs", "browser_browser_tabs"].includes(part.tool) || part.state?.status !== "completed" || part.state?.input?.action !== "attach") continue;
+    if (part.type !== "tool" || !["browser_tabs", "browser_browser_tabs", "agentbrowser_browser_tabs"].includes(part.tool) || part.state?.status !== "completed" || part.state?.input?.action !== "attach") continue;
     const outcome = toolOutcome(part.state.output);
     if (outcome?.ok === true && outcome.tool === "browser_tabs" && typeof outcome.operationId === "string") bindings[outcome.operationId] = message.info.sessionID;
   }
+  return bindings;
+}
+/** Operations whose session the Bridge published (OpenCode v2 names the session on every call) and
+ * this runtime knows. A conversation whose browser calls run inside a Code Mode script shows the panel
+ * no attach result, so `operationBindings` finds nothing for it. */
+export function publishedBindings(operations: Array<{ id: string; sessionId?: unknown }> | undefined, knows: (sessionID: string) => boolean): Record<string, string> {
+  const bindings: Record<string, string> = {};
+  for (const operation of operations ?? []) if (typeof operation.sessionId === "string" && knows(operation.sessionId)) bindings[operation.id] = operation.sessionId;
   return bindings;
 }
 export const shouldSubmit = (event: { key: string; isComposing?: boolean; shiftKey?: boolean; keyCode?: number }) => event.key === "Enter" && !event.isComposing && !event.shiftKey && event.keyCode !== 229;

@@ -45,6 +45,17 @@ describe("which forms are the Bridge's confirmations", () => {
     expect(awaitsConfirmation([])).toBe(false);
     expect(awaitsConfirmation([{ info: { id: "m0", role: "user" } }])).toBe(false);
   });
+  it("is the Code Mode server's question too, asked while a script's close call runs", () => {
+    expect(isBrowserConfirmation(form({ metadata: { kind: "mcp-elicitation", server: "agentbrowser", message: MESSAGE } }))).toBe(true);
+    const run = (status: string, toolCalls: unknown[]) => [{ info: { id: "m1", role: "assistant" }, parts: [{ type: "tool", tool: "execute", state: { status, input: { code: "…" }, metadata: { toolCalls } } }] }];
+    const close = { tool: "agentbrowser.browser_tabs", status: "running", input: { action: "close" } };
+    expect(awaitsConfirmation(run("running", [close]))).toBe(true);
+    expect(awaitsConfirmation(run("running", [{ ...close, status: "completed" }]))).toBe(false);
+    expect(awaitsConfirmation(run("completed", [close]))).toBe(false);
+    expect(awaitsConfirmation(run("running", [{ ...close, tool: "other.browser_tabs" }]))).toBe(false);
+    const native = [{ info: { id: "m1", role: "assistant" }, parts: [{ type: "tool", tool: "agentbrowser_browser_tabs", state: { status: "running", input: { action: "close" } } }] }];
+    expect(awaitsConfirmation(native)).toBe(true);
+  });
   it("keeps the project a created form came from", () => {
     const { metadata, fields, id, sessionID, title } = form();
     const state = workbenchReducer(initialWorkbench, { type: "event", event: { type: "form.created", location: { directory: "/work/b" }, properties: { form: { id, sessionID, title, metadata, fields } } } });

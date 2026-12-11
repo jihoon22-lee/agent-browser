@@ -262,6 +262,6 @@ test('J41 one batch fills, saves and stops at the first failing step with what r
  expect(failed.ok).toBe(false);
  expect(failed.verified).toMatchObject({completed:2,total:3});
  expect(JSON.stringify(await snap(operationId))).not.toContain('저장됨: 두 번째');
- const typo=await call('browser_batch',{operationId,steps:[{tool:'fill',ref:memoNow,text:'x'},{tool:'navigate',url:'https://example.com'}]});
+ const typo=await call('browser_batch',{operationId,steps:[{tool:'fill',ref:memoNow,text:'x'},{tool:'upload',ref:memoNow,file:'a.png'}]});
  expect(typo.ok).toBe(false);expect(typo.executed).toBe('no');
 });

@@ -2,6 +2,90 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.9.0 — 모델 왕복 줄이기 (2026-12-11, 게시 전)
+
+범위와 변경 내용은 [CHANGELOG](../CHANGELOG.md)의 0.9.0 항목, 동작 계약은 [browser-capabilities.md](./browser-capabilities.md)·[protocol.md](./protocol.md), Code Mode는 [v2 호환성 문서](./opencode-v2-compatibility.md#code-mode-설정-bridge가-시작한-v2-런타임-2026-12-11)에 있다. 아래는 실제로 실행한 것과 실행하지 않은 것이다.
+
+### 합성 업무 측정 (허용 모델, OpenCode 2.5.1, Linux Bridge·Playwright Chromium)
+
+결과만으로 채점하는 업무 6종을 5회씩 실행했다(`tests/agent/run-suite.mjs`, [testing.md](./testing.md#결과-채점-업무--task)). 모델에는 합성 fixture만 보냈다. 값은 중앙값 [최소–최대]이며, 회당 편차가 커서 업무별 차이는 대부분 편차 범위 안이다(`compare-suites.mjs` 판정). 소요 시간은 공급자 부하가 실행마다 달라 arm 사이에 비교하지 않는다. 도구를 한 번도 부르지 않고 끝난 실행은 다시 돌리지 않고 실패로 센다.
+
+| arm | 빌드 | 성공 | 모델 단계 | Bridge 호출 | 토큰 | cacheRead |
+|---|---|---|---|---|---|---|
+| 기준 | v0.8.0 | 29/30 | 10 [1–29] | 9 | 20,900 | 44,928 |
+| native (기본) | `15c2b1f` | 30/30 | 8 [5–13] | 7 | 16,818 | 34,080 |
+| Code Mode (설정 켬) | `15c2b1f` | 25/30 | 7 [1–12] | 7.5 | 9,628 | 16,960 |
+
+업무별 모델 단계(기준 → native → Code Mode)와 성공:
+
+| 업무 | 기준 | native | Code Mode |
+|---|---|---|---|
+| search-detail | 9 (5/5) | 6 (5/5) | 6 (5/5) |
+| order-form | 19 (5/5) | 9 (5/5) | 8 (5/5) |
+| board-collect | 7 (5/5) | 5 (5/5) | 6 (5/5) |
+| compare-cart | 13 (4/5) | 10 (5/5) | 8 (4/5) |
+| settings-tabs | 20 (5/5) | 10 (5/5) | 7 (1/5) |
+| inbox-track | 9 (5/5) | 8 (5/5) | 7 (5/5) |
+
+- **native:** 기준의 실패 1건은 도구를 부르지 않은 실행이다. 양식 업무(order-form·settings-tabs)의 단계가 절반으로 줄었다.
+- **Code Mode 기본값 결정:** 측정 전에 정한 규칙은 "native보다 성공이 낮지 않고 전체 모델 단계 중앙값이 20% 이상 낮으며 한 업무도 1단계 넘게 나빠지지 않을 때만 v2 기본값으로 한다"였다. 성공이 낮고(25/30 대 30/30) 단계 차이는 12.5%여서 **기본 꺼짐(설정으로 켬)** 으로 둔다. native와 Code Mode는 같은 빌드로 같은 시각에 나란히(각 병렬 1) 실행했다.
+- **Code Mode 실패 5건의 내용:** 3건은 모델이 도구를 부르지 않고 도구 결과처럼 보이는 글만 쓴 실행이다(native는 30회 중 0건). settings-tabs의 2건은 스크립트가 마지막 선택·저장 클릭의 결과를 확인하지 않고 끝내, 반영되지 않은 설정을 완료로 보고했다. 토큰은 native보다 43% 적었다.
+- **중간 arm:** 안내문·힌트를 넣은 중간 빌드(`a275370` Bridge, `ddd7d08` 확장)는 28/30, 모델 단계 8이었다(거절 1건, 표를 잘못 읽은 1건).
+
+### 공개 벤치마크 측정 (Online-Mind2Web, 실사이트)
+
+같은 과제 100개(easy 27, medium 48, hard 25)를 기준 빌드(v0.8.0)와 변경 후 빌드(`15c2b1f`, native)로 한 번씩 실행했다. 허용 모델, OpenCode 2.5.1, Linux Bridge, 격리된 Playwright Chromium, 과제마다 새 프로필이다. 과제 집합은 사전 방문에서 차단·접속 불가였던 원본 38개(차단 33, 접속 불가 5)를 같은 난이도의 다른 과제로 바꾼 고정 목록이다. 로그인·계정 생성·결제·제출은 하지 않았고, 과제 원문과 실행 기록은 ignored 결과 폴더에만 있다.
+
+판정은 WebJudge를 옮긴 판정기(`tests/agent/live/judge.mjs`)를 허용 모델로 돌린 것이다. 원본과 판정 모델이 다르고 과제 일부를 바꿨으므로 **공개 리더보드 수치와 비교할 수 없다.** 두 arm 사이의 비교로만 읽는다.
+
+| 난이도 | 과제 | 성공 (기준 → 변경 후) | 모델 단계 | Bridge 호출 | 토큰 | 소요(초) |
+|---|---|---|---|---|---|---|
+| easy | 27 | 19 → 20 | 15 → 9 | 14 → 8 | 54,966 → 45,048 | 71.5 → 74.6 |
+| medium | 48 | 18 → 20 | 28 → 19 | 27 → 18 | 100,989 → 76,544 | 128.0 → 134.4 |
+| hard | 25 | 6 → 2 | 35 → 34 | 34 → 32 | 163,429 → 147,971 | 294.7 → 218.6 |
+| 전체 | 100 | **43 → 42** | **28.5 → 23** | 27.5 → 22 | 100,989 → 87,192 | 134.1 → 143.1 |
+
+단계·호출·토큰·소요는 과제별 값의 중앙값이다.
+
+- **성공률은 달라지지 않았다.** 과제별로 보면 둘 다 성공 30, 기준만 성공 13, 변경 후만 성공 12, 둘 다 실패 45다. 과제당 1회 실행에서 100개 중 25개의 판정이 arm 사이에 뒤집혔으므로 1개 차이는 실행 편차 안이다. hard의 6 → 2(5개를 잃고 1개를 얻음)도 같은 편차로 설명할 수 있는 크기지만, 개선의 근거는 아니다. 잃은 5개 중 4개의 판정 사유는 도구 실패가 아니라 모델의 과제 수행 오류(둘째 조건 미선택, 다른 상품 선택, 날짜 불일치, 반영되지 않은 지역 조건)였고, 1개는 아래에 적은 지나치게 엄격한 판정이다.
+- **모델 왕복은 줄었다.** 모델 단계 중앙값이 19% 줄었고(easy −40%, medium −32%, hard −3%), 과제별로는 60개에서 줄고 31개에서 늘고 9개는 같았다. 실패한 도구 호출은 713/2,983(23.9%) → 528/2,697(19.6%)이다. 기준에서 가장 많던 작업 ID 혼동(`OPERATION_REQUIRED` 136, `OPERATION_INVALID` 92)과 `BROWSER_BUSY`(36)는 변경 후 상위 실패에서 빠지거나 줄었다(`OPERATION_INVALID` 40). 변경 후의 상위 실패는 `ELEMENT_NOT_INTERACTABLE` 162, `TIMEOUT` 86, `STALE_ELEMENT` 72, `ELEMENT_NOT_FOUND` 47이다.
+- **소요 시간은 줄지 않았다.** 다만 두 실행은 시간대가 겹쳤고(기준 14:19–16:54, 변경 후 15:36–18:25 KST, 각 병렬 2) 변경 후 실행의 뒷부분은 판정 호출과 함께 돌았으므로, 시간은 arm 사이에 비교하기 어렵다. 둘 다 성공한 30개만 보면 단계 14.5 → 11.5, 토큰 48,897 → 49,387, 소요 62.5 → 73.4초다.
+- **공급자가 끝낸 실행:** 기준 1건(화면 캡처 9장째에서 HTTP 400), 변경 후 3건(HTTP 429 1, 응답 중단 1, 공급자의 "tool loop" 오류문이 답으로 돌아온 1)은 위 표에서 실패로 셌다. 이 네 과제를 한 번씩 다시 실행했고(별도 결과 폴더), 기준 1건은 다시 실패, 변경 후 3건 중 2건은 성공했다. 이를 반영하면 43 대 44다. 이 재실행 규칙은 변경 후 실행의 판정을 보기 전에 정했지만, 어느 실행이 공급자 오류로 끝났는지(기준 1, 변경 후 3)를 본 뒤였고 "공급자 오류문이 답으로 돌아온 실행"이라는 기준도 그 한 건을 보고 넣은 것이다. 그래서 기준 수치는 재실행 전의 43 대 42로 둔다.
+- **실행 중 차단:** 기준 4건(403 3, 429 1), 변경 후 5건(403 3, 429 2)이 실행 도중 사이트의 접근 차단을 만났다. 차단을 만나지 않은 92개만 세면 41 대 39다. 지역 제한으로 내용이 달라진 사이트(국내 페이지로 전환, "KR 미지원" 안내)는 따로 세지 않고 실패에 들어 있다.
+- **시간 초과(과제당 10분):** 기준 2건, 변경 후 4건.
+- **판정기:** 허용 모델이 요청 하나에 이미지 8장까지만 받아, 3점 이상 화면이 9장 이상인 과제의 판정이 처음에는 오류로 끝났다(기준 첫 판정에서 5건). 마지막 호출에 점수가 높은 8장만 붙이도록 고쳐 다시 판정했고([testing.md](./testing.md)), 이 제한에 걸린 과제는 기준 15건, 변경 후 9건이다. 판정 오류로 남은 과제는 없다. 판정 13건(기준 8, 변경 후 5)과 arm 사이에 뒤집힌 13건의 판정 사유를 과제·답과 대조해 읽었고, 대체로 납득할 수 있었다. 1건(올바른 결과 화면에 도달했으나 "과정이 지저분하다"는 이유로 실패)은 판정이 지나치게 엄격했다.
+- **표본 내 개선:** 아래 슬라이더·select 수정은 이 과제 집합의 기준 실행을 보고 만든 것이다(슬라이더 과제는 80단계 실패 → 8단계 성공).
+- **이 실행에서 찾아 고친 것(측정 빌드 뒤, 어느 arm에도 반영되지 않음):** 변경 후 실행의 한 과제(대학 수업 검색, iframe 양식)에서 `STALE_ELEMENT`가 24번 반복됐다. 실패 결과에 붙는 스냅샷은 요소 40개까지인데 필요한 입력 칸이 51개 중 41번째였고, 모델이 번호를 이어 세어 `…e41`을 썼다. 제품은 내준 적 없는 그 ref에 "페이지에 더 없다, 새 스냅샷을 찍으라"고 답하며 같은 40개를 다시 붙여, 같은 실패가 되풀이됐다. `elementOffset`으로 읽은 부분의 ref가 다시 `e1`부터 시작한 것도 혼동을 키웠다. 처음에는 페이지가 계속 다시 그려지는 것으로 보고 같은 빌드로 세 번 재현을 시도했으나, 직접 찍은 스냅샷은 요소를 전부 보여 줘 재현되지 않았고, 실행 기록에서 응답에 `e41`이 한 번도 없었던 것을 확인해 원인을 찾았다. ref 번호를 목록 순서로 바꾸고, 내준 적 없는 번호에는 그 부분을 읽는 방법을 답하며, 실패 결과에 그 부분의 스냅샷을 붙인다(단위·Bridge·Playwright 테스트).
+- **모델의 사용 오류로 남은 것(바꾸지 않음):** attach 전에 지어낸 작업 ID 사용, batch 단계에 `tabs attach` 넣기, 동의 창·오버레이에 가린 요소 클릭, 도구를 부르지 않거나 호출을 글로 쓰고 끝낸 실행(변경 후 3건, 기준 1건).
+
+### Code Mode의 실제 시작 경로 (Windows exe, 2026-12-11)
+
+MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 실제 Windows 프로세스로 실행했다(설치본과 4317 포트는 건드리지 않음).
+
+- **실행한 것:** `codeMode: true` 저장 → `runtime start`(WSL 프로필, OpenCode 2.5.1) 결과 `state: ready`·`apiVersion: v2`, 런타임 기록의 `mcpServer: agentbrowser`. `opencode serve` 프로세스의 overlay에서 `agentbrowser`가 `codemode: true`·`AGENT_BROWSER_CODEMODE=1`(`WSLENV`로 전달)이고 `browser`가 `disabled: true`임을 확인했다. `GET /api/mcp`는 `agentbrowser` connected·`browser` disabled, `doctor --json`의 bridge·wslPrerequisites·executable·opencode·mcp 항목 ok. 허용 모델로 요청 1회: 모델이 `execute`에서 `tools.agentbrowser.browser_tabs({action:"list"})`를 불렀고, Chrome을 붙이지 않은 상태의 결과가 예외가 아닌 값(`ok:false`, `BROWSER_DISCONNECTED`)으로 돌아와 그 값으로 답했다. 끝난 뒤 `runtime stop-all`, 그 폴더의 exe 프로세스만 종료, 폴더 삭제.
+- **실행하지 않은 것:** Code Mode에서 실제 Windows Chrome 사이드 패널로 클릭까지 가는 요청, Windows(비 WSL) 프로필의 Code Mode 시작, OpenCode 2.4.5, `execute` 안 확인 폼의 실제 표시와 폼이 열린 동안의 시간 한도. 사이드 패널의 중첩 호출 카드와 "코드 실행 중" 표시는 DOM 테스트만 했다.
+- 확장 설정 "코드 모드"는 Linux Chromium의 실제 설정 화면에서 켜고 끄며 Bridge 저장을 확인했고(`scenarios.spec.ts`), 한글 표시를 화면 캡처로 확인했다. 설정을 켠 뒤 OpenCode의 MCP 서버 목록에는 꺼진 `browser` 줄이 남는다.
+
+### 실사이트 기준 실행에서 찾아 고친 것
+
+기준(v0.8.0) 실사이트 실행의 실패 호출을 종류별로 세어 원인을 확인했다. 작업 ID 혼동(`OPERATION_REQUIRED`·`OPERATION_INVALID`)과 이미 작업이 있는 대화의 attach 거절(`BROWSER_BUSY`)이 가장 많았고, 이는 이번 버전의 작업 식별 관용으로 다룬다. 그 밖에 새로 고친 것:
+
+- 요금 계산기의 `<input type="range">`가 `textbox`로 나오고 `browser_fill`이 버튼용 안내로 거절해 한 과제에서 10번 실패했다 → `slider`로 표시하고 fill이 값을 맞춘다.
+- `browser_select`가 "Most Helpful"로 "Sort by: Most Helpful"을 고르지 못했고, option 298개 목록에서 실패하면 처음 20개만 알려 줬다 → 온전한 단어로 포함하는 단 하나의 label을 고르고, 실패하면 단어가 겹치는 option부터 알려 준다.
+
+이 두 수정은 아래 실사이트 측정과 같은 과제 집합의 기준 실행을 보고 만든 것이므로, 실사이트 변경 후 수치에는 그만큼 표본 내 개선이 섞여 있다.
+
+측정 빌드(`15c2b1f`) 뒤에 넣어 어느 arm에도 반영되지 않은 변경: 변경 후 실사이트 실행에서 모델이 batch 단계를 `{tool, arguments:{…}}`로 써서 거절된 것을 보고, 그 형태를 단계의 인수로 읽게 했다. 작업을 만든 세션을 상태에 싣는 변경과 패널 연결도 측정 빌드 뒤의 것이지만 모델이 보는 내용은 바꾸지 않는다.
+
+### 검증
+
+- **WSL(Linux 바이너리), 버전 0.9.0:** Bridge 전체 `cargo test --no-fail-fast` 442 통과(1 ignored, 측정 빌드 뒤의 변경 전 기준. 그 뒤 변경은 아래 "측정 뒤 변경의 검증"), clippy `--all-targets -D warnings` 통과. 확장 vitest 107 파일 / 1,364 통과, `tsc --noEmit` 통과. `node --test`(tests/agent·tests/agent/live·tests/fixtures·metrics-report) 118 통과. 판정기 수정 뒤 `tests/agent/live` 37 통과. `scripts/ci-checks.mjs`와 그 테스트, `package_release_test.py` 통과.
+- **Playwright 기본 전체(Linux Chromium):** 324 통과, 9 건너뜀, 1 실패. 실패는 `S12 bridge restart and extension reconnect`로, 서비스 워커를 강제로 멈춘 직후의 snapshot이 `FRAME_UNAVAILABLE`(retry safe)로 끝났다. 측정 실행 세 개가 함께 돌던 중이었고(load 10 이상), 그 뒤 단독 5회와 병렬 24회에서는 재현되지 않았다. 원인은 확정하지 못했다.
+- **실제 Windows(Windows Node 24.18.1, 설치된 Chrome 158.0.8127.108, MSVC release exe, `scripts/test-windows.sh`):** 전체 실행 298 통과, 10 건너뜀, 6 실패, 20 미실행. 실패 6건은 제품이 아니라 검증 준비의 문제였다. 5건은 Windows 작업 폴더에 `docs/reference/opencode-2.4.5-openapi.json`·`protocol/fixtures/tools-list.json`이 복사되지 않아서였고, 1건(`save-pdf` P01)은 정리 단계에서 MCP 프록시가 Bridge보다 늦게 끝나 분리된 Bridge를 다시 띄우며 home 폴더를 잡은 것이었다(남은 프로세스는 그 폴더의 것만 종료). 준비 스크립트가 두 폴더를 복사하고 하네스가 MCP 프록시를 먼저 끝내도록 고친 뒤, 해당 6개 spec 파일을 다시 실행해 53 통과, 1 건너뜀(선택 권한이 필요한 P01), 남은 프로세스 0. 슬라이더와 "코드 모드" 설정 시험도 Windows에서 통과했다.
+- **측정 뒤 변경의 검증(batch 단계의 `arguments` 읽기, 잘린 목록 뒤의 ref):** WSL에서 Bridge 전체 `cargo test --no-fail-fast` 444 통과(1 ignored)·clippy 통과, 확장 vitest 1,365 통과·`tsc --noEmit` 통과, Playwright `issue8-content`·`scenarios`·`batch-flow` 42 통과. Playwright 전체와 실제 Windows는 이 변경 뒤 로컬에서 다시 돌리지 않았고 PR CI(Linux·Windows)로 확인했다.
+- **실행하지 않은 것:** 설치 프로그램은 이번 버전에서 바꾸지 않았고 설치 GUI·PowerShell 회귀를 다시 실행하지 않았다. 실제 Windows Chrome의 headed 사이드 패널 스크립트(`opencode-panel.windows.mjs`)는 실행하지 않았다.
+
+
 ## v0.8.0 — 게시 완료 (2026-12-11)
 
 [v0.8.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.8.0)을 정식 Release(Latest, prerelease 아님)로 **2026-12-11 01:26:32 UTC / 10:26:32 KST**에 게시했다. 주석 태그는 [PR #81](https://github.com/jihoon22-lee/agent-browser/pull/81)의 main 병합 커밋 **`b01c9bd92e23ec59e176988f5213f1dab1474108`**을 가리킨다. 범위는 [handoff의 2026-12-10 합의](./handoff.md#2026-12-10-추가-합의-v080-범위)이며, 아래 절은 묶음별로 실행한 검증만 적은 기록이다.

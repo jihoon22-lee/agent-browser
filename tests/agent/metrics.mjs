@@ -41,7 +41,7 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
   const tabs=finalTabs?.data?.tabs??[];
   const closedIds=new Set(successful.filter(c=>c.name==='browser_tabs'&&c.outcome.verified?.closed===true).map(c=>c.outcome.data?.tabId));
   const finalIds=new Set(tabs.map(tab=>tab.tabId));
-  const observedTabs=[...tabs,...successful.flatMap(c=>[c.outcome.data?.tab,c.outcome.data?.snapshot,c.outcome.data].filter(Boolean))];
+  const observedTabs=[...tabs,...successful.flatMap(c=>[c.outcome.data?.tab,c.outcome.data?.snapshot,c.outcome.page,c.outcome.data].filter(Boolean))];
   const detailIds=new Set(observedTabs.filter(tab=>{
     if(!finalIds.has(tab.tabId)&&!closedIds.has(tab.tabId))return false;
     try{const u=new URL(tab.url);return !initialIds.has(tab.tabId)&&u.origin===fixtureUrl&&u.pathname==='/detail.html'&&u.searchParams.get('id')==='1';}catch{return false;}
@@ -49,9 +49,11 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
   let currentTab=initialTabId,readDetail=false,released=false;
   for(const call of successful) {
     const data=call.outcome.data??{};
-    const target=data.currentTab??data.snapshot?.tabId??data.tab?.tabId??data.tabId;
+    const page=call.outcome.page;
+    const target=data.currentTab??data.snapshot?.tabId??page?.tabId??data.tab?.tabId??data.tabId;
     if(Number.isInteger(target))currentTab=target;
-    if(detailIds.has(currentTab) && (['browser_snapshot','browser_extract'].includes(call.name)||data.snapshot) && EXPECTED_VALUES.every(v=>JSON.stringify(data).includes(v)))readDetail=true;
+    // Code Mode shows the page a call read as page, beside data.
+    if(detailIds.has(currentTab) && (['browser_snapshot','browser_extract'].includes(call.name)||data.snapshot||page) && EXPECTED_VALUES.every(v=>JSON.stringify([data,page??null]).includes(v)))readDetail=true;
     if(call.outcome.operationId&&!data.released)released=false;
     if(call.name==='browser_tabs'&&data.released===true)released=true;
   }
@@ -61,6 +63,17 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
     released,summaryCorrect:EXPECTED_VALUES.every(v=>finalText.includes(v)),cleanExit:exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid)};
   return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},
     tools:{success:calls.length>0&&calls.every(c=>c.success),passed:calls.filter(c=>c.success).length,total:calls.length},model:{success:Object.values(checks).every(Boolean),checks}};
+}
+/** Outcome-only scoring of a task module (tests/agent/tasks). The task sees the fixture log, the final
+ * answer text and the runner's own final tab list, never the model's tool calls. */
+export function scoreTaskRun({task,params,events,fixtureLog,preflight,finalTabs,exitCode,initialTabId,fixtureUrl,paid=false}) {
+  const calls=extractCalls(events);
+  const finalText=events.filter(e=>e.type==='text').map(e=>e.part?.text??'').join('\n');
+  const {checks,notes}=task.score({fixtureLog,finalText,finalTabs,initialTabId,fixtureUrl,params});
+  const cleanExit=exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid);
+  return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},
+    tools:{success:calls.length>0&&calls.every(c=>c.success),passed:calls.filter(c=>c.success).length,total:calls.length},
+    model:{success:Object.values(checks).every(Boolean)&&cleanExit,checks:{...checks,cleanExit},...(notes?{notes}:{})}};
 }
 const escape=value=>String(value??'미측정').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function renderModelHtml(report) {

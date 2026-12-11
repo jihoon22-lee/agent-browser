@@ -4,6 +4,7 @@ import { computeUsage } from "../src/agents/opencode-v1/usage";
 import { OpenCodeV2Adapter } from "../src/agents/opencode-v2/client";
 import { normalizeMessages, normalizeProviderCatalog, parsePartialToolInput } from "../src/agents/opencode-v2/normalize";
 import { initialWorkbench, workbenchReducer } from "../src/sidepanel/workbench-state";
+import { nestedToolCalls } from "../src/sidepanel/tool-names";
 
 function jsonResponse(body: unknown, status = 200, contentType = "application/json"): Response {
   return new Response(body === undefined ? "" : JSON.stringify(body), {
@@ -593,5 +594,38 @@ describe("OpenCodeV2Adapter & normalization", () => {
       await expect(client.listArtifacts("s1")).resolves.toEqual([{ id: "a1" }]);
       expect(client.capabilities.artifacts).toBe(true);
     });
+  });
+
+  // Shapes measured from OpenCode 2.5.1 Code Mode (synthetic script, no model): each progress event carries
+  // every call so far, and the stored part keeps the final list.
+  it("keeps a Code Mode execute part's nested browser calls from the stream and from the stored message", async () => {
+    const call = (tool: string, status: string, input: unknown) => ({ tool: `agentbrowser.${tool}`, status, input });
+    const controller = new AbortController();
+    const at = { sessionID: "ses_1", assistantMessageID: "msg_a1", id: "call_exec_1" };
+    const fetcher = vi.fn(async () => sseResponse([
+      `data: ${JSON.stringify({ id: "e1", created: 1000, type: "session.execution.started", data: { sessionID: "ses_1" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e2", created: 1010, type: "session.tool.input.started", data: { ...at, name: "execute" } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e3", created: 1020, type: "session.tool.called", data: { ...at, input: { code: "…" }, executed: true } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e4", created: 1030, type: "session.tool.progress", data: { ...at, metadata: { toolCalls: [call("browser_tabs", "running", { action: "list" })] } } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e5", created: 1040, type: "session.tool.progress", data: { ...at, metadata: { toolCalls: [call("browser_tabs", "completed", { action: "list" }), call("browser_click", "running", { find: "Synthetic" })] } } })}\n\n`,
+      `data: ${JSON.stringify({ id: "e6", created: 1050, type: "session.execution.succeeded", data: { sessionID: "ses_1" } })}\n\n`,
+    ]));
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher, { retryDelayMs: 10 });
+    let state = initialWorkbench;
+    await client.events(event => { state = workbenchReducer(state, { type: "event", event }); if (event.type === "session.execution.succeeded") controller.abort(); }, () => {}, controller.signal);
+    const live = state.messages.ses_1?.[0]?.parts.find(p => p.type === "tool");
+    expect(live?.tool).toBe("execute");
+    expect(nestedToolCalls(live?.state).map(c => `${c.tool}:${c.status}`)).toEqual(["agentbrowser.browser_tabs:completed", "agentbrowser.browser_click:running"]);
+
+    const [, stored] = normalizeMessages("ses_1", [
+      { id: "msg_u1", type: "user", time: { created: 100 }, text: "합성 과제" },
+      { id: "msg_a1", type: "assistant", time: { created: 110, completed: 300 }, agent: "build", model: { providerID: "opencode", id: "m1" }, content: [{
+        type: "tool", id: "call_exec_1", name: "execute",
+        state: { status: "completed", input: { code: "…" }, content: [{ type: "text", text: '{"aOk":false}' }], metadata: { toolCalls: [call("browser_tabs", "completed", { action: "list" }), call("browser_click", "completed", { find: "Synthetic" })], truncated: false } },
+        time: { created: 150, ran: 155, completed: 210 },
+      }] },
+    ] as any);
+    const part = stored!.parts.find(p => p.type === "tool");
+    expect(nestedToolCalls(part?.state).map(c => `${c.tool}:${c.status}`)).toEqual(["agentbrowser.browser_tabs:completed", "agentbrowser.browser_click:completed"]);
   });
 });

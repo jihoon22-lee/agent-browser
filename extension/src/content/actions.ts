@@ -2,7 +2,7 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isRendered, walkDeep } from "./dom";
+import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isRendered, rangeBounds, walkDeep } from "./dom";
 import { findRef, resolveRef } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
@@ -107,6 +107,15 @@ function assertInteractable(el: Element, allowScroll = true): Point | undefined 
 /** What a click can change without a DOM mutation: a checkbox or radio toggled through its `checked`
  * property (directly or through its label), a select's value, or a text field taking the caret.
  * Focus landing on a clicked button is a by-product, not an effect. */
+/** The checked state of a checkbox, radio or switch that `el` is or labels; nothing for any other element. */
+function toggleState(el: Element): { checked?: boolean } {
+  if (!el.isConnected) return {};
+  const control = el instanceof HTMLInputElement ? el : el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control ?? null;
+  if (control instanceof HTMLInputElement && (control.type === "checkbox" || control.type === "radio")) return { checked: control.checked };
+  const aria = el.getAttribute("aria-checked");
+  return aria === "true" || aria === "false" ? { checked: aria === "true" } : {};
+}
+
 function quietState(el: Element): unknown[] {
   const controls: Element[] = [el, ...Array.from(el.querySelectorAll("input,select")).slice(0, 20)];
   const labelled = el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control;
@@ -166,6 +175,32 @@ function editorText(host: HTMLElement): string {
 }
 /** Lines as a person reads them: editors add blank lines between paragraphs and use no-break spaces. */
 const shownLines = (value: string) => value.replace(/\r\n?/g, "\n").split("\n").map(line => line.replace(/\u00a0/g, " ").trimEnd()).filter(Boolean).join("\n");
+
+/** A label as a model may rewrite it: entities decoded, case and spacing ignored. */
+function foldLabel(text: string): string {
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (_, name: string) => name === "#39" ? "'" : entities[name.toLowerCase()]!)
+    .split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+}
+/** Whether `label` holds `wanted` as whole words: not cut out of a longer word or number. */
+function containsWords(label: string, wanted: string): boolean {
+  const inWord = (char: string | undefined) => !!char && /[\p{L}\p{N}]/u.test(char);
+  for (let at = label.indexOf(wanted); at >= 0; at = label.indexOf(wanted, at + 1)) {
+    const before = [...label.slice(0, at)].pop(), after = [...label.slice(at + wanted.length)][0];
+    if (!(inWord(before) && inWord(wanted[0])) && !(inWord(after) && inWord([...wanted].pop()))) return true;
+  }
+  return false;
+}
+/** Up to `max` labels to offer when none matched: those sharing the most words with what was asked
+ * for, in page order within the same score; the first labels when nothing is shared. */
+function closestLabels(labels: string[], wanted: string, max: number): string[] {
+  const words = wanted.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 1);
+  const scored = labels.map((label, index) => {
+    const own = new Set(foldLabel(label).split(/[^\p{L}\p{N}]+/u));
+    return { label, index, score: words.filter(word => own.has(word)).length };
+  }).filter(entry => entry.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.length ? scored.slice(0, max).map(entry => entry.label) : labels.slice(0, max);
+}
 
 function nativeSet(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -334,7 +369,9 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const outcome = async () => {
         const seen = await changes;
         const quiet = quietState(el).every((value, index) => value === quietBefore[index]);
-        return !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...seen, noEffect: true } : seen;
+        // A toggle changes no markup: say which state the click left, so the model need not read the page again.
+        const left = { ...seen, ...toggleState(el) };
+        return !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...left, noEffect: true } : left;
       };
       if (mode === "hover") {
         // enter events do not bubble: like a pointer arriving from outside, enter each ancestor, outermost first.
@@ -391,6 +428,18 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const text = String(p.text ?? "");
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
         if (el instanceof HTMLInputElement && el.type === 'file') throw new ProtocolError('ELEMENT_NOT_INTERACTABLE','File upload is not supported by browser_fill; it cannot read a local path or choose a file.');
+        if (el instanceof HTMLInputElement && el.type === 'range') {
+          // A slider has no text to replace, but it holds one number: set it the way a drag would end.
+          const want = text.trim(), bounds = rangeBounds(el);
+          if (want === '' || !Number.isFinite(Number(want))) throw new ProtocolError('INVALID_PARAMS', `A slider takes a number from ${bounds.min} to ${bounds.max}.`);
+          focusForFill(el, p, signal);
+          nativeSet(el, want);
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          await afterInput(String(p.ref),signal);
+          const matches = Number(el.value) === Number(want);
+          return { executed: true, verified: { value: el.value, matches, ...(matches ? {} : bounds) } };
+        }
         if (el instanceof HTMLInputElement && !INPUT_TEXT.has(el.type)) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', el.type === 'checkbox' || el.type === 'radio' ? 'browser_fill only replaces text. Use browser_select with checked for this control.' : 'browser_fill only replaces text. Use browser_click for buttons.');
         if (el.readOnly) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The field is read-only.");
         focusForFill(el, p, signal);
@@ -439,9 +488,15 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         // Without this, a call that forgot `option` selected the empty placeholder and reported a match.
         if (p.option === undefined || p.option === null) throw new ProtocolError("INVALID_PARAMS", "browser_select on a <select> needs option (its value or visible label).");
         const want = String(p.option);
-        const opt = [...el.options].find((o) => o.value === want) ?? [...el.options].find((o) => o.text.trim() === want);
+        const all = [...el.options];
+        // Exact value or label first. Then what a model plainly meant: the same label written with
+        // other case, spacing or HTML entities, or the one label that contains it as whole words
+        // ("Most Helpful" for "Sort by: Most Helpful", never "5" for "50"). Two labels that fit choose nothing.
+        const folded = foldLabel(want), only = (fits: HTMLOptionElement[]) => fits.length === 1 ? fits[0] : undefined;
+        const opt = all.find((o) => o.value === want) ?? all.find((o) => o.text.trim() === want)
+          ?? (folded ? only(all.filter(o => foldLabel(o.text) === folded)) ?? only(all.filter(o => containsWords(foldLabel(o.text), folded))) : undefined);
         if (!opt) {
-          const labels = [...el.options].slice(0, 20).map(option => option.text.trim());
+          const labels = closestLabels(all.map(option => option.text.trim()), folded, 20);
           throw new ProtocolError("ELEMENT_NOT_FOUND", `No option "${clipText(want, 128)}${want.length > 128 ? "…" : ""}".`, "never", {
             options: labels.map(label => clipText(label, 128)), optionsTotal: el.options.length,
             optionsTruncated: el.options.length > labels.length || labels.some(label => label.length > 128),

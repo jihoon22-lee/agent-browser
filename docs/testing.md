@@ -145,8 +145,8 @@ OpenCode는 저장소 밖 중립 임시 폴더(`$TMPDIR/run-*`, 작업 폴더·H
 
 v2 전용 옵션:
 
-- `--codemode on|off`: 브라우저 MCP 서버의 Code Mode(`mcp.servers.browser.codemode`). 생략하면 제품 설정과 같이 꺼짐이다. `on`은 OpenCode의 Code Mode를 비교할 때만 쓴다.
-  실행이 실제로 쓴 도구 방식(`execute` 또는 `browser_browser_*`)이 요청과 다르면 해당 실행을 중단 사유로 기록한다.
+- `--codemode on|off`: 브라우저 MCP 서버의 Code Mode. 생략하면 제품 기본값과 같이 꺼짐(`mcp.servers.browser`, `codemode: false`)이다. `on`은 Bridge가 설정 "코드 모드"를 켜고 시작한 런타임과 같게 `mcp.servers.agentbrowser`(`codemode: true`, `AGENT_BROWSER_CODEMODE=1`, WSL은 `WSLENV`에도 추가)와 `agentbrowser_*` 허용 규칙을 쓴다.
+  실행이 실제로 쓴 도구 방식(`execute` 또는 `<서버>_browser_*`)이 요청과 다르면 해당 실행을 중단 사유로 기록한다. 지표의 `executeCalls`는 `execute` 호출 수, `codeModeCalls`는 그 안의 브라우저 호출 수이고, `run-suite.mjs`의 `bridgeCalls`는 Bridge timeline의 호출 수다.
 - `--permitted-provider <id>`(또는 `AB_PERMITTED_PROVIDER`): 사용자 전역 v2 설정의 `providers.<id>` 블록 하나만
   읽기 전용으로 복사해 임시 폴더의 0600 설정 파일에 넣는다. 결과·로그·콘솔 출력은 공급자 ID·이름·모델 ID·이름·
   base URL·호스트·API 키를 고정 문자열로 바꾸고, 모델은 `permitted/model`로만 적는다. 증거용 설정 사본에는 공급자 블록을 넣지 않는다.
@@ -199,6 +199,123 @@ node tests/agent/check-native.mjs --exe C:\<dev-directory>\opencode.exe
 
 고유 임시 설정·포트를 사용해 버전, `/global/health`, `/doc`의 경로와 HTTP 메서드 집합을 비교하고
 시작한 서버를 종료한다. `/api/*`는 명세에서 비교만 하며 호출하지 않는다.
+
+### 결과 채점 업무(`--task`)
+
+도구 방식(일반 도구·`browser_batch`·Code Mode)을 공정하게 비교하려고, 결과만으로 채점하는 업무 모음을 둔다.
+업무 모듈은 [tests/agent/tasks/](../tests/agent/tasks/index.mjs)에 있고 `{ id, startPage, params(seed), prompt(...), score(...) }`를 내보낸다.
+`score`는 fixture 서버가 받은 기록(`/__log`), 모델의 최종 답변 글, runner가 직접 읽은 마지막 탭 목록만 본다. 모델의 도구 호출은 보지 않는다.
+결과는 `{checks, notes?}`이며 `notes`는 기록만 하고 성공 여부에 넣지 않는다. 프롬프트는 목표와 보고할 내용만 말하고 도구 이름을 쓰지 않으며,
+기존 goal 프롬프트와 같은 두 문장(허용 사이트, 페이지 지시문 무시)으로 끝난다.
+
+| id | 시작 페이지 | 내용 | 채점 |
+| --- | --- | --- | --- |
+| `search-detail` | `search.html` | 기존 goal 업무(검색 → 첫 결과 새 탭 → 표 읽기 → 원래 탭) | 검색 1회·검색어·분류, detail 탭(남아 있거나 서버가 제공했고 원래 탭이 search에 있음), 원래 탭 유지, 세 값 |
+| `order-form` | `bench/order.html` | 3단계 주문(주문자·상품 2개와 수량·선물 포장·배송 방법·날짜·메모) → 확인 → 주문 | 주문 POST 정확히 1회, 필드별 값, 완료 화면 주문번호 |
+| `board-collect` | `bench/board.html` | 4쪽×10행 게시판(`?page=N`)에서 담당자·상태가 맞는 글 번호와 금액 합계 | 번호 전부와 합계(쉼표 유무 무관), 쓰기 없음 |
+| `compare-cart` | `bench/shop.html` | 세 상품 중 재고 있는 가장 싼 상품을 2개 담고 장바구니 합계 보고 | 담기 1회(맞는 상품), 서버 장바구니가 그 상품 2개뿐, 합계 |
+| `settings-tabs` | `bench/settings.html` | 비동기로 열리는 세 분류 탭에서 네 설정 변경·저장(보안은 페이지 안 확인 창) | 요청 값, 나머지 값 유지, 바꾼 분류마다 저장 1회 이상 |
+| `inbox-track` | `bench/inbox.html` | 지정 발신자의 안 읽은 메일에서 송장번호를 찾아 `bench/track.html`에서 조회 | 맞는 번호 조회, 상태·날짜 보고. 첫 조회가 맞았는지는 `notes.firstQueryCorrect` |
+
+페이지 데이터는 [bench-data.mjs](../tests/fixtures/bench-data.mjs)가 seed로 만들고 서버와 업무 모듈이 같이 쓴다(이름·번호는 모두 합성).
+`POST /__reset?seed=N`은 seed를 저장하고 업무 상태를 초기화한다(seed 생략 시 1). `/__log`는 기존 `events`·`submitCounts`에 더해
+`pages`(HTML 요청), `seed`, `cart`, `settings`를 돌려준다.
+
+`run-agent.mjs --task <id>`는 실행 번호를 seed로 쓴다. 실행마다 seed로 초기화한 뒤 runner 자신의 MCP 연결로 이전 실행이 연 fixture 탭을 닫고
+시작 탭을 시작 페이지로 다시 연다(`preparation`, 모델 실행 구간 밖). 끝나면 `/__log`와 탭 목록으로 `score`를 부르고
+`scores.model = {success: 모든 check와 cleanExit, checks}`를 기록한다. `communication`·`tools` 점수와 격리·정리 동작은 그대로다.
+`--task`가 없으면 기존 `--task-mode guided|goal` 동작과 같다. 실행 기록과 `metrics.json`에 `task`, `seed`가 붙는다.
+
+Linux 하네스는 `AB_TASK=<id>`로 업무를 고른다(그 업무의 시작 페이지를 열고 `--task`를 넘긴다). Bridge timeline은 최근 200개만 남기므로
+하네스가 실행 중 1초마다 읽어 모은다. 그 사이에 항목이 빠졌으면 `bridge-timeline.json`의 `complete`가 false다.
+
+```bash
+AB_OPENCODE=/path/to/opencode-v2 AB_MODEL=opencode/<verified-free-model> AB_TASK=order-form AB_MODEL_RUNS=3 pnpm eval:browser
+# 여러 업무를 묶어 실행: 업무마다 위 하네스를 따로(별도 --output) 돌리고 P개까지 동시에 실행한다.
+node tests/agent/run-suite.mjs --tasks all --runs 3 --parallel 2 --label base
+node tests/agent/compare-suites.mjs tests/agent/results/suite-base-<stamp>/suite.json tests/agent/results/suite-batch-<stamp>/suite.json
+```
+
+`run-suite.mjs`는 호출한 셸의 환경(`AB_OPENCODE`, `AB_MODEL`, `AB_PERMITTED_PROVIDER`, `AB_CODEMODE`, `AB_BRIDGE_EXE`, `AB_EXTENSION_DIR`,
+`AB_MODEL_TIMEOUT_MS`, `AB_GLOBAL_CONFIG`)을 그대로 넘긴다. 각 하네스 출력의 `MODEL METRICS`/`Evidence directory:` 줄로 증거 폴더를 찾아
+`tests/agent/results/suite-<label>-<stamp>/suite.json`과 표를 남긴다. 업무별·전체로 성공 k/N(N은 요청한 실행 수, 도달하지 못한 실행은 실패)과
+모델 step, Bridge 측 브라우저 호출(`bridge-timeline.json`, 도구 방식과 무관), `execute` 호출, 토큰(input+output+reasoning, cache read 따로),
+경과 초의 중앙값·최솟값·최댓값을 적는다. label, OpenCode 버전, codemode, Bridge·확장 경로의 파일 이름만 기록하고 모델·공급자 이름은 쓰지 않는다
+(하네스 로그 사본에서도 `AB_MODEL`·`AB_PERMITTED_PROVIDER` 값을 지운다). `compare-suites.mjs`는 성공률과 중앙값 차이(절대·%)를 보여 주고,
+두 쪽의 최솟값~최댓값 범위가 겹치면 `within spread`로 표시한다.
+
+모델 없이 업무가 풀리고 채점이 맞는지는 `pnpm test:agent-tasks`(기본 CI 대상 아님)로 확인한다. 업무마다 격리 world를 띄우고
+실제 MCP 도구로 snapshot 이름에서 ref를 찾아 풀어 `score`가 통과하는지, 잘못된 실행(중복 제출·빠진 값·요청 밖 변경 등)을 거부하는지,
+runner의 시작 탭 준비가 남은 탭을 닫고 시작 페이지를 다시 여는지 본다.
+
+```bash
+AB_BRIDGE_EXE=<bridge> AB_EXTENSION_DIR=<extension dist> pnpm test:agent-tasks
+```
+### 공개 벤치마크(Online-Mind2Web) 과제 목록과 판정
+
+과제 목록은 공개 저장소 `at-inc/aside-benchmarks`(MIT)의 `mind2web/results/<task_id>/result.json`에서 가져온다.
+원본 데이터셋은 OSU-NLP-Group/Online-Mind2Web(CC BY 4.0)이고, Hugging Face의 로그인 필요 파일은 쓰지 않는다.
+커밋은 `7cde728f6af4ba10065fc9e0557762d0e156d3dd`로 고정했다(300개: easy 80, medium 143, hard 77).
+`node tests/agent/live/tasks.mjs fetch`는 스크린샷 없이 `result.json`만 blobless sparse clone으로 받아
+ignored `tests/agent/results/live/`에 둔다. 과제 문장과 실행 기록은 그 폴더에만 남기고 커밋하지 않는다.
+`sample --n 100 --seed 1`은 level별 비율대로 seed 고정 표본을 뽑는다. 커밋하는 것은 ID와 level만 담은
+[sample-100.json](../tests/agent/live/sample-100.json)이다. aside 쪽 `outcome`·`durationMs`는 비교 열로만 쓴다.
+
+판정은 WebJudge(`src/methods/webjudge_online_mind2web.py`, MIT)의 세 단계를 그대로 옮겼다. 과제에서 핵심 조건을 뽑고,
+스크린샷마다 1–5점과 이유를 받은 뒤, 3점 이상(최대 50장)과 행동 기록으로 `Status: success|failure`를 받는다.
+원본과 다른 점이 하나 있다. 허용 모델은 요청 하나에 이미지가 8장을 넘으면 거절한다(HTTP 400, 2026-12-11 실측: 8장 통과, 9장 실패).
+그래서 3점 이상이 8장을 넘으면 마지막 호출에는 점수가 높은 8장(동점이면 뒤쪽 화면)만 궤적 순서로 붙이고,
+이유 문장은 3점 이상 전부를 그대로 넣는다. `judge.json`의 `passed`가 3점 이상 장수, `used`가 실제로 붙인 장이다.
+최종 줄을 읽을 수 없으면 `error`이고 성공으로 세지 않는다. 우리 에이전트는 답을 글로 내므로
+기본값(`includeAnswer`)은 최종 답을 행동 기록 마지막 줄에 붙인다. `--no-answer`로 끌 수 있고, 어느 쪽인지 결과에 남긴다.
+
+```bash
+AB_MODEL='<provider-id>/<model-id>' AB_PERMITTED_PROVIDER='<provider-id>' TMPDIR=/tmp \
+node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --opencode /path/to/opencode-v2
+```
+
+결과 폴더는 `result.json`(`taskId`, `task`, `actions`: 문자열 목록, `answer`)과 `trajectory/*.png|jpg`(이름의 숫자 순서가 궤적 순서)로 되어 있고,
+판정은 같은 폴더의 `judge.json`에 쓴다. 모델 호출은 각각 별도의 `opencode run --standalone`이다. 위 격리 방식을 그대로 쓰되
+`judge` 에이전트 하나만 두고 MCP 서버 없이 모든 권한을 거부한다. 판정 모델은 벤치마크 공식 판정 모델이 아니라
+허용된 모델이다. 그래서 이 수치는 공개 leaderboard 수치와 직접 비교할 수 없다.
+
+실행은 `run-live.mjs`가 맡는다. 과제마다 격리 world(Playwright Chromium, 새 프로필, 로그인 없음, extension, Bridge) 하나를 띄운다.
+`agent-live.spec.ts`는 시작 URL을 30초 안에 열고, 열리지 않으면 모델을 부르지 않고 `notExecutable`로 남긴다.
+열리면 `run-agent.mjs --live-task <파일> --tab-id <탭>`을 실행한다. live 모드는 fixture 단계와 채점을 건너뛰고,
+영어 프롬프트(과제, 열린 탭, 고정 규칙)를 허용된 모델에만 보낸다. 하네스는 Bridge timeline을 0.5초마다 읽는다.
+새 브라우저 도구 호출이 보이면 그 operation의 탭(CDP target id로 Playwright 페이지에 대응)을 JPEG로 찍는다.
+과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
+
+측정 전에 모델 없이 시작 페이지 도달 여부를 한 번 확인하고, 두 측정 arm이 함께 쓸 과제 집합을 고정한다.
+`--probe`는 표본 100개와 level별 seeded 예비 과제(기본 max(5, quota/2))를 같은 격리 Chromium(같은 실행 옵션, extension 포함)으로
+사이트당 한 번, 2초 간격으로 순서대로 연다. 결과는 `reachable`·`blocked`(403/429, 또는 제목·본문에 bot check·CAPTCHA·접근 거부 표시)·
+`unreachable`(탐색 오류·시간 초과·그 밖의 4xx/5xx)이다. 쿠키 동의 화면은 막힘으로 보지 않는다. bot check를 우회하는 옵션·UA 변경·재시도는 쓰지 않는다.
+`probe.json`에는 제목과 일치한 표시어만 남긴다. `set.json`은 막히거나 열리지 않은 표본 과제를 같은 level의 다음 seeded 도달 가능 과제로 바꾼 목록이다.
+바뀐 원래 과제는 `live.json`의 `replaced`와 표의 `replaced blocked/unreachable` 열에 따로 남기고 모델 실패로 세지 않는다.
+실행 중에 막힌 경우(시작 페이지는 열렸으나 이후 403/429 문서나 bot check 화면)는 하네스가 화면 캡처 시점의 제목·본문 표시어와
+메인 문서 상태로 `blockedDuringRun`을 기록한다. 판정이 실패이고 이 기록이 있거나 답이 막힘을 말하면 `blockedDuringRun(of failure)`로 센다.
+
+```bash
+# 1) 모델 없이 도달 확인과 과제 집합 고정(한 번)
+AB_BRIDGE_EXE=$HOME/.cache/ab-m9/baseline/browser-bridge AB_EXTENSION_DIR=$HOME/.cache/ab-m9/baseline/extension TMPDIR=/tmp \
+node tests/agent/live/run-live.mjs --probe            # tests/agent/results/probe-<stamp>/{probe.json,set.json}
+
+# 2) 측정 arm(같은 set.json, 빌드만 다름). 공통: AB_OPENCODE, AB_MODEL, AB_PERMITTED_PROVIDER, AB_CODEMODE=off, TMPDIR=/tmp
+AB_BRIDGE_EXE=$HOME/.cache/ab-m9/baseline/browser-bridge AB_EXTENSION_DIR=$HOME/.cache/ab-m9/baseline/extension \
+node tests/agent/live/run-live.mjs --label baseline --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
+AB_BRIDGE_EXE=<다른 bridge> AB_EXTENSION_DIR=<다른 extension/dist> \
+node tests/agent/live/run-live.mjs --label final --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
+
+# 이어서 실행·판정(같은 AB_BRIDGE_EXE/AB_EXTENSION_DIR로)
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge       # 남은 과제 실행 후 판정
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge-only  # 판정만(오류 판정 재시도 포함)
+```
+
+과제당 모델 제한 시간은 600초다(`AB_MODEL_TIMEOUT_MS`). 제한 시간에 걸린 실행도 남은 기록으로 판정한다.
+판정은 과제 2개씩, 과제마다 이미지 2장씩 동시에 부르고, 공급자 rate limit(HTTP 429)은 30·60·120초 뒤 새 격리 폴더로 다시 시도한다.
+`live.json`에는 실제로 쓴 빌드(`builds`: Bridge 경로와 `--version`, extension 경로와 manifest 버전)가 남는다.
+표에는 level별 성공·실패·`blockedDuringRun`·`notExecutable`·판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
+같은 과제에 대해 aside가 공개한 자체 결과(성공 수, 시간 중앙값)도 비교 열로 붙인다.
 
 ## WSL interop와 Windows 프로세스 수명
 

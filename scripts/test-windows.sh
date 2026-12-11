@@ -31,7 +31,9 @@ for(const name of ['runner-lib.mjs','run-agent.mjs','mcp-probe.mjs','metrics.mjs
  cpSync(join(root,'tests/agent',name),join(dest,'tests/agent',name));
 cpSync(join(root,'tests/agent/workspace/opencode.json.template'),join(dest,'tests/agent/workspace/opencode.json.template'));
 mkdirSync(join(dest,'docs/reference'),{recursive:true});
-cpSync(join(root,'docs/reference/opencode-1.18.29-openapi.json'),join(dest,'docs/reference/opencode-1.18.29-openapi.json'));
+// Every reference spec and the tool-list contract: the v2 fixture server and S16 read them from the workspace.
+cpSync(join(root,'docs/reference'),join(dest,'docs/reference'),{recursive:true});
+cpSync(join(root,'protocol/fixtures'),join(dest,'protocol/fixtures'),{recursive:true});
 cpSync(join(root,'extension/dist'),join(dest,'extension/dist'),{recursive:true});
 mkdirSync(join(dest,'target/x86_64-pc-windows-msvc/release'),{recursive:true});
 cpSync(join(root,'target/x86_64-pc-windows-msvc/release/browser-bridge.exe'),join(dest,'target/x86_64-pc-windows-msvc/release/browser-bridge.exe'));

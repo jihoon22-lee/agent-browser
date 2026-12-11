@@ -117,9 +117,21 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
     if name=="browser_webmcp" && args["action"]=="call" && !args["name"].is_string() {return Err(invalid("call requires the page tool's name from list"));}
     if name=="browser_screenshot" && ((args["scope"]=="region") != args["region"].is_object()) {return Err(invalid("region is required only for scope=region"));}
     if name=="browser_snapshot" && !args["since"].is_null() && !args["query"].is_null() {return Err(invalid("since reads what changed in the whole page; omit query"));}
+    if matches!(name,"browser_click"|"browser_fill"|"browser_select"|"browser_press") {
+        let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+        if args["find"].as_str().is_some_and(|text| text.trim().is_empty() || text.chars().count() > 200) {
+            return Err(invalid("`find` is the element's visible name as a snapshot lists it, 1-200 characters"));
+        }
+        match (given("ref"), given("find")) {
+            (true, true) => return Err(invalid("pass either `ref` or `find`, not both")),
+            (false, false) if name != "browser_press" => return Err(invalid("pass `ref` from the latest snapshot, or `find` with the element's visible name")),
+            _ => {}
+        }
+    }
     if let Some(wait) = args.get("waitFor").filter(|v| !v.is_null()) {
-        if !matches!(name,"browser_click"|"browser_press") || args["newTab"]==true {
-            return Err(invalid("waitFor is only for click/press in the same tab, without newTab"));
+        // With newTab the extension waits in the tab the link opened.
+        if !matches!(name,"browser_click"|"browser_press") {
+            return Err(invalid("waitFor is only for click/press"));
         }
         let fields=wait.as_object().ok_or_else(||invalid("waitFor must be an object"))?;
         if fields.keys().any(|k| !["text","textGone","urlIncludes","match","timeoutMs"].contains(&k.as_str())) {
@@ -190,10 +202,11 @@ pub(super) fn summarize(name: &str, args: &Value) -> String {
         if !names.is_empty() { parts.push(format!("modifiers={}", names.join("+"))); }
     }
     if name == "browser_batch" && let Some(steps) = args.get("steps").and_then(Value::as_array) {
-        let names: Vec<&str> = steps.iter().filter_map(|step| step["tool"].as_str()).take(6).collect();
+        let names: Vec<&str> = steps.iter().filter_map(|step| step["tool"].as_str()).take(20).collect();
         parts.push(format!("steps={} ({})", steps.len(), names.join(",")));
     }
-    for key in ["text", "textGone", "option"] {
+    // A find names page text: only its length, as for typed text.
+    for key in ["find", "text", "textGone", "option"] {
         if let Some(s) = args.get(key).and_then(Value::as_str) {
             parts.push(format!("{key}({} chars)", s.chars().count()));
         }
@@ -205,7 +218,30 @@ pub(super) fn summarize(name: &str, args: &Value) -> String {
 /// keeps every later `get(..).is_some()` and `as_str()` agreeing; a null required argument stays and fails.
 pub(super) fn without_null_options(name: &str, mut args: Value) -> Value {
     let required = tools::find(name).and_then(|t| t.schema["required"].as_array());
-    if let Some(map) = args.as_object_mut() { map.retain(|key, value| !value.is_null() || required.is_some_and(|r| r.iter().any(|k| k == key))); }
+    if let Some(map) = args.as_object_mut() {
+        map.retain(|key, value| !value.is_null() || required.is_some_and(|r| r.iter().any(|k| k == key)));
+        read_as_meant(name, map);
+    }
     args
+}
+
+/// Arguments whose meaning is plain are read that way instead of refused: a refusal costs the model a
+/// turn and tells it nothing it did not mean. Only rewrites that cannot change what the call does.
+fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
+    const CONDITIONS: [&str; 3] = ["text", "textGone", "urlIncludes"];
+    // A ref beside find names the same element twice; the ref is the exact one.
+    if matches!(name, "browser_click" | "browser_fill" | "browser_select" | "browser_press") && map.get("ref").is_some_and(Value::is_string) { map.remove("find"); }
+    // The words models use for a select's choice and a field's text (a batch step; OpenCode refuses them on the tool itself).
+    let rename = |map: &mut serde_json::Map<String, Value>, to: &str, from: &[&str]| {
+        for key in from { if let Some(value) = map.remove(*key) && !map.contains_key(to) { map.insert(to.into(), value); } }
+    };
+    if name == "browser_select" && !map.contains_key("checked") { rename(map, "option", &["label", "value"]); }
+    if name == "browser_fill" { rename(map, "text", &["value"]); }
+    // An empty condition is no condition, and a click or key left with none waits for nothing more
+    // than it always does.
+    if matches!(name, "browser_click" | "browser_press") && let Some(wait) = map.get_mut("waitFor").and_then(Value::as_object_mut) {
+        wait.retain(|key, value| !(CONDITIONS.contains(&key.as_str()) && value.as_str() == Some("")));
+        if !CONDITIONS.iter().any(|key| wait.contains_key(*key)) { map.remove("waitFor"); }
+    }
 }
 

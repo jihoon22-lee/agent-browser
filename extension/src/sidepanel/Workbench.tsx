@@ -70,6 +70,8 @@ type StartAction = { label: string; run: (trigger: HTMLButtonElement) => void; p
 type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus };
 export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn }: Props) {
   const wb = useWorkbench();
+  // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
+  wb.notePublished(operations);
   // This conversation's operation. While only one runs it is shown here even before the panel can tell whose it is.
   const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId) ?? ((operations?.length ?? 0) <= 1 ? oldest : null);
   const [requestHeld,setRequestHeld]=useState(false);

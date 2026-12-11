@@ -23,6 +23,26 @@ async fn management_is_extension_only_and_redacts_persisted_secrets() {
     let _ = serve.shutdown.send(());
 }
 
+/// The Code Mode setting of Bridge-started runtimes: read and changed by the extension only, kept by the Bridge.
+#[tokio::test]
+async fn the_code_mode_setting_is_read_and_changed_through_the_extension_connection() {
+    let (_home,serve,cfg) = start_test_serve().await;
+    let mut extension = ws_connect(serve.port,"/extension",Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")).await.unwrap();
+    hello(&mut extension,"extension",&cfg.token,"browser").await;
+    let default = agent_browser_bridge::runtime::CODE_MODE_DEFAULT;
+    let read = call(&mut extension,"settings.get",json!({})).await;
+    assert!(matches!(read,Envelope::Res {ok:true,result:Some(ref result),..} if result["codeMode"] == default && result["codeModeDefault"] == default && result["codeModeChosen"] == false),"{read:?}");
+    let changed = call(&mut extension,"settings.set",json!({"codeMode":!default})).await;
+    assert!(matches!(changed,Envelope::Res {ok:true,result:Some(ref result),..} if result["codeMode"] == !default && result["codeModeChosen"] == true),"{changed:?}");
+    assert_eq!(err_code(&call(&mut extension,"settings.set",json!({"codeMode":"on"})).await),Some(ErrorCode::InvalidParams));
+    let mut mcp = ws_connect(serve.port,"/mcp-proxy",None).await.unwrap();
+    hello(&mut mcp,"mcp",&cfg.token,"agent").await;
+    for method in ["settings.get","settings.set"] {
+        assert_eq!(err_code(&call(&mut mcp,method,json!({"codeMode":true})).await),Some(ErrorCode::ForbiddenMethod));
+    }
+    let _ = serve.shutdown.send(());
+}
+
 #[tokio::test]
 async fn occupied_requested_port_never_adopts_or_authenticates_an_unowned_server() {
     let home = tempfile::tempdir().unwrap();

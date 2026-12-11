@@ -329,8 +329,10 @@ export class World {
   async log() { return (await fetch(`${this.fixture.base}/__log`)).json(); }
   async stop() {
     // Cleanup is independent: a broken browser transport must not strand owned child processes.
+    // MCP proxies go first: one that outlives the Bridge starts a detached Bridge of its own, which
+    // then holds the home folder (seen on Windows as EBUSY and a serve process left behind).
+    await Promise.allSettled(this.drivers.map((driver) => driver.stop()));
     await Promise.allSettled([
-      ...this.drivers.map((driver) => driver.stop()),
       this.context?.close(), this.relay?.stop(),
       killOwned(this.bridgeProcess), killOwned(this.fixtureProcess),
     ]);

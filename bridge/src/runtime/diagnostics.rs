@@ -27,24 +27,25 @@ pub(super) fn wsl_probe_reason(code: Option<i32>) -> &'static str {
 
 /// Extracts the `browser` MCP status object from either v1 (`{"browser":{...}}`)
 /// or v2 (`{"data":[{"name":"browser","status":{...}}]}`).
-fn browser_mcp_status(value: &Value) -> Result<Option<&Value>, ()> {
+/// `server` is the key the runtime was started with (`browser`, or `agentbrowser` in Code Mode).
+fn browser_mcp_status<'a>(value: &'a Value, server: &str) -> Result<Option<&'a Value>, ()> {
     let Some(obj) = value.as_object() else { return Err(()); };
     if let Some(servers) = obj.get("data").and_then(Value::as_array) {
         let entry = servers
             .iter()
-            .find(|item| item["name"].as_str() == Some("browser"))
+            .find(|item| item["name"].as_str() == Some(server))
             .and_then(|item| item.get("status"));
         return Ok(entry);
     }
-    Ok(obj.get("browser"))
+    Ok(obj.get(server))
 }
 
-pub(super) fn mcp_check(profile_id: &str, managed: bool, result: Result<&Value, &RpcError>) -> Value {
+pub(super) fn mcp_check(profile_id: &str, managed: bool, server: &str, result: Result<&Value, &RpcError>) -> Value {
     let (reason, message) = match result {
         Err(error) if error.details["reason"] == "timeout" => ("query_timeout", "OpenCode MCP status request timed out; registration state is unknown."),
         Err(error) if matches!(error.details["httpStatus"].as_u64(), Some(401 | 403)) => ("query_authentication_failed", "OpenCode rejected the MCP status request credentials; registration state is unknown."),
         Err(_) => ("query_failed", "OpenCode MCP status could not be read; registration state is unknown."),
-        Ok(value) => match browser_mcp_status(value) {
+        Ok(value) => match browser_mcp_status(value, server) {
             Err(()) => ("invalid_response", "OpenCode returned an invalid MCP status response; registration state is unknown."),
             Ok(None) => ("registration_missing", if managed {"This managed OpenCode instance has no browser MCP registration. Inspect this profile's runtime overlay; a missing global mcp block is not itself an error."} else {"This external OpenCode instance has no browser MCP registration. Check the configuration used by this instance."}),
             Ok(Some(browser)) => match browser["status"].as_str() {
@@ -97,17 +98,27 @@ mod tests {
             (json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"failed","error":"spawn missing.exe ENOENT secret-path"}}]}), "executable_missing"),
         ];
         for (value, expected) in cases {
-            let check=mcp_check("fixture",true,Ok(&value));
+            let check=mcp_check("fixture",true,"browser",Ok(&value));
             assert_eq!(check["reason"],expected);
             let text=check.to_string();
             for private in ["do-not-print","secret-path","private detail","secret.exe","future-state"] { assert!(!text.contains(private)); }
         }
         let query=RpcError::new(ErrorCode::Internal,Retry::Never,"private token=do-not-print").with_details(json!({"reason":"timeout"}));
-        let check=mcp_check("fixture",true,Err(&query));
+        let check=mcp_check("fixture",true,"browser",Err(&query));
         assert_eq!(check["reason"],"query_timeout");
         assert!(!check.to_string().contains("do-not-print"));
         assert!(!check.to_string().contains("registration_missing"));
         let unauthorized=RpcError::new(ErrorCode::Internal,Retry::Never,"private").with_details(json!({"httpStatus":401}));
-        assert_eq!(mcp_check("fixture",false,Err(&unauthorized))["reason"],"query_authentication_failed");
+        assert_eq!(mcp_check("fixture",false,"browser",Err(&unauthorized))["reason"],"query_authentication_failed");
+    }
+    #[test]
+    fn a_code_mode_runtime_is_checked_under_the_name_it_was_started_with() {
+        // The user's own `browser` entry next to it is not the managed registration.
+        let both = json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"connected"}},{"name":"agentbrowser","status":{"status":"failed","error":"ENOENT"}}]});
+        assert_eq!(mcp_check("fixture",true,"agentbrowser",Ok(&both))["reason"],"executable_missing");
+        assert_eq!(mcp_check("fixture",true,"browser",Ok(&both))["reason"],"connected");
+        let only_browser = json!({"location":{"directory":"/w"},"data":[{"name":"browser","status":{"status":"connected"}}]});
+        assert_eq!(mcp_check("fixture",true,"agentbrowser",Ok(&only_browser))["reason"],"registration_missing");
+        assert_eq!(mcp_check("fixture",true,"agentbrowser",Ok(&json!({"agentbrowser":{"status":"connected"}})))["reason"],"connected");
     }
 }

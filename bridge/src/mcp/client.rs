@@ -71,7 +71,7 @@ async fn auth_exchange(ws: &mut Ws, request: &Envelope) -> Result<Value, String>
 /// MCP environment of its overlay; `serve_environment` reads it and drops the listed keys.
 pub(crate) const PROFILE_ENV_KEYS: &str = "AGENT_BROWSER_PROFILE_ENV_KEYS";
 /// What a managed runtime injects into its OpenCode process, and so into this proxy.
-const RUNTIME_ENV: [&str; 5] = ["OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME", "OPENCODE_CONFIG_CONTENT", "AGENT_BROWSER_RUNTIME_ID", PROFILE_ENV_KEYS];
+const RUNTIME_ENV: [&str; 6] = ["OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME", "OPENCODE_CONFIG_CONTENT", "AGENT_BROWSER_RUNTIME_ID", PROFILE_ENV_KEYS, super::CODE_MODE_ENV];
 /// The overlay sets these for the proxy itself; they locate the Bridge and are never dropped.
 const SERVE_ENV: [&str; 2] = ["AGENT_BROWSER_HOME", "AGENT_BROWSER_PORT"];
 
@@ -241,6 +241,18 @@ impl Lanes {
             None if lane > 0 => Self::remember(&mut routes.operations, operation, lane),
             None => {}
         }
+    }
+    /// A call that named `given` came back as `operation`: the Bridge read the caller's name for it.
+    /// The name and the calling conversation follow the operation's lane, so visual input reaches
+    /// the link the operation is pinned to. A lane-0 operation gets no route (see `pick`).
+    fn named(&self, given: &str, operation: &str, lane: usize, session: Option<&str>) {
+        let mut routes = self.routes.lock().unwrap();
+        let owner = match routes.operations.iter().find(|(id, _)| id == operation).map(|(_, owner)| *owner) {
+            Some(owner) => owner,
+            None => { if lane > 0 { Self::remember(&mut routes.operations, operation, lane); } lane }
+        };
+        if owner > 0 { Self::remember(&mut routes.operations, given, owner); }
+        if let Some(session) = session { Self::remember(&mut routes.sessions, session, owner); }
     }
     fn unbind_operation(&self, operation: &str) {
         self.routes.lock().unwrap().operations.retain(|(id, _)| id != operation);
@@ -583,14 +595,16 @@ impl ServeClient {
                 let op_out = outcome.get("operationId").and_then(Value::as_str);
                 let is_release = name == "browser_tabs" && args["action"] == "release" && outcome["ok"] == true;
                 let ended = matches!(outcome["error"]["code"].as_str(), Some("OPERATION_INVALID" | "CANCELLED"));
+                let given = args.get("operationId").and_then(Value::as_str);
                 if is_release || ended {
-                    if let Some(op) = op_out.or_else(|| args.get("operationId").and_then(Value::as_str)) {
-                        self.lanes.unbind_operation(op);
-                    }
-                } else if let (None, Some(op)) = (args.get("operationId").and_then(Value::as_str), op_out) {
+                    // The operation and the name the call used for it both lose their route.
+                    for op in [op_out, given].into_iter().flatten() { self.lanes.unbind_operation(op); }
+                } else if let (None, Some(op)) = (given, op_out) {
                     // A new operation keeps the lane that created it; a known one stays where it is, and
                     // the calling conversation follows it there (the Bridge pins visual input to that link).
                     self.lanes.settle(op, lane, session);
+                } else if let (Some(given), Some(op)) = (given, op_out) && given != op {
+                    self.lanes.named(given, op, lane, session);
                 }
                 return Ok(outcome);
             }
@@ -643,7 +657,7 @@ mod auth_tests {
         let vars = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| (std::ffi::OsString::from(key), std::ffi::OsString::from(value))).collect::<Vec<_>>();
         let names = |kept: Vec<(std::ffi::OsString, std::ffi::OsString)>| kept.into_iter().map(|(key, _)| key.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let inherited = vars(&[("PATH", "/bin"), ("OPENCODE_SERVER_PASSWORD", "private"), ("OPENCODE_SERVER_USERNAME", "opencode"), ("OPENCODE_CONFIG_CONTENT", "{}"),
-            ("AGENT_BROWSER_RUNTIME_ID", "rid"), (PROFILE_ENV_KEYS, "AB_TOKEN,,AGENT_BROWSER_HOME,AGENT_BROWSER_PORT"), ("AB_TOKEN", "profile-private"), ("ab_token", "other"),
+            ("AGENT_BROWSER_RUNTIME_ID", "rid"), ("AGENT_BROWSER_CODEMODE", "1"), (PROFILE_ENV_KEYS, "AB_TOKEN,,AGENT_BROWSER_HOME,AGENT_BROWSER_PORT"), ("AB_TOKEN", "profile-private"), ("ab_token", "other"),
             ("AGENT_BROWSER_HOME", "/home"), ("AGENT_BROWSER_PORT", "4317"), ("AGENT_BROWSER_LOG", "debug")]);
         assert_eq!(names(serve_environment(inherited.clone().into_iter(), false)), ["PATH", "ab_token", "AGENT_BROWSER_HOME", "AGENT_BROWSER_PORT", "AGENT_BROWSER_LOG"]);
         assert_eq!(names(serve_environment(inherited.into_iter(), true)), ["PATH", "AGENT_BROWSER_HOME", "AGENT_BROWSER_PORT", "AGENT_BROWSER_LOG"], "Windows names have no case");
@@ -753,6 +767,32 @@ mod auth_tests {
         assert_eq!(lanes.lane_for(&json!({"operationId":"op-x"}), Some("ses_parent")), parent, "explicit calls stay on the creating lane");
         assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_child")), parent, "the sub-session's next id-less call follows the operation");
         assert_eq!(lanes.lane_for(&json!({"x":1}), Some("ses_parent")), parent);
+    }
+
+    #[test]
+    fn a_named_operation_and_its_conversation_follow_the_lane_it_was_made_on() {
+        // A name given at attach: the operation is made and pinned on lane 0.
+        let lanes = Lanes::default();
+        let made = lanes.lane_for(&json!({"action":"attach","operationId":"mine"}), Some("ses_1"));
+        assert_eq!(made, 0);
+        lanes.named("mine", "op-m", made, Some("ses_1"));
+        assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), 0, "the conversation's id-less calls stay with the operation");
+        assert_eq!(lanes.lane_for(&json!({"operationId":"mine"}), Some("ses_1")), 0);
+        assert_eq!(lanes.lane_for(&json!({"operationId":"op-m"}), Some("ses_1")), 0);
+        assert!(lanes.routes.lock().unwrap().operations.is_empty(), "no lane-0 routes: the v1 id-less rule reads the last one");
+        // An operation made id-less on a session lane, later named by attach on lane 0.
+        let lanes = Lanes::default();
+        let session_lane = lanes.lane_for(&json!({"action":"attach"}), Some("ses_2"));
+        assert!(session_lane > 0);
+        lanes.settle("op-w", session_lane, Some("ses_2"));
+        let naming = lanes.lane_for(&json!({"action":"attach","operationId":"work"}), Some("ses_2"));
+        assert_eq!(naming, 0, "an unknown name goes to the shared connection");
+        lanes.named("work", "op-w", naming, Some("ses_2"));
+        for args in [json!({"operationId":"work"}), json!({"operationId":"op-w"}), json!({"x":1})] {
+            assert_eq!(lanes.lane_for(&args, Some("ses_2")), session_lane, "{args}");
+        }
+        lanes.unbind_operation("work");
+        assert_eq!(lanes.lane_for(&json!({"operationId":"work"}), Some("ses_2")), 0, "an ended name loses its route");
     }
 
     #[tokio::test]

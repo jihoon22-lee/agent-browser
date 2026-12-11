@@ -105,3 +105,26 @@ it("renders metadata-less [A2UI 액션: ...] user text as a collapsible chip and
   expect(cards[0]!.open).toBe(false);
   expect(cards[0]!.className).toContain("error");
 });
+
+const executePart = (status: string, toolCalls: unknown[]) => ({ id: "prt-exec", type: "tool", tool: "execute", state: { status, input: { code: "await tools.agentbrowser.browser_click({find: 'Synthetic'})" }, ...(status === "completed" ? { output: "{\"ok\":true}" } : {}), metadata: { toolCalls, truncated: false } } });
+
+it("shows the browser calls an execute script made as tool cards beneath it", async () => {
+  const part = executePart("completed", [
+    { tool: "agentbrowser.browser_tabs", status: "completed", input: { action: "attach" } },
+    { tool: "agentbrowser.browser_click", status: "error", input: { find: "Synthetic" } },
+  ]);
+  await act(async () => root.render(createElement(MessageCard, { message: { info: { id: "msg-exec", role: "assistant" }, parts: [part] }, onFork: vi.fn(), onRevert: vi.fn() })));
+  const execute = host.querySelector<HTMLDetailsElement>(".tool-card")!;
+  expect(execute.querySelector("summary")?.textContent).toContain("코드 실행");
+  const nested = [...host.querySelectorAll<HTMLDetailsElement>(".nested-calls .tool-card")];
+  expect(nested.map(card => card.querySelector(".tool-summary-title")?.textContent)).toEqual(["탭 관리", "클릭"]);
+  expect(nested[1]!.className).toContain("error");
+  expect(nested[1]!.querySelector(".tool-hint")?.textContent).toBe("\"Synthetic\"");
+});
+
+it("says code is running while an execute part runs", async () => {
+  const part = executePart("running", [{ tool: "agentbrowser.browser_tabs", status: "running", input: { action: "attach" } }]);
+  await act(async () => root.render(createElement(MessageCard, { message: { info: { id: "msg-exec-run", role: "assistant" }, parts: [part] }, onFork: vi.fn(), onRevert: vi.fn() })));
+  expect(host.querySelector(".tool-card .tool-status-badge")?.textContent).toBe("코드 실행 중");
+  expect(host.querySelector(".nested-calls .tool-status-badge")?.textContent).toBe("실행 중");
+});

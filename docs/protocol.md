@@ -67,7 +67,7 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run` |
+| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set` |
 | Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` |
 | serve → Extension | `browser.*` 명령(`browser.click` 등) |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
@@ -131,6 +131,8 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 | `runtime.status` | `{profileId:string, includeConnection?:boolean}` | 서버를 시작하지 않고 현재 상태 확인. 인증된 Extension이 includeConnection을 요청한 ready 응답만 HTTP 인증정보 포함 |
 | `runtime.stop` | `{profileId:string}` | 소유권이 확인된 관리 서버만 종료. `{stopped:boolean}` 반환 |
 | `doctor.run` | `{profileId?:string}` | 지정 프로필 또는 모든 프로필의 실행 파일·연결·MCP·모델 메타데이터 진단 |
+| `settings.get` | `{}` | Bridge가 시작하는 런타임의 설정. `{codeMode, codeModeDefault, codeModeChosen}` |
+| `settings.set` | `{codeMode:boolean\|null}` | 코드 모드 선택을 `runtime.json`에 저장(`null`은 Bridge 기본값으로 되돌림). 다음 런타임 시작부터 적용 |
 
 런타임 결과의 공통 필드는 `profileId`, `directory`, `state`, `owned`다. `state`는 `ready`, `stopped`, `starting`, `error`이고 연결 가능하면 `baseUrl`, `version`, `attachCommand`가 추가된다. 관리 서버 실패에는 `error` 설명이 추가된다. `runtime.ensure`는 정상 RPC 응답(`ok:true`) 안에 `state:"error"`를 반환할 수 있으므로 호출자는 두 상태를 구분해야 한다.
 
@@ -230,7 +232,7 @@ background는 활성 worker에서 15초 주기, suspended worker에서는 1분 a
 - serve는 표지를 모델 결과에서 지우고, 일회용 처리 번호(`cfm_…`, 10분, 최대 64개)에 거절 결과·표지·호출 키(runtime·세션·요청·작업·generation·현재 탭·도구·정규화한 인수)를 묶는다. 프록시는 `resultType:"input_required"`와 필수 boolean `confirm` 하나뿐인 폼 질문을 돌려준다. 질문 문장은 Bridge가 만들며 사이트의 호스트(ASCII HTTP(S))만 넣는다. 페이지 제목·대화상자 문구는 넣지 않는다. 사용자가 답하기 전에는 모델에게 아무것도 전달하지 않는다.
 - 다시 온 호출의 `inputResponses.confirm`이 `{action:"accept", content:{confirm:true}}`이고 처리 번호의 키가 지금 호출과 같을 때만, serve는 저장한 표지를 `userConfirmed`로 확장에 보낸다. 확장은 그 검사 하나만 넘긴다. 닫기는 같은 문서 집합에서만 편집된 입력을 허용하며 검사할 수 없는 frame과 문서 변경은 그대로 거절한다. 나가기 경고는 같은 `dialogId`의 대화상자만 수락한다. 그 밖의 답(false, cancel, decline, 답 없음)이나 만료·재사용된 번호는 처음 거절을 그대로 돌려주고 아무것도 실행하지 않는다.
 - 모델이 인수에 넣은 `userConfirmed`·`mayConfirm`·`confirmation`은 스키마 밖 키라 버려지며 브라우저에 닿지 않는다. 처리 번호는 MCP `requestState`로만 오간다.
-- 패널: OpenCode v2는 이 질문을 대화에 묶이지 않은 전역 폼(`sessionID:"global"`, `metadata.server:"browser"`)으로 띄운다. 패널은 폼이 생긴 프로젝트(`location.directory`)를 기록하고, 같은 프로젝트에서 패널 요청이 진행 중이며 **탭 닫기 또는 대화상자 수락 호출이 아직 실행 중인 대화**에만 "브라우저 작업 확인" 카드(진행 허용·거부)로 보인다. 다른 전역 폼은 이전처럼 표시하지 않는다. 사이드 패널이 닫혀 있어도 확장 아이콘의 대기 표시가 켜진다.
+- 패널: OpenCode v2는 이 질문을 대화에 묶이지 않은 전역 폼(`sessionID:"global"`, `metadata.server:"browser"`, Code Mode 런타임은 `"agentbrowser"`)으로 띄운다. 패널은 폼이 생긴 프로젝트(`location.directory`)를 기록하고, 같은 프로젝트에서 패널 요청이 진행 중이며 **탭 닫기 또는 대화상자 수락 호출이 아직 실행 중인 대화**(Code Mode에서는 실행 중인 `execute`의 중첩 호출)에만 "브라우저 작업 확인" 카드(진행 허용·거부)로 보인다. 다른 전역 폼은 이전처럼 표시하지 않는다. 사이드 패널이 닫혀 있어도 확장 아이콘의 대기 표시가 켜진다.
 - 폼에는 어느 대화의 질문인지가 실리지 않는다. 같은 프로젝트의 두 대화가 동시에 닫기·수락 확인을 기다리는 드문 경우에는 두 대화 모두에 두 카드가 보이며, 문장이 사이트를 밝히고 각 카드는 한 번만 적용된다.
 - 제품이 등록하는 `mcp.servers.browser`에는 실행 시간 제한이 없어, 호출은 사용자가 답할 때까지 기다린다. 처리 번호가 만료된 뒤(10분)나 Bridge가 다시 시작된 뒤에 온 답은 아무것도 실행하지 않고 "확인이 더 이상 열려 있지 않다"는 거절로 끝난다. 답이 온 사이 호출 키가 달라졌으면(현재 탭 변경 등) 허용이어도 실행하지 않고 처음 거절을 돌려준다. **응답 중단**으로 세션을 중단하면 OpenCode가 폼을 취소해 카드가 사라진다(2.4.5·2.5.1 실측).
 - `browser_dialog` 설명은 "나가기 경고 수락에는 사용자 확인이 필요하다"고 알린다. 확인을 물을 수 없는 클라이언트에서는 같은 시도가 이전과 같은 거절로 끝난다.
@@ -256,7 +258,7 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 
 ## 결과에 붙는 스냅샷·탭 목록과 출력 예산 (2026-10-15)
 
-- **ref 형식:** `s<36진 snapshotId>f<frameId>e<index>`, frameRef는 `s<36진>f<frameId>`다. snapshotId는 2026-01-01 이후 0.1초 단위로 단조 증가한다. 이전 10진 ref는 바인딩이 없으므로 STALE_ELEMENT로 거부된다.
+- **ref 형식:** `s<36진 snapshotId>f<frameId>e<index>`, frameRef는 `s<36진>f<frameId>`다. `index`는 그 스냅샷이 넘겨 가며 보여 주는 요소 목록에서의 순서(1부터)여서, `elementOffset: 40`으로 읽은 부분의 첫 ref는 `e41`이다. 스냅샷은 남아 있지만 그 스냅샷이 내준 적 없는 번호의 ref는 `STALE_ELEMENT`에 `details: {ref, unlisted: true, elementOffset}`를 싣고, 메시지가 `browser_snapshot elementOffset=<값>`을 안내한다. 이때 쓰기 도구에 붙는 스냅샷은 그 `elementOffset`부터 읽은 것이다. snapshotId는 2026-01-01 이후 0.1초 단위로 단조 증가한다. 이전 10진 ref는 바인딩이 없으므로 STALE_ELEMENT로 거부된다.
 - **결과에 붙는 스냅샷(`data.snapshot`):** 다음 경우 Bridge가 같은 operation으로 `browser.snapshot`(`maxChars:1500`, `settleMs:6000`, `maxElements:40`)을 추가로 실행해 결과에 붙인다. 요소가 더 있으면 `elementsNextOffset`으로 이어 읽는다. 실패하면 `data.snapshotError{code,message}`가 붙는다.
   - `browser_click`이 성공하고 `verified.urlChanged`·`verified.domChanged`·`verified.expectationMet` 중 하나가 true이거나 작업 탭이 새 탭으로 옮겨 갔을 때
   - `browser_press`·`browser_navigate` 성공, `browser_tabs` attach·switch 성공, URL을 준 new 성공
@@ -283,6 +285,7 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 - **DOM 클릭의 후속 이벤트:** click/double/right는 각 pointer/mouse 이벤트 뒤와 두 번째 click/dblclick 전에 연결·부모·레코드·목적지를 확인한다. 명시 `data-id/data-key`가 유지되고 목적지가 같거나, 선언된 상태 영역만 변하면 피드백을 허용한다. 키가 없는 레코드의 일반 텍스트 변화는 피드백과 대상 교체를 확실히 구분할 수 없어 후속 이벤트를 중단하고 unsafe `EXECUTION_UNKNOWN`을 반환한다. 이 경우 이미 보낸 포인터 이벤트의 효과를 취소했다고 보고하지 않는다. 입력 후 값 확인에 허용하는 피드백과 추가 쓰기의 허가는 별개다.
 - **포커스·DOM 키 입력:** fill과 참조를 지정한 press는 focus 뒤 대상/편집 상태를 확인하고 실제 값을 쓰거나 키를 보낸다. DOM press는 ref가 없어도 최초 포커스 요소에 임시 바인딩하고 keydown/keypress/Space keyup/beforeinput 뒤 대상 변경을 확인한다. 폼 연결·필드 name·폼 목적지/방식·기본 제출 버튼도 보호한다. 이미 확인된 기본 동작이 대상을 교체했다면 그 대상에 마지막 keyup을 추가하지 않고 `verified.keyupSkipped:true`로 알린다. body/documentElement에 보내는 페이지 단위 키는 문서에 묶되 본문 변화 자체는 허용한다. 신뢰 키의 브라우저 기본 동작을 DOM 에뮬레이션처럼 가로채는 기능은 아니다.
 - **늦은 스크립트 이동:** waitFor가 없는 click 결과가 `urlChanged:false, domChanged:false`이거나 press 결과가 폼 제출(`submitted:true`)이면 background가 탭의 `pendingUrl`·URL 변화를 최대 1초 지켜본다. 바뀌면 `verified`에 `urlChanged:true, navigated:true, lateNavigation:true`를 넣고, 위 규칙대로 도착 페이지 스냅샷이 붙는다. waitFor를 지정한 조작은 이 고정 관찰 대신 명시 조건을 따른다.
+- **작업을 만든 세션:** 상태의 `operation`·`operations[]` 항목은 Bridge가 아는 경우(OpenCode v2는 호출마다 세션을 알린다) 그 작업을 만든 세션을 `sessionId`로 싣는다. 패널은 attach 결과가 메시지에 보이지 않는 대화(Code Mode의 `execute` 안 호출)도 이 값으로 자기 작업에 연결한다. 현재 실행 환경이 아는 세션일 때만 연결하며, 값이 없거나 모르는 세션이면 소유를 알 수 없는 작업으로 둔다.
 - **잠시 넘겨받기:** Extension RPC `operation.pause {operationId, clientId}`/`operation.resume {operationId, clientId}`는 작업을 실행 중인 브라우저만 쓸 수 있다. 상태의 `operation.paused`가 바뀌어 `status.changed`로 알린다. 멈춘 동안 페이지 도구와 `browser_tabs` new·switch·close는 재개까지 최대 45초 기다린다. 시간이 넘으면 `BROWSER_BUSY`(retry safe, `details.handoff:true`)다. 기다리던 호출은 재개되어도 실행하지 않고 `STALE_ELEMENT`(retry safe, "handed the browser back")로 끝난다. 페이지가 바뀌었을 수 있고, 남은 MCP 응답 시간(60초) 안에 명령과 후속 읽기가 들어가지 않을 수 있기 때문이다. release와 중단은 기다리지 않는다. 재개 뒤 첫 쓰기도 새 스냅샷 전에는 같은 이유의 `STALE_ELEMENT`다.
 - **출력 예산(UTF-8 바이트):** content frame당 24,000B, background snapshot frame 묶음 28,000B, extract 28,000B, MCP 최종 텍스트 40,000B. OpenCode는 한 줄 도구 결과가 한도(관찰상 약 50KB)를 넘으면 통째로 파일로 돌리므로, 최종 텍스트가 40,000B를 넘으면 먼저 `data.snapshot`만 빼고 `snapshotError.tooLarge`를 붙인다. 그래도 넘으면 읽기는 `ok:false`·`details.tooLarge`로 더 작은 `maxChars`를 안내하고, 실행된 동작은 `ok`·`executed`를 유지한 채 "반복하지 말고 다시 읽으라"는 `data.note`로 바꾼다. 줄이는 방법 안내는 그 도구 스키마에 있는 인자(`maxChars`, `limit`, `windowId`, `offset`류)만 말한다.
 - **탭 목록(`browser_tabs list`):** 각 항목의 `title`은 60자, `url`은 100자로 자르고 나머지 필드는 그대로 둔다. `tabs` 배열이 32,000B를 넘으면 앞에서부터 들어가는 만큼만 돌려주고 `data.omittedTabs`(생략 개수)와 `windowId`로 좁히라는 `data.note`를 붙인다.

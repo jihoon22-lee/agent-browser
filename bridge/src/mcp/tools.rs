@@ -29,6 +29,8 @@ pub fn hidden_by(report: &serde_json::Map<String, Value>) -> Vec<String> {
 /// Field descriptions repeated in every schema cost the most; the tool descriptions say where ids come from.
 fn op() -> Value { json!({"type":"string"}) }
 fn r#ref() -> Value { json!({"type":"string"}) }
+/// An element's visible name in place of a ref; the Bridge resolves it. Its length (1-200) is checked in validate_action.
+fn by_name() -> Value { json!({"type":"string"}) }
 fn wait_for() -> Value { json!({"type":"object","properties":{
     "text":{"type":"string","minLength":1,"maxLength":2000},"textGone":{"type":"string","minLength":1,"maxLength":2000},
     "urlIncludes":{"type":"string","minLength":1,"maxLength":2000},"match":{"type":"string","enum":["all","any"]},
@@ -44,11 +46,11 @@ pub fn find(name: &str) -> Option<&'static ToolDef> { TOOLS.iter().find(|tool| t
 fn build() -> Vec<ToolDef> {
     vec![
         ToolDef { name: "browser_tabs", title: "Browser tabs", read_only: false, description:
-            "list/windows read tabs. attach (no tabId: the request's tab) or new (url) with the Browser context requestId, then reuse operationId; a panel request may omit both. Returns a snapshot and openTabs. about:blank tabs cannot be closed.",
+            "list/windows read tabs. attach (no tabId: the request's tab) or new (url) with the Browser context requestId, then reuse operationId; a panel request may omit both. Returns a snapshot and openTabs. close: the current tab or, by tabId, another tab of the operation. about:blank tabs cannot be closed.",
             schema: json!({"type":"object","properties":{
                 "action":{"type":"string","enum":["list","windows","attach","new","switch","close","release"]},
                 "tabId":{"type":"integer"},
-                "requestId":{"type":"string","description":"From Browser context"},
+                "requestId":{"type":"string"},
                 "url":{"type":"string","description":"new: http(s) or about:blank"},
                 "windowId":{"type":"integer","minimum":1},
                 "operationId": op()},
@@ -72,20 +74,20 @@ fn build() -> Vec<ToolDef> {
             schema: json!({"type":"object","properties":{"operationId":op(),
                 "action":{"type":"string","enum":["goto","back","forward","reload"]},
                 "url":{"type":"string"}},"additionalProperties":false}) },
-        ToolDef { name: "browser_click", title: "Click", read_only: false, description: "Click a ref from the latest snapshot; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (no waitFor).",
-            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"newTab":{"type":"boolean"},
-                "mode":{"type":"string","enum":["click","double","right","hover","drag"]},"toRef":{"type":"string"},"waitFor":wait_for()},"required":["ref"],"additionalProperties":false}) },
-        ToolDef { name: "browser_fill", title: "Fill text", read_only: false, description: "Replace the text of an input, textarea or editable area.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"text":{"type":"string"}},"required":["ref","text"],"additionalProperties":false}) },
-        ToolDef { name: "browser_select", title: "Select option", read_only: false, description: "Choose a select option by value or label, or set checked on a checkbox/radio.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"option":{"type":"string"},"checked":{"type":"boolean"}},"required":["ref"],"additionalProperties":false}) },
-        ToolDef { name: "browser_press", title: "Press key", read_only: false, description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref or focus; returns a snapshot. waitFor as in click.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),
+        ToolDef { name: "browser_click", title: "Click", read_only: false, description: "Click a ref from the latest snapshot, or find=its visible name; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (waitFor checks that tab).",
+            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"newTab":{"type":"boolean"},
+                "mode":{"type":"string","enum":["click","double","right","hover","drag"]},"toRef":{"type":"string"},"waitFor":wait_for()},"additionalProperties":false}) },
+        ToolDef { name: "browser_fill", title: "Fill text", read_only: false, description: "Replace the text of an input, textarea or editable area, or set a slider to a number (ref, or find=its visible name).",
+            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"text":{"type":"string"}},"required":["text"],"additionalProperties":false}) },
+        ToolDef { name: "browser_select", title: "Select option", read_only: false, description: "Choose a select option by value or label, or set checked on a checkbox/radio (ref, or find=its visible name).",
+            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),"option":{"type":"string"},"checked":{"type":"boolean"}},"additionalProperties":false}) },
+        ToolDef { name: "browser_press", title: "Press key", read_only: false, description: "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref, find or focus; returns a snapshot. waitFor as in click.",
+            schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),"find":by_name(),
                 "key":{"type":"string","maxLength":10},
                 "modifiers":{"type":"array","items":{"enum":["Control","Shift","Alt","Meta"]},"maxItems":4},"waitFor":wait_for()},
                 "required":["key"],"additionalProperties":false}) },
-        ToolDef { name: "browser_batch", title: "Batch of actions", read_only: false, description: "Run 1-6 click/fill/select/press steps in order in one call, each with that tool's arguments plus tool. Stops at a failure, page change or dialog; reports which steps ran.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"steps":{"type":"array","maxItems":6,"items":{"type":"object","properties":{"tool":{"type":"string","enum":["click","fill","select","press"]}},"required":["tool"]}}},"required":["steps"],"additionalProperties":false}) },
+        ToolDef { name: "browser_batch", title: "Batch of actions", read_only: false, description: "Several actions on a page, or a flow across pages, in one call: 1-20 steps of click/fill/select/press/scroll/wait/snapshot/extract/navigate/tabs, each that tool's arguments plus tool. After a page change, steps need find, not ref. Stops at a failure or dialog; reports which steps ran.",
+            schema: json!({"type":"object","properties":{"operationId":op(),"steps":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"tool":{"type":"string"}},"required":["tool"]}}},"required":["steps"],"additionalProperties":false}) },
         ToolDef { name: "browser_scroll", title: "Scroll", read_only: false, description: "Scroll the page or a ref container.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),
                 "direction":{"type":"string","enum":["up","down","left","right","top","bottom"]}},"required":["direction"],"additionalProperties":false}) },
@@ -157,7 +159,7 @@ mod tests {
         let default = size_without(&super::default_hidden());
         // Visible with --nocapture: the numbers a wording change is weighed by.
         eprintln!("tool definitions: every setting on {everything} chars, settings off {default} chars");
-        assert!(everything < 8500, "with every setting on, tool definitions grew to {everything} chars");
+        assert!(everything <= 8800,"with every setting on, tool definitions grew to {everything} chars");
         assert!(default < everything && default < 8500, "with settings off, tool definitions grew to {default} chars");
     }
 

@@ -1,0 +1,24 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>받은 편지함</title>
+<style>body{display:grid;grid-template-columns:1fr 1fr;gap:16px}h1,#top{grid-column:1/3}</style></head>
+<body>
+<h1>받은 편지함</h1>
+<p id="top"><a href="track.html">배송 조회</a></p>
+<ul id="list" aria-label="메일 목록"></ul>
+<section id="detail" aria-live="polite"><p>메일을 선택하세요.</p></section>
+<!--BENCH-->
+<script>
+const { messages } = window.BENCH;
+const detail = document.getElementById("detail");
+document.getElementById("list").replaceChildren(...messages.map((m) => {
+  const li = document.createElement("li"), b = document.createElement("button");
+  b.type = "button"; b.textContent = `[${m.unread ? "안 읽음" : "읽음"}] ${m.from} · ${m.subject} · ${m.date}`;
+  b.addEventListener("click", () => {
+    detail.innerHTML = "<h2></h2><p><b>보낸 사람:</b> <span></span></p><p><b>받은 날짜:</b> <span></span></p><p></p>";
+    detail.querySelector("h2").textContent = m.subject;
+    const [from, date] = detail.querySelectorAll("span"); from.textContent = m.from; date.textContent = m.date;
+    detail.querySelector("p:last-child").textContent = m.body;
+  });
+  li.append(b); return li;
+}));
+</script>
+</body></html>

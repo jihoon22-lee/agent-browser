@@ -22,6 +22,33 @@ it("paginates more than150 elements independently from text offset", () => {
   expect(resolveRef(next.elements[24]!.ref).textContent).toBe("button174");
   expect(next.elementsNextOffset).toBeNull(); expect(next.text.offset).toBe(0);
 });
+it("numbers refs by the element's place in the frame, and says where a ref past the listed ones is read", () => {
+  document.body.innerHTML = Array.from({ length: 45 }, (_, i) => `<input aria-label="field${i + 1}">`).join("");
+  const first = takeSnapshot({ ...options, maxElements: 40 });
+  expect(first.elements.at(-1)!.ref).toBe("s1f0e40");
+  expect(first.elementsNextOffset).toBe(40);
+  // A model that continues the numbering names a ref no snapshot printed: the answer is where to read it,
+  // not "take a new snapshot", which lists the same forty again.
+  let error: any;
+  try { resolveRef("s1f0e41"); } catch (thrown) { error = thrown; }
+  expect(error).toMatchObject({ code: "STALE_ELEMENT", details: { ref: "s1f0e41", unlisted: true, elementOffset: 40 } });
+  expect(error.message).toContain("elementOffset=40");
+  expect(error.message).not.toContain("no longer in the page");
+  const next = takeSnapshot({ ...options, snapshotId: 2, maxElements: 40, elementOffset: 40 });
+  expect(next.elements.map(e => e.ref)).toEqual(["s2f0e41", "s2f0e42", "s2f0e43", "s2f0e44", "s2f0e45"]);
+  expect(resolveRef("s2f0e41").getAttribute("aria-label")).toBe("field41");
+  expect(resolveRef("s1f0e40").getAttribute("aria-label")).toBe("field40");
+  // Before a window that starts later: the offset that lists that element first.
+  try { resolveRef("s2f0e7"); } catch (thrown) { error = thrown; }
+  expect(error).toMatchObject({ code: "STALE_ELEMENT", details: { unlisted: true, elementOffset: 6 } });
+  // A snapshot that is gone, or an element that left the page, is still an ordinary stale ref.
+  document.querySelector('[aria-label="field41"]')!.remove();
+  try { resolveRef("s2f0e41"); } catch (thrown) { error = thrown; }
+  expect(error.details.unlisted).toBeUndefined();
+  expect(error.message).toContain("no longer in the page");
+  try { resolveRef("s9f0e41"); } catch (thrown) { error = thrown; }
+  expect(error.details.unlisted).toBeUndefined();
+});
 it("pages the aggregate size bound without losing the next element", () => {
   document.body.innerHTML = Array.from({ length: 160 }, (_, i) => `<textarea aria-label='field${i}'>${"v".repeat(1000)}</textarea>`).join("");
   const first = takeSnapshot(options);

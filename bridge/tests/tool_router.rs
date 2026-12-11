@@ -420,7 +420,7 @@ async fn r01_cancel_crossing_attach_response_releases_only_that_operation() {
 }
 
 #[tokio::test]
-async fn close_requires_current_target_and_observation_after_return_then_allows_original_close() {
+async fn close_refuses_tabs_outside_the_operation_and_requires_observation_after_return_then_allows_original_close() {
     let (_h, serve, cfg) = start_test_serve().await;
     let seen = fake_extension(serve.port, cfg.token.clone(), |method,p| {
         if method == "browser.tabs.close" { assert!(matches!(p["tabId"].as_i64(),Some(42|77))); return Ok(json!({"closed":true})); }
@@ -434,7 +434,8 @@ async fn close_requires_current_target_and_observation_after_return_then_allows_
     assert_eq!(rejected["error"]["code"],"INVALID_PARAMS");
     assert!(!seen.lock().unwrap().iter().any(|m|m=="browser.tabs.close"));
     assert_eq!(tool(&mut mcp,"browser_tabs",json!({"action":"new","operationId":op,"url":"https://example.test"})).await["ok"],true);
-    assert_eq!(tool(&mut mcp,"browser_tabs",json!({"action":"close","operationId":op,"tabId":42})).await["error"]["code"],"INVALID_PARAMS");
+    let foreign=tool(&mut mcp,"browser_tabs",json!({"action":"close","operationId":op,"tabId":99})).await;
+    assert_eq!(foreign["error"]["code"],"INVALID_PARAMS","a tab the user never handed to this operation: {foreign}");
     assert_eq!(tool(&mut mcp,"browser_tabs",json!({"action":"close","operationId":op})).await["executed"],"yes");
     assert_eq!(tool(&mut mcp,"browser_tabs",json!({"action":"close","operationId":op})).await["error"]["code"],"STALE_ELEMENT");
     assert_eq!(tool(&mut mcp,"browser_snapshot",json!({"operationId":op})).await["data"]["tabId"],42);

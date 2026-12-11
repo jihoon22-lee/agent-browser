@@ -30,6 +30,43 @@ test('F8 repeated fill and click keep unlabeled editable refs',async()=>{
   await world.ok('browser_click',{operationId,ref});
   expect(await page.locator('[contenteditable]').textContent()).toBe('hello again');
 });
+test('a native slider is listed as a slider and fill sets its number',async()=>{
+  const page=await world.open('board.html');
+  await page.evaluate(()=>{
+    document.body.innerHTML='<input type="range" aria-label="Storage" min="3" max="10000" step="1" value="100"><output id="out"></output>';
+    document.querySelector('input')!.addEventListener('input',event=>{document.getElementById('out')!.textContent=(event.target as HTMLInputElement).value+' TB';});
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const slider=snap.data.frames[0].elements.find((el:any)=>el.name==='Storage');
+  expect(slider).toMatchObject({role:'slider',value:'100',min:'3',max:'10000'});
+  const filled=await world.ok('browser_fill',{operationId,ref:slider.ref,text:'50'});
+  expect(filled.verified).toMatchObject({value:'50',matches:true});
+  expect(await page.locator('#out').textContent()).toBe('50 TB');
+  // Chrome keeps a slider inside its bounds: the result says what it holds instead of reporting a match.
+  const clamped=await world.ok('browser_fill',{operationId,find:'Storage',text:'99999'});
+  expect(clamped.verified).toMatchObject({value:'10000',matches:false,min:'3',max:'10000'});
+  expect((await world.mcp.call('browser_fill',{operationId,find:'Storage',text:'many'})).error?.code).toBe('INVALID_PARAMS');
+});
+test('a ref counted on past a cut list is answered with the part of the list that holds it',async()=>{
+  const page=await world.open('board.html');
+  await page.evaluate(()=>{document.body.innerHTML=Array.from({length:45},(_,i)=>`<input aria-label="field${i+1}">`).join('');});
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId,maxElements:40});
+  const last=snap.data.frames[0].elements.at(-1).ref as string;
+  expect(last).toMatch(/e40$/);
+  // The 41st field is just past the cut. A model that counts on names a ref nobody printed.
+  const failed=await world.mcp.call('browser_fill',{operationId,ref:last.replace(/e40$/,'e41'),text:'x'});
+  expect(failed.error).toMatchObject({code:'STALE_ELEMENT',details:{unlisted:true,elementOffset:40}});
+  expect(failed.error!.message).toContain('elementOffset=40');
+  const listed=(failed.data as any).snapshot.frames[0].elements;
+  expect(listed[0]).toMatchObject({name:'field41'});
+  expect(listed[0].ref).toMatch(/e41$/);
+  await world.ok('browser_fill',{operationId,ref:listed[0].ref,text:'x'});
+  expect(await page.locator('[aria-label="field41"]').inputValue()).toBe('x');
+  // The same inside a batch.
+  const batch=await world.mcp.call('browser_batch',{operationId,steps:[{tool:'fill',ref:last.replace(/e40$/,'e42'),text:'y'}]});
+  expect(batch.error).toMatchObject({code:'STALE_ELEMENT',details:{unlisted:true,elementOffset:40}});
+  expect((batch.data as any).snapshot.frames[0].elements[1]).toMatchObject({name:'field42'});
+});
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{

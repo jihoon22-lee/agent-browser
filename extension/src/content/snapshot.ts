@@ -1,9 +1,9 @@
-import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, roleOf, walkDeep, type NameCache } from "./dom";
+import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
 
-export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
+export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
 /** What changed since an earlier snapshot of this document. Counts cover the whole frame; `removed`
  * names up to 20 removed elements that snapshot listed, by the ref the model holds. */
@@ -211,7 +211,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
   const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
   // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
-  const table = new RefTable(o.snapshotId, o.frameId);
+  const table = new RefTable(o.snapshotId, o.frameId, offset);
   const elements: SnapElement[] = [];
   const nodes: Element[] = [];
   const limits = new Set<string>();
@@ -309,6 +309,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (el instanceof HTMLInputElement) {
       if (el.type === "checkbox" || el.type === "radio") e.checked = el.checked;
       else if (el.type !== "password") e.value = clip(el.value, 512);
+      if (el.type === "range") { const b = rangeBounds(el); e.min = clip(b.min, 40); e.max = clip(b.max, 40); if (b.step) e.step = clip(b.step, 40); }
     }
     if (el instanceof HTMLTextAreaElement) e.value = clip(el.value, 512);
     if (el instanceof HTMLSelectElement) {

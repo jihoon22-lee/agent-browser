@@ -1,0 +1,211 @@
+//! `find`: an action names its target by visible name instead of a ref. The Bridge reads the page's
+//! element list and puts the matching element's ref into the arguments, so everything after that is the
+//! ref path (document binding, identity checks, trusted input, verification).
+use super::{finish, observation_required, queue_operation_tool, ToolOutcome};
+use crate::rpc::{ErrorCode, Retry, RpcError};
+use crate::server::{conn::ServerState, registry::CommandClass};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// The elements one snapshot listed, over all frames. `complete` is false when some were left out.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Listing { elements: Vec<Value>, complete: bool }
+
+impl Listing {
+    pub(super) fn from_snapshot(data: &Value) -> Self {
+        let frames = data["frames"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let elements = frames.iter().flat_map(|frame| frame["elements"].as_array().cloned().unwrap_or_default()).collect();
+        let cut = |frame: &Value| frame["elementsTruncated"] == true || frame["limits"].as_array().is_some_and(|limits| limits.iter().any(|l| l == "snapshot-size-limited"));
+        let complete = data["framesTruncated"] != true && data["frameErrors"].as_array().is_none_or(Vec::is_empty) && !frames.iter().any(cut);
+        Self { elements, complete }
+    }
+}
+
+fn fold(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() }
+
+/// What each tool can act on: fill types into text entry or sets a native slider, select chooses or checks.
+fn acts_on(tool: &str, element: &Value) -> bool {
+    let (role, tag) = (element["role"].as_str().unwrap_or_default(), element["tag"].as_str().unwrap_or_default());
+    match tool {
+        "browser_fill" => matches!(role, "textbox" | "searchbox" | "spinbutton") || (role == "combobox" && tag != "select") || (role == "slider" && tag == "input"),
+        "browser_select" => tag == "select" || matches!(role, "checkbox" | "radio" | "switch" | "listbox" | "combobox"),
+        _ => true,
+    }
+}
+
+/// The one element `text` names for `tool`, else the error the model reads, with candidates.
+pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, RpcError> {
+    let wanted = fold(text);
+    let enabled: Vec<&Value> = listing.elements.iter().filter(|e| e["disabled"] != true && e["ref"].is_string()).collect();
+    let name = |e: &Value| fold(e["name"].as_str().unwrap_or_default());
+    let usable: Vec<&Value> = enabled.iter().copied().filter(|e| acts_on(tool, e)).collect();
+    let exact: Vec<&Value> = usable.iter().copied().filter(|e| name(e) == wanted).collect();
+    let containing: Vec<&Value> = usable.iter().copied().filter(|e| name(e).contains(&wanted)).collect();
+    match (exact.as_slice(), containing.as_slice()) {
+        ([one], _) | ([], [one]) => Ok((*one).clone()),
+        ([], []) => {
+            // Something of another kind may carry the name (a label, the button next to the field).
+            let elsewhere: Vec<&Value> = enabled.iter().copied().filter(|e| name(e).contains(&wanted)).collect();
+            Err(not_found(format!("No enabled element {} \"{}\" was found and nothing ran. Use a ref from browser_snapshot{}.",
+                if tool == "browser_fill" || tool == "browser_select" { "that this tool can act on is named" } else { "is named" },
+                clip(text), if elsewhere.is_empty() { "" } else { ", or one of details.candidates" }), &elsewhere))
+        }
+        (many, _) if !many.is_empty() => Err(not_found(format!("{} elements are named \"{}\" and nothing ran. Pass the ref of the one you mean from details.candidates.", many.len(), clip(text)), many)),
+        (_, many) => Err(not_found(format!("No element is named exactly \"{}\" and {} contain it; nothing ran. Pass the ref of the one you mean from details.candidates.", clip(text), many.len()), many)),
+    }
+}
+
+fn clip(text: &str) -> String { text.chars().take(80).collect() }
+
+fn not_found(message: String, matches: &[&Value]) -> RpcError {
+    let candidates: Vec<Value> = matches.iter().take(5).map(|e| {
+        let mut c = json!({"ref": e["ref"], "role": e["role"], "name": e["name"]});
+        if e["context"].is_string() { c["context"] = e["context"].clone(); }
+        c
+    }).collect();
+    RpcError::new(ErrorCode::ElementNotFound, Retry::Safe, message).with_details(json!({"executed": false, "candidates": candidates}))
+}
+
+/// One unfiltered list of the page's elements: little text, as many elements as a snapshot gives.
+/// `query` narrows to elements that mention the name, for a page whose full list was cut.
+/// The read is not an observation: a write that needs the model to look at the page still does.
+async fn read(state: &ServerState, op_id: &str, tool: &str, query: Option<&str>, timeout: Duration) -> Result<Listing, Box<ToolOutcome>> {
+    let mut params = json!({"maxChars": 200, "maxElements": 150, "settleMs": 6000});
+    if let Some(query) = query { params["query"] = json!(clip(query)); }
+    let queued = queue_operation_tool(state, op_id, "browser.snapshot", params.as_object().cloned().expect("object"), CommandClass::Read, timeout)
+        .map_err(|error| Box::new(ToolOutcome::rejected(tool, Some(op_id), error)))?;
+    let origin = queued.origin.clone();
+    let outcome = finish(state, tool, op_id, CommandClass::Read, &origin, queued.wait().await, false);
+    if outcome.ok { Ok(Listing::from_snapshot(&outcome.data)) } else { Err(Box::new(outcome)) }
+}
+
+/// Replaces `find` in `args` with the ref it names and returns `{ref, role, name}` (Null without `find`).
+/// A batch passes its `listing` so later finds reuse one read until the page changes; a listing kept
+/// from an earlier step is read again once if it does not name the target (the step may have added it).
+pub(super) async fn resolve(state: &ServerState, op_id: &str, tool: &str, args: &mut Value, listing: Option<&mut Option<Listing>>, timeout: Duration) -> Result<Value, Box<ToolOutcome>> {
+    let Some(text) = args["find"].as_str().map(str::to_string) else { return Ok(Value::Null) };
+    // A page the user handled must be looked at before changing it: say so without reading it here.
+    match state.ops.check_active(op_id) {
+        Ok(op) if op.needs_observation => return Err(Box::new(ToolOutcome::rejected(tool, Some(op_id), observation_required(&op)))),
+        Err(error) => return Err(Box::new(ToolOutcome::rejected(tool, Some(op_id), error))),
+        Ok(_) => {}
+    }
+    let picked = match listing {
+        // A single call reads only what mentions the name.
+        None => pick(&read(state, op_id, tool, Some(&text), timeout).await?, tool, &text),
+        Some(kept) => {
+            let reused = kept.is_some();
+            if !reused { *kept = Some(read(state, op_id, tool, None, timeout).await?); }
+            let mut picked = pick(kept.as_ref().expect("read"), tool, &text);
+            if picked.is_err() && reused {
+                *kept = Some(read(state, op_id, tool, None, timeout).await?);
+                picked = pick(kept.as_ref().expect("read"), tool, &text);
+            }
+            let exact = |e: &Value| fold(e["name"].as_str().unwrap_or_default()) == fold(&text);
+            if !kept.as_ref().expect("read").complete && !picked.as_ref().is_ok_and(exact) {
+                picked = pick(&read(state, op_id, tool, Some(&text), timeout).await?, tool, &text);
+            }
+            picked
+        }
+    };
+    let element = picked.map_err(|error| Box::new(ToolOutcome::failure(tool, Some(op_id), true, error)))?;
+    let fields = args.as_object_mut().expect("validated arguments are an object");
+    fields.remove("find");
+    fields.insert("ref".into(), element["ref"].clone());
+    Ok(json!({"ref": element["ref"], "role": element["role"], "name": element["name"]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing(elements: Value) -> Listing { Listing { elements: elements.as_array().unwrap().clone(), complete: true } }
+    fn page() -> Listing {
+        listing(json!([
+            {"ref":"s1f0e1","role":"textbox","name":"이름","tag":"input"},
+            {"ref":"s1f0e2","role":"checkbox","name":"약관 동의","tag":"input","checked":false},
+            {"ref":"s1f0e3","role":"combobox","name":"크기","tag":"select","value":"작게"},
+            {"ref":"s1f0e4","role":"button","name":"저장","tag":"button"},
+            {"ref":"s1f0e5","role":"button","name":"저장 후 닫기","tag":"button"},
+            {"ref":"s1f0e6","role":"link","name":"다음","tag":"a"},
+            {"ref":"s1f0e7","role":"button","name":"삭제","tag":"button","context":"A-1001 삭제"},
+            {"ref":"s1f0e8","role":"button","name":"삭제","tag":"button","context":"A-1002 삭제"},
+            {"ref":"s1f0e9","role":"button","name":"보내기","tag":"button","disabled":true},
+            {"ref":"s1f0e10","role":"combobox","name":"도시","tag":"input"},
+            {"ref":"s1f2e1","role":"textbox","name":"카드 번호","tag":"input"},
+        ]))
+    }
+    fn chosen(tool: &str, text: &str) -> String { pick(&page(), tool, text).unwrap()["ref"].as_str().unwrap().to_string() }
+
+    #[test]
+    fn an_exact_name_wins_over_names_that_contain_it() {
+        assert_eq!(chosen("browser_click", "저장"), "s1f0e4");
+        assert_eq!(chosen("browser_click", "  저장\n후   닫기 "), "s1f0e5", "whitespace is folded");
+        assert_eq!(chosen("browser_click", "다음"), "s1f0e6");
+    }
+
+    #[test]
+    fn matching_ignores_case_and_reaches_every_frame() {
+        let mixed = listing(json!([{"ref":"s1f0e1","role":"button","name":"Sign In","tag":"button"}]));
+        assert_eq!(pick(&mixed, "browser_click", "sign in").unwrap()["ref"], "s1f0e1");
+        assert_eq!(chosen("browser_fill", "카드 번호"), "s1f2e1", "an element of a child frame");
+    }
+
+    #[test]
+    fn each_tool_looks_only_at_what_it_can_act_on() {
+        assert_eq!(chosen("browser_fill", "이름"), "s1f0e1");
+        assert_eq!(chosen("browser_fill", "도시"), "s1f0e10", "a combobox that takes text");
+        assert!(pick(&page(), "browser_fill", "크기").is_err(), "a <select> takes no text");
+        assert_eq!(chosen("browser_select", "크기"), "s1f0e3");
+        assert_eq!(chosen("browser_select", "약관"), "s1f0e2", "a checkbox, by the one name containing the text");
+        let missing = pick(&page(), "browser_fill", "저장").unwrap_err();
+        assert_eq!(missing.code, ErrorCode::ElementNotFound);
+        assert_eq!(missing.details["candidates"][0]["ref"], "s1f0e4", "what carries the name is offered");
+        let sliders = listing(json!([
+            {"ref": "s1f0e1", "role": "slider", "tag": "input", "name": "용량", "value": "100", "min": "3", "max": "10000"},
+            {"ref": "s1f0e2", "role": "slider", "tag": "div", "name": "밝기", "value": "40"},
+        ]));
+        assert_eq!(pick(&sliders, "browser_fill", "용량").unwrap()["ref"], "s1f0e1", "a native slider takes a number");
+        assert!(pick(&sliders, "browser_fill", "밝기").is_err(), "a drawn slider is moved by keys, not filled");
+    }
+
+    #[test]
+    fn a_single_containing_name_is_used_but_several_are_not() {
+        assert_eq!(chosen("browser_click", "닫기"), "s1f0e5");
+        let error = pick(&page(), "browser_click", "저").unwrap_err();
+        assert!(error.message.contains("2 contain"), "{}", error.message);
+        assert_eq!(error.details["candidates"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn several_exact_names_fail_with_their_rows_as_candidates() {
+        let error = pick(&page(), "browser_click", "삭제").unwrap_err();
+        assert_eq!((error.code, error.retry), (ErrorCode::ElementNotFound, Retry::Safe));
+        assert_eq!(error.details["executed"], false);
+        assert!(error.message.contains("2 elements"), "{}", error.message);
+        assert_eq!(error.details["candidates"], json!([
+            {"ref":"s1f0e7","role":"button","name":"삭제","context":"A-1001 삭제"},
+            {"ref":"s1f0e8","role":"button","name":"삭제","context":"A-1002 삭제"}]));
+        let many = listing(json!((0..9).map(|i| json!({"ref":format!("s1f0e{i}"),"role":"link","name":"보기","tag":"a"})).collect::<Vec<_>>()));
+        assert_eq!(pick(&many, "browser_click", "보기").unwrap_err().details["candidates"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn nothing_matching_says_so_and_disabled_elements_never_match() {
+        let none = pick(&page(), "browser_click", "결제").unwrap_err();
+        assert!(none.message.contains("No enabled element") && none.details["candidates"] == json!([]), "{}", none.message);
+        assert!(pick(&page(), "browser_click", "보내기").is_err(), "a disabled button is not a target");
+    }
+
+    #[test]
+    fn a_listing_knows_when_it_left_elements_out() {
+        let full = json!({"frames":[{"frameId":0,"elements":[{"ref":"s1f0e1","name":"a"}],"elementsTruncated":false,"limits":[]},{"frameId":2,"elements":[{"ref":"s1f2e1","name":"b"}],"elementsTruncated":false,"limits":[]}],"framesTruncated":false,"frameErrors":[]});
+        let read = Listing::from_snapshot(&full);
+        assert!(read.complete && read.elements.len() == 2);
+        for (pointer, value) in [("/frames/1/elementsTruncated", json!(true)), ("/frames/0/limits", json!(["snapshot-size-limited"])), ("/framesTruncated", json!(true)), ("/frameErrors", json!([{"frameId":3}]))] {
+            let mut cut = full.clone();
+            *cut.pointer_mut(pointer).unwrap() = value;
+            assert!(!Listing::from_snapshot(&cut).complete, "{pointer}");
+        }
+    }
+}
