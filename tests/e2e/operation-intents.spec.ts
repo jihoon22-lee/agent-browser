@@ -20,25 +20,33 @@ const refOf = (snapshot: any, name: string) => {
 };
 const nextChild = () => world.context.waitForEvent('page', { predicate: (page: Page) => page !== world.adminPage });
 
-test('I01 the name a model gave at attach reaches its operation, for that model only', async () => {
-  const page = await world.open('new-tabs.html');
-  const attached = await world.ok('browser_tabs', { action: 'attach', tabId: await world.tabId(page), operationId: 'search-tab' });
+/** A v2 conversation: OpenCode v2 names the calling session on every call. A v1 caller keeps
+ * names only inside a panel request (its conversations share one connection). */
+const as = (session: string) => (name: string, args: Record<string, unknown> = {}) => world.mcp.call(name, args, { 'ai.opencode/sessionID': session });
+const okAs = (session: string) => async (name: string, args: Record<string, unknown> = {}) => {
+  const result = await as(session)(name, args); expect(result.ok, JSON.stringify(result)).toBe(true); return result;
+};
+
+test('I01 the name a model gave at attach reaches its operation, for that conversation only', async () => {
+  const ok = okAs('ses_e2e_names'), page = await world.open('new-tabs.html');
+  const attached = await ok('browser_tabs', { action: 'attach', tabId: await world.tabId(page), operationId: 'search-tab' });
   const real = attached.operationId!;
   expect(real).toMatch(/^op-/);
-  const read = await world.ok('browser_snapshot', { operationId: 'search-tab' });
+  const read = await ok('browser_snapshot', { operationId: 'search-tab' });
   expect(read.operationId).toBe(real);
-  const filled = await world.ok('browser_fill', { operationId: 'search-tab', ref: refOf(read.data, '원본 메모'), text: '이름으로 계속' });
+  const filled = await ok('browser_fill', { operationId: 'search-tab', ref: refOf(read.data, '원본 메모'), text: '이름으로 계속' });
   expect(filled.operationId).toBe(real);
   await expect(page.locator('#original-note')).toHaveValue('이름으로 계속');
-  const other = await world.newMcp();
-  expect((await other.call('browser_snapshot', { operationId: 'search-tab' })).error?.code).toBe('OPERATION_INVALID');
+  expect((await as('ses_e2e_other')('browser_snapshot', { operationId: 'search-tab' })).error?.code).toBe('OPERATION_INVALID');
+  expect((await world.mcp.call('browser_snapshot', { operationId: 'search-tab' })).error?.code).toBe('OPERATION_INVALID');
 });
 
 test('I02 attach by the conversation that holds the operation switches inside it', async () => {
+  const ok = okAs('ses_e2e_work');
   const first = await world.open('new-tabs.html'), second = await world.open('new-tab-child.html?kind=user');
   const [firstId, secondId] = [await world.tabId(first), await world.tabId(second)];
-  const real = (await world.ok('browser_tabs', { action: 'attach', tabId: firstId, operationId: 'work' })).operationId!;
-  const back = await world.ok('browser_tabs', { action: 'attach', operationId: 'work', tabId: secondId });
+  const real = (await ok('browser_tabs', { action: 'attach', tabId: firstId, operationId: 'work' })).operationId!;
+  const back = await ok('browser_tabs', { action: 'attach', operationId: 'work', tabId: secondId });
   expect(back.operationId).toBe(real);
   expect(back.data.snapshot.tabId).toBe(secondId);
   expect(back.data.openTabs.some((tab: any) => tab.tabId === firstId)).toBe(true);
