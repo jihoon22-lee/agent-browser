@@ -53,6 +53,8 @@ MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 �
 
 이 두 수정은 아래 실사이트 측정과 같은 과제 집합의 기준 실행을 보고 만든 것이므로, 실사이트 변경 후 수치에는 그만큼 표본 내 개선이 섞여 있다.
 
+측정 빌드(`15c2b1f`) 뒤에 넣어 어느 arm에도 반영되지 않은 변경: 변경 후 실사이트 실행에서 모델이 batch 단계를 `{tool, arguments:{…}}`로 써서 거절된 것을 보고, 그 형태를 단계의 인수로 읽게 했다. 작업을 만든 세션을 상태에 싣는 변경과 패널 연결도 측정 빌드 뒤의 것이지만 모델이 보는 내용은 바꾸지 않는다.
+
 ### 검증
 
 - **WSL(Linux 바이너리), 버전 0.9.0:** Bridge 전체 `cargo test --no-fail-fast` 442 통과(1 ignored), clippy `--all-targets -D warnings` 통과. 확장 vitest 107 파일 / 1,364 통과, `tsc --noEmit` 통과. `node --test`(tests/agent·tests/agent/live·tests/fixtures·metrics-report) 118 통과. `scripts/ci-checks.mjs`와 그 테스트, `package_release_test.py` 통과.

@@ -6,6 +6,19 @@ use crate::server::{conn::ServerState, registry::CommandClass};
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// A step written the way a tool call is, `{tool, arguments: {...}}`: the nested arguments become the
+/// step's own, without replacing any it already has. Anything else under those names is left for
+/// validation to refuse.
+fn unnested(mut step: Value) -> Value {
+    let Some(fields) = step.as_object_mut() else { return step };
+    for key in ["arguments", "args"] {
+        if !fields.get(key).is_some_and(Value::is_object) { continue; }
+        let Some(Value::Object(nested)) = fields.remove(key) else { continue };
+        for (name, value) in nested { fields.entry(name).or_insert(value); }
+    }
+    step
+}
+
 /// The tools a batch step may name. The schema leaves `tool` a free string so the names models reach
 /// for (`check`, `browser_fill`) arrive here to be read; the Code Mode guide lists these.
 pub(crate) const BATCH_TOOLS: [&str; 10] = ["click", "fill", "select", "press", "scroll", "wait", "snapshot", "extract", "navigate", "tabs"];
@@ -61,7 +74,7 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
             return reject(format!("step {n} needs tool click, fill, select, press, scroll, wait, snapshot, extract, navigate or tabs{given}"));
         };
         let name = format!("browser_{tool}");
-        let mut step_args = without_null_options(&name, step.clone());
+        let mut step_args = without_null_options(&name, unnested(step.clone()));
         let Some(fields) = step_args.as_object_mut() else { return reject(format!("step {n} must be an object")) };
         fields.remove("tool"); fields.insert("operationId".into(), json!(op_id));
         if let Some(checked) = checked { fields.insert("checked".into(), json!(checked)); }

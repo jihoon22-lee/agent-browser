@@ -547,6 +547,18 @@ async fn a_batch_reads_full_tool_names_as_step_names() {
     assert!(unknown.outcome.error.as_ref().unwrap().message.contains("`browser_hover`"), "the refusal names what it could not read");
 }
 
+/// Models also write a step the way a tool call is written, with its arguments in their own object.
+#[tokio::test]
+async fn a_batch_reads_a_step_whose_arguments_are_nested() {
+    let run = batch(json!([{"tool":"browser_fill","arguments":{"ref":"s1f0e1","text":"홍길동"}},{"tool":"click","args":{"ref":"s1f0e4"}}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.fill", "browser.click"]);
+    // A step's own keys win over the nested ones.
+    let both = batch(json!([{"tool":"fill","ref":"s1f0e1","text":"직접","arguments":{"text":"안쪽"}}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
+    assert!(both.outcome.ok, "{:?}", both.outcome.error);
+    assert_eq!(both.sent[0].1["text"], "직접");
+}
+
 /// One field per model turn is the costly habit: the second such call is told about the batch.
 /// Calls a model sent together (they overlap, or arrive within moments) are not that habit.
 #[tokio::test]

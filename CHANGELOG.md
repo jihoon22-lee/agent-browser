@@ -7,7 +7,7 @@
 - **여러 단계 한 번에 (`browser_batch`):**
   - 단계에 `navigate`와 `tabs`(new·switch·close·release)를 쓸 수 있어, 양식을 채우고 다음 페이지로 넘어가 결과를 읽는 흐름을 호출 한 번에 담습니다(1~20단계).
   - 페이지가 바뀐 뒤의 단계는 ref 대신 `find`로 대상을 지정합니다.
-  - 단계 이름으로 `check`·`uncheck`·`type`과 `browser_fill`·`browser_browser_click`처럼 접두사가 붙은 도구 이름도 받습니다. 읽지 못한 이름은 어떤 이름이었는지 알려 줍니다.
+  - 단계 이름으로 `check`·`uncheck`·`type`과 `browser_fill`·`browser_browser_click`처럼 접두사가 붙은 도구 이름도 받습니다. 단계의 인수를 `arguments` 객체 안에 넣어 쓴 것도 읽습니다. 읽지 못한 이름은 어떤 이름이었는지 알려 줍니다.
   - 실행한 뒤 실패한 batch는 멈춘 자리의 페이지 스냅샷을 결과에 싣습니다. 사용자가 중단한 경우에는 더 읽지 않습니다.
 - **이름으로 대상 지정 (`find`):** `browser_click`·`browser_fill`·`browser_select`·`browser_press`에 ref 대신 화면에 보이는 이름을 줄 수 있습니다. 실제로 고른 요소는 결과의 `resolved`로 알려 주고, 같은 이름이 여럿이면 고르지 않고 후보를 돌려줍니다.
 - **뜻이 분명한 호출은 실행:**
