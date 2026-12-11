@@ -13,9 +13,9 @@
 | 새 탭 생성 | new 단독으로 작업 시작, 또는 operationId로 추가. snapshot 불필요. URL 생략은 빈 탭 | HTTP(S)/about:blank만 허용. 자동 재시도 없음 |
 | 탭 목록 | list, windowId 필터. tabId/windowId/index/openerTabId/status/pinned/active 메타데이터 | 선택된 연결 Chrome 프로필 범위 |
 | 창별 대상 선택 | windows로 일반 창과 팝업형 창의 ID·focused·state·type 확인, list/new에 windowId 지정. 패널의 **대상**에서 팝업 창 탭을 요청 대상으로 지정 | 팝업형 창에는 탭을 만들 수 없어 Chrome이 일반 창에 만든다(작업 편입은 같음). | 창 생성·닫기·크기 변경 도구는 이번 범위 밖. 새 권한 없음 |
-| 기존 탭 연결 | attach에 tabId 지정. 제한 페이지도 메타데이터 연결 후 일반 URL로 이동 가능 | chrome:// 등의 DOM/스크린샷 접근은 허용하지 않음 |
+| 기존 탭 연결 | attach에 tabId 지정. 제한 페이지도 메타데이터 연결 후 일반 URL로 이동 가능. 이미 작업을 가진 대화가 다시 attach하면 새 작업을 만들지 않고 그 작업 안에서 switch한다(아래 "작업 식별") | chrome:// 등의 DOM/스크린샷 접근은 허용하지 않음. 다른 대화의 작업이 브라우저를 쓰는 중이면 BROWSER_BUSY |
 | 작업 탭 전환 | 같은 Chrome에서 조회·검증한 HTTP(S) tabId로 명시 switch | 기존 탭과 새 탭을 오가며 사용자 전경 포커스는 바꾸지 않음 |
-| 탭 닫기 | close로 현재 명시 선택한 웹 탭. 기존 탭도 선택 후 닫기 가능 | snapshot·폼 확인, beforeunload 유지. 편집된 입력만 걸리면 OpenCode v2에서 사용자에게 묻고 허용 시 같은 문서일 때만 닫는다. about:blank는 Chrome의 DOM 접근 거부로 검사할 수 없어 안전한 close 대상에서 제외한다. 전용 오류가 웹 페이지로 이동 후 검사하거나 그대로 열어 두도록 안내. 강제 닫기 없음 |
+| 탭 닫기 | close로 현재 명시 선택한 웹 탭. tabId를 주면 그 작업이 연결·생성·편입·전환한 다른 탭을 닫고 현재 탭은 그대로 둔다 | 작업에 속하지 않은 탭은 닫지 않고 그렇다고 알린다. 다른 탭도 그 작업이 현재 문서를 읽은 적이 있어야 닫는다(아니면 전환해 snapshot하라고 안내). snapshot·폼 확인, beforeunload 유지. 편집된 입력만 걸리면 OpenCode v2에서 사용자에게 묻고 허용 시 같은 문서일 때만 닫는다. about:blank는 Chrome의 DOM 접근 거부로 검사할 수 없어 안전한 close 대상에서 제외한다. 전용 오류가 웹 페이지로 이동 후 검사하거나 그대로 열어 두도록 안내. 강제 닫기 없음 |
 | 링크를 새 탭으로 | browser_click의 newTab=true + 최신 ref. 출발 페이지의 click handler를 실행하지 않고 href를 새 탭으로 엶 | 일반 HTTP(S) anchor만. download 속성, JavaScript 버튼·링크를 추측하지 않음 |
 | back/forward/reload/goto | browser_navigate. history는 정확히 한 항목 이동, 완료 관찰. 결과에 도착 페이지 snapshot 포함 | 이동 전 snapshot 불필요. 링크 클릭으로 인한 이동은 navigated:true로 성공 보고 |
 | 신뢰 입력(설정에서 켬) | 최상위 문서의 클릭·더블·오른쪽 클릭·마우스 올리기·끌어다 놓기·키 입력을 Chrome 디버거로 보냄. 고급 기능 off에서는 alert 확인·confirm 취소 후 결과 알림; on에서는 명시 응답 지원. 비활성 작업 탭 캡처 | 기본 꺼짐. 고급 기능 off의 하위 frame과 디버거를 쓸 수 없을 때는 일반 입력(`trusted:false`, 이유 포함). 작업이 끝나면 바로 분리. Control·Meta·Alt 조합은 전체 선택·실행 취소·다시 실행·굵게·기울임·Enter·Backspace·Home·End·화살표만 디버거로 보내고, 붙여넣기·탭 닫기 같은 그 밖의 조합은 일반 입력으로 보낸다. HTML5 끌어다 놓기 원본(draggable·이미지·링크)은 항상 일반 입력 |
@@ -29,7 +29,7 @@
 | 포인터 방식 | browser_click의 mode: double(더블 클릭), right(오른쪽 클릭), hover(마우스 올리기, 누르지 않음), drag(ref를 toRef 위로 끌어다 놓기). drag는 포인터 이벤트와, 원본이 HTML5 끌기 대상이면 dragstart·drop까지 보낸다 | 좌표 지정은 고급 browser_pointer 사용. 긴 누르기·다중 터치 없음. 끌기는 두 ref가 같은 frame이어야 한다. 일반 DOM click/double/right 도중 레코드 키가 없는 주변 텍스트가 바뀌면 대상 교체인지 확인할 수 없어 추가 클릭을 중단한다. 새 스냅샷으로 결과를 확인하며 자동 재입력하지 않는다 |
 | scroll | 문서, ref 요소 또는 그 가장 가까운 스크롤 영역(open Shadow DOM 포함)의 up/down/left/right/top/bottom. 문서가 스크롤되지 않는 앱 화면에서는 가장 큰 스크롤 영역을 움직이고 `moved`·`target`으로 무엇이 움직였는지 알린다. smooth CSS를 기다리지 않는 즉시 이동 후 위치와 atStart/atEnd 반환 | 좌표 기반 wheel은 고급 browser_pointer의 wheel 사용 |
 | wait | 텍스트 나타남/사라짐, refGone, URL 부분문자열과 timeout. 기본 any, text/textGone/urlIncludes는 match:all 가능 | all과 refGone 조합은 거부. 범용 network-idle/사이트 readiness 판정 없음 |
-| 클릭·키의 완료 조건 | browser_click/browser_press의 waitFor에 text/textGone/urlIncludes 지정. 기본 all·5초, 100ms~30초. 조건 충족 후 snapshot 반환 | 같은 탭에서 검사. newTab과 함께 지정 불가. 입력 후 timeout도 executed:yes이며 자동 재실행하지 않음 |
+| 클릭·키의 완료 조건 | browser_click/browser_press의 waitFor에 text/textGone/urlIncludes 지정. 기본 all·5초, 100ms~30초. 조건 충족 후 snapshot 반환. newTab과 함께 주면 링크가 연 새 탭에서 그 페이지가 열린 뒤 검사한다 | 같은 탭(newTab이면 새 탭)에서 검사. newTab에서 조건이 안 맞아도 새 탭은 작업에 들어가고 `verified.expectationMet:false`와 `waitError`로 알린다. 같은 탭 입력 후 timeout도 executed:yes이며 자동 재실행하지 않음 |
 | 여러 단계 한 번에 | `browser_batch {operationId, steps:[{tool:"fill",ref,text},{tool:"select",…},{tool:"click",ref}]}`. click·fill·select·press 1~6단계를 순서대로 실행하고 단계별 결과(`steps`), 실행한 수(`verified.completed`/`total`)를 돌려준다 | 각 단계는 같은 도구를 따로 부를 때와 같은 검사·넘겨받기 대기를 거친다. 실패·페이지 이동·새 탭·대화상자·클릭/키로 페이지가 바뀌면 거기서 멈추고 남은 단계는 실행하지 않는다. 시작 전 모든 단계의 인수를 검사해 하나라도 틀리면 아무것도 실행하지 않는다. 20초가 지나면 새 단계를 시작하지 않는다. 자동 재시도는 없다 |
 | input | text 계열 input/textarea 값 교체, contenteditable은 insertText(실패 시 내용 교체)와 input/change 이벤트 | 버튼·체크박스 등 텍스트가 아닌 input과 파일 입력은 거부. 모든 프레임워크/IME를 보장하지 않음 |
 | select | option value/label(`<select>`에는 필수, `<select multiple>`은 `checked:false`로 개별 해제와 선택 목록 보고 지원), checkbox/radio 원하는 상태 | 다중 선택 일괄 배열 API는 없음. disabled option과 불가능한 radio 해제는 거부 |
@@ -63,6 +63,14 @@ fill/select는 입력 이벤트 뒤 다음 작업·렌더 시점까지 짧게 �
 ## 요청과 브라우저 선택
 
 관리 실행 환경(Windows·WSL)에서 패널로 보낸 요청은 에이전트가 requestId·operationId를 생략해도 그 요청에 결합된다(같은 실행 환경·작업 폴더에서 다른 세션이 작업 중이 아닐 때). 외부 서버나 CLI에서는 명시 ID가 필요하다. 패널의 기존 페이지 작업은 요청 전송 시 캡처한 기본 탭을 사용하며, 명시한 탭이 우선한다. 독립 새 탭 생성은 해당 requestId로 새 operation을 시작한다. 실패·취소 시 새 operation 예약을 정리하며 이전 요청의 ID는 거부한다. 즐겨찾기와 창/탭 목록 조회는 operation 없이 선택된 연결 브라우저를 읽는다. 일반 웹페이지 클릭·입력에는 최신 snapshot 안전 장치를 유지한다.
+
+### 작업 식별
+
+모델이 고쳐 부를 수 있는 호출은 거부하지 않고 뜻대로 실행한다. 거부 한 번이 모델 왕복 한 번이기 때문이다.
+
+- 이름: attach나 작업을 새로 만드는 new에 실행 중인 작업이 아닌 operationId 문자열을 주면 그대로 실행하고, 그 문자열을 만든 작업의 이름으로 기억한다. 같은 호출자(둘 다 세션을 알리면 같은 세션, 아니면 같은 MCP 연결)가 그 이름을 쓰면 operationId를 받는 모든 곳에서 실제 작업으로 바뀐다. 결과는 실제 operationId를 알린다. 이름은 1~64자, 작업당 4개까지이며, 실행 중인 작업의 실제 ID나 끝난 작업의 ID는 이름이 되지 않는다. 다른 호출자가 같은 이름을 쓰면 지금처럼 OPERATION_INVALID다. 작업이 끝나면 이름도 끝나고, 그 이름은 작업이 어떻게 끝났는지(중지·해제)를 알린다. 끝난 이름이나 ID로는 new가 새 작업을 만들지 않는다.
+- 다시 attach: 실행 중인 작업을 가진 대화가 attach하면 새 작업을 만들지 않고 그 작업 안의 switch로 처리해 switch 결과(snapshot)와 openTabs를 돌려준다. 대화는 operationId(또는 이름)로, OpenCode v2에서는 세션으로도 알아본다. tabId가 없으면 현재 탭을 다시 읽는다. 다른 대화는 지금처럼 BROWSER_BUSY다. 패널 요청 결합은 바뀌지 않는다.
+- 세션 기본값(OpenCode v2만): operationId가 없고 패널 요청 결합도 찾지 못한 호출은, 그 세션이 실행 중인 작업을 정확히 하나 가졌으면 그 작업을 쓴다. 세션을 알리지 않는 v1에서는 하지 않는다(v1의 두 대화는 한 연결을 같이 써서 서로의 탭에 닿을 수 있다). 없거나 여럿이면 지금처럼 OPERATION_REQUIRED다.
 
 ## 0.3.0 고급 기능
 
