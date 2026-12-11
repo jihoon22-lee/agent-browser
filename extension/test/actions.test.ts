@@ -598,3 +598,16 @@ describe("Track 1-B action regressions", () => {
     await expect(runAction("close-check", {})).resolves.toMatchObject({ executed: false });
   });
 });
+
+it('a click on a checkbox, radio or switch reports the state it left', async () => {
+  document.body.innerHTML = '<label><input type="checkbox"> Mail</label><label><input type="radio" name="r"> Fast</label><button role="switch" aria-checked="false">Dark</button><button>Plain</button>';
+  const dark = document.querySelector('[role=switch]')!;
+  dark.addEventListener('click', () => dark.setAttribute('aria-checked', String(dark.getAttribute('aria-checked') !== 'true')));
+  const on: any = await runAction('click', { ref: refOf('Mail'), generation: 10 });
+  expect(on.verified.checked).toBe(true);
+  const off: any = await runAction('click', { ref: refOf('Mail'), generation: 10 });
+  expect(off.verified.checked).toBe(false);
+  expect(((await runAction('click', { ref: refOf('Fast'), generation: 10 })) as any).verified.checked).toBe(true);
+  expect(((await runAction('click', { ref: refOf('Dark'), generation: 10 })) as any).verified.checked).toBe(true);
+  expect('checked' in ((await runAction('click', { ref: refOf('Plain'), generation: 10 })) as any).verified).toBe(false);
+});

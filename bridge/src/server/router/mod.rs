@@ -631,6 +631,15 @@ pub(super) fn observe_shown(state: &ServerState, origin: &super::operation::Oper
     if snapshot["tabId"].as_i64() == Some(origin.current_tab) { state.ops.observe_target(origin); }
 }
 
+/// A model shown a form tends to fill it one call, and one model turn, per field. Said where it
+/// decides its next call: with the page that has the fields.
+pub(super) fn fields_hint(snapshot: &Value) -> Option<String> {
+    const FIELDS: [&str; 8] = ["textbox", "searchbox", "spinbutton", "combobox", "listbox", "checkbox", "radio", "switch"];
+    let fields = snapshot["frames"].as_array().into_iter().flatten().flat_map(|frame| frame["elements"].as_array().into_iter().flatten())
+        .filter(|element| element["role"].as_str().is_some_and(|role| FIELDS.contains(&role))).count();
+    (fields >= 2).then(|| format!("This page has {fields} form fields: fill them and click in ONE browser_batch call (fill/select steps, then click with waitFor)."))
+}
+
 async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, outcome: &mut ToolOutcome) {
     // A batch attaches its own: it knows whether a snapshot step already read the changed page.
     if name == "browser_batch" { return; }
@@ -648,7 +657,7 @@ async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, o
         outcome.data = if outcome.data.is_null() { json!({}) } else { json!({ "result": outcome.data.take() }) };
     }
     match follow_up_snapshot(state, &op_id).await {
-        Ok(snapshot) => outcome.data["snapshot"] = snapshot,
+        Ok(snapshot) => { if let Some(hint) = fields_hint(&snapshot) { outcome.data["hint"] = json!(hint); } outcome.data["snapshot"] = snapshot; }
         Err(error) => outcome.data["snapshotError"] = json!({ "code": error.code, "message": error.message }),
     }
 }

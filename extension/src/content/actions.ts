@@ -107,6 +107,15 @@ function assertInteractable(el: Element, allowScroll = true): Point | undefined 
 /** What a click can change without a DOM mutation: a checkbox or radio toggled through its `checked`
  * property (directly or through its label), a select's value, or a text field taking the caret.
  * Focus landing on a clicked button is a by-product, not an effect. */
+/** The checked state of a checkbox, radio or switch that `el` is or labels; nothing for any other element. */
+function toggleState(el: Element): { checked?: boolean } {
+  if (!el.isConnected) return {};
+  const control = el instanceof HTMLInputElement ? el : el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control ?? null;
+  if (control instanceof HTMLInputElement && (control.type === "checkbox" || control.type === "radio")) return { checked: control.checked };
+  const aria = el.getAttribute("aria-checked");
+  return aria === "true" || aria === "false" ? { checked: aria === "true" } : {};
+}
+
 function quietState(el: Element): unknown[] {
   const controls: Element[] = [el, ...Array.from(el.querySelectorAll("input,select")).slice(0, 20)];
   const labelled = el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control;
@@ -334,7 +343,9 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const outcome = async () => {
         const seen = await changes;
         const quiet = quietState(el).every((value, index) => value === quietBefore[index]);
-        return !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...seen, noEffect: true } : seen;
+        // A toggle changes no markup: say which state the click left, so the model need not read the page again.
+        const left = { ...seen, ...toggleState(el) };
+        return !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...left, noEffect: true } : left;
       };
       if (mode === "hover") {
         // enter events do not bubble: like a pointer arriving from outside, enter each ancestor, outermost first.

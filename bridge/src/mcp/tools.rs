@@ -87,7 +87,7 @@ fn build() -> Vec<ToolDef> {
                 "modifiers":{"type":"array","items":{"enum":["Control","Shift","Alt","Meta"]},"maxItems":4},"waitFor":wait_for()},
                 "required":["key"],"additionalProperties":false}) },
         ToolDef { name: "browser_batch", title: "Batch of actions", read_only: false, description: "Several actions on a page, or a flow across pages, in one call: 1-20 steps of click/fill/select/press/scroll/wait/snapshot/extract/navigate/tabs, each that tool's arguments plus tool. After a page change, steps need find, not ref. Stops at a failure or dialog; reports which steps ran.",
-            schema: json!({"type":"object","properties":{"operationId":op(),"steps":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"tool":{"type":"string","enum":["click","fill","select","press","scroll","wait","snapshot","extract","navigate","tabs"]}},"required":["tool"]}}},"required":["steps"],"additionalProperties":false}) },
+            schema: json!({"type":"object","properties":{"operationId":op(),"steps":{"type":"array","maxItems":20,"items":{"type":"object","properties":{"tool":{"type":"string"}},"required":["tool"]}}},"required":["steps"],"additionalProperties":false}) },
         ToolDef { name: "browser_scroll", title: "Scroll", read_only: false, description: "Scroll the page or a ref container.",
             schema: json!({"type":"object","properties":{"operationId":op(),"ref":r#ref(),
                 "direction":{"type":"string","enum":["up","down","left","right","top","bottom"]}},"required":["direction"],"additionalProperties":false}) },

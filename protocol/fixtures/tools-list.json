@@ -350,18 +350,6 @@
           "items": {
             "properties": {
               "tool": {
-                "enum": [
-                  "click",
-                  "fill",
-                  "select",
-                  "press",
-                  "scroll",
-                  "wait",
-                  "snapshot",
-                  "extract",
-                  "navigate",
-                  "tabs"
-                ],
                 "type": "string"
               }
             },

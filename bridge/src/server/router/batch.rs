@@ -1,5 +1,5 @@
 //! Batched multi-step browser tool execution (`browser_batch`).
-use super::{find::{self, Listing}, observe_shown, unobserved_follow_up, run_with_budget, validate::{invalid, validate, validate_action, without_null_options}, Caller, Executed, ToolOutcome, FOLLOW_UP_MAX_ELEMENTS, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT};
+use super::{find::{self, Listing}, fields_hint, observe_shown, unobserved_follow_up, run_with_budget, validate::{invalid, validate, validate_action, without_null_options}, Caller, Executed, ToolOutcome, FOLLOW_UP_MAX_ELEMENTS, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT};
 use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, registry::CommandClass};
@@ -52,13 +52,16 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
     // Every step is checked before the first runs: a batch never stops on a typo halfway through.
     for (index, step) in steps.iter().enumerate() {
         let n = index + 1;
-        let Some(tool) = step["tool"].as_str().filter(|tool| BATCH_TOOLS.contains(tool)) else {
+        // The names models reach for: a checkbox is "checked", text is "typed".
+        let (tool, checked) = match step["tool"].as_str() { Some("check") => (Some("select"), Some(true)), Some("uncheck") => (Some("select"), Some(false)), Some("type") => (Some("fill"), None), other => (other, None) };
+        let Some(tool) = tool.filter(|tool| BATCH_TOOLS.contains(tool)) else {
             return reject(format!("step {n} needs tool click, fill, select, press, scroll, wait, snapshot, extract, navigate or tabs"));
         };
         let name = format!("browser_{tool}");
         let mut step_args = without_null_options(&name, step.clone());
         let Some(fields) = step_args.as_object_mut() else { return reject(format!("step {n} must be an object")) };
         fields.remove("tool"); fields.insert("operationId".into(), json!(op_id));
+        if let Some(checked) = checked { fields.insert("checked".into(), json!(checked)); }
         if tool == "tabs" {
             match fields.get("action").and_then(Value::as_str) {
                 Some("new" | "switch" | "close") => {}
@@ -167,13 +170,17 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
     let mut attached = None;
     if attach {
         match unobserved_follow_up(state, &op_id).await {
-            Ok((snapshot, target)) => { outcome.data["snapshot"] = snapshot.clone(); attached = Some((target, snapshot)); }
+            Ok((snapshot, target)) => {
+                if let Some(hint) = fields_hint(&snapshot) { outcome.data["hint"] = json!(hint); }
+                outcome.data["snapshot"] = snapshot.clone(); attached = Some((target, snapshot));
+            }
             Err(error) => outcome.data["snapshotError"] = json!({ "code": error.code, "message": error.message }),
         }
         // The steps' results come first: a snapshot that would not fit is left for its own call, and
         // was not seen.
         if serde_json::to_string(&outcome).map_or(0, |text| text.len()) > crate::mcp::MAX_TOOL_TEXT_BYTES {
             outcome.data["snapshot"] = Value::Null;
+            if let Some(data) = outcome.data.as_object_mut() { data.remove("hint"); }
             outcome.data["snapshotError"] = json!({"code": ErrorCode::InvalidParams, "tooLarge": true, "message": "The page snapshot did not fit beside the step results. Call browser_snapshot."});
             attached = None;
         }

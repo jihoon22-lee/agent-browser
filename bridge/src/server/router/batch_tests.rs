@@ -511,3 +511,29 @@ async fn a_click_stopped_during_its_wait_reads_nothing_more() {
     assert_eq!(methods(&batched), ["browser.fill", "browser.click"]);
     assert!(batched.outcome.data.get("snapshot").is_none() && batched.outcome.data.get("snapshotError").is_none(), "{}", batched.outcome.data);
 }
+
+#[tokio::test]
+async fn a_page_with_several_fields_comes_with_the_advice_to_batch_them() {
+    let click = |page: Value| async move {
+        drive(|state, op| tokio::spawn(async move { call_tool(&state, "browser_click", json!({"operationId": op, "ref": "s1f0e5"})).await }),
+            move |_, _, method, _| if method == "browser.click" { now(json!({"executed":true,"verified":{"urlChanged":true}})) } else { now(page.clone()) }).await
+    };
+    let onto_a_form = click(form()).await;
+    let hint = onto_a_form.outcome.data["hint"].as_str().unwrap_or_else(|| panic!("{}", onto_a_form.outcome.data));
+    assert!(hint.contains("4 form fields") && hint.contains("ONE browser_batch"), "{hint}");
+    let onto_a_list = click(listed(json!([[{"ref":"s2f0e1","role":"searchbox","name":"검색","tag":"input"},{"ref":"s2f0e2","role":"link","name":"다음","tag":"a"}]]))).await;
+    assert!(onto_a_list.outcome.data.get("hint").is_none(), "one field needs no batch");
+    // A batch that ends on a form says so too.
+    let batched = batch(json!([{"tool":"click","ref":"s1f0e5"}]), |_, _, method, _| if method == "browser.click" { now(json!({"executed":true,"verified":{"urlChanged":true}})) } else { now(form()) }).await;
+    assert!(batched.outcome.data["hint"].as_str().is_some_and(|hint| hint.contains("ONE browser_batch")), "{}", batched.outcome.data);
+}
+
+#[tokio::test]
+async fn a_batch_reads_the_step_names_models_reach_for() {
+    let run = batch(json!([{"tool":"check","ref":"s1f0e2"},{"tool":"uncheck","ref":"s1f0e2"},{"tool":"type","ref":"s1f0e1","text":"홍길동"}]), |_, _, _, _| now(json!({"executed":true,"verified":{}}))).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!(methods(&run), ["browser.select", "browser.select", "browser.fill"]);
+    assert_eq!((&run.sent[0].1["checked"], &run.sent[1].1["checked"]), (&json!(true), &json!(false)));
+    let unknown = batch(json!([{"tool":"hover","ref":"s1f0e2"}]), |_, _, _, _| now(json!({}))).await;
+    assert_eq!(unknown.outcome.error.as_ref().unwrap().code, ErrorCode::InvalidParams);
+}
