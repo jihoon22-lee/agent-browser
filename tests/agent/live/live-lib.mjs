@@ -127,11 +127,12 @@ export function renderLive(summary) {
 }
 
 export function parseLiveArgs(argv) {
-  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string', default: 'tests/agent/live/sample-100.json' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false } } });
+  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string', default: 'tests/agent/live/sample-100.json' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false } } });
+  if (values['judge-only'] && !values.resume) throw new Error('--judge-only needs --resume <dir>');
   if (values.resume ? values.label !== undefined : !values.label || !/^[A-Za-z0-9_.-]{1,40}$/.test(values.label) || values.label.startsWith('.')) throw new Error(values.resume ? '--resume continues an existing run; do not pass --label' : '--label <name> is required: letters, digits, _ . - only');
   const limit = values.limit === undefined ? null : Number(values.limit), parallel = Number(values.parallel);
   if (limit !== null && (!Number.isInteger(limit) || limit < 1)) throw new Error('--limit must be a positive integer');
   if (!Number.isInteger(parallel) || parallel < 1 || parallel > 4) throw new Error('--parallel must be 1..4');
-  return { label: values.label ?? null, sample: values.sample, limit, parallel, resume: values.resume ?? null, judge: values.judge };
+  return { label: values.label ?? null, sample: values.sample, limit, parallel, resume: values.resume ?? null, judge: values.judge || values['judge-only'], judgeOnly: values['judge-only'] };
 }
 

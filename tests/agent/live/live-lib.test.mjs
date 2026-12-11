@@ -113,9 +113,11 @@ test('summary counts by level, keeps blocked and errors in the denominator and a
 });
 
 test('driver arguments: a plain label, bounded limit and parallel, judge alone needs resume', () => {
-  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { label: 'r1', sample: 'tests/agent/live/sample-100.json', limit: null, parallel: 1, resume: null, judge: false });
+  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { label: 'r1', sample: 'tests/agent/live/sample-100.json', limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
   assert.deepEqual(parseLiveArgs(['--label', 'r1', '--limit', '3', '--parallel', '2', '--judge']).limit, 3);
   assert.equal(parseLiveArgs(['--resume', '/x/live-r1-1']).resume, '/x/live-r1-1');
   assert.equal(parseLiveArgs(['--resume', '/x', '--judge']).judge, true);
+  assert.deepEqual([parseLiveArgs(['--resume', '/x', '--judge-only']).judge, parseLiveArgs(['--resume', '/x', '--judge-only']).judgeOnly], [true, true]);
+  assert.throws(() => parseLiveArgs(['--label', 'a', '--judge-only']), /needs --resume/);
   for (const bad of [[], ['--label', '../x'], ['--label', 'a', '--limit', '0'], ['--label', 'a', '--parallel', '9'], ['--label', 'a', '--resume', '/x']]) assert.throws(() => parseLiveArgs(bad));
 });
