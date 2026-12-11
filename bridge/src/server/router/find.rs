@@ -75,7 +75,7 @@ async fn read(state: &ServerState, op_id: &str, tool: &str, query: Option<&str>,
     let queued = queue_operation_tool(state, op_id, "browser.snapshot", params.as_object().cloned().expect("object"), CommandClass::Read, timeout)
         .map_err(|error| Box::new(ToolOutcome::rejected(tool, Some(op_id), error)))?;
     let origin = queued.origin.clone();
-    let outcome = finish(state, tool, op_id, CommandClass::Read, &origin, queued.wait().await);
+    let outcome = finish(state, tool, op_id, CommandClass::Read, &origin, queued.wait().await, false);
     if outcome.ok { Ok(Listing::from_snapshot(&outcome.data)) } else { Err(Box::new(outcome)) }
 }
 

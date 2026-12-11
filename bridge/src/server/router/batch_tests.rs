@@ -337,6 +337,88 @@ async fn a_page_the_user_handled_stops_the_batch_until_the_model_looks() {
     assert!(!run.state.ops.check_active(&run.op).unwrap().needs_observation, "the attached snapshot is the look");
 }
 
+/// The page needs the model's look, as after the user handed the browser back.
+fn hand_back(state: &ServerState, op: &str) { state.ops.pause(op, "A").unwrap(); state.ops.resume(op, "A").unwrap(); }
+fn gate_set(run: &Run) -> bool { run.state.ops.check_active(&run.op).unwrap().needs_observation }
+
+#[tokio::test]
+async fn a_snapshot_step_is_not_the_look_that_lets_a_later_step_write() {
+    let run = drive(|state, op| tokio::spawn(async move {
+        hand_back(&state, &op);
+        call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"snapshot"},{"tool":"click","ref":"s1f0e4"}]})).await
+    }), |_, _, method, _| match method { "browser.click" => now(json!({"executed":true,"verified":{}})), _ => now(json!({"tabId":1,"frames":[],"text":"page"})) }).await;
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.snapshot"], "the click never ran; the attached snapshot is what the model sees");
+    assert_eq!(run.outcome.verified["stopped"], "observe");
+    assert!(run.outcome.data["snapshot"].is_object());
+    assert!(!gate_set(&run), "the delivered attached snapshot is the look");
+}
+
+#[tokio::test]
+async fn a_delivered_snapshot_step_is_the_look_once_the_batch_answers() {
+    let run = drive(|state, op| tokio::spawn(async move {
+        hand_back(&state, &op);
+        call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"extract","kind":"text"},{"tool":"snapshot"}]})).await
+    }), |_, _, _, _| now(json!({"tabId":1,"frames":[],"text":"page"}))).await;
+    assert!(run.outcome.ok);
+    assert_eq!(methods(&run), ["browser.extract", "browser.snapshot"]);
+    assert_eq!(run.outcome.verified["completed"], 2, "reads go on while the gate is set: {}", run.outcome.verified);
+    assert!(run.outcome.data.get("snapshot").is_none(), "no attached snapshot: the step's is the one");
+    assert!(!gate_set(&run), "the model receives that snapshot in this result");
+}
+
+#[tokio::test]
+async fn a_snapshot_left_out_for_size_leaves_the_gate_set() {
+    // A snapshot step whose data is replaced at the output limit.
+    let big = "가".repeat(7_000);
+    let run = drive(|state, op| tokio::spawn(async move {
+        hand_back(&state, &op);
+        call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"extract","kind":"text"},{"tool":"snapshot"}]})).await
+    }), move |_, _, _, _| now(json!({"tabId":1,"frames":[],"text": big}))).await;
+    assert_eq!(run.outcome.verified["stopped"], "outputLimit");
+    assert_eq!(run.outcome.data["steps"][1]["data"]["omitted"], true);
+    assert!(gate_set(&run), "the model never saw that snapshot");
+    // An attached snapshot dropped because it did not fit beside the step results.
+    let step = "가".repeat(8_400);
+    let run = drive(|state, op| tokio::spawn(async move {
+        hand_back(&state, &op);
+        call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"extract","kind":"text"},{"tool":"click","ref":"s1f0e4"}]})).await
+    }), move |_, _, method, _| match method {
+        "browser.extract" => now(json!({"text": step})),
+        _ => now(json!({"tabId":1,"frames":[{"text":{"content":"나".repeat(9_000)}}]})),
+    }).await;
+    assert_eq!(methods(&run), ["browser.extract", "browser.snapshot"]);
+    assert!(run.outcome.data["snapshot"].is_null() && run.outcome.data["snapshotError"]["tooLarge"] == true);
+    assert!(gate_set(&run), "a dropped snapshot is not the look");
+}
+
+#[tokio::test]
+async fn a_tab_restored_by_a_close_step_is_shown_before_anything_writes_on_it() {
+    let run = drive(|state, op| tokio::spawn(async move {
+        state.ops.add_tab(&op, 2).unwrap(); state.ops.switch_tab(&op, 2).unwrap();
+        call_tool(&state, "browser_batch", json!({"operationId": op, "steps": [{"tool":"tabs","action":"close"},{"tool":"snapshot"},{"tool":"click","find":"저장"}]})).await
+    }), |_, _, method, params| match method {
+        "browser.tabs.close" => now(json!({"closed":true})),
+        "browser.snapshot" => now(json!({"tabId": params["tabId"], "frames":[], "text":"restored"})),
+        other => panic!("{other} must not run"),
+    }).await;
+    assert_eq!(methods(&run), ["browser.tabs.close", "browser.snapshot", "browser.snapshot"], "close, the snapshot step, the attached snapshot; no listing, no click");
+    assert_eq!(run.outcome.verified["stopped"], "observe");
+    assert_eq!(run.state.ops.check_active(&run.op).unwrap().current_tab, 1);
+}
+
+#[tokio::test]
+async fn the_find_listing_is_never_the_look() {
+    // The user takes the browser while the listing is read: the write it resolved must not run.
+    let run = batch(json!([{"tool":"click","find":"저장"}]), |state, op, method, params| match method {
+        "browser.snapshot" if is_listing(method, params) => { hand_back(state, op); now(form()) }
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[],"text":"attached"})),
+        other => panic!("{other} must not run"),
+    }).await;
+    assert_eq!(run.outcome.error.as_ref().map(|e| e.code), Some(ErrorCode::StaleElement));
+    assert_eq!(methods(&run), ["browser.snapshot", "browser.snapshot"], "listing, then the attached snapshot");
+    assert!(!gate_set(&run), "only the attached snapshot lifted it");
+}
+
 #[tokio::test]
 async fn a_single_call_reads_only_what_mentions_the_name_and_says_what_it_clicked() {
     let run = drive(|state, op| tokio::spawn(async move { call_tool(&state, "browser_click", json!({"operationId": op, "find": "저장"})).await }), |_, _, method, _| match method {

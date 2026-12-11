@@ -1,5 +1,5 @@
 //! Batched multi-step browser tool execution (`browser_batch`).
-use super::{find::{self, Listing}, follow_up_snapshot, run_with_budget, validate::{invalid, validate, validate_action, without_null_options}, Caller, Executed, ToolOutcome, FOLLOW_UP_MAX_ELEMENTS, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT};
+use super::{find::{self, Listing}, observe_shown, unobserved_follow_up, run_with_budget, validate::{invalid, validate, validate_action, without_null_options}, Caller, Executed, ToolOutcome, FOLLOW_UP_MAX_ELEMENTS, FOLLOW_UP_TIMEOUT, HANDOFF_WAIT};
 use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, registry::CommandClass};
@@ -82,15 +82,21 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
     let mut listing: Option<Listing> = None;
     let (mut ran, mut executed, mut stop, mut last) = (vec![], Executed::No, None::<&str>, None::<ToolOutcome>);
     let (mut changed_at, mut snapshot_at, mut bytes, mut no_target) = (None::<usize>, None::<usize>, 0usize, false);
+    // The observation gate is lifted only by a snapshot the model receives in this result: the last
+    // snapshot step whose data is kept (with the target it read), or the attached snapshot.
+    let mut seen: Option<(crate::server::operation::Operation, Value)> = None;
+    let step_caller = Caller { defer_observation: true, ..caller.clone() };
     for (index, (name, step_args)) in planned.iter().enumerate() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if index > 0 {
             if started.elapsed() > limits.start_by || remaining < Duration::from_secs(1) { stop = Some("time"); break; }
             if changed_at.is_some() && uses_ref(step_args) { stop = Some("pageChanged"); break; }
-            // The user handled the browser, or a closed tab sent the operation back: the model looks first.
-            if state.ops.check_active(&op_id).is_ok_and(|op| op.needs_observation) { stop = Some("observe"); break; }
+            // The user handled the browser, or a closed tab sent the operation back: the model looks
+            // before anything changes the page. Reads go on; they do not count as that look.
+            if tools::class_of(name, step_args) == CommandClass::Write && state.ops.check_active(&op_id).is_ok_and(|op| op.needs_observation) { stop = Some("observe"); break; }
         }
-        let step = run_step(state, caller, name, step_args, &mut listing, remaining);
+        let target = state.ops.check_active(&op_id).ok().filter(|_| name == "browser_snapshot");
+        let step = run_step(state, &step_caller, name, step_args, &mut listing, remaining);
         let (outcome, resolved) = match tokio::time::timeout(remaining + OVERRUN, step).await {
             Ok(done) => done,
             Err(_) => (out_of_time(name, step_args, &op_id), Value::Null),
@@ -115,6 +121,7 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
             entry["data"] = if over { json!({"omitted": true, "bytes": size}) } else { data };
         }
         bytes += entry.to_string().len();
+        if let Some(target) = target.filter(|_| outcome.ok && !over) { seen = Some((target, outcome.data.clone())); }
         ran.push(entry);
         let ok = outcome.ok; last = Some(outcome);
         if !ok { stop = Some("failed"); break; }
@@ -153,17 +160,21 @@ pub(super) async fn run_batch_within(state: &ServerState, caller: &Caller, args:
         }
         None => ToolOutcome::success(NAME, Some(&op_id), true, executed, verified, data),
     };
+    let mut attached = None;
     if attach {
-        match follow_up_snapshot(state, &op_id).await {
-            Ok(snapshot) => outcome.data["snapshot"] = snapshot,
+        match unobserved_follow_up(state, &op_id).await {
+            Ok((snapshot, target)) => { outcome.data["snapshot"] = snapshot.clone(); attached = Some((target, snapshot)); }
             Err(error) => outcome.data["snapshotError"] = json!({ "code": error.code, "message": error.message }),
         }
-        // The steps' results come first: a snapshot that would not fit is left for its own call.
+        // The steps' results come first: a snapshot that would not fit is left for its own call, and
+        // was not seen.
         if serde_json::to_string(&outcome).map_or(0, |text| text.len()) > crate::mcp::MAX_TOOL_TEXT_BYTES {
             outcome.data["snapshot"] = Value::Null;
             outcome.data["snapshotError"] = json!({"code": ErrorCode::InvalidParams, "tooLarge": true, "message": "The page snapshot did not fit beside the step results. Call browser_snapshot."});
+            attached = None;
         }
     }
+    for (target, shown) in seen.iter().chain(attached.iter()) { observe_shown(state, target, shown); }
     outcome
 }
 
