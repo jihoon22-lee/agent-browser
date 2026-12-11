@@ -1252,7 +1252,11 @@ mod issue8_tests {
         assert!(validate(&press.schema, &json!({"key":"a","modifiers":"Control"})).is_err(), "modifiers must be an array");
         assert!(validate(&press.schema, &json!({"key":"a","modifiers":["Bogus"]})).is_err(), "invalid modifier enum");
         assert!(validate(&press.schema, &json!({"key":"Enter","modifiers":["Control","Shift","Alt","Meta","Control"]})).is_err(), "too many modifiers");
-        assert!(validate(&press.schema, &json!({"key":"12345678901"})).is_err(), "key exceeds maxLength");
+        assert!(validate(&press.schema, &json!({"key":"x".repeat(31)})).is_err(), "key exceeds maxLength");
+        // A key written with its modifiers (`Shift+Tab`) is read by the extension; the longest it names fits.
+        for key in ["Shift+Enter", "Shift+ArrowDown", "Control+Shift+ArrowDown", "Control+Backspace"] {
+            assert!(validate(&press.schema, &json!({"key":key})).is_ok(), "{key}");
+        }
 
         let snapshot = tools::find("browser_snapshot").unwrap();
         assert!(validate(&snapshot.schema, &json!({"query":"x".repeat(81)})).is_err(), "query exceeds maxLength");

@@ -1,4 +1,5 @@
 import { runAction } from "../src/content/actions";
+import { keyOf } from "../src/content/keyboard";
 import { takeSnapshot } from "../src/content/snapshot";
 import { resetRegistry } from "../src/content/refs";
 
@@ -165,6 +166,25 @@ describe("key combinations and editing keys", () => {
     expect(textarea.value).toBe('ab');
     expect(await combo('글', '7', ['Alt'])).toMatchObject({ verified: { defaultAction: 'event-only' } });
     expect(seen).toEqual(['C+Enter', '7']);
+  });
+  // The names models write for keys were refused, each costing a turn: they are read as the key they name.
+  it.each([["Down", "ArrowDown"], ["up", "ArrowUp"], ["Left", "ArrowLeft"], ["RIGHT", "ArrowRight"], ["Return", "Enter"], ["Esc", "Escape"], ["Del", "Delete"],
+    ["Spacebar", "Space"], ["enter", "Enter"], ["tab", "Tab"], ["pagedown", "PageDown"], ["arrowdown", "ArrowDown"]])("reads key %s as %s", (given, meant) => {
+    expect(keyOf({ key: given })).toEqual({ key: meant, modifiers: [] });
+  });
+  it("reads a modifier+key string as the key with its modifiers, as the modifiers argument would give it", () => {
+    expect(keyOf({ key: "Shift+Tab" })).toEqual({ key: "Tab", modifiers: ["Shift"] });
+    expect(keyOf({ key: "control+a" })).toEqual({ key: "a", modifiers: ["Control"] });
+    expect(keyOf({ key: "Shift+Down" })).toEqual({ key: "ArrowDown", modifiers: ["Shift"] });
+    expect(keyOf({ key: "Control+Shift+z" })).toEqual({ key: "z", modifiers: ["Control", "Shift"] });
+    expect(keyOf({ key: "Shift+Tab", modifiers: ["Shift"] })).toEqual({ key: "Tab", modifiers: ["Shift"] });
+    // What the modifiers argument refuses stays refused.
+    for (const key of ["Hyper+a", "Shift+F13", "Shift+", "+", "a"]) expect(() => keyOf({ key }), key).toThrow(/Unsupported key|modifiers/);
+  });
+  it("Shift+Tab written as one key moves focus back", async () => {
+    document.body.innerHTML = '<button>첫째</button><button>둘째</button>';
+    expect(await press("둘째", "Shift+Tab")).toMatchObject({ verified: { key: "Tab", modifiers: ["Shift"], defaultAction: "focus-previous", defaultApplied: true } });
+    expect(document.activeElement?.textContent).toBe("첫째");
   });
 });
 
