@@ -8,7 +8,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, verifyPricedModel, runCost, scoreRun, stopReason, verifyOfficialPricing, parseOutcome, extractCalls, observedCodeMode } from './runner-lib.mjs';
-import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, catalogueLists, ALIAS } from './runner-v2.mjs';
+import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, catalogueLists, serverName, ALIAS } from './runner-v2.mjs';
 import { McpProbe } from './mcp-probe.mjs';
 import { collectModelMetrics, scoreGoalRun, scoreTaskRun, renderModelHtml } from './metrics.mjs';
 import { fetchOfficialPricing } from './pricing.mjs';
@@ -29,7 +29,7 @@ const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge execu
   --check-only   Verify isolated config and model evidence; do not start MCP or call an LLM.
 OpenCode v1 (1.18-1.19) or v2 (2.4-2.5) is detected from --version.
   v2 only:
-  --codemode on|off            Code Mode for the browser MCP server (default: off, as AgentBrowser configures v2)
+  --codemode on|off            v2 only. on: Code Mode as a Bridge-started runtime has it (server agentbrowser, AGENT_BROWSER_CODEMODE=1); off (default): native browser tools, as the installers configure v2
   --permitted-provider <id>    Copy this one provider block from the global v2 config (or AB_PERMITTED_PROVIDER)
   --global-config <path>       Global config to copy it from (default ~/.config/opencode/opencode.json, read only)
   v1 only: --paid-budget <dollars> admits one budgeted paid openai/opencode model.
@@ -282,7 +282,7 @@ async function main() {
     const rules = effectivePermissions(JSON.parse((await cli(options, ['debug', 'agents', '--standalone'], env, workspace)).stdout), options.codemode);
     await jsonFile(join(resultDir, 'effective-permissions.json'), { agent: 'browser-test', codemode: options.codemode ?? 'default', rules });
     say('Effective browser-test rules (last match wins): ' + rules.map(rule => rule.action + ':' + rule.resource + ':' + rule.effect).join(' '));
-    mcpEnvironment = config.mcp.servers.browser.environment;
+    mcpEnvironment = config.mcp.servers[serverName(options.codemode)].environment;
     verifyModel = async () => {
       const records = await v2Catalogue(options, env, workspace);
       if (permitted) return { ...verifyPermittedModelV2(options.model, records), source: { kind: 'isolated-v2-catalogue-permitted-provider' } };

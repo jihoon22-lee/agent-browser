@@ -91,10 +91,10 @@ else if(argv[0]==='run'){
  await fetch(${JSON.stringify(w.fixtureUrl + '/api/search')},{method:'POST',body:JSON.stringify({q:'합성 검색어 1',category:'도서'})});
  const leak='provider '+SECRET.id+' model '+SECRET.model+' ('+SECRET.modelName+' by '+SECRET.name+') at '+SECRET.baseURL+' key '+SECRET.key;
  console.error('synthetic stderr: '+leak);
- const codemode=${JSON.stringify(family)}==='v2'&&c.mcp.servers.browser.codemode!==false;
+ const server=c.mcp.servers?.agentbrowser?'agentbrowser':'browser',codemode=${JSON.stringify(family)}==='v2'&&c.mcp.servers[server].codemode!==false;
  if(mode==='error')console.log(JSON.stringify({type:'error',sessionID:'synthetic-session',error:{type:'provider.no-route',message:'Model unavailable: '+c.model}}));
  else if(codemode){
-  console.log(JSON.stringify({type:'tool_use',sessionID:'synthetic-session',part:{partID:'prt_x',id:'call_0',tool:'execute',state:{status:'completed',input:{code:'synthetic script'},output:JSON.stringify(steps.map(s=>tool(...s))),metadata:{metadata:{toolCalls:steps.map(([,name,input])=>({tool:'browser.'+name,status:'completed',input}))}},time:{start:1,end:2}}}}));
+  console.log(JSON.stringify({type:'tool_use',sessionID:'synthetic-session',part:{partID:'prt_x',id:'call_0',tool:'execute',state:{status:'completed',input:{code:'synthetic script'},output:JSON.stringify(steps.map(s=>tool(...s))),metadata:{metadata:{toolCalls:steps.map(([,name,input])=>({tool:server+'.'+name,status:'completed',input}))}},time:{start:1,end:2}}}}));
  } else for(const [id,name,input,data] of steps)console.log(JSON.stringify({type:'tool_use',sessionID:'synthetic-session',part:{partID:'prt_'+id,id:${JSON.stringify(family)}==='v1'?'prt_'+id:'call_0',callID:${JSON.stringify(family)}==='v1'?id:undefined,tool:'browser_'+name,state:{status:'completed',input,output:JSON.stringify(tool(id,name,input,data))}}}));
  console.log(JSON.stringify({type:'text',sessionID:'synthetic-session',part:{text:'에이전트 브라우저 / 12,000원 / a | b, c — '+leak}}));
  console.log(JSON.stringify({type:'step_finish',part:{cost:0}}));
@@ -197,11 +197,12 @@ test('v2 runner copies only the permitted provider, writes it 0600, scrubs every
     assert.equal(summary.runs[0].metrics.codeModeCalls, codemode === 'on' ? 5 : 0);
     assert.equal(JSON.parse(await readFile(join(resultDir, 'metrics.json'), 'utf8')).model, 'permitted/model');
     const rules = JSON.parse(await readFile(join(resultDir, 'effective-permissions.json'), 'utf8')).rules.map(r => r.action + ':' + r.effect);
-    const ours = ['*:deny', 'browser_*:allow', ...(codemode === 'on' ? ['execute:allow'] : [])];
+    const ours = ['*:deny', (codemode === 'on' ? 'agentbrowser' : 'browser') + '_*:allow', ...(codemode === 'on' ? ['execute:allow'] : [])];
     assert.deepEqual(rules.slice(-1 - ours.length, -1), ours);
     const config = JSON.parse(await readFile(join(resultDir, 'opencode-config.json'), 'utf8'));
     assert.deepEqual(config.providers, { permitted: '[permitted provider block omitted]' });
-    assert.equal(config.mcp.servers.browser.codemode, codemode === 'on');
+    assert.equal(config.mcp.servers[codemode === 'on' ? 'agentbrowser' : 'browser'].codemode, codemode === 'on');
+    if (codemode === 'on') assert.equal(config.mcp.servers.agentbrowser.environment.AGENT_BROWSER_CODEMODE, '1');
     for (const step of ['seen-debug-config', 'seen-debug-agents', 'seen-serve', 'seen-run']) {
       const seen = JSON.parse(await readFile(join(w.probe, step), 'utf8'));
       if (posix) assert.equal(seen.mode, 0o600, 'isolated config mode during ' + step);
