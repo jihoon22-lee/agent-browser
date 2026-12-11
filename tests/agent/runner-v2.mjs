@@ -208,6 +208,12 @@ export function verifyFreeModelV2(model, records) {
   return { providerID: entry.providerID, id: modelID, cost: entry.cost, capabilities: { tools: true }, status: entry.status };
 }
 
+/** The catalogue fills in stages; a list without the selected model is not ready yet. */
+export function catalogueLists(model, records) {
+  const { providerID, modelID } = splitModel(model);
+  return Array.isArray(records) && records.some(record => record.providerID === providerID && (record.id === modelID || record.modelID === modelID));
+}
+
 /** The permitted model must resolve, advertise tools, and be the only provider the run can use. */
 export function verifyPermittedModelV2(model, records) {
   const { providerID, modelID } = splitModel(model);

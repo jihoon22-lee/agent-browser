@@ -8,7 +8,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, verifyPricedModel, runCost, scoreRun, stopReason, verifyOfficialPricing, parseOutcome, extractCalls, observedCodeMode } from './runner-lib.mjs';
-import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, ALIAS } from './runner-v2.mjs';
+import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, catalogueLists, ALIAS } from './runner-v2.mjs';
 import { McpProbe } from './mcp-probe.mjs';
 import { collectModelMetrics, scoreGoalRun, scoreTaskRun, renderModelHtml } from './metrics.mjs';
 import { fetchOfficialPricing } from './pricing.mjs';
@@ -136,14 +136,17 @@ async function v2Catalogue(options, env, cwd) {
   try {
     const auth = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');
     const url = `http://127.0.0.1:${port}/api/model?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`;
+    let latest;
     for (const deadline = Date.now() + 60000; Date.now() < deadline;) {
       await new Promise(resolve => setTimeout(resolve, 500));
       try {
         const response = await fetch(url, { headers: { authorization: auth }, signal: AbortSignal.timeout(5000) });
         const body = response.ok ? await response.json() : null;
-        if (Array.isArray(body?.data) && body.data.length) return body.data;
+        // A first answer can list other providers before the selected one; keep the latest and read on.
+        if (Array.isArray(body?.data) && body.data.length) { latest = body.data; if (catalogueLists(options.model, latest)) return latest; }
       } catch {}
     }
+    if (latest) return latest;
     throw new Error('The isolated OpenCode v2 model catalogue did not load');
   } finally {
     killGroup(child, 'SIGTERM');

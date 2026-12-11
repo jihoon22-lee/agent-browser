@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, scoreRun, stopReason, verifyOfficialPricing } from './runner-lib.mjs';
-import { detectVersion, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, assertNeutralPath, permissionsFor, ALIAS } from './runner-v2.mjs';
+import { detectVersion, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, assertNeutralPath, permissionsFor, catalogueLists, ALIAS } from './runner-v2.mjs';
 
 const selected = 'opencode/synthetic-free';
 const options = { model: selected, exe: '/mnt/c/Agent Browser 테스트/browser-bridge.exe', bridgeHome: 'C:\\Agent Browser 테스트\\home', bridgePort: 4317 };
@@ -272,4 +272,12 @@ test('v2 model catalogue evidence: Zen tiers all free; permitted model resolves 
   assert(!JSON.stringify(evidence).includes('synthvendor') && !JSON.stringify(evidence).includes('Synth Model'));
   assert.throws(() => verifyPermittedModelV2('synthvendor/Synth Model 7', []), /did not resolve/);
   assert.throws(() => verifyPermittedModelV2('synthvendor/Synth Model 7', [permitted, zen]), /Another provider/);
+});
+
+test('the v2 catalogue is read again until the selected model is listed', () => {
+  const partial = [{ providerID: 'other', id: 'x' }], full = [{ providerID: 'synthvendor', id: 'Synth Model 7', capabilities: { tools: true } }];
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', []), false);
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', partial), false, 'another provider loaded first');
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', full), true);
+  assert.equal(catalogueLists('synthvendor/Synth Model 7', [{ providerID: 'synthvendor', modelID: 'Synth Model 7' }]), true);
 });
