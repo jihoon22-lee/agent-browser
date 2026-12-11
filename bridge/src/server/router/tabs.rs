@@ -194,11 +194,11 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
                 if current && op.current_tab_closed {
                     return Err(RpcError::new(ErrorCode::TabClosed, Retry::Never, "The operation's current tab was closed. Use browser_tabs action=switch or release.").with_details(json!({ "tabId": op.current_tab })));
                 }
-                ensure_not_held(op)?;
-                if op.needs_observation {return Err(observation_required(op));}
                 if !current && !op.tabs.contains(&tab) {
                     return Err(invalid(format!("Tab {tab} does not belong to this operation, so it was not closed. close takes a tabId this operation attached, opened or switched to ({:?}), or none for the current tab ({}).", op.tabs, op.current_tab)));
                 }
+                ensure_not_held(op)?;
+                if op.needs_observation {return Err(observation_required(op));}
                 let mut params = json!({"operationId":op.id,"generation":op.generation,"tabId":tab}).as_object().cloned().expect("object");
                 confirm_params(caller, &mut params);
                 reply_within(&mut params, DEFAULT_TIMEOUT);

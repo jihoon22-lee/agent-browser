@@ -285,6 +285,7 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
         }
         return ToolOutcome::rejected(name, operation_id, e);
     }
+    let args_in = args;
     let named = own_name_resolved(state, caller, args);
     let (mut args, implicit) = match bind_arguments(state, caller, name, &named).await { Ok(bound) => bound, Err(failed) => return *failed };
     let tabs = name == "browser_tabs";
@@ -292,19 +293,24 @@ async fn run_as(state: &ServerState, caller: &Caller, name: &str, args: &Value, 
     // An id that names no operation, given to a call that starts one, is the caller's name for it.
     // Taken out after binding, so it never changes which panel request the call binds to.
     let mut alias = None;
-    if tabs && matches!(action.as_deref(), Some("attach" | "new")) && let Some(given) = args["operationId"].as_str().map(str::to_string)
-        && !state.ops.known_id(&given)
+    if tabs && matches!(action.as_deref(), Some("attach" | "new")) && let Some(id) = args["operationId"].as_str().map(str::to_string)
+        && state.ops.check_active(&id).is_err()
+        && let Some(given) = args_in["operationId"].as_str()
     {
-        let fits = (1..=64).contains(&given.chars().count());
-        // attach never read the id; new without a usable name keeps today's refusal.
-        if action.as_deref() == Some("attach") || fits {
+        // The string the caller wrote is the name; an operation's own id never is.
+        let fits = !state.ops.known_id(given) && (1..=64).contains(&given.chars().count());
+        // attach never read the id. new keeps today's refusal for an ended id or name (a Stop
+        // must not be undone by a new tab), and for a name it could not keep.
+        if action.as_deref() == Some("attach") || (fits && id == given) {
             if let Some(map) = args.as_object_mut() { map.remove("operationId"); }
-            alias = fits.then_some(given);
+            alias = fits.then(|| given.to_string());
         }
     }
     if own && tabs && action.as_deref() == Some("attach") && let Some(id) = args["operationId"].as_str()
         && let Ok(op) = state.ops.check_active(id)
         && op.session.as_deref().zip(caller.session.as_deref()).is_none_or(|(made, calling)| made == calling)
+        // An attach for another panel request is that request's own, as it is today.
+        && args["requestId"].as_str().is_none_or(|request| state.ops.panel_request_of(id).as_deref() == Some(request))
     {
         return attach_within(state, caller, &op, args["tabId"].as_i64(), None, follow_up, budget).await;
     }
@@ -1333,6 +1339,28 @@ mod conversation_tests {
         let named = call_tool_as(&state, &a, "browser_tabs", json!({"action":"new","operationId":"attach-search-tab","url":"https://example.test/n"})).await;
         assert_eq!(code(&named), Some(ErrorCode::OperationInvalid), "nor does an ended operation's name");
         assert!(state.ops.all().is_empty());
+    }
+
+    #[tokio::test]
+    async fn r1_a_name_used_again_after_its_operation_ended_names_the_new_one() {
+        let (_home, state) = fixture(); let sent = browser(&state);
+        let a = v1("conn-a");
+        let first = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"search"})).await.operation_id.unwrap();
+        state.ops.release(&first).unwrap();
+        let second = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"search"})).await;
+        let second = second.operation_id.clone().unwrap_or_else(|| panic!("{:?}", second.error));
+        assert_ne!(first, second);
+        let read = call_tool_as(&state, &a, "browser_snapshot", json!({"operationId":"search"})).await;
+        assert_eq!(read.operation_id.as_deref(), Some(second.as_str()), "{:?}", read.error);
+        // The ended operation's own id is never taken as a name, even attached again.
+        state.ops.release(&second).unwrap();
+        let third = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":second})).await.operation_id.unwrap();
+        assert_eq!(code(&call_tool_as(&state, &a, "browser_snapshot", json!({"operationId":second})).await), Some(ErrorCode::OperationInvalid));
+        state.ops.release(&third).unwrap();
+        let third = call_tool_as(&state, &a, "browser_tabs", json!({"action":"attach","tabId":1,"operationId":"form"})).await.operation_id.unwrap();
+        let ran = call_tool_as(&state, &a, "browser_batch", json!({"operationId":"form","steps":[{"tool":"click","ref":"s1f0e1"}]})).await;
+        assert_eq!(ran.operation_id.as_deref(), Some(third.as_str()), "{:?}", ran.error);
+        assert!(sent.lock().unwrap().iter().any(|(method, params)| method == "browser.click" && params["operationId"] == third.as_str()), "batch steps reach the real operation");
     }
 
     #[tokio::test]
