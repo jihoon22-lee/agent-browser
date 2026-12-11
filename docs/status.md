@@ -10,6 +10,9 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **검증(Linux, 실제 실행):** `extension/test/snapshot-bounds.test.ts` 7개(새 테스트는 수정 전 `expected 45 to be undefined`로 실패 확인), Extension 단위 테스트 전체 107 files / 1,366 tests, `tsc --noEmit`, Bridge `a_ref_past_the_listed_elements_gets_the_next_part_of_the_list`(안내가 있는 경우와 없는 경우, 단일 fill과 batch), 실제 Linux Bridge·확장·Playwright Chromium의 `tests/e2e/issue8-content.spec.ts` 10개 통과. Windows exe와 실제 Windows Chrome에서는 직접 실행하지 않았다(CI의 Windows 작업은 이를 대신하지 않는다). v0.9.0 게시본과 이 PC의 설치에는 들어 있지 않다.
 - **iframe 안의 목록(병합 뒤 추가한 테스트):** 실사이트에서 실패가 반복된 곳이 iframe 양식이었는데 위 테스트는 모두 한 프레임짜리여서, 버튼 3개가 있는 부모 페이지의 같은 출처 iframe에 입력 칸 45개를 두고 `e41`을 쓰는 경우를 `tests/e2e/issue8-content.spec.ts`에 더했다. 요소 한도는 프레임마다 세어 부모의 버튼이 iframe의 40개를 줄이지 않았고, 답은 `elementOffset: 40`을 싣고 붙은 스냅샷이 그 프레임의 `field41`을 `…e41`로 보여 줬으며 그 ref로 입력이 들어갔다. 제품 코드 변경 없이 통과했다(같은 파일 11개 통과). `elementOffset`은 모든 프레임에 같이 적용되므로 이때 붙는 스냅샷에 부모 프레임의 요소는 나오지 않는다.
 - **main CI의 fixture 테스트 실패:** 게시 기록만 담은 커밋 `1cf3112`의 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/48774459628) Linux 작업이 `tests/fixtures/opencode-v2.test.mjs`의 MCP 재연결 테스트에서 실패했다(`pending`을 기대했으나 `connected`). fixture가 재연결을 5 ms 뒤에 끝내는데 테스트는 그 사이에 다음 요청으로 `pending`을 읽어야 해서, 느린 실행기에서 요청이 타이머보다 늦었다. 제품 코드와 무관한 테스트의 타이밍 경합이며, v0.9.0 ZIP을 만든 병합 커밋 `94f8134`의 CI는 통과했다. 테스트가 재연결의 끝을 직접 잡고 있다가 풀도록 고치고(`state.mcpHeld`), 타이머로 끝나는 경로는 정해진 대기 대신 상태가 바뀔 때까지 확인한다. 같은 파일을 로컬에서 세 번 실행해 9개 모두 통과했다.
+- **병합 뒤 main CI:** iframe 테스트와 병합 기록을 담은 `eaba347`의 main CI는 Linux 14m30s·Windows 26m32s로 통과했다.
+- **B10 간헐 실패 조사 종료:** `docs/plans/browser-quality-followup.md`에 남아 있던 마지막 항목(게시판 B10의 `first-frame-visible` 간헐 timeout)을 닫고 계획 문서를 지웠다. 2026-11-19에 작업 탭을 앞으로 가져온 뒤 표시를 확인하도록 시험을 고친 뒤로, 그날 이후 실패한 CI 실행 19건의 실패 로그를 모두 확인했고 B10이 실패한 것은 그 수정 전의 실행 1건(`44507323493`)뿐이었다. 지금 `docs/plans/`에 미완료 계획은 없다.
+- **이전 검증 흔적 정리:** Windows `%LOCALAPPDATA%`의 `AgentBrowser-verify-016*` 폴더 5개(2026-10-12~13의 v0.1.6 설치 검증 사본, 약 56 MB)와 `Temp\AgentBrowser-dev-e2e-*` 1개(2026-12-11 Windows exe 검증의 격리 home)를 지웠다. 지우기 전에 그 경로에서 실행 중인 프로세스가 없고 시작프로그램에는 실제 설치의 바로 가기 하나만 있음을 확인했다. 실제 설치(`AgentBrowser`), 설치 프로그램 캐시(`AgentBrowser-Setup`), 검증용 상시 폴더(`AgentBrowser-dev`)는 그대로 뒀다.
 - **보관한 측정 결과의 비밀정보 확인:** `tests/agent/results`(ignored, 8,252 files)와 `release/`(42 files), 추적 파일 579개에서 허용 모델 공급자의 키·주소·호스트·표시 이름·모델 ID·모델 이름을 바이트 단위로 찾아 모두 0건임을 확인했다(값은 출력하지 않고 건수만 확인).
 
 ## v0.9.0 — 게시 완료 (2026-12-11)
@@ -765,7 +768,7 @@ URL-only `browser_wait(match:all)`은 본문 frame을 resolve/inject하지 않�
 
 리뷰 회귀 중 게시판을 포함한 별도 실행은 **36 통과/1 실패/1 제외**였다. 기존 B10이 `first-frame-visible`에서 90초 timeout으로 다시 재현됐다. 당시 새 탭 snapshot에는 자식 frame 두 개의 요소가 있었고, relay 완료는 3.6~54.3ms, heartbeat는 0.48~0.62ms, 연결 끊김은 0이었다. 따라서 이 실행의 멈춤 위치는 Playwright의 첫 iframe 표시 확인까지 좁혔지만 최초 원인은 아직 미확인이다. 아래 50회 무재현 실험과 구분해 보존한다.
 
-명시 `waitFor` 조건이 있는 드래그에도 남아 있던 고정 500ms 관찰을 제거했다. 드래그 입력은 한 번만 보내고 지정 조건을 확인한다. 명시 조건 없는 일반 클릭의 기존 지연 이동 관찰은 유지한다. [후속 수치·환경·반복 기록](./reference/browser-quality-followup-2026-10-22.json), [미해결 조사 계획](./plans/browser-quality-followup.md).
+명시 `waitFor` 조건이 있는 드래그에도 남아 있던 고정 500ms 관찰을 제거했다. 드래그 입력은 한 번만 보내고 지정 조건을 확인한다. 명시 조건 없는 일반 클릭의 기존 지연 이동 관찰은 유지한다. [후속 수치·환경·반복 기록](./reference/browser-quality-followup-2026-10-22.json). 이때 남겨 둔 B10 간헐 실패 조사는 2026-12-11에 닫았다(위 "v0.9.0 게시 뒤 main에 반영한 것" 참고).
 
 | DOM 드래그 + 완료 조건 | 수정 전 p50 / p95 | 수정 후 p50 / p95 |
 |---|---:|---:|
