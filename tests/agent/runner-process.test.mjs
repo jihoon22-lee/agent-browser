@@ -21,7 +21,7 @@ async function world(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   let events = [];
   const server = createServer(async (req, res) => {
-    if (req.url === '/__reset') events = [];
+    if (req.url.startsWith('/__reset')) events = [];
     if (req.url === '/api/search') {
       let body = ''; for await (const chunk of req) body += chunk;
       events.push({ type: 'search', body: JSON.parse(body) });
@@ -41,7 +41,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  let result;
  if(q.method==='initialize')result={serverInfo:{name:'agent-browser'}};
  else if(q.method==='tools/list')result={tools:${JSON.stringify(TOOL_NAMES.map(name => ({ name })))}};
- else {const tabs=[{tabId:1,url:${JSON.stringify(fixtureUrl + '/search.html')}}];if(++tabLists>1)tabs.push({tabId:2,url:${JSON.stringify(fixtureUrl + '/detail.html?id=1')}});result={content:[{type:'text',text:JSON.stringify({ok:true,tool:'browser_tabs',delivered:true,data:{tabs}})}]};}
+ else {const tabs=[{tabId:1,url:${JSON.stringify(fixtureUrl + '/search.html')}}];if(++tabLists>1)tabs.push({tabId:2,url:${JSON.stringify(fixtureUrl + '/detail.html?id=1')}});result={content:[{type:'text',text:JSON.stringify({ok:true,tool:q.params.name,delivered:true,operationId:'op-probe',data:{tabs}})}]};}
  console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
 });
 `, { mode: 0o755 });
@@ -85,7 +85,7 @@ else if(argv[0]==='serve'){
  createServer((req,res)=>{if(req.headers.authorization!=='Basic '+Buffer.from('opencode:'+env.OPENCODE_SERVER_PASSWORD).toString('base64')){res.statusCode=401;return res.end();}res.setHeader('content-type','application/json');res.end(JSON.stringify({data:[record]}));}).listen(port,'127.0.0.1');
 }
 else if(argv[0]==='run'){
- note('run-pid',process.pid);
+ note('run-pid',process.pid);note('run-prompt',argv.at(-1));
  if(mode==='hang'){note('run-started',true);setInterval(()=>{},1000);}
  else {
  await fetch(${JSON.stringify(w.fixtureUrl + '/api/search')},{method:'POST',body:JSON.stringify({q:'합성 검색어 1',category:'도서'})});
@@ -110,7 +110,7 @@ async function writeGlobalConfig(w, providers = { [SECRET.id]: { name: SECRET.na
 }
 
 function runner(w, opencode, extraArgs, env, mode = 'guided') {
-  return exec(process.execPath, ['tests/agent/run-agent.mjs', ...extraArgs, '--opencode', opencode, '--exe', w.exe, '--bridge-home', '/synthetic/home', '--bridge-port', '4317', '--fixture-url', w.fixtureUrl, '--price-source', 'refresh', '--task-mode', mode], { timeout: 30000, env: { ...process.env, TMPDIR: w.tmp, HOME: w.home, ...env } });
+  return exec(process.execPath, ['tests/agent/run-agent.mjs', ...extraArgs, '--opencode', opencode, '--exe', w.exe, '--bridge-home', '/synthetic/home', '--bridge-port', '4317', '--fixture-url', w.fixtureUrl, '--price-source', 'refresh', ...(mode ? ['--task-mode', mode] : [])], { timeout: 30000, env: { ...process.env, TMPDIR: w.tmp, HOME: w.home, ...env } });
 }
 
 async function allFiles(dir) {
@@ -149,6 +149,31 @@ test('v1 runner records separate outcomes and raw synthetic evidence through rea
     assert(seen.cwd.startsWith(w.tmp + '/run-'));
     assert.deepEqual(await readdir(w.tmp), []);
   }
+});
+
+test('--task seeds the fixture, prepares the start tab, prompts from the task and grades outcomes only', async (t) => {
+  const w = await world(t);
+  const opencode = await fakeOpencode(w, 'v1');
+  const unknown = await runner(w, opencode, ['opencode/synthetic-free', '1', '--task', 'nope'], {}, null).then(() => null, error => error);
+  assert.match(unknown?.stderr ?? '', /Unknown task/);
+  const { stdout } = await runner(w, opencode, ['opencode/synthetic-free', '1', '--task', 'search-detail'], {}, null);
+  const resultDir = stdout.match(/^Evidence directory: (.+)$/m)?.[1];
+  assert.ok(resultDir);
+  t.after(() => rm(resultDir, { recursive: true, force: true }));
+  const summary = JSON.parse(await readFile(join(resultDir, 'summary.json'), 'utf8'));
+  assert.equal(summary.task, 'search-detail');
+  const run = summary.runs[0];
+  assert.equal(run.task, 'search-detail'); assert.equal(run.seed, 1);
+  assert.deepEqual(Object.keys(run.scores.model.checks), ['searchCorrect', 'newTab', 'originalKept', 'summaryCorrect', 'cleanExit']);
+  assert.equal(run.scores.model.success, true, JSON.stringify(run.scores.model));
+  assert.deepEqual(run.scores.tools, { success: true, passed: 5, total: 5 }, 'tool scores stay as before');
+  assert.deepEqual(run.preparation.steps.map(s => s.tool + (s.action ? ':' + s.action : '')), ['browser_tabs:attach', 'browser_snapshot', 'browser_navigate', 'browser_tabs:release']);
+  const prompt = JSON.parse(await readFile(join(w.probe, 'run-prompt'), 'utf8'));
+  assert.match(prompt, /검색 탭\(tabId=1\)/); assert.match(prompt, /"합성 검색어 1"/);
+  const metrics = JSON.parse(await readFile(join(resultDir, 'metrics.json'), 'utf8'));
+  assert.equal(metrics.task, 'search-detail'); assert.equal(metrics.runs[0].seed, 1);
+  assert.equal(metrics.runs[0].success, true);
+  assert.deepEqual(await readdir(w.tmp), []);
 });
 
 test('v2 runner copies only the permitted provider, writes it 0600, scrubs every output and names the model by alias', async (t) => {

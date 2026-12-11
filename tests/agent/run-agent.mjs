@@ -10,8 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, verifyPricedModel, runCost, scoreRun, stopReason, verifyOfficialPricing, parseOutcome, extractCalls, observedCodeMode } from './runner-lib.mjs';
 import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, ALIAS } from './runner-v2.mjs';
 import { McpProbe } from './mcp-probe.mjs';
-import { collectModelMetrics, scoreGoalRun, renderModelHtml } from './metrics.mjs';
+import { collectModelMetrics, scoreGoalRun, scoreTaskRun, renderModelHtml } from './metrics.mjs';
 import { fetchOfficialPricing } from './pricing.mjs';
+import { getTask, TASK_IDS } from './tasks/index.mjs';
+import { prepareTaskTab } from './task-tab.mjs';
+import { tabsOf } from './tasks/common.mjs';
 
 const exec = promisify(execFile);
 const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge executable> --bridge-home <isolated home> --bridge-port <port>
@@ -21,6 +24,8 @@ const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge execu
   --fixture-via-windows-node [--windows-node <interop path>]
   --price-source official|refresh (Zen: official pricing + live model list + installed metadata)
   --task-mode guided|goal (goal gives the objective without a prescribed tool sequence)
+  --task <id>   An outcome-graded task from tests/agent/tasks (${TASK_IDS.join(', ')}); seed = run index.
+                Replaces --task-mode. The tab is the one on the task's start page, reloaded before every run.
   --check-only   Verify isolated config and model evidence; do not start MCP or call an LLM.
 OpenCode v1 (1.18-1.19) or v2 (2.4-2.5) is detected from --version.
   v2 only:
@@ -58,6 +63,7 @@ function argumentsForRun() {
     'fixture-via-windows-node': { type: 'boolean', default: false }, 'windows-node': { type: 'string', default: '/mnt/c/Program Files/nodejs/node.exe' },
     'price-source': { type: 'string', default: 'official' },
     'task-mode': { type: 'string', default: 'guided' },
+    task: { type: 'string' },
     'paid-budget': { type: 'string' },
     codemode: { type: 'string' },
     'permitted-provider': { type: 'string' },
@@ -76,6 +82,7 @@ function argumentsForRun() {
   if (options.paidBudget !== undefined && !(options.paidBudget > 0 && options.paidBudget <= 2)) throw new Error('paid-budget must be more than 0 and at most 2 dollars');
   options.taskMode = values['task-mode'];
   if (!['guided', 'goal'].includes(options.taskMode)) throw new Error('task-mode must be guided or goal');
+  options.task = values.task === undefined ? undefined : getTask(values.task);
   if (!['official', 'refresh'].includes(options.priceSource)) throw new Error('price-source must be official or refresh');
   options.codemode = values.codemode;
   if (options.codemode !== undefined && !['on', 'off'].includes(options.codemode)) throw new Error('codemode must be on or off');
@@ -165,12 +172,12 @@ async function fixtureRequest(options, endpoint, method = 'GET') {
   return response.json();
 }
 
-function fixtureTab(preflight, options) {
+function fixtureTab(preflight, options, page = 'search.html') {
   const data = preflight.tabs?.data;
   const tabs = Array.isArray(data) ? data : data?.tabs;
   if (!Array.isArray(tabs)) throw new Error('Browser tab list has an unknown shape');
-  const matches = tabs.filter(tab => tab.url?.startsWith(options.fixtureUrl + '/search.html') && (options.tabId === undefined || tab.tabId === options.tabId));
-  if (matches.length !== 1) throw new Error('Open one isolated fixture search tab or select it explicitly with --tab-id');
+  const matches = tabs.filter(tab => tab.url?.startsWith(options.fixtureUrl + '/' + page) && (options.tabId === undefined || tab.tabId === options.tabId));
+  if (matches.length !== 1) throw new Error('Open one isolated fixture tab on ' + page + ' or select it explicitly with --tab-id');
   return matches[0].tabId;
 }
 
@@ -293,27 +300,43 @@ async function main() {
   if (options.checkOnly) { say('Check only; no MCP or LLM process was started. ' + resultDir); return; }
   await access(options.exe);
   const mcpEnv = { ...env, ...mcpEnvironment };
-  const template = await readFile(new URL(options.taskMode === 'goal' ? './goal-prompt.md' : './prompt.md', import.meta.url), 'utf8');
+  const { task } = options;
+  const template = task ? null : await readFile(new URL(options.taskMode === 'goal' ? './goal-prompt.md' : './prompt.md', import.meta.url), 'utf8');
+  const taskMode = task ? 'task' : options.taskMode;
   const expectedMode = family === 'v2' ? options.codemode ?? 'on' : 'off';
-  const summary = { startedAt: new Date().toISOString(), model: alias, taskMode: options.taskMode, opencode: { family, version }, codemode: family === 'v2' ? options.codemode ?? 'default' : null, requestedRuns: options.runs, runs: [] };
+  const summary = { startedAt: new Date().toISOString(), model: alias, taskMode, ...(task ? { task: task.id } : {}), opencode: { family, version }, codemode: family === 'v2' ? options.codemode ?? 'default' : null, requestedRuns: options.runs, runs: [] };
   const saveMetrics = async () => {
-    const report = { model: alias, taskMode: options.taskMode, opencodeVersion: version, opencodeFamily: family, codemode: summary.codemode, runs: summary.runs.map(r => ({ index: r.index, success: r.scores.model.success, checks: r.scores.model.checks ?? null, observedCodeMode: r.observedCodeMode ?? null, metrics: r.metrics ?? null })) };
+    const report = { model: alias, taskMode, ...(task ? { task: task.id } : {}), opencodeVersion: version, opencodeFamily: family, codemode: summary.codemode, requestedRuns: options.runs, runs: summary.runs.map(r => ({ index: r.index, ...(task ? { seed: r.seed } : {}), success: r.scores.model.success, checks: r.scores.model.checks ?? null, ...(r.scores.model.notes ? { notes: r.scores.model.notes } : {}), observedCodeMode: r.observedCodeMode ?? null, metrics: r.metrics ?? null })) };
     await jsonFile(join(resultDir, 'metrics.json'), report);
     await writeScrubbed(join(resultDir, 'report.html'), renderModelHtml(report));
   };
   let spent = 0;
+  // A task keeps its start tab across runs; tabs open before the first run are never closed.
+  const taskTab = { tabId: undefined, keep: new Set() };
   for (let index = 1; index <= options.runs; index++) {
     if (index > 1) await recordModel();
     const probe = new McpProbe(options.exe, mcpEnv);
-    let run, preflight;
+    const seed = task ? index : undefined;
+    let run, preflight, preparation, params;
     try {
       preflight = await probe.initialize();
       if (!preflight.browserConnected) throw new Error('MCP initialized, but the browser is not connected');
-      const tabId = fixtureTab(preflight, options);
-      await fixtureRequest(options, '/__reset', 'POST');
-      const query = '합성 검색어 ' + index;
-      const category = '도서';
-      const prompt = template.replaceAll('{{FIXTURE_URL}}', options.fixtureUrl).replaceAll('{{TAB_ID}}', String(tabId)).replaceAll('{{QUERY}}', query).replaceAll('{{CATEGORY}}', category);
+      let tabId, prompt, query, category;
+      if (task) {
+        if (taskTab.tabId === undefined) { taskTab.tabId = fixtureTab(preflight, options, task.startPage); taskTab.keep = new Set(tabsOf(preflight.tabs).map(tab => tab.tabId)); }
+        tabId = taskTab.tabId;
+        await fixtureRequest(options, '/__reset?seed=' + seed, 'POST');
+        // Load the start page after the seeded reset so it shows this run's data and no state of an earlier run.
+        preparation = await prepareTaskTab((name, args) => probe.call(name, args), { fixtureUrl: options.fixtureUrl, startPage: task.startPage, tabId, tabs: tabsOf(preflight.tabs), keep: taskTab.keep });
+        params = task.params(seed);
+        prompt = task.prompt({ fixtureUrl: options.fixtureUrl, tabId, params });
+      } else {
+        tabId = fixtureTab(preflight, options);
+        await fixtureRequest(options, '/__reset', 'POST');
+        query = '합성 검색어 ' + index;
+        category = '도서';
+        prompt = template.replaceAll('{{FIXTURE_URL}}', options.fixtureUrl).replaceAll('{{TAB_ID}}', String(tabId)).replaceAll('{{QUERY}}', query).replaceAll('{{CATEGORY}}', category);
+      }
       const title = 'AgentBrowser synthetic run ' + index;
       // v2 takes the model from the isolated config, so no id is on the command line.
       // v1 logs ERROR lines so a silently retried model failure stops the run instead of reaching the deadline.
@@ -323,12 +346,13 @@ async function main() {
       await writeScrubbed(join(resultDir, 'run-' + index + '.jsonl'), run.stdout);
       await writeScrubbed(join(resultDir, 'run-' + index + '.stderr.log'), run.stderr);
       const fixtureLog = await fixtureRequest(options, '/__log');
-      const finalTabs = options.taskMode === 'goal' ? await probe.call('browser_tabs', { action: 'list' }) : undefined;
-      const scores = (options.taskMode === 'goal' ? scoreGoalRun : scoreRun)({ events: run.events, fixtureLog, preflight, exitCode: run.exitCode, query, category, fixtureUrl: options.fixtureUrl, initialTabId: tabId, finalTabs, paid });
+      const finalTabs = task || options.taskMode === 'goal' ? await probe.call('browser_tabs', { action: 'list' }) : undefined;
+      const scores = task ? scoreTaskRun({ task, params, events: run.events, fixtureLog, preflight, finalTabs, exitCode: run.exitCode, initialTabId: tabId, fixtureUrl: options.fixtureUrl, paid })
+        : (options.taskMode === 'goal' ? scoreGoalRun : scoreRun)({ events: run.events, fixtureLog, preflight, exitCode: run.exitCode, query, category, fixtureUrl: options.fixtureUrl, initialTabId: tabId, finalTabs, paid });
       const sessionIds = [...new Set(run.events.map(event => event.sessionID ?? event.part?.sessionID).filter(Boolean))];
       const cost = runCost(run.events); spent += cost;
       const observed = observedCodeMode(run.events);
-      const record = { index, exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
+      const record = { index, ...(task ? { task: task.id, seed, preparation, finalTabs: tabsOf(finalTabs).map(({ tabId, url }) => ({ tabId, url })) } : {}), exitCode: run.exitCode, signal: run.signal, stopReason: run.stopReason, window: run.window, observedCodeMode: observed, sessionIds, scores, metrics: collectModelMetrics(run.events, run.elapsedMs), costUsd: cost, spentUsd: spent };
       if (paid && spent >= budget) record.stopReason ??= 'Paid budget reached';
       // OpenCode silently falls back to native tools when Code Mode cannot run; that is not the requested measurement.
       if (observed !== 'unknown' && observed !== expectedMode) record.stopReason ??= 'Requested Code Mode ' + expectedMode + ', but the run used ' + observed;
@@ -359,7 +383,7 @@ async function main() {
       if (record.stopReason || run.exitCode !== 0 || run.events.some(event => event.type === 'error')) break;
     } catch (error) {
       const metrics = run ? collectModelMetrics(run.events, run.elapsedMs) : null;
-      const failed = { index, exitCode: run?.exitCode ?? null, stopReason: error.message, window: run?.window ?? null, metrics,
+      const failed = { index, ...(task ? { task: task.id, seed, preparation: preparation ?? null } : {}), exitCode: run?.exitCode ?? null, stopReason: error.message, window: run?.window ?? null, metrics,
         scores: { communication: { success: preflight?.browserConnected === true }, tools: { success: false, passed: metrics ? metrics.toolCalls - metrics.failedTools : 0, total: metrics?.toolCalls ?? 0 }, model: { success: false } } };
       await jsonFile(join(resultDir, 'run-' + index + '.json'), failed);
       summary.runs.push(failed);
