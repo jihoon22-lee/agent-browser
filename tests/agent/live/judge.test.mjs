@@ -127,6 +127,8 @@ const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
 if (args[0] === 'run' && mode === 'hang') sleep(60000);
 if (mode === 'image-fail' && files[0] === 'image-1.png') process.exit(1);
 if (mode === 'image-fail' && files.length) sleep(300);
+const limited = path.join(__dirname, 'limited');
+if ((mode === 'rate-always' || (mode === 'rate-once' && !fs.existsSync(limited))) && files.length) { fs.writeFileSync(limited, '1'); console.log(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { statusCode: 429, message: 'rate limit' } } })); process.exit(0); }
 let text;
 if (system.startsWith('You are an expert tasked')) text = '**Key Points**:\\n1. Open the item\\n2. Read the price';
 else if (system.startsWith('You are an expert evaluator')) text = '**Reasoning**: Image ' + files.join(',') + ' via ' + config.model + '\\n**Score**: ' + (prompt.includes('Task') ? (files[0].endsWith('-2.png') ? 2 : 5) : 1);
@@ -224,6 +226,22 @@ test('SIGTERM during a call stops the process group and deletes the temp root', 
   assert(f.calls().some(call => call.args[0] === 'run'), 'the hanging model call started');
   child.kill('SIGTERM');
   assert.deepEqual(await exited, { code: 143, signal: null });
+  assert.deepEqual(readdirSync(f.tmp), []);
+});
+
+test('a provider rate limit is retried after a pause in a fresh root; a persistent one is an error', async (t) => {
+  const f = fixture(t);
+  const options = { task: 'Find X.', actions: ['Open'], screenshots: f.screenshots.slice(0, 1), opencode: f.opencode, globalConfig: f.globalConfig, model, permittedProvider: 'synthvendor', tmp: f.tmp, retryDelaysMs: [50, 50] };
+  writeFileSync(join(f.bin, 'mode'), 'rate-once');
+  const once = await judgeTask(options);
+  assert.equal(once.status, 'success');
+  const homes = f.calls().filter(call => call.args[0] === 'run').map(call => call.home);
+  assert.equal(new Set(homes).size, homes.length, 'the retry runs in its own isolated root');
+  assert(homes.some(home => /image-1-retry1/.test(home)));
+  writeFileSync(join(f.bin, 'mode'), 'rate-always');
+  const always = await judgeTask(options);
+  assert.equal(always.status, 'error');
+  assert.match(always.error, /rate limit/);
   assert.deepEqual(readdirSync(f.tmp), []);
 });
 

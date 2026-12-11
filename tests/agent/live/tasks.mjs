@@ -93,16 +93,24 @@ export function quotas(counts, n) {
 
 /** Deterministic stratified sample by level: each stratum sorted by id, then shuffled with the seed. */
 export function sample(tasks, { n, seed }) {
+  const { order, quota } = ranked(tasks, { n, seed });
+  return LEVELS.flatMap(level => order[level].slice(0, quota[level] ?? 0));
+}
+
+/** The full seeded order of every level: the sample is each level's first `quota` tasks, the rest are
+ * its reserves in order. */
+export function ranked(tasks, { n, seed }) {
   if (!Number.isInteger(seed)) throw new Error('seed must be an integer');
   if (new Set(tasks.map(task => task.taskId)).size !== tasks.length) throw new Error('Duplicate task ids');
   const groups = Object.fromEntries(LEVELS.map(level => [level, tasks.filter(task => task.level === level).sort((a, b) => a.taskId < b.taskId ? -1 : 1)]));
   const quota = quotas(Object.fromEntries(LEVELS.map(level => [level, groups[level].length])), n);
   const random = seededRandom(seed);
-  return LEVELS.flatMap(level => {
+  const order = Object.fromEntries(LEVELS.map(level => {
     const group = [...groups[level]];
     for (let i = group.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [group[i], group[j]] = [group[j], group[i]]; }
-    return group.slice(0, quota[level] ?? 0);
-  });
+    return [level, group];
+  }));
+  return { order, quota };
 }
 
 /** The committed form of a sample: ids and levels, no task text. */
