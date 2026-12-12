@@ -129,3 +129,53 @@ it("reports an unknown outcome when the page replaces the field while it is bein
   input.addEventListener("input", () => { if (input.value === "a") document.body.innerHTML = `<label for="q">Search</label><input id="q">`; });
   await expect(fill("Search", "abc", { typing: true })).rejects.toMatchObject({ code: "EXECUTION_UNKNOWN" });
 });
+
+it("goes on typing while the field's own row answers each key (a counter, a hint)", async () => {
+  document.body.innerHTML = `<ul><li><label for="t">Title</label><input id="t"><span id="count">0/100</span></li><li><label for="o">Other</label><input id="o"></li></ul>`;
+  const input = document.getElementById("t") as HTMLInputElement;
+  input.addEventListener("input", () => { document.getElementById("count")!.textContent = `${input.value.length}/100`; });
+  expect(await fill("Title", "abc", { typing: true })).toMatchObject({ executed: true, verified: { value: "abc", matches: true, typed: true } });
+  expect(document.getElementById("count")!.textContent).toBe("3/100");
+});
+
+it("gives each key the numbers a keyboard gives it, for pages that filter keys by them", async () => {
+  document.body.innerHTML = `<label for="n">Amount</label><input id="n"><label for="s">Note</label><input id="s">`;
+  const amount = document.getElementById("n") as HTMLInputElement;
+  // The usual digits-only field: keypress by charCode, keydown by keyCode.
+  amount.addEventListener("keypress", (event) => { if (event.charCode < 48 || event.charCode > 57) event.preventDefault(); });
+  amount.addEventListener("keydown", (event) => { if (event.keyCode === 0 || event.which === 0) event.preventDefault(); });
+  expect(await fill("Amount", "12a3", { typing: true })).toMatchObject({ verified: { value: "123", matches: false, typed: true } });
+  const note = document.getElementById("s") as HTMLInputElement, keys: [string, string, number, number, number, boolean][] = [];
+  for (const type of ["keydown", "keypress", "keyup"]) note.addEventListener(type, (event) => { const e = event as KeyboardEvent; keys.push([e.type, e.key, e.keyCode, e.which, e.charCode, e.shiftKey]); });
+  await fill("Note", "aZ ?", { typing: true });
+  expect(keys).toEqual([
+    ["keydown", "a", 65, 65, 0, false], ["keypress", "a", 97, 97, 97, false], ["keyup", "a", 65, 65, 0, false],
+    ["keydown", "Z", 90, 90, 0, true], ["keypress", "Z", 90, 90, 90, true], ["keyup", "Z", 90, 90, 0, true],
+    ["keydown", " ", 32, 32, 0, false], ["keypress", " ", 32, 32, 32, false], ["keyup", " ", 32, 32, 0, false],
+    ["keydown", "?", 191, 191, 0, true], ["keypress", "?", 63, 63, 63, true], ["keyup", "?", 191, 191, 0, true],
+  ]);
+  // `code` names the same key the numbers do, for pages that filter by it.
+  const codes: string[] = [];
+  note.addEventListener("keydown", (event) => { codes.push((event as KeyboardEvent).code); });
+  await fill("Note", "a1.!?", { typing: true });
+  expect(codes).toEqual(["KeyA", "Digit1", "Period", "Digit1", "Slash"]);
+});
+
+it("sends the owed change before a key pressed on another element, on a page that gets no blur", async () => {
+  document.body.innerHTML = `<label for="q">Search</label><input id="q"><button>Go</button>`;
+  const input = document.getElementById("q") as HTMLInputElement, button = document.querySelector("button")!;
+  const order: string[] = [];
+  input.addEventListener("change", () => order.push("change"));
+  button.addEventListener("keydown", () => order.push("keydown"));
+  button.addEventListener("click", () => order.push("click"));
+  // A document that is not focused (the side panel is) fires no blur when focus moves inside it.
+  const swallow = (event: Event) => event.stopImmediatePropagation();
+  window.addEventListener("blur", swallow, true);
+  try {
+    await fill("Search", "ab", { typing: true });
+    await runAction("press", { ref: refOf("Go"), key: "Enter", generation: 1, waitFor: { text: "Go", timeoutMs: 1 } });
+  } finally { window.removeEventListener("blur", swallow, true); }
+  expect(order[0]).toBe("change");
+  expect(order.filter((event) => event === "change")).toHaveLength(1);
+  expect(order).toContain("keydown");
+});

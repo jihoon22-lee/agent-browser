@@ -297,14 +297,30 @@ function oweChange(el: TextField, from: string) {
   el.addEventListener("blur", blur, true); el.addEventListener("keydown", enter, true);
   owed = { el, from, off: () => { el.removeEventListener("blur", blur, true); el.removeEventListener("keydown", enter, true); } };
 }
-const keyCode = (ch: string) => ch === "\n" ? "Enter" : ch === " " ? "Space" : /^[a-z]$/i.test(ch) ? `Key${ch.toUpperCase()}` : /^\d$/.test(ch) ? `Digit${ch}` : "";
+/** The US-layout keys that type the ASCII symbols: legacy number, the characters (the second is typed with Shift), `code`. */
+const SYMBOL_KEYS: [number, string, string][] = [[186, ";:", "Semicolon"], [187, "=+", "Equal"], [188, ",<", "Comma"], [189, "-_", "Minus"], [190, ".>", "Period"],
+  [191, "/?", "Slash"], [192, "`~", "Backquote"], [219, "[{", "BracketLeft"], [220, "\\|", "Backslash"], [221, "]}", "BracketRight"], [222, "'\"", "Quote"],
+  ...Array.from(")!@#$%^&*(", (shifted, digit): [number, string, string] => [48 + digit, `${digit}${shifted}`, `Digit${digit}`])];
+const SHIFTED = /^[A-Z~!@#$%^&*()_+{}|:"<>?]$/;
+/** The key a typed character comes from: its `code` and its keydown/keyup `keyCode`. "" and 0 for a
+ * character no US-layout key types. */
+function typedKey(ch: string): { code: string; number: number } {
+  if (ch === "\n") return { code: "Enter", number: 13 };
+  if (ch === " ") return { code: "Space", number: 32 };
+  if (/^[a-z]$/i.test(ch)) return { code: `Key${ch.toUpperCase()}`, number: ch.toUpperCase().charCodeAt(0) };
+  const key = SYMBOL_KEYS.find(([, chars]) => chars.includes(ch));
+  return key ? { code: key[2], number: key[0] } : { code: "", number: 0 };
+}
 /** Types `text` into an emptied field one character at a time: keydown, keypress, beforeinput, the
  * value, input, keyup. A key the page cancels, or one past maxLength, adds nothing, as in a browser.
  * These are DOM events (isTrusted false). `change` is left owed (see oweChange). */
 function typeText(el: TextField, text: string, p: P, signal: AbortSignal) {
+  // Between keys the field is judged as after any input ('target': the same element, authored identity
+  // and record), not by its record's text: a counter or suggestion that follows each key is the page
+  // answering the typing, not the field being recycled.
   const still = () => {
     checkCancelled(p, signal);
-    try { resolveRef(String(p.ref), false, 'dispatch'); }
+    try { resolveRef(String(p.ref), false, 'target'); }
     catch (error) {
       throw new ProtocolError('EXECUTION_UNKNOWN', 'Part of the text was typed, but the field changed before the rest. Inspect the page before continuing.', 'unsafe', { cause: error instanceof ProtocolError ? error.code : 'INTERNAL' });
     }
@@ -319,8 +335,12 @@ function typeText(el: TextField, text: string, p: P, signal: AbortSignal) {
     // Enter in a single-line field would submit its form; the field holds no line break either way.
     if (single && ch === "\n") continue;
     if (!still()) return;
+    // keydown/keyup carry the key's number and keypress the character's, as a keyboard's do: pages
+    // that filter keys still read keyCode, which and charCode.
+    const from = typedKey(ch);
+    const legacy = (type: string) => { const n = type === "keypress" ? (ch === "\n" ? 13 : ch.codePointAt(0)!) : from.number; return { keyCode: n, which: n, charCode: type === "keypress" ? n : 0 }; };
     const key = (type: string) => el.dispatchEvent(new KeyboardEvent(type, {
-      key: ch === "\n" ? "Enter" : ch, code: keyCode(ch), shiftKey: /^[A-Z]$/.test(ch), bubbles: true, cancelable: true, composed: true }));
+      key: ch === "\n" ? "Enter" : ch, code: from.code, shiftKey: SHIFTED.test(ch), ...legacy(type), bubbles: true, cancelable: true, composed: true }));
     const line = ch === "\n", inputType = line ? "insertLineBreak" : "insertText", data = line ? null : ch;
     const pressed = key("keydown") && still() && key("keypress") && still();
     const fits = el.maxLength < 0 || el.value.length + ch.length <= el.maxLength;
@@ -674,6 +694,9 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_select works on select, checkbox and radio elements.");
     }
     case "press": {
+      // A key on another element acts on what the typed field holds: its owed change goes first. A page
+      // that is not focused gets no blur when this press moves focus.
+      if (p.ref) commitTypedUnless(resolveRef(String(p.ref)));
       if (p.trusted === true && (trustedFrame() || p.trustedFrames === true)) {
         // The same checks as a DOM key press run first: a real key must not reach another element.
         preparePress(p, assertInteractable);
