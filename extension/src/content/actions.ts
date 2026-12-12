@@ -7,6 +7,7 @@ import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
 import { observePage } from "./observe";
+import { markPage } from "./snapshot";
 import { INPUT_TEXT, keyOf, preparePress, pressKey } from "./keyboard";
 import { cancellationError, cancelCommands, checkCancelled, withCommandCancellation, type CommandScope } from "./cancellation";
 
@@ -355,6 +356,9 @@ async function dragOnto(el: Element, target: Element, p: P, signal: AbortSignal)
 }
 
 async function executeAction(method: string, p: P, signal: AbortSignal): Promise<Record<string, unknown>> {
+  // What an input brings onto the page (suggestions, revealed fields, loaded rows) is reported after
+  // it by an `appeared` read: note what the page shows before the input changes it.
+  if (method === "fill" || method === "select" || method === "scroll") markPage(hasLayout());
   switch (method) {
     case "link": {
       const el=resolveRef(String(p.ref));

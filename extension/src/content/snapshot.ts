@@ -1,5 +1,5 @@
-import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
-import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
+import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache, type StyleCache } from "./dom";
+import { baselineOf, keepSide, refResolves, registerTable, RefTable, SIDE_REFS, sideTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
 
@@ -200,27 +200,67 @@ function aroundMatch(line: string, query: string): string {
   return `${start > 0 ? "…" : ""}${safeSlice(collapsed, start, start + 298)}${start + 298 < collapsed.length ? "…" : ""}`;
 }
 
-export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number }): FrameSnapshot {
+/** A subtree that shows nothing: no element in it is counted. */
+const hiddenSubtree = (cache: StyleCache) => (el: Element) => {
+  if ((el as HTMLElement).hidden) return true;
+  let cs = cache.style.get(el);
+  if (!cs) { cs = getComputedStyle(el); cache.style.set(el, cs); }
+  return cs.display === "none";
+};
+/** What a snapshot counts an element as, or undefined when it does not count it. */
+function counted(el: Element, checkLayout: boolean, cache: StyleCache): { pointer: boolean } | undefined {
+  const interactive = isInteractive(el);
+  const isTable = el.tagName === "TABLE" || el.matches('[role="table"],[role="grid"]');
+  const pointer = !interactive && !isTable && isPointerTarget(el, cache);
+  return (interactive || isTable || pointer) && isRendered(el, { checkLayout, cache }) ? { pointer } : undefined;
+}
+
+/** The frame just before an input (fill, select, scroll): every element a snapshot would then have
+ * counted. An `appeared` read lists what the page shows now and did not show then. */
+let mark: { at: number; had: WeakSet<Element>; checkLayout: boolean } | undefined;
+/** A mark is the page before one input. Its read follows within seconds; an older mark belongs to an
+ * input whose read never came (a batch step), and what appeared since then is not this input's doing. */
+const MARK_MS = 10_000;
+export function markPage(checkLayout: boolean) {
+  const had = new WeakSet<Element>(), cache = createStyleCache();
+  walkDeep(document, el => { if (counted(el, checkLayout, cache)) had.add(el); }, false, hiddenSubtree(cache));
+  mark = { at: Date.now(), had, checkLayout };
+}
+export function clearMark() { mark = undefined; }
+
+export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; appeared?: boolean }): FrameSnapshot {
+  // `appeared` lists only the elements that are on the page now and were not when the last input began
+  // (`markPage`), with no page text. Their refs are side refs: this read is no snapshot of the page, so
+  // it must not push out one the model still holds refs from. A frame with no mark, or no snapshot yet
+  // to number refs after, lists nothing.
+  const marked = o.appeared && mark && Date.now() - mark.at <= MARK_MS ? mark : undefined;
+  if (o.appeared) mark = undefined;
+  const side = marked ? sideTable() : undefined;
+  if (o.appeared && !side) return {
+    frameId: o.frameId, url: clipText(location.href, 2048), title: clipText(document.title, 256), text: sliceText("", 0, 0),
+    elements: [], elementsTruncated: false, elementsTotal: 0, elementsOffset: 0, elementsNextOffset: null, limits: [],
+  };
+  const checkLayout = marked ? marked.checkLayout : o.checkLayout;
   // `since` names an earlier snapshot of this frame: only what changed since then is listed.
-  const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
-  const query = !base && o.query ? clipText(fold(o.query), 80) : "";
+  const base = !side && typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
+  const query = !side && !base && o.query ? clipText(fold(o.query), 80) : "";
   const rows = new Map<Element, string>();
   const records = new Map<Element, RecordObservation>();
   const names: NameCache = new WeakMap();
   const styleCache = createStyleCache();
-  const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
-  const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
+  const max = Math.max(1, Math.min(o.maxElements ?? 150, side ? SIDE_REFS : 150));
+  const offset = side ? 0 : Math.max(0, Math.floor(o.elementOffset ?? 0));
   // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
-  const table = new RefTable(o.snapshotId, o.frameId, offset);
+  const table = side ?? new RefTable(o.snapshotId, o.frameId, offset);
   const elements: SnapElement[] = [];
   const nodes: Element[] = [];
   const limits = new Set<string>();
-  if (typeof o.since === "number" && !base) limits.add("since-unavailable");
+  if (!side && typeof o.since === "number" && !base) limits.add("since-unavailable");
   const clip = (value: string, size: number) => {
     if (value.length > size) { limits.add("element-fields-truncated"); return clipText(value, size); }
     return value;
   };
-  const page = pageText(document);
+  const page = side ? "" : pageText(document);
   if (base && base.text === null) limits.add("since-text-unavailable");
   // A query keeps only the lines that mention it, so a long page costs only what was asked for.
   // A diff keeps only the lines added or removed since the earlier snapshot.
@@ -260,19 +300,12 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   let usedChars = JSON.stringify(result).length, usedBytes = utf8Bytes(JSON.stringify(result));
   // A PDF or image tab is a viewer around content the DOM does not hold.
   if (document.contentType && !/^text\/|html|xml/i.test(document.contentType)) limits.add("document-content-not-readable");
-  const skipSubtree = (el: Element) => {
-    if ((el as HTMLElement).hidden) return true;
-    let cs = styleCache.style.get(el);
-    if (!cs) { cs = getComputedStyle(el); styleCache.style.set(el, cs); }
-    return cs.display === "none";
-  };
   walkDeep(document, (el, inShadow) => {
     if (el.tagName === "CANVAS") limits.add("canvas-content-not-readable");
     if ((el.tagName === "EMBED" || el.tagName === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
-    const interactive = isInteractive(el);
-    const isTable = el.tagName === "TABLE" || el.matches('[role="table"],[role="grid"]');
-    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
-    if ((!interactive && !isTable && !pointer) || !isRendered(el, { checkLayout: o.checkLayout, cache: styleCache })) return;
+    const kind = counted(el, checkLayout, styleCache);
+    if (!kind || marked?.had.has(el)) return;
+    const { pointer } = kind;
     const entry: BaselineEntry = { node: new WeakRef(el), print: fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el)) };
     if (entries.length < BASELINE_ELEMENTS) entries.push(entry);
     let change: SnapElement["change"];
@@ -341,7 +374,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     e.ref = table.add(el, records, names);
     Object.assign(entry, { ref: e.ref, role: e.role, name: e.name });
     elements.push(e); nodes.push(el); shown.push(entry);
-  }, false, skipSubtree);
+  }, false, hiddenSubtree(styleCache));
   if (base && before) {
     const removed = base.entries.filter(entry => entry.ref && !seen.has(entry));
     result.diff = { since: o.since!, ...counts, removedTotal: removed.length,
@@ -391,8 +424,9 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const next = offset + elements.length;
   result.elementsTruncated = next < result.elementsTotal;
   result.elementsNextOffset = result.elementsTruncated ? next : null;
-  if (!query && !base) table.nextOffset = result.elementsNextOffset;
   result.limits = [...limits];
+  if (side) { if (elements.length) keepSide(side); return result; }
+  if (!query && !base) table.nextOffset = result.elementsNextOffset;
   if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: page.length <= BASELINE_TEXT ? page : null };
   registerTable(table);
   return result;
