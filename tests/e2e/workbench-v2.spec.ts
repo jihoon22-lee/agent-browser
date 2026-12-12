@@ -249,12 +249,16 @@ for (const [label, delay] of [["", 0], [" when the log replay lands after the sn
   api.emit("session.step.started", { sessionID: id, assistantMessageID: mid, agent: "build", model: { providerID: "fixture", id: "fixture" }, started: now }, id);
   api.emit("session.text.started", { sessionID: id, assistantMessageID: mid, ordinal: 0 }, id);
   api.emit("session.text.delta", { sessionID: id, assistantMessageID: mid, ordinal: 0, delta: "첫 조각 " }, id);
+  // The server's message list holds the answer so far. The panel's first log sync of this new session reads that
+  // list, and it may land after these events: a list without the message would take the streamed reply off the screen.
+  const sofar = (text: string) => api.saveMessage(id, { id: mid, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: now }, content: [{ type: "text", text }] });
+  sofar("첫 조각 ");
   const reply = panel.locator(`article.message.assistant[data-message-id="${mid}"]`);
   await expect(reply).toContainText("첫 조각");
   // Cut both streams mid-answer; the server goes on writing while the panel is away.
   api.disconnectEvents();
   api.emit("session.text.delta", { sessionID: id, assistantMessageID: mid, ordinal: 0, delta: "둘째 조각" }, id);
-  api.saveMessage(id, { id: mid, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: now }, content: [{ type: "text", text: "첫 조각 둘째 조각" }] });
+  sofar("첫 조각 둘째 조각");
   await expect(reply).toContainText("첫 조각 둘째 조각");
   // Still streaming: no end event has come, so nothing self-heals the text. Hold the check for a while.
   for (let i = 0; i < 10 + delay / 300; i++) {
