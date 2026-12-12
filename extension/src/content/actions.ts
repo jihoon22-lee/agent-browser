@@ -2,7 +2,7 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep } from "./dom";
+import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
@@ -44,6 +44,16 @@ function topAt({ clientX: x, clientY: y }: Point): Element | null {
     const inner: Element | null = top.shadowRoot.elementFromPoint(x, y);
     if (!inner || inner === top) break;
     top = inner;
+  }
+  // Bare text slotted into a shadow tree is hit-tested as its host, while the pointer event goes to the
+  // slot that shows it (a web-component button's label): the hit is that slot.
+  if (top?.shadowRoot) {
+    for (const node of top.childNodes) {
+      const slot = node instanceof Text ? node.assignedSlot : null;
+      if (!slot) continue;
+      const range = document.createRange(); range.selectNodeContents(node);
+      if ([...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return slot;
+    }
   }
   return top;
 }
@@ -116,23 +126,7 @@ const controlRole = (node: Element) => isInteractive(node) ? roleOf(node) : "cli
 /** What tells an unnamed control apart: a close mark is often a bare icon whose id or class is all the page says about it. */
 const controlHint = (node: Element) => clipText(`${node.id} ${node.getAttribute("class") ?? ""}`.replace(/\s+/g, " ").trim(), 60);
 const DIALOG = "dialog, [role=dialog], [role=alertdialog], [aria-modal=true]";
-/** Child nodes as the page shows them: a host's open root stands in for its light children and a slot shows what is assigned to it. */
-function shownNodes(node: Element): Node[] {
-  if (node instanceof HTMLSlotElement) { const assigned = node.assignedNodes({ flatten: true }); if (assigned.length) return assigned; }
-  return [...(node.shadowRoot ?? node).childNodes];
-}
 const shownChildren = (node: Element) => shownNodes(node).filter((child): child is Element => child instanceof Element);
-/** The start of a layer's shown text, one space between elements. */
-function shownText(layer: Element): string {
-  let text = "";
-  const visit = (node: Node) => {
-    if (text.length > 400) return;
-    if (node.nodeType === Node.TEXT_NODE) text += node.textContent ?? "";
-    else if (node instanceof Element && !node.matches("script, style, noscript, template")) { for (const child of shownNodes(node)) visit(child); text += " "; }
-  };
-  visit(layer);
-  return text.replace(/\s+/g, " ").trim();
-}
 /** The layer `top` belongs to and the controls a user would answer it with. The layer is the nearest
  * ancestor of the covering element that is a dialog or stays fixed over the page; failing that, the
  * nearest one holding a control. It never reaches an ancestor of the covered target. A dialog or fixed

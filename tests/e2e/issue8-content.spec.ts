@@ -204,6 +204,25 @@ test('a target under a web-component dialog is answered with the controls slotte
   expect(await page.locator('x-consent').count()).toBe(0);
   await world.ok('browser_click',{operationId,ref:idle});
 });
+test('a web-component button is named by the label slotted into it',async()=>{
+  const page=await world.open('hit-target.html');
+  // Design-system buttons keep the real <button> in a shadow root and show the host's text through a slot.
+  await page.evaluate(()=>{
+    for(const [id,label] of [['ok','Accept All'],['no','Required Only']]){
+      const host=document.createElement('x-button');
+      host.id=id; host.textContent=label;
+      host.attachShadow({mode:'open'}).innerHTML='<button class="root"><span class="label"><slot></slot></span></button>';
+      document.querySelector('main')!.prepend(host);
+    }
+    (window as any).pressed=[];
+    document.querySelector('#ok')!.shadowRoot!.querySelector('button')!.addEventListener('click',()=>(window as any).pressed.push('ok'));
+  });
+  const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
+  const names=snap.data.frames[0].elements.filter((e:any)=>e.inShadow).map((e:any)=>[e.role,e.name]);
+  expect(names).toEqual([['button','Required Only'],['button','Accept All']]);
+  await world.ok('browser_click',{operationId,find:'Accept All'});
+  expect(await page.evaluate(()=>(window as any).pressed)).toEqual(['ok']);
+});
 test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{
