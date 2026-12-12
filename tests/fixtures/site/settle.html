@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settling page</title>
+</head>
+<body>
+<h1>Settling page</h1>
+
+<!-- A route change after a click: the address changes first, the list renders later. -->
+<button id="filter">Show cheap</button>
+<button id="plain">Count</button>
+<p id="count">Count 0</p>
+<ul id="results"></ul>
+
+<!-- A search box that announces its suggestions: they come after a pause and a slow answer. -->
+<label for="city">City</label>
+<input id="city" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cities" autocomplete="off">
+<ul id="cities" role="listbox"></ul>
+<p id="picked">Picked none</p>
+
+<!-- A field nothing reacts to, a select that reveals a field, and one that leaves the page. -->
+<label for="note">Note</label>
+<input id="note">
+<label for="kind">Kind</label>
+<select id="kind"><option>Standard</option><option>Other</option></select>
+<div id="more"></div>
+<label for="go">Go to</label>
+<select id="go"><option value="">Stay</option><option value="changes.html">Changes</option></select>
+
+<!-- Fields that follow each key. -->
+<ul>
+  <li><label for="title">Title</label> <input id="title"> <span id="chars">0/100</span></li>
+  <li><label for="amount">Amount</label> <input id="amount"></li>
+</ul>
+<button id="save">Save</button>
+<p id="saved">Saved nothing</p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+$("plain").addEventListener("click", () => { $("count").textContent = "Count " + (Number($("count").textContent.slice(6)) + 1); });
+$("filter").addEventListener("click", () => {
+  setTimeout(() => history.pushState({}, "", "?filter=cheap"), 300);
+  setTimeout(() => { $("results").innerHTML = "<li><a href='#a'>Cheap hotel A</a></li><li><a href='#b'>Cheap hotel B</a></li>"; }, 650);
+});
+let pause;
+$("city").addEventListener("input", (event) => {
+  clearTimeout(pause);
+  const typed = event.target.value;
+  // A debounce, then the time a request takes.
+  pause = setTimeout(() => setTimeout(() => {
+    $("city").setAttribute("aria-expanded", "true");
+    $("cities").innerHTML = ["Seoul Station", "Seoul Forest"].filter(name => name.toLowerCase().startsWith(typed.toLowerCase()))
+      .map(name => `<li role="option" tabindex="-1">${name}</li>`).join("");
+  }, 250), 300);
+});
+$("cities").addEventListener("click", (event) => { $("picked").textContent = "Picked " + event.target.textContent; });
+$("kind").addEventListener("change", (event) => {
+  $("more").innerHTML = event.target.value === "Other" ? "<label for='other'>Other kind</label> <input id='other'>" : "";
+});
+// Leaves the page a moment after the choice, as a handler that first saves something does.
+$("go").addEventListener("change", (event) => { const to = event.target.value; if (to) setTimeout(() => { location.href = to; }, 150); });
+$("title").addEventListener("input", (event) => { $("chars").textContent = event.target.value.length + "/100"; });
+$("amount").addEventListener("keypress", (event) => { if (event.charCode < 48 || event.charCode > 57) event.preventDefault(); });
+let committed = "";
+$("title").addEventListener("change", (event) => { committed = event.target.value; });
+$("save").addEventListener("click", () => { $("saved").textContent = "Saved " + (committed || "nothing"); });
+</script>
+</body>
+</html>
