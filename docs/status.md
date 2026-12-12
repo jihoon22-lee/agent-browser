@@ -30,6 +30,28 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **운영 설치:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.9.1`, 포트 4317, Startup 바로 가기 유지(해시가 설치 기록과 같음), `Kept`·`Skipped` 없음. 토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필(`runtime.json` 바이트 동일)이 그대로이고, 새 Bridge(`app\0.9.1-e9d5be532b70`)가 4317에서 듣는다. `status`는 `serverVersion: 0.9.1`, `doctor`는 `ok: true`(Bridge 0.9.1 인증, WSL 사전 조건 통과, 프로필의 OpenCode는 v2 2.5.1, 런타임은 중지 상태)다. 설치된 확장 폴더의 manifest는 0.9.1이다. 이전 버전 폴더는 `app\0.9.0-…`만 남았다. OpenCode 런타임은 시작하지 않았다.
 - **확장 반영:** 설치된 확장 폴더의 파일은 0.9.1로 바뀌었다. 확장은 자기보다 높은 버전의 Bridge에 처음 연결하면 스스로 한 번 다시 읽으므로(`reloadIfOutdated`), Chrome의 확장이 Bridge 0.9.1에 연결되는 때에 0.9.1로 바뀐다. 확인 시점(업데이트 직후와 그 몇 분 뒤)에 확장이 Bridge에 연결돼 있지 않아 이 PC에서 그 전환을 직접 보지는 못했다. `chrome://extensions`에 버전이 0.9.0으로 남아 있으면 거기서 새로고침을 한 번 누르면 된다. 확장이 0.9.0인 동안에는 확장 쪽 변경(가려진 대상의 컨트롤, 웹 컴포넌트 버튼 이름, 키 이름·일시 정지)이 적용되지 않는다.
 
+## 관찰·입력 개선 3가지 — 구현, 미측정 (초안 PR, 2026-12-12)
+
+코드 검토에서 먼저 할 것으로 꼽은 세 가지를 커밋 하나씩으로 만들었다. 브랜치 `feat/action-observation-and-typing`, `main`(`8357d24`) 기준. 병합하지 않았고, 효과는 재지 않았다.
+
+### 만든 것
+
+- **멈춘 화면을 읽는 스냅샷 (`882403e`):** 결과에 붙는 스냅샷이 최상위 문서의 DOM 변화가 0.4초 멈출 때까지(최대 2.5초) 기다린 뒤 읽는다(`quietMs`).
+- **입력이 불러온 요소 (`dde40a3`):** 단독 `browser_fill`·`browser_select`·`browser_scroll` 결과에 그 입력 뒤 새로 나타난 요소를 `data.appeared`로 20개까지 싣는다. 들고 있던 ref는 밀려나지 않는다.
+- **글자 단위 입력 (`8310419`):** `browser_fill`의 `typing:true`가 한 글자씩 키 이벤트와 함께 넣고 change는 포커스가 떠날 때 보낸다. 주지 않으면 전과 같다.
+
+### 검증 (Linux 클라우드 작업 공간, 실제 실행)
+
+- 마지막 커밋에서: Extension 단위 테스트 109 files / 1,406 tests 통과, `tsc --noEmit`, Extension build, E2E 타입 검사(`pnpm --filter agent-browser-e2e check`), `cargo test --offline --locked -p agent-browser-bridge` 455개 통과(1개는 원래 ignored), `cargo clippy … -D warnings`, `node --test scripts/ci-checks.test.mjs`, `python3 tests/install/package_release_test.py`, `node scripts/ci-checks.mjs`, `git diff --check`.
+- 커밋별로: `882403e`만 있을 때 Extension 1,390 tests·`tsc`·Bridge 453개 통과, `dde40a3`까지 있을 때 Extension 1,397 tests·`tsc`·Bridge 전체·clippy 통과.
+- CI의 synthetic Node regressions 133개 중 132개 통과. `tests/agent/runner-process.test.mjs`의 "v2 runner deletes the copied config and stops OpenCode on SIGTERM" 1개는 이 작업 공간에서 실패했고, 바꾸기 전 `main`(`8357d24`)에서도 같은 자리에서 같은 식으로 실패했다. 이 변경이 건드리는 파일이 아니다.
+
+### 실행하지 않은 것
+
+- **Playwright Chromium E2E 전체, synthetic 품질 지표(`bench:browser`), Windows 네이티브 테스트·패키징:** 이 작업 공간은 브라우저 내려받기가 막혀 있어 실제 브라우저로는 한 번도 돌리지 못했다. PR의 CI가 처음 실행한다.
+- **실사이트 측정(`tests/agent/live/`)과 `eval:browser`:** OpenCode와 모델이 필요해 실행하지 않았다. 세 변경 모두 실사이트에서의 효과(과제 성공률, 호출 수, 실패 호출 비율)는 모른다. 과제별 실행 간 차이가 크므로 커밋마다 과제당 3회 이상 돌려 전후를 비교해야 한다.
+- **실제 Chrome에서의 동작:** 0.4초 고요 대기가 늘리는 시간, `data.appeared`가 자동완성·무한 스크롤 사이트에서 싣는 내용, `typing`에 대한 실제 프레임워크(React·Vue·Angular 입력 칸)의 반응은 jsdom 단위 테스트로만 확인했다. jsdom에는 레이아웃과 포커스 이벤트의 실제 동작이 없다.
+
 ## 실패 호출 줄이기 — 구현·실사이트 재측정 (v0.9.1에 포함, 2026-12-12)
 
 v0.9.0 실사이트 측정에서 브라우저 도구 호출의 약 20%가 실패로 끝난 것을 줄이려는 묶음이다. [PR #84](https://github.com/jihoon22-lee/agent-browser/pull/84)를 병합 커밋 **`0d52a0aae08af4051c2adec2eac44f3ae8fa93cc`** 로 main에 반영했다. PR의 마지막 커밋 `28eb32d` CI는 Linux 14m47s·Windows 28m14s로 통과했다(첫 push의 Linux 작업은 새 E2E 테스트의 타입 오류로 실패해 고쳤고, 그 뒤 `pnpm --filter agent-browser-e2e check`와 CI의 Node 회귀 묶음 133개를 로컬에서도 돌렸다). 같은 100개 과제로 다시 재서 **겨냥한 실패 종류는 줄었지만 전체 실패율·모델 왕복·토큰·성공 판정은 실행 간 변동 범위 안**이라는 결과를 얻었다. v0.9.1로 게시했다(위).

@@ -654,7 +654,8 @@ fn finish(state: &ServerState, name: &str, op_id: &str, class: CommandClass, ori
 }
 
 /// Page-changing tools return the page they produced, so the model needs no extra snapshot call.
-/// Unchanged pages keep their refs, so an unchanged click returns none and saves context.
+/// Unchanged pages keep their refs, so an unchanged click returns none and saves context. A fill,
+/// select or scroll returns no snapshot either, only the elements it brought up (`add_appeared`).
 pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) -> bool {
     if outcome.verified["dialogPending"] == true { return false; }
     match name {
@@ -672,6 +673,40 @@ pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) ->
 /// Follow-up snapshots ride on every page-changing action; on busy pages the next step rarely
 /// needs more than the first screenful of controls, and elementsNextOffset says how to read on.
 pub(crate) const FOLLOW_UP_MAX_ELEMENTS: u64 = 40;
+/// An action's page is often still rendering when the action returns (a list filling in, a panel
+/// opening). The attached snapshot waits until the page has stopped changing, at most this long;
+/// the extension shortens the wait to what the reply window leaves.
+pub(crate) const FOLLOW_UP_QUIET_MS: u64 = 2500;
+
+/// A fill, select or scroll usually leaves the page as it was, so its result carries no snapshot.
+/// What it does bring up (the suggestions under a search box, the fields a choice reveals, the rows
+/// a scroll loads) is what the next action needs: the result lists those elements, at most this many.
+pub(crate) const APPEARED_MAX_ELEMENTS: usize = 20;
+/// Suggestions arrive after a debounce and a request; the read waits this long at most for them.
+pub(crate) const APPEARED_QUIET_MS: u64 = 1500;
+pub(super) const APPEARED_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Lists in `data.appeared` the elements the action brought onto the page, with refs that work as a
+/// snapshot's do. It is not a look at the page: the refs the model holds stay as they are, and the
+/// observation gate is not lifted. Nothing is attached when nothing appeared or the read fails; the
+/// action itself has succeeded either way.
+async fn add_appeared(state: &ServerState, op_id: &str, outcome: &mut ToolOutcome) {
+    let params = json!({ "appeared": true, "maxChars": 1, "quietMs": APPEARED_QUIET_MS, "maxElements": APPEARED_MAX_ELEMENTS }).as_object().cloned().expect("object");
+    let Ok(queued) = queue_operation_tool(state, op_id, "browser.snapshot", params, CommandClass::Read, APPEARED_TIMEOUT) else { return };
+    let origin = queued.origin.clone();
+    let read = finish(state, "browser_snapshot", op_id, CommandClass::Read, &origin, queued.wait().await, false);
+    if !read.ok { return; }
+    let frames = || read.data["frames"].as_array().into_iter().flatten();
+    let elements: Vec<&Value> = frames().flat_map(|frame| frame["elements"].as_array().into_iter().flatten()).take(APPEARED_MAX_ELEMENTS).collect();
+    if elements.is_empty() { return; }
+    let total: u64 = frames().map(|frame| frame["elementsTotal"].as_u64().unwrap_or(0)).sum();
+    let mut appeared = json!({ "note": "Elements this action brought onto the page. Their refs work like snapshot refs; the refs you hold are unchanged.", "elements": elements });
+    if total > elements.len() as u64 { appeared["total"] = json!(total); }
+    if !outcome.data.is_object() {
+        outcome.data = if outcome.data.is_null() { json!({}) } else { json!({ "result": outcome.data.take() }) };
+    }
+    outcome.data["appeared"] = appeared;
+}
 
 async fn follow_up_snapshot(state: &ServerState, op_id: &str, element_offset: Option<u64>) -> Result<Value, RpcError> {
     let (data, origin) = unobserved_follow_up(state, op_id, element_offset).await?;
@@ -691,8 +726,9 @@ pub(super) fn unlisted_offset(error: Option<&RpcError>) -> Option<u64> {
 /// for size calls `observe_shown` only once it is sure the model receives it.
 pub(super) async fn unobserved_follow_up(state: &ServerState, op_id: &str, element_offset: Option<u64>) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
-    // link click finish committing the next document before it is read.
-    let mut params = json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
+    // link click finish committing the next document before it is read; quietMs lets that
+    // document, or the one the action changed in place, finish rendering.
+    let mut params = json!({ "maxChars": 1500, "settleMs": 6000, "quietMs": FOLLOW_UP_QUIET_MS, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
     if let Some(offset) = element_offset { params.insert("elementOffset".into(), json!(offset)); }
     let queued = queue_operation_tool(state, op_id, "browser.snapshot", params, CommandClass::Read, FOLLOW_UP_TIMEOUT)?;
     let origin = queued.origin.clone();
@@ -719,6 +755,10 @@ pub(super) fn fields_hint(snapshot: &Value) -> Option<String> {
 async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, outcome: &mut ToolOutcome) {
     // A batch attaches its own: it knows whether a snapshot step already read the changed page.
     if name == "browser_batch" { return; }
+    if outcome.ok && matches!(name, "browser_fill" | "browser_select" | "browser_scroll") && outcome.verified["dialogPending"] != true {
+        if let Some(op_id) = outcome.operation_id.clone() { add_appeared(state, &op_id, outcome).await; }
+        return;
+    }
     let stale_write = !outcome.ok && tools::class_of(name, args) == CommandClass::Write
         && outcome.executed == Executed::No
         && outcome.verified["dialogPending"] != true
@@ -911,6 +951,8 @@ mod tests {
         assert!(futures_util::poll!(clicked.as_mut()).is_pending());
         let Envelope::Req { method, params, .. } = next(&mut rx) else { panic!() };
         assert_eq!((method.as_str(), params["replyWithinMs"].as_u64()), ("browser.snapshot", Some(FOLLOW_UP_TIMEOUT.as_millis() as u64)));
+        assert_eq!(params["quietMs"].as_u64(), Some(FOLLOW_UP_QUIET_MS), "the attached snapshot waits for the page to stop changing: {params}");
+        assert!(Duration::from_millis(FOLLOW_UP_QUIET_MS) < FOLLOW_UP_TIMEOUT, "and that wait fits inside its own reply window");
         state.ops.release(&op.id).unwrap();
         let op = state.ops.attach(1, "A").unwrap();
         let mut closing = Box::pin(call_tool(&state, "browser_tabs", json!({"action":"close","operationId":op.id})));

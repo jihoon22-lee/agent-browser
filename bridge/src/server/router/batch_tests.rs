@@ -1,7 +1,7 @@
 //! `browser_batch` and `find` against a fake browser that answers each command.
 use super::*;
 use crate::rpc::{parse_envelope, Envelope};
-use crate::server::router::{call_tool, call_tool_as, SEPARATE_TURN};
+use crate::server::router::{call_tool, call_tool_as, APPEARED_MAX_ELEMENTS, APPEARED_QUIET_MS, APPEARED_TIMEOUT, SEPARATE_TURN};
 use std::sync::Arc;
 
 type Answer = Option<(Duration, Result<Value, RpcError>)>;
@@ -693,7 +693,7 @@ async fn a_scroll_whose_ref_is_no_element_ref_scrolls_the_page() {
         call_tool(&state, "browser_scroll", json!({"operationId": op, "direction": "down", "ref": "region"})).await
     }), scrolled).await;
     assert!(single.outcome.ok, "{:?}", single.outcome.error);
-    assert_eq!(methods(&single), ["browser.scroll"]);
+    assert_eq!(methods(&single), ["browser.scroll", "browser.snapshot"], "the scroll, then the read of what it brought up");
     assert!(single.sent[0].1.get("ref").is_none(), "{}", single.sent[0].1);
     assert_eq!(single.outcome.data["note"], "`ref` was not an element ref, so the page was scrolled");
     // In a batch it is no ref from before a page change either, so the batch goes on.
@@ -725,4 +725,90 @@ async fn a_wait_with_only_a_time_is_a_pause() {
     let single = drive(|state, op| tokio::spawn(async move { call_tool(&state, "browser_wait", json!({"operationId": op, "timeoutMs": 3000})).await }), paused).await;
     assert!(single.outcome.ok, "{:?}", single.outcome.error);
     assert_eq!(methods(&single), ["browser.wait"]);
+}
+
+/// A fill, select or scroll returns no snapshot. What it brought onto the page (suggestions, revealed
+/// fields, loaded rows) comes with its result, so the next action needs no snapshot call.
+#[tokio::test]
+async fn an_input_returns_the_elements_it_brought_up() {
+    let input = |tool: &'static str, args: Value| move |state: Arc<ServerState>, op: String| tokio::spawn(async move {
+        let mut args = args;
+        args["operationId"] = json!(op);
+        call_tool(&state, tool, args).await
+    });
+    let suggestions = |_: &ServerState, _: &str, method: &str, _: &Value| match method {
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[
+            {"frameId":0,"elements":[{"ref":"s1f0e1000001","role":"option","name":"서울역"},{"ref":"s1f0e1000002","role":"option","name":"서울대입구"}],"elementsTotal":2},
+            {"frameId":3,"elements":[],"elementsTotal":0}]})),
+        _ => now(json!({"executed":true,"verified":{"value":"서울"}})),
+    };
+    for (tool, method, args) in [
+        ("browser_fill", "browser.fill", json!({"ref":"s1f0e1","text":"서울"})),
+        ("browser_select", "browser.select", json!({"ref":"s1f0e3","option":"보통"})),
+        ("browser_scroll", "browser.scroll", json!({"direction":"down"})),
+    ] {
+        let run = drive(input(tool, args), suggestions).await;
+        assert!(run.outcome.ok, "{tool}: {:?}", run.outcome.error);
+        assert_eq!(methods(&run), [method, "browser.snapshot"], "{tool}");
+        let read = &run.sent[1].1;
+        assert_eq!(read["appeared"], true, "{tool}: {read}");
+        assert_eq!((read["quietMs"].as_u64(), read["maxElements"].as_u64(), read["replyWithinMs"].as_u64()),
+            (Some(APPEARED_QUIET_MS), Some(APPEARED_MAX_ELEMENTS as u64), Some(APPEARED_TIMEOUT.as_millis() as u64)), "{tool}: {read}");
+        assert!(read.get("settleMs").is_none(), "{tool}: an input commits no new document to wait for: {read}");
+        let appeared = &run.outcome.data["appeared"];
+        assert_eq!(appeared["elements"].as_array().map(Vec::len), Some(2), "{tool}: {}", run.outcome.data);
+        assert_eq!(appeared["elements"][1]["ref"], "s1f0e1000002", "{tool}");
+        assert!(appeared.get("total").is_none(), "{tool}: nothing was cut");
+        assert!(run.outcome.data.get("snapshot").is_none(), "{tool}: it is not a snapshot of the page");
+    }
+    // More than fit: the first ones, and how many there were.
+    let many = drive(input("browser_scroll", json!({"direction":"down"})), |_, _, method, _| match method {
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[
+            {"frameId":0,"elements":(0..15).map(|i| json!({"ref":format!("s1f0e{}", 1_000_001 + i),"role":"link","name":"row"})).collect::<Vec<_>>(),"elementsTotal":30},
+            {"frameId":3,"elements":(0..15).map(|i| json!({"ref":format!("s1f3e{}", 1_000_001 + i),"role":"link","name":"row"})).collect::<Vec<_>>(),"elementsTotal":15}]})),
+        _ => now(json!({"executed":true,"verified":{"moved":true}})),
+    }).await;
+    assert_eq!(many.outcome.data["appeared"]["elements"].as_array().map(Vec::len), Some(APPEARED_MAX_ELEMENTS));
+    assert_eq!(many.outcome.data["appeared"]["total"], 45);
+    // Nothing appeared, or the read failed: the action succeeded and its result is as it was.
+    for read in [now(json!({"tabId":1,"frames":[{"frameId":0,"elements":[],"elementsTotal":0}]})), fails(ErrorCode::Timeout, "The page did not answer.")] {
+        let mut read = Some(read);
+        let plain = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), move |_, _, method, _| match method {
+            "browser.snapshot" => read.take().expect("one read"),
+            _ => now(json!({"executed":true,"verified":{"value":"x"}})),
+        }).await;
+        assert!(plain.outcome.ok, "{:?}", plain.outcome.error);
+        assert_eq!(methods(&plain), ["browser.fill", "browser.snapshot"]);
+        assert!(plain.outcome.data.get("appeared").is_none() && plain.outcome.data.get("snapshotError").is_none(), "{}", plain.outcome.data);
+    }
+    // A dialog the input opened blocks the page: nothing is read behind it.
+    let dialog = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), |_, _, _, _| now(json!({"executed":true,"verified":{"dialogPending":true}}))).await;
+    assert_eq!(methods(&dialog), ["browser.fill"]);
+}
+
+/// `typing` is a declared argument of browser_fill: it reaches the extension from a single call and
+/// from a batch step (also one written as `type`), and is absent unless the caller gave it.
+#[tokio::test]
+async fn a_fill_passes_typing_on_to_the_extension() {
+    let filled = |_: &ServerState, _: &str, method: &str, _: &Value| match method {
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[{"frameId":0,"elements":[],"elementsTotal":0}]})),
+        _ => now(json!({"executed":true,"verified":{"value":"서울","matches":true,"typed":true}})),
+    };
+    let single = |args: Value| move |state: Arc<ServerState>, op: String| tokio::spawn(async move {
+        let mut args = args;
+        args["operationId"] = json!(op);
+        call_tool(&state, "browser_fill", args).await
+    });
+    let run = drive(single(json!({"ref":"s1f0e1","text":"서울","typing":true})), filled).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!((&run.sent[0].0[..], &run.sent[0].1["typing"]), ("browser.fill", &json!(true)));
+    assert_eq!(run.outcome.verified["typed"], true);
+    let run = drive(single(json!({"ref":"s1f0e1","text":"서울"})), filled).await;
+    assert!(run.sent[0].1.get("typing").is_none(), "{}", run.sent[0].1);
+    let run = batch(json!([{"tool":"fill","ref":"s1f0e1","text":"서울","typing":true},{"tool":"type","ref":"s1f0e2","text":"부산"}]), filled).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    let fills: Vec<&Value> = run.sent.iter().filter(|(method, _)| method == "browser.fill").map(|(_, params)| params).collect();
+    assert_eq!(fills.len(), 2);
+    assert_eq!(fills[0]["typing"], true);
+    assert!(fills[1].get("typing").is_none(), "a `type` step is a fill; typing stays the caller's choice: {}", fills[1]);
 }

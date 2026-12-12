@@ -468,6 +468,7 @@ async fn failed_standalone_creation_releases_its_reservation() {
 
 fn snapshot_reply(method: &str, p: &Value) -> Result<Value, (&'static str, &'static str)> {
     match method {
+        "browser.snapshot" if p["appeared"] == true => Ok(json!({"snapshotId": 8, "tabId": p["tabId"], "frames": [{"elements":[{"ref":"s7f0e1000001","role":"option","name":"추천"}], "elementsTotal": 1}]})),
         "browser.snapshot" => Ok(json!({"snapshotId": 7, "url": "http://127.0.0.1/x", "frames": [{"elements":[{"ref":"s7f0e1","name":"다음"}]}], "tabId": p["tabId"], "maxChars": p["maxChars"], "settleMs": p["settleMs"]})),
         "browser.click" if p["ref"] == "stale" => Err(("STALE_ELEMENT", "Element ref stale is no longer in the page.")),
         "browser.click" if p["ref"] == "noop" => Ok(json!({"executed": true, "verified": {"urlChanged": false, "domChanged": false}})),
@@ -497,7 +498,8 @@ async fn page_changing_actions_return_a_fresh_snapshot() {
     assert_eq!(stale["data"]["snapshot"]["snapshotId"], 7);
     let filled = tool(&mut mcp, "browser_fill", json!({"operationId": op, "ref": "s7f0e1", "text": "x"})).await;
     assert!(filled["data"]["snapshot"].is_null(), "fill does not change the page structure");
-    assert_eq!(seen.lock().unwrap().iter().filter(|m| *m == "browser.snapshot").count(), 3);
+    assert_eq!(filled["data"]["appeared"]["elements"][0]["name"], "추천", "what the fill brought up comes with its result: {filled}");
+    assert_eq!(seen.lock().unwrap().iter().filter(|m| *m == "browser.snapshot").count(), 4, "attach, two clicks, and the read after the fill");
 }
 
 #[tokio::test]

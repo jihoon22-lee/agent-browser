@@ -7,6 +7,7 @@ import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
 import { observePage } from "./observe";
+import { markPage } from "./snapshot";
 import { INPUT_TEXT, keyOf, preparePress, pressKey } from "./keyboard";
 import { cancellationError, cancelCommands, checkCancelled, withCommandCancellation, type CommandScope } from "./cancellation";
 
@@ -190,6 +191,7 @@ function quietState(el: Element): unknown[] {
 
 /** Focus the nearest focusable ancestor, as a real pointer press does before mouseup and click. */
 function focusFromPointer(el: Element) {
+  commitTypedUnless(el);
   for (let node: Element | null = el; node; node = composedParent(node)) {
     if (!(node instanceof HTMLElement) || node.tabIndex < 0 || isDisabled(node)) continue;
     if (activeIn(node) !== node) node.focus({ preventScroll: true });
@@ -270,7 +272,68 @@ function nativeSet(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElemen
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
 }
 
+/** `typing` types text of up to this many characters key by key; longer text is set in one step. */
+const TYPE_MAX = 200;
+/** Text inputs whose value may hold any prefix of the text while it is being typed. */
+const TYPED_TYPES = new Set(["text", "search", "tel", "url", "password", "email"]);
+type TextField = HTMLInputElement | HTMLTextAreaElement;
+/** A typed field's `change` is owed until focus leaves it or Enter is pressed in it, as with a person's typing. */
+let owed: { el: TextField; from: string; off(): void } | undefined;
+function commitTyped() {
+  const typed = owed;
+  if (!typed) return;
+  owed = undefined; typed.off();
+  if (typed.el.isConnected && typed.el.value !== typed.from) typed.el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+/** A page that is not focused gets no blur event, so each focus move this script makes also commits. */
+function commitTypedUnless(el: Element | null) { if (owed && owed.el !== el) commitTyped(); }
+/** Before and after each action: focus that has already left the typed field. */
+function settleTyped() { if (owed && deepActiveElement(owed.el.ownerDocument) !== owed.el) commitTyped(); }
+function oweChange(el: TextField, from: string) {
+  // Typed again before focus left: still one change, measured from the value focus found.
+  if (owed?.el === el) { from = owed.from; owed.off(); owed = undefined; } else commitTyped();
+  const blur = () => commitTyped();
+  const enter = (event: Event) => { if ((event as KeyboardEvent).key === "Enter" && el instanceof HTMLInputElement) commitTyped(); };
+  el.addEventListener("blur", blur, true); el.addEventListener("keydown", enter, true);
+  owed = { el, from, off: () => { el.removeEventListener("blur", blur, true); el.removeEventListener("keydown", enter, true); } };
+}
+const keyCode = (ch: string) => ch === "\n" ? "Enter" : ch === " " ? "Space" : /^[a-z]$/i.test(ch) ? `Key${ch.toUpperCase()}` : /^\d$/.test(ch) ? `Digit${ch}` : "";
+/** Types `text` into an emptied field one character at a time: keydown, keypress, beforeinput, the
+ * value, input, keyup. A key the page cancels, or one past maxLength, adds nothing, as in a browser.
+ * These are DOM events (isTrusted false). `change` is left owed (see oweChange). */
+function typeText(el: TextField, text: string, p: P, signal: AbortSignal) {
+  const still = () => {
+    checkCancelled(p, signal);
+    try { resolveRef(String(p.ref), false, 'dispatch'); }
+    catch (error) {
+      throw new ProtocolError('EXECUTION_UNKNOWN', 'Part of the text was typed, but the field changed before the rest. Inspect the page before continuing.', 'unsafe', { cause: error instanceof ProtocolError ? error.code : 'INTERNAL' });
+    }
+    return !el.readOnly && !isDisabled(el) && el.isConnected;
+  };
+  if (el.value !== "") {
+    nativeSet(el, "");
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward" }));
+  }
+  const single = el instanceof HTMLInputElement;
+  for (const ch of text.replace(/\r\n?/g, "\n")) {
+    // Enter in a single-line field would submit its form; the field holds no line break either way.
+    if (single && ch === "\n") continue;
+    if (!still()) return;
+    const key = (type: string) => el.dispatchEvent(new KeyboardEvent(type, {
+      key: ch === "\n" ? "Enter" : ch, code: keyCode(ch), shiftKey: /^[A-Z]$/.test(ch), bubbles: true, cancelable: true, composed: true }));
+    const line = ch === "\n", inputType = line ? "insertLineBreak" : "insertText", data = line ? null : ch;
+    const pressed = key("keydown") && still() && key("keypress") && still();
+    const fits = el.maxLength < 0 || el.value.length + ch.length <= el.maxLength;
+    if (pressed && fits && el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, composed: true, cancelable: true, inputType, data })) && still()) {
+      nativeSet(el, el.value + ch);
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType, data }));
+    }
+    if (still()) key("keyup");
+  }
+}
+
 function focusForFill(el: HTMLElement, p: P, signal: AbortSignal) {
+  commitTypedUnless(el);
   el.focus();
   checkCancelled(p, signal);
   // Focus handlers can recycle a record or make the field unavailable before
@@ -299,7 +362,10 @@ async function afterInput(ref: string, signal: AbortSignal) {
 }
 
 export async function runAction(method: string, p: P, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  return withCommandCancellation(p, (activeSignal) => executeAction(method, p, activeSignal), signal);
+  return withCommandCancellation(p, async (activeSignal) => {
+    settleTyped();
+    try { return await executeAction(method, p, activeSignal); } finally { settleTyped(); }
+  }, signal);
 }
 
 /** Drag ref onto toRef: trusted mouse input when allowed and the source is not an HTML5 drag source,
@@ -355,6 +421,9 @@ async function dragOnto(el: Element, target: Element, p: P, signal: AbortSignal)
 }
 
 async function executeAction(method: string, p: P, signal: AbortSignal): Promise<Record<string, unknown>> {
+  // What an input brings onto the page (suggestions, revealed fields, loaded rows) is reported after
+  // it by an `appeared` read: note what the page shows before the input changes it.
+  if (method === "fill" || method === "select" || method === "scroll") markPage(hasLayout());
   switch (method) {
     case "link": {
       const el=resolveRef(String(p.ref));
@@ -513,14 +582,24 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           const answer=await requestTrusted(String(p.requestId??''),'text',{ref:p.ref,text});
           if(answer.ok){usedTrusted=true;trustedResult=trustedDetails(answer);}else assertTrustedFallback(answer,p,signal);
         }
-        if(!usedTrusted){nativeSet(el, text);
+        // typing: the keys one by one, for fields that listen to them (suggestions, masks, per-key validation).
+        const typedReason = p.typing !== true ? undefined : usedTrusted ? "trusted" : el instanceof HTMLInputElement && !TYPED_TYPES.has(el.type) ? "type" : [...text].length > TYPE_MAX ? "length" : "";
+        const from = el.value;
+        if (typedReason === "") { typeText(el, text, p, signal); oweChange(el, from); }
+        else if(!usedTrusted){
+        // This fill sends its own change: one owed from earlier typing in the field is covered by it.
+        if (owed?.el === el) { owed.off(); owed = undefined; }
+        nativeSet(el, text);
         el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText", data: text }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
         }
         await afterInput(String(p.ref),signal);
         const value = el.value;
         const isPassword = el instanceof HTMLInputElement && el.type === "password";
-        return { executed: true, verified: isPassword ? { matches: value === text, trusted:usedTrusted,...trustedResult } : { ...verificationValue(value), matches: value === text, trusted:usedTrusted,...trustedResult } };
+        const typed = typedReason === undefined ? {} : typedReason === "" ? { typed: true } : { typed: false, typedReason };
+        // A typed textarea holds its line breaks as \n, however the text wrote them.
+        const matches = value === text || (typedReason === "" && value === text.replace(/\r\n?/g, "\n"));
+        return { executed: true, verified: isPassword ? { matches, trusted:usedTrusted,...trustedResult,...typed } : { ...verificationValue(value), matches, trusted:usedTrusted,...trustedResult,...typed } };
       }
       if ((el as HTMLElement).isContentEditable) {
         const host = el as HTMLElement, doc = host.ownerDocument;
@@ -540,13 +619,14 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         // An editor renders each line as its own block, which textContent runs together.
         const multiline = /[\r\n]/.test(text);
         const value = multiline ? editorText(host) : host.textContent ?? "";
-        return { executed: true, verified: { ...verificationValue(value), matches: value === text || host.textContent === text || (multiline && shownLines(value) === shownLines(text)), method: inserted ? "insertText" : "replace", trusted:usedTrusted,...trustedResult } };
+        return { executed: true, verified: { ...verificationValue(value), matches: value === text || host.textContent === text || (multiline && shownLines(value) === shownLines(text)), method: inserted ? "insertText" : "replace", trusted:usedTrusted,...trustedResult, ...(p.typing === true ? { typed: false, typedReason: "editor" } : {}) } };
       }
       throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_fill only works on text inputs, textareas and editable areas.");
     }
     case "select": {
       const el = resolveRef(String(p.ref));
       assertInteractable(el);
+      commitTypedUnless(el);
       if (el instanceof HTMLSelectElement) {
         // Without this, a call that forgot `option` selected the empty placeholder and reported a match.
         if (p.option === undefined || p.option === null) throw new ProtocolError("INVALID_PARAMS", "browser_select on a <select> needs option (its value or visible label).");

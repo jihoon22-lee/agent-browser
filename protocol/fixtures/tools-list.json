@@ -215,7 +215,7 @@
     "title": "Click"
   },
   {
-    "description": "Replace the text of an input, textarea or editable area, or set a slider to a number (ref, or find=its visible name).",
+    "description": "Replace the text of an input, textarea or editable area, or set a slider to a number (ref, or find=its visible name). typing=true types key by key.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -230,6 +230,9 @@
         },
         "text": {
           "type": "string"
+        },
+        "typing": {
+          "type": "boolean"
         }
       },
       "required": [

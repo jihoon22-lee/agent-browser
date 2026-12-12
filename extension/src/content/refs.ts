@@ -149,13 +149,23 @@ export function resetRegistry() { tables = []; sideTables = []; }
  * id of this frame's latest snapshot, which the background has bound to the operation, tab and
  * document, so they are checked exactly as that snapshot's own refs are. None before a first snapshot. */
 export function sideRefs(els: Element[]): string[] {
-  const latest = tables.at(-1);
-  if (!latest || !els.length) return [];
-  const table = new RefTable(latest.snapshotId, latest.frameId, SIDE_FROM + (sideCount++ % 1000) * SIDE_STEP);
+  const table = els.length ? sideTable() : undefined;
+  if (!table) return [];
   const refs = els.slice(0, SIDE_STEP).map(el => table.add(el));
+  keepSide(table);
+  return refs;
+}
+/** How many refs one side table can give out. */
+export const SIDE_REFS = SIDE_STEP;
+/** A table for side refs, not yet resolvable: `keepSide` publishes it once it holds a ref, so a look
+ * that found nothing to tell about does not push out refs given earlier. None before a first snapshot. */
+export function sideTable(): RefTable | undefined {
+  const latest = tables.at(-1);
+  return latest && new RefTable(latest.snapshotId, latest.frameId, SIDE_FROM + (sideCount++ % 1000) * SIDE_STEP);
+}
+export function keepSide(table: RefTable) {
   sideTables.push(table);
   while (sideTables.length > SIDE_KEEP) sideTables.shift();
-  return refs;
 }
 /** Publishes a snapshot's table. A snapshot registers only when done, so reading it cannot evict the
  * table it is compared with. Older tables leave the registry; their baselines are no longer needed. */
