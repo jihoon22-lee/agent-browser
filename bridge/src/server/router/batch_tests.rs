@@ -785,3 +785,30 @@ async fn an_input_returns_the_elements_it_brought_up() {
     let dialog = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), |_, _, _, _| now(json!({"executed":true,"verified":{"dialogPending":true}}))).await;
     assert_eq!(methods(&dialog), ["browser.fill"]);
 }
+
+/// `typing` is a declared argument of browser_fill: it reaches the extension from a single call and
+/// from a batch step (also one written as `type`), and is absent unless the caller gave it.
+#[tokio::test]
+async fn a_fill_passes_typing_on_to_the_extension() {
+    let filled = |_: &ServerState, _: &str, method: &str, _: &Value| match method {
+        "browser.snapshot" => now(json!({"tabId":1,"frames":[{"frameId":0,"elements":[],"elementsTotal":0}]})),
+        _ => now(json!({"executed":true,"verified":{"value":"서울","matches":true,"typed":true}})),
+    };
+    let single = |args: Value| move |state: Arc<ServerState>, op: String| tokio::spawn(async move {
+        let mut args = args;
+        args["operationId"] = json!(op);
+        call_tool(&state, "browser_fill", args).await
+    });
+    let run = drive(single(json!({"ref":"s1f0e1","text":"서울","typing":true})), filled).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    assert_eq!((&run.sent[0].0[..], &run.sent[0].1["typing"]), ("browser.fill", &json!(true)));
+    assert_eq!(run.outcome.verified["typed"], true);
+    let run = drive(single(json!({"ref":"s1f0e1","text":"서울"})), filled).await;
+    assert!(run.sent[0].1.get("typing").is_none(), "{}", run.sent[0].1);
+    let run = batch(json!([{"tool":"fill","ref":"s1f0e1","text":"서울","typing":true},{"tool":"type","ref":"s1f0e2","text":"부산"}]), filled).await;
+    assert!(run.outcome.ok, "{:?}", run.outcome.error);
+    let fills: Vec<&Value> = run.sent.iter().filter(|(method, _)| method == "browser.fill").map(|(_, params)| params).collect();
+    assert_eq!(fills.len(), 2);
+    assert_eq!(fills[0]["typing"], true);
+    assert!(fills[1].get("typing").is_none(), "a `type` step is a fill; typing stays the caller's choice: {}", fills[1]);
+}
