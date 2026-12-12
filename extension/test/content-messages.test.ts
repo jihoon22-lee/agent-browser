@@ -65,3 +65,24 @@ it("listing the page's WebMCP tools is a read and leaves a running pick; calling
   expect(document.getElementById("agent-browser-picker")).toBeNull();
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ kind: "picker-interrupt", pickId: "p4" });
 });
+
+it("a snapshot asked to wait reads the page once it has stopped changing", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    let reply: any;
+    listener({ kind: "cmd", method: "snapshot", params: { snapshotId: 1, frameId: 0, maxChars: 100, offset: 0, quietMs: 2500 } }, { id: "test-extension" }, value => { reply = value; });
+    // The page is still rendering what the action brought up.
+    await vi.advanceTimersByTimeAsync(200);
+    const button = document.createElement("button"); button.textContent = "Late"; document.body.append(button);
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(399);
+    expect(reply).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reply).toMatchObject({ ok: true, result: { text: { content: expect.stringContaining("Late") } } });
+  } finally { vi.useRealTimers(); }
+});
+
+it("a snapshot not asked to wait reads the page at once", async () => {
+  const button = document.createElement("button"); button.textContent = "Now"; document.body.append(button);
+  expect(await command({ kind: "cmd", method: "snapshot", params: { snapshotId: 2, frameId: 0, maxChars: 100, offset: 0 } })).toMatchObject({ ok: true, result: { text: { content: expect.stringContaining("Now") } } });
+});

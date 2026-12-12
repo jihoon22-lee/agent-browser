@@ -4,13 +4,16 @@ import { resetRegistry } from "./refs";
 import { takeSnapshot } from "./snapshot";
 import { runAction } from "./actions";
 import { ProtocolError } from "../protocol/errors";
-import { cancelCommands, withCommandCancellation } from "./cancellation";
+import { cancelCommands, checkCancelled, withCommandCancellation } from "./cancellation";
+import { pageQuiet } from "./observe";
 import { deliveringAgentInput, observeUserInput } from "./user-input";
 import { interruptPicker, pickerAt, startPicker, stopPicker } from "./picker";
 import { PICKER_SINK_PATH } from "../protocol/picker";
 import { pageTools } from "./webmcp";
 
 declare global { interface Window { __agentBrowserContent?: boolean } }
+/** The longest a snapshot waits for the page to stop changing, whatever it was asked for. */
+const MAX_QUIET_MS = 3000;
 
 if (!window.__agentBrowserContent) {
   window.__agentBrowserContent = true;
@@ -65,7 +68,13 @@ if (!window.__agentBrowserContent) {
     const input = !READS.has(String(msg.method));
     if (input) { interruptPicker(); acting++; }
     (async () => {
-      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => takeSnapshot({ ...msg.params, checkLayout: true }));
+      if (msg.method === "snapshot") return withCommandCancellation(msg.params, async (signal) => {
+        // A snapshot attached to an action (quietMs) reads the page that action produced: wait, within
+        // that time, until the page has stopped changing.
+        const { quietMs, ...params } = msg.params ?? {};
+        if (Number(quietMs) > 0) { await pageQuiet(Math.min(Number(quietMs), MAX_QUIET_MS), signal); checkCancelled(params, signal); }
+        return takeSnapshot({ ...params, checkLayout: true });
+      });
       if (msg.method === "webmcp.list" || msg.method === "webmcp.call") return pageTools(msg.method, msg.params);
       return runAction(msg.method, msg.params);
     })().finally(() => { if (input) acting--; }).then(

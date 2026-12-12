@@ -87,6 +87,15 @@ function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () =
 /** Up to `ms`, cut to what is left before the Bridge stops waiting for this request. */
 const within = (run: Running, ms: number) => run.replyBy === undefined ? ms : Math.min(ms, run.replyBy - Date.now());
 
+/** A snapshot asked to wait until the page stops changing (`quietMs`) still has to be read and
+ * answered inside the reply window. Only the top document waits: frames are read one after another. */
+const QUIET_READ_MS = 1500;
+function quietWithin(run: Running, frame: FrameInfo, params: Record<string, unknown>): Record<string, unknown> {
+    const { quietMs, ...rest } = params;
+    const wait = frame.frameId === 0 && typeof quietMs === 'number' ? Math.floor(within(run, quietMs + QUIET_READ_MS) - QUIET_READ_MS) : 0;
+    return wait > 0 ? { ...rest, quietMs: wait } : rest;
+}
+
 /** The content script marks a click that changed nothing it could see. A tab the click opened, or a
  * navigation found afterwards, is an effect only the background knows about. */
 function effective<T extends { verified?: Record<string, unknown> }>(result: T): T {
@@ -421,7 +430,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 api, store, frames, check,
                 onPage: work => onPage(run, work),
                 hasFrameBudget: () => within(run, PAGE_REPLY_MS) > 0,
-                sendFrameSnapshot: (id, frame, params) => send(id, frame, 'snapshot', params, run),
+                sendFrameSnapshot: (id, frame, params) => send(id, frame, 'snapshot', quietWithin(run, frame, params), run),
                 asError, unanswered, errorPage,
                 retry: (nextAttempt, deadline) => dispatch(run, nextAttempt, deadline),
             }, tab, tabId, req, signal, snapshotAttempt, snapshotDeadline);

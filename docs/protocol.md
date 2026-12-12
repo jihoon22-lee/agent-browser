@@ -259,12 +259,13 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 ## 결과에 붙는 스냅샷·탭 목록과 출력 예산 (2026-10-15)
 
 - **ref 형식:** `s<36진 snapshotId>f<frameId>e<index>`, frameRef는 `s<36진>f<frameId>`다. `index`는 그 스냅샷이 넘겨 가며 보여 주는 요소 목록에서의 순서(1부터)여서, `elementOffset: 40`으로 읽은 부분의 첫 ref는 `e41`이다. 스냅샷은 남아 있지만 그 스냅샷이 내준 적 없는 번호의 ref는 `STALE_ELEMENT`에 `details: {ref, unlisted: true}`를 싣는다. `query`·`since` 없이 찍은 스냅샷이고 그 번호가 있을 부분이 목록에 남아 있을 때(목록이 잘렸거나, `elementOffset`으로 건너뛴 앞부분)만 `details.elementOffset`이 더해지고 메시지가 `browser_snapshot elementOffset=<값>`을 안내하며, 쓰기 도구에 붙는 스냅샷도 그 `elementOffset`부터 읽은 것이다. 목록을 끝까지 보여 줬거나 걸러 낸 스냅샷이면 `elementOffset`이 없고 붙는 스냅샷은 첫 부분부터다. snapshotId는 2026-01-01 이후 0.1초 단위로 단조 증가한다. 이전 10진 ref는 바인딩이 없으므로 STALE_ELEMENT로 거부된다.
-- **결과에 붙는 스냅샷(`data.snapshot`):** 다음 경우 Bridge가 같은 operation으로 `browser.snapshot`(`maxChars:1500`, `settleMs:6000`, `maxElements:40`)을 추가로 실행해 결과에 붙인다. 요소가 더 있으면 `elementsNextOffset`으로 이어 읽는다. 실패하면 `data.snapshotError{code,message}`가 붙는다.
+- **결과에 붙는 스냅샷(`data.snapshot`):** 다음 경우 Bridge가 같은 operation으로 `browser.snapshot`(`maxChars:1500`, `settleMs:6000`, `quietMs:2500`, `maxElements:40`)을 추가로 실행해 결과에 붙인다. 요소가 더 있으면 `elementsNextOffset`으로 이어 읽는다. 실패하면 `data.snapshotError{code,message}`가 붙는다.
   - `browser_click`이 성공하고 `verified.urlChanged`·`verified.domChanged`·`verified.expectationMet` 중 하나가 true이거나 작업 탭이 새 탭으로 옮겨 갔을 때
   - `browser_press`·`browser_navigate` 성공, `browser_tabs` attach·switch 성공, URL을 준 new 성공
   - 미실행(`executed:"no"`)인 쓰기 도구의 `STALE_ELEMENT` 실패. 복귀한 탭의 관찰 요구(needsObservation)도 이 스냅샷으로 해소된다.
   - fill·select·scroll과 명시 완료 조건 없이 변화 없는 click에는 붙이지 않는다. 직전 ref가 그대로 유효하다.
 - **`settleMs`(내부 매개변수):** 확장은 snapshot 전에 탭이 `status:'complete'`이고 `pendingUrl`이 없을 때까지 최대 6초 기다린다. 링크 클릭 결과가 이전 문서가 아니라 도착한 문서를 읽게 한다. 도구 스키마에는 노출하지 않는다.
+- **`quietMs`(내부 매개변수):** 결과에 붙는 스냅샷은 `settleMs` 대기 뒤, 최상위 문서의 DOM 변화가 0.4초 동안 없을 때까지 최대 `quietMs`(2.5초, 확장 상한 3초) 기다린 다음 읽는다. 클릭 뒤에 목록이 채워지거나 패널이 열리는 중인 페이지를 중간 상태로 읽지 않게 한다. 확장은 이 대기를 응답 기한(`replyWithinMs`)에서 읽기 몫 1.5초를 뺀 만큼으로 줄이고, 남는 시간이 없으면 기다리지 않는다. 하위 frame은 기다리지 않는다(frame은 차례로 읽는다). 계속 바뀌는 페이지(티커·캐러셀)는 상한까지 기다린 뒤 그대로 읽는다. 도구 스키마에는 노출하지 않으며, `find` 목록과 batch의 snapshot 단계에는 붙이지 않는다.
 - **열린 탭 목록(`data.openTabs`):** attach·new 성공 시 작업 탭 창의 탭, switch가 TAB_NOT_FOUND·UNSUPPORTED_PAGE로 실패하면 모든 창의 탭을 최대 20개(`tabId, active, attachable, title≤60자, url≤100자`) 붙인다.
 - **이동:** goto·back·forward·reload는 snapshot 없이 실행한다. 복귀 탭의 needsObservation 제한은 Bridge가 계속 적용한다.
 - **이동을 일으킨 클릭:** click·press의 content 응답이 끊긴 뒤 1초 안에 그 frame의 문서가 바뀌었거나 탭에 pendingUrl이 있으면 `{executed:true, verified:{navigated:true, urlChanged:true}}`로 보고한다. 문서가 그대로면 기존처럼 unsafe EXECUTION_UNKNOWN이다.

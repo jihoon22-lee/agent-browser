@@ -672,6 +672,10 @@ pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) ->
 /// Follow-up snapshots ride on every page-changing action; on busy pages the next step rarely
 /// needs more than the first screenful of controls, and elementsNextOffset says how to read on.
 pub(crate) const FOLLOW_UP_MAX_ELEMENTS: u64 = 40;
+/// An action's page is often still rendering when the action returns (a list filling in, a panel
+/// opening). The attached snapshot waits until the page has stopped changing, at most this long;
+/// the extension shortens the wait to what the reply window leaves.
+pub(crate) const FOLLOW_UP_QUIET_MS: u64 = 2500;
 
 async fn follow_up_snapshot(state: &ServerState, op_id: &str, element_offset: Option<u64>) -> Result<Value, RpcError> {
     let (data, origin) = unobserved_follow_up(state, op_id, element_offset).await?;
@@ -691,8 +695,9 @@ pub(super) fn unlisted_offset(error: Option<&RpcError>) -> Option<u64> {
 /// for size calls `observe_shown` only once it is sure the model receives it.
 pub(super) async fn unobserved_follow_up(state: &ServerState, op_id: &str, element_offset: Option<u64>) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
-    // link click finish committing the next document before it is read.
-    let mut params = json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
+    // link click finish committing the next document before it is read; quietMs lets that
+    // document, or the one the action changed in place, finish rendering.
+    let mut params = json!({ "maxChars": 1500, "settleMs": 6000, "quietMs": FOLLOW_UP_QUIET_MS, "maxElements": FOLLOW_UP_MAX_ELEMENTS }).as_object().cloned().expect("object");
     if let Some(offset) = element_offset { params.insert("elementOffset".into(), json!(offset)); }
     let queued = queue_operation_tool(state, op_id, "browser.snapshot", params, CommandClass::Read, FOLLOW_UP_TIMEOUT)?;
     let origin = queued.origin.clone();
@@ -911,6 +916,8 @@ mod tests {
         assert!(futures_util::poll!(clicked.as_mut()).is_pending());
         let Envelope::Req { method, params, .. } = next(&mut rx) else { panic!() };
         assert_eq!((method.as_str(), params["replyWithinMs"].as_u64()), ("browser.snapshot", Some(FOLLOW_UP_TIMEOUT.as_millis() as u64)));
+        assert_eq!(params["quietMs"].as_u64(), Some(FOLLOW_UP_QUIET_MS), "the attached snapshot waits for the page to stop changing: {params}");
+        assert!(Duration::from_millis(FOLLOW_UP_QUIET_MS) < FOLLOW_UP_TIMEOUT, "and that wait fits inside its own reply window");
         state.ops.release(&op.id).unwrap();
         let op = state.ops.attach(1, "A").unwrap();
         let mut closing = Box::pin(call_tool(&state, "browser_tabs", json!({"action":"close","operationId":op.id})));

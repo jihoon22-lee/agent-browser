@@ -1144,6 +1144,25 @@ describe('a page that stops answering', () => {
     await vi.advanceTimersByTimeAsync(7_800);
     expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive' } });
   });
+  it('lets only the top document wait for a quiet page, and only as long as the Bridge budget leaves', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    w.frames.get(1)!.push({ frameId: 7, documentId: 'child', url: 'https://example.test/child' });
+    const quiet = () => w.sent.filter(s => s.msg.method === 'snapshot').map(s => [s.frame.frameId, s.msg.params.quietMs]);
+    await h(request('browser.snapshot', { maxChars: 1500, settleMs: 6_000, quietMs: 2_500, maxElements: 40, replyWithinMs: 8_000 }));
+    expect(quiet()).toEqual([[0, 2_500], [7, undefined]]);
+    // 3 s to answer, 0.5 s kept back for the reply and 1.5 s for the read: 1 s is left to wait.
+    w.sent.length = 0;
+    await h(request('browser.snapshot', { maxChars: 1500, settleMs: 6_000, quietMs: 2_500, maxElements: 40, replyWithinMs: 3_000 }));
+    expect(quiet()).toEqual([[0, 1_000], [7, undefined]]);
+    // No time to spare: the page is read as it is.
+    w.sent.length = 0;
+    await h(request('browser.snapshot', { maxChars: 1500, settleMs: 6_000, quietMs: 2_500, maxElements: 40, replyWithinMs: 1_800 }));
+    expect(quiet()).toEqual([[0, undefined], [7, undefined]]);
+    // Without a named budget the wait is the one asked for.
+    w.sent.length = 0;
+    await h(request('browser.snapshot', { quietMs: 2_500 }));
+    expect(quiet()).toEqual([[0, 2_500], [7, undefined]]);
+  });
   it('answers a write inside the Bridge budget and keeps the click it sent unknown', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore()), ref = await firstRef(h);
     stuck(w, 'click');
