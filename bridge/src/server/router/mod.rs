@@ -527,6 +527,10 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     // Bridge restart or outside a panel request there is none, even if the extension still holds files.
     if matches!(name,"browser_upload"|"browser_pointer") && let Some(request) = state.ops.panel_request_of(op_id) { params.insert("panelRequestId".into(), json!(request)); }
     if name == "browser_dialog" { confirm_params(caller, &mut params); }
+    // A single fill or select is asked afterwards what it brought onto the page; a step of a batch
+    // is not, and carries no mark for the extension to note the page under.
+    let mark = (!caller.defer_observation && matches!(name, "browser_fill" | "browser_select")).then(next_mark);
+    if let Some(mark) = mark { params.insert("mark".into(), json!(mark)); }
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
     let timeout = match budget {
@@ -539,6 +543,12 @@ async fn run_operation_tool(state: &ServerState, caller:&Caller, name: &str, arg
     };
     let origin = queued.origin.clone();
     let mut outcome = finish(state, name, op_id, class, &origin, queued.wait().await, !caller.defer_observation);
+    // `marked` is the extension saying it noted the page for this input: only then is there
+    // something to read from. It is for the Bridge, not for the model.
+    let marked = mark.and_then(|_| outcome.data.as_object_mut()).and_then(|data| data.remove("marked")).and_then(|noted| noted.as_u64());
+    if let Some(mark) = mark.filter(|_| outcome.ok && marked == mark && outcome.verified["dialogPending"] != true) {
+        add_appeared(state, op_id, mark, &mut outcome).await;
+    }
     if !resolved.is_null() { with_resolved(&mut outcome, resolved); }
     if outcome.ok && args[validate::IGNORED_REF] == true {
         if !outcome.data.is_object() { outcome.data = if outcome.data.is_null() { json!({}) } else { json!({"result": outcome.data.take()}) }; }
@@ -654,8 +664,8 @@ fn finish(state: &ServerState, name: &str, op_id: &str, class: CommandClass, ori
 }
 
 /// Page-changing tools return the page they produced, so the model needs no extra snapshot call.
-/// Unchanged pages keep their refs, so an unchanged click returns none and saves context. A fill,
-/// select or scroll returns no snapshot either, only the elements it brought up (`add_appeared`).
+/// Unchanged pages keep their refs, so an unchanged click returns none and saves context. A fill
+/// or select returns no snapshot either, only the elements it brought up (`add_appeared`).
 pub(super) fn wants_snapshot(name: &str, args: &Value, outcome: &ToolOutcome) -> bool {
     if outcome.verified["dialogPending"] == true { return false; }
     match name {
@@ -678,24 +688,31 @@ pub(crate) const FOLLOW_UP_MAX_ELEMENTS: u64 = 40;
 /// the extension shortens the wait to what the reply window leaves.
 pub(crate) const FOLLOW_UP_QUIET_MS: u64 = 2500;
 
-/// A fill, select or scroll usually leaves the page as it was, so its result carries no snapshot.
-/// What it does bring up (the suggestions under a search box, the fields a choice reveals, the rows
-/// a scroll loads) is what the next action needs: the result lists those elements, at most this many.
+/// A fill or select usually leaves the page as it was, so its result carries no snapshot. What it
+/// does bring up (the suggestions under a search box, the fields a choice reveals) is what the next
+/// action needs: the result lists those elements, at most this many. A scroll is not asked about:
+/// the rows it loads are too many to list here, and the snapshot that follows it reads them.
 pub(crate) const APPEARED_MAX_ELEMENTS: usize = 20;
-/// Suggestions arrive after a debounce and a request; the read waits this long at most for them.
+/// The read waits while the page is still changing since the input, this long at most. A page the
+/// input did not change costs one quiet window from the input (the extension counts it from there).
 pub(crate) const APPEARED_QUIET_MS: u64 = 1500;
 pub(super) const APPEARED_TIMEOUT: Duration = Duration::from_secs(5);
+/// Names each single fill or select for the read that follows it: the extension notes the page
+/// under this number before the input, and the read asks for what came after that note.
+static NEXT_MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+pub(super) fn next_mark() -> u64 { NEXT_MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
 
-/// Lists in `data.appeared` the elements the action brought onto the page, with refs that work as a
-/// snapshot's do. It is not a look at the page: the refs the model holds stay as they are, and the
-/// observation gate is not lifted. Nothing is attached when nothing appeared or the read fails; the
-/// action itself has succeeded either way.
-async fn add_appeared(state: &ServerState, op_id: &str, outcome: &mut ToolOutcome) {
-    let params = json!({ "appeared": true, "maxChars": 1, "quietMs": APPEARED_QUIET_MS, "maxElements": APPEARED_MAX_ELEMENTS }).as_object().cloned().expect("object");
+/// Lists in `data.appeared` the elements the input marked `mark` brought onto the page, with refs
+/// that work as a snapshot's do. It is not a look at the page: the refs the model holds stay as
+/// they are, and the observation gate is not lifted. Nothing is attached when nothing appeared,
+/// the read fails, or the answer does not name the mark (an extension that does not know this
+/// read answers with a snapshot); the action itself has succeeded either way.
+async fn add_appeared(state: &ServerState, op_id: &str, mark: u64, outcome: &mut ToolOutcome) {
+    let params = json!({ "appeared": mark, "quietMs": APPEARED_QUIET_MS, "maxElements": APPEARED_MAX_ELEMENTS }).as_object().cloned().expect("object");
     let Ok(queued) = queue_operation_tool(state, op_id, "browser.snapshot", params, CommandClass::Read, APPEARED_TIMEOUT) else { return };
     let origin = queued.origin.clone();
     let read = finish(state, "browser_snapshot", op_id, CommandClass::Read, &origin, queued.wait().await, false);
-    if !read.ok { return; }
+    if !read.ok || read.data["appeared"].as_u64() != Some(mark) { return; }
     let frames = || read.data["frames"].as_array().into_iter().flatten();
     let elements: Vec<&Value> = frames().flat_map(|frame| frame["elements"].as_array().into_iter().flatten()).take(APPEARED_MAX_ELEMENTS).collect();
     if elements.is_empty() { return; }
@@ -755,10 +772,6 @@ pub(super) fn fields_hint(snapshot: &Value) -> Option<String> {
 async fn add_follow_up_snapshot(state: &ServerState, name: &str, args: &Value, outcome: &mut ToolOutcome) {
     // A batch attaches its own: it knows whether a snapshot step already read the changed page.
     if name == "browser_batch" { return; }
-    if outcome.ok && matches!(name, "browser_fill" | "browser_select" | "browser_scroll") && outcome.verified["dialogPending"] != true {
-        if let Some(op_id) = outcome.operation_id.clone() { add_appeared(state, &op_id, outcome).await; }
-        return;
-    }
     let stale_write = !outcome.ok && tools::class_of(name, args) == CommandClass::Write
         && outcome.executed == Executed::No
         && outcome.verified["dialogPending"] != true

@@ -66,11 +66,11 @@ it("listing the page's WebMCP tools is a read and leaves a running pick; calling
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ kind: "picker-interrupt", pickId: "p4" });
 });
 
-it("a snapshot asked to wait reads the page once it has stopped changing", async () => {
+it("a quiet command answers once the page has stopped changing, and a snapshot itself never waits", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     let reply: any;
-    listener({ kind: "cmd", method: "snapshot", params: { snapshotId: 1, frameId: 0, maxChars: 100, offset: 0, quietMs: 2500 } }, { id: "test-extension" }, value => { reply = value; });
+    listener({ kind: "cmd", method: "quiet", params: { quietMs: 2500 } }, { id: "test-extension" }, value => { reply = value; });
     // The page is still rendering what the action brought up.
     await vi.advanceTimersByTimeAsync(200);
     const button = document.createElement("button"); button.textContent = "Late"; document.body.append(button);
@@ -78,25 +78,61 @@ it("a snapshot asked to wait reads the page once it has stopped changing", async
     await vi.advanceTimersByTimeAsync(399);
     expect(reply).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
-    expect(reply).toMatchObject({ ok: true, result: { text: { content: expect.stringContaining("Late") } } });
+    expect(reply).toEqual({ ok: true, result: { quiet: true } });
+    let read: any;
+    listener({ kind: "cmd", method: "snapshot", params: { snapshotId: 1, frameId: 0, maxChars: 100, offset: 0, quietMs: 2500 } }, { id: "test-extension" }, value => { read = value; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toMatchObject({ ok: true, result: { text: { content: expect.stringContaining("Late") } } });
   } finally { vi.useRealTimers(); }
 });
 
-it("a snapshot not asked to wait reads the page at once", async () => {
-  const button = document.createElement("button"); button.textContent = "Now"; document.body.append(button);
-  expect(await command({ kind: "cmd", method: "snapshot", params: { snapshotId: 2, frameId: 0, maxChars: 100, offset: 0 } })).toMatchObject({ ok: true, result: { text: { content: expect.stringContaining("Now") } } });
+it("after an input, the quiet wait counts the time the page has already been still", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    document.body.innerHTML = "<input aria-label='City'>";
+    const { newTable } = await import("../src/content/refs");
+    const ref = newTable(5, 0).add(document.querySelector("input")!);
+    // The page answers the input at once and is done.
+    document.querySelector("input")!.addEventListener("input", () => { document.body.append(document.createElement("button")); });
+    let filled: any, reply: any;
+    listener({ kind: "cmd", method: "fill", params: { ref, text: "Se", generation: 1 } }, { id: "test-extension" }, value => { filled = value; });
+    await vi.advanceTimersByTimeAsync(450);
+    expect(filled).toMatchObject({ ok: true });
+    // The input may have run in another frame, or the page may have been left and come back since:
+    // only a read the background says follows an input in this document counts that time.
+    let other: any;
+    listener({ kind: "cmd", method: "quiet", params: { quietMs: 2500 } }, { id: "test-extension" }, value => { other = value; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(other).toBeUndefined();
+    listener({ kind: "cmd", method: "quiet", params: { quietMs: 2500, sinceInput: true } }, { id: "test-extension" }, value => { reply = value; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reply).toEqual({ ok: true, result: { quiet: true } });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(other).toEqual({ ok: true, result: { quiet: true } });
+    // A page that was left (and may come back from the back/forward cache) keeps no watch.
+    window.dispatchEvent(new Event("pagehide"));
+    let back: any;
+    listener({ kind: "cmd", method: "quiet", params: { quietMs: 2500, sinceInput: true } }, { id: "test-extension" }, value => { back = value; });
+    await vi.advanceTimersByTimeAsync(399);
+    expect(back).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(back).toEqual({ ok: true, result: { quiet: true } });
+  } finally { vi.useRealTimers(); }
 });
 
-it("after a fill, an appeared read lists only what the fill brought onto the page", async () => {
+it("after a fill that carries a mark, an appeared read lists only what that fill brought onto the page", async () => {
   document.body.innerHTML = "<input aria-label='City'><button>Go</button>";
   const input = document.querySelector("input")!;
   input.addEventListener("input", () => { const option = document.createElement("button"); option.textContent = "Seoul"; document.body.append(option); });
   // jsdom lays nothing out, so a snapshot command lists no element here: give the field its ref directly.
   const { newTable } = await import("../src/content/refs");
   const ref = newTable(5, 0).add(input);
-  expect(await command({ kind: "cmd", method: "fill", params: { ref, text: "Se", generation: 1 } })).toMatchObject({ ok: true });
-  const read = await command({ kind: "cmd", method: "snapshot", params: { snapshotId: 6, frameId: 0, maxChars: 1, offset: 0, appeared: true, maxElements: 20 } });
+  expect(await command({ kind: "cmd", method: "fill", params: { ref, text: "Se", generation: 1, mark: 3 } })).toMatchObject({ ok: true, result: { marked: 3 } });
+  const read = await command({ kind: "cmd", method: "appeared", params: { frameId: 0, appeared: 3, maxElements: 20, waitMs: 0 } });
   expect(read).toMatchObject({ ok: true, result: { elementsTotal: 1, elements: [{ role: "button", name: "Seoul", ref: expect.stringMatching(/^s5f0e1\d{6}$/) }], text: { content: "" } } });
-  // The mark is the page before that one input: a second read has nothing to compare with.
-  expect(await command({ kind: "cmd", method: "snapshot", params: { snapshotId: 7, frameId: 0, maxChars: 1, offset: 0, appeared: true } })).toMatchObject({ ok: true, result: { elements: [] } });
+  // Another input's read finds no mark of its own here.
+  expect(await command({ kind: "cmd", method: "appeared", params: { frameId: 0, appeared: 4, waitMs: 0 } })).toMatchObject({ ok: true, result: { elements: [] } });
+  // A stopped operation's read is refused like any other read.
+  listener({ kind: "cancel", operationId: "gone", generation: 2 }, { id: "test-extension" }, () => {});
+  expect(await command({ kind: "cmd", method: "appeared", params: { operationId: "gone", generation: 2, frameId: 0, appeared: 3, waitMs: 0 } })).toMatchObject({ ok: false, error: { code: "CANCELLED" } });
 });

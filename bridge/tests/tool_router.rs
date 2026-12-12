@@ -468,7 +468,8 @@ async fn failed_standalone_creation_releases_its_reservation() {
 
 fn snapshot_reply(method: &str, p: &Value) -> Result<Value, (&'static str, &'static str)> {
     match method {
-        "browser.snapshot" if p["appeared"] == true => Ok(json!({"snapshotId": 8, "tabId": p["tabId"], "frames": [{"elements":[{"ref":"s7f0e1000001","role":"option","name":"추천"}], "elementsTotal": 1}]})),
+        "browser.snapshot" if p["appeared"].is_number() => Ok(json!({"appeared": p["appeared"], "tabId": p["tabId"], "frames": [{"elements":[{"ref":"s7f0e1000001","role":"option","name":"추천"}], "elementsTotal": 1}]})),
+        "browser.fill" if p["mark"].is_number() => Ok(json!({"executed": true, "marked": p["mark"], "verified": {"value": p["text"]}})),
         "browser.snapshot" => Ok(json!({"snapshotId": 7, "url": "http://127.0.0.1/x", "frames": [{"elements":[{"ref":"s7f0e1","name":"다음"}]}], "tabId": p["tabId"], "maxChars": p["maxChars"], "settleMs": p["settleMs"]})),
         "browser.click" if p["ref"] == "stale" => Err(("STALE_ELEMENT", "Element ref stale is no longer in the page.")),
         "browser.click" if p["ref"] == "noop" => Ok(json!({"executed": true, "verified": {"urlChanged": false, "domChanged": false}})),

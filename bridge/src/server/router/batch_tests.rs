@@ -693,7 +693,7 @@ async fn a_scroll_whose_ref_is_no_element_ref_scrolls_the_page() {
         call_tool(&state, "browser_scroll", json!({"operationId": op, "direction": "down", "ref": "region"})).await
     }), scrolled).await;
     assert!(single.outcome.ok, "{:?}", single.outcome.error);
-    assert_eq!(methods(&single), ["browser.scroll", "browser.snapshot"], "the scroll, then the read of what it brought up");
+    assert_eq!(methods(&single), ["browser.scroll"]);
     assert!(single.sent[0].1.get("ref").is_none(), "{}", single.sent[0].1);
     assert_eq!(single.outcome.data["note"], "`ref` was not an element ref, so the page was scrolled");
     // In a batch it is no ref from before a page change either, so the batch goes on.
@@ -727,8 +727,8 @@ async fn a_wait_with_only_a_time_is_a_pause() {
     assert_eq!(methods(&single), ["browser.wait"]);
 }
 
-/// A fill, select or scroll returns no snapshot. What it brought onto the page (suggestions, revealed
-/// fields, loaded rows) comes with its result, so the next action needs no snapshot call.
+/// A fill or select returns no snapshot. What it brought onto the page (suggestions, revealed
+/// fields) comes with its result, so the next action needs no snapshot call.
 #[tokio::test]
 async fn an_input_returns_the_elements_it_brought_up() {
     let input = |tool: &'static str, args: Value| move |state: Arc<ServerState>, op: String| tokio::spawn(async move {
@@ -736,22 +736,25 @@ async fn an_input_returns_the_elements_it_brought_up() {
         args["operationId"] = json!(op);
         call_tool(&state, tool, args).await
     });
-    let suggestions = |_: &ServerState, _: &str, method: &str, _: &Value| match method {
-        "browser.snapshot" => now(json!({"tabId":1,"frames":[
-            {"frameId":0,"elements":[{"ref":"s1f0e1000001","role":"option","name":"서울역"},{"ref":"s1f0e1000002","role":"option","name":"서울대입구"}],"elementsTotal":2},
-            {"frameId":3,"elements":[],"elementsTotal":0}]})),
-        _ => now(json!({"executed":true,"verified":{"value":"서울"}})),
+    // The extension notes the page under the input's mark and says so; the read names that mark.
+    let marked = |params: &Value| now(json!({"executed":true,"marked":params["mark"],"verified":{"value":"서울"}}));
+    let suggestions = move |_: &ServerState, _: &str, method: &str, params: &Value| match method {
+        "browser.snapshot" => now(json!({"appeared":params["appeared"],"tabId":1,"frames":[
+            {"frameId":0,"elements":[{"ref":"s1f0e1000001","role":"option","name":"서울역"},{"ref":"s1f0e1000002","role":"option","name":"서울대입구"}],"elementsTotal":2}]})),
+        _ => marked(params),
     };
+    let mut marks = Vec::new();
     for (tool, method, args) in [
         ("browser_fill", "browser.fill", json!({"ref":"s1f0e1","text":"서울"})),
         ("browser_select", "browser.select", json!({"ref":"s1f0e3","option":"보통"})),
-        ("browser_scroll", "browser.scroll", json!({"direction":"down"})),
     ] {
         let run = drive(input(tool, args), suggestions).await;
         assert!(run.outcome.ok, "{tool}: {:?}", run.outcome.error);
         assert_eq!(methods(&run), [method, "browser.snapshot"], "{tool}");
+        let mark = run.sent[0].1["mark"].as_u64().expect("a single input carries a mark");
+        marks.push(mark);
         let read = &run.sent[1].1;
-        assert_eq!(read["appeared"], true, "{tool}: {read}");
+        assert_eq!(read["appeared"].as_u64(), Some(mark), "{tool}: the read asks about that input: {read}");
         assert_eq!((read["quietMs"].as_u64(), read["maxElements"].as_u64(), read["replyWithinMs"].as_u64()),
             (Some(APPEARED_QUIET_MS), Some(APPEARED_MAX_ELEMENTS as u64), Some(APPEARED_TIMEOUT.as_millis() as u64)), "{tool}: {read}");
         assert!(read.get("settleMs").is_none(), "{tool}: an input commits no new document to wait for: {read}");
@@ -760,29 +763,49 @@ async fn an_input_returns_the_elements_it_brought_up() {
         assert_eq!(appeared["elements"][1]["ref"], "s1f0e1000002", "{tool}");
         assert!(appeared.get("total").is_none(), "{tool}: nothing was cut");
         assert!(run.outcome.data.get("snapshot").is_none(), "{tool}: it is not a snapshot of the page");
+        assert!(run.outcome.data.get("marked").is_none(), "{tool}: the mark is not for the model: {}", run.outcome.data);
     }
+    assert_ne!(marks[0], marks[1], "each input has its own mark");
+    // A scroll is not asked about: what it loads is read by the snapshot that follows it.
+    let scrolled = drive(input("browser_scroll", json!({"direction":"down"})), suggestions).await;
+    assert_eq!(methods(&scrolled), ["browser.scroll"]);
+    assert!(scrolled.sent[0].1.get("mark").is_none(), "{}", scrolled.sent[0].1);
+    // A step of a batch carries no mark, so the extension does not note the page for it.
+    let steps = batch(json!([{"tool":"fill","ref":"s1f0e1","text":"서울"},{"tool":"select","ref":"s1f0e3","option":"보통"}]), suggestions).await;
+    assert!(steps.outcome.ok, "{:?}", steps.outcome.error);
+    assert!(steps.sent.iter().all(|(_, params)| params.get("mark").is_none() && params.get("appeared").is_none()), "{:?}", steps.sent);
     // More than fit: the first ones, and how many there were.
-    let many = drive(input("browser_scroll", json!({"direction":"down"})), |_, _, method, _| match method {
-        "browser.snapshot" => now(json!({"tabId":1,"frames":[
-            {"frameId":0,"elements":(0..15).map(|i| json!({"ref":format!("s1f0e{}", 1_000_001 + i),"role":"link","name":"row"})).collect::<Vec<_>>(),"elementsTotal":30},
-            {"frameId":3,"elements":(0..15).map(|i| json!({"ref":format!("s1f3e{}", 1_000_001 + i),"role":"link","name":"row"})).collect::<Vec<_>>(),"elementsTotal":15}]})),
-        _ => now(json!({"executed":true,"verified":{"moved":true}})),
+    let many = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"서"})), move |_, _, method, params| match method {
+        "browser.snapshot" => now(json!({"appeared":params["appeared"],"tabId":1,"frames":[
+            {"frameId":0,"elements":(0..25).map(|i| json!({"ref":format!("s1f0e{}", 1_000_001 + i),"role":"link","name":"row"})).collect::<Vec<_>>(),"elementsTotal":45}]})),
+        _ => marked(params),
     }).await;
     assert_eq!(many.outcome.data["appeared"]["elements"].as_array().map(Vec::len), Some(APPEARED_MAX_ELEMENTS));
     assert_eq!(many.outcome.data["appeared"]["total"], 45);
     // Nothing appeared, or the read failed: the action succeeded and its result is as it was.
-    for read in [now(json!({"tabId":1,"frames":[{"frameId":0,"elements":[],"elementsTotal":0}]})), fails(ErrorCode::Timeout, "The page did not answer.")] {
+    for read in [now(json!({"appeared":0,"tabId":1,"frames":[]})), fails(ErrorCode::Timeout, "The page did not answer.")] {
         let mut read = Some(read);
-        let plain = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), move |_, _, method, _| match method {
-            "browser.snapshot" => read.take().expect("one read"),
-            _ => now(json!({"executed":true,"verified":{"value":"x"}})),
+        let plain = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), move |_, _, method, params| match method {
+            "browser.snapshot" => read.take().expect("one read").map(|(after, answer)| (after, answer.map(|mut data| { data["appeared"] = params["appeared"].clone(); data }))),
+            _ => marked(params),
         }).await;
         assert!(plain.outcome.ok, "{:?}", plain.outcome.error);
         assert_eq!(methods(&plain), ["browser.fill", "browser.snapshot"]);
         assert!(plain.outcome.data.get("appeared").is_none() && plain.outcome.data.get("snapshotError").is_none(), "{}", plain.outcome.data);
     }
+    // An extension that noted nothing (one that does not know marks) is not asked at all.
+    let unmarked = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), |_, _, _, _| now(json!({"executed":true,"verified":{"value":"x"}}))).await;
+    assert!(unmarked.outcome.ok, "{:?}", unmarked.outcome.error);
+    assert_eq!(methods(&unmarked), ["browser.fill"]);
+    // An answer that does not name the mark is a snapshot of the page, not a list of what appeared.
+    let unnamed = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), move |_, _, method, params| match method {
+        "browser.snapshot" => now(json!({"snapshotId":9,"tabId":1,"frames":[{"frameId":0,"elements":[{"ref":"s9f0e1","role":"button","name":"Go"}],"elementsTotal":1}]})),
+        _ => marked(params),
+    }).await;
+    assert!(unnamed.outcome.ok && unnamed.outcome.data.get("appeared").is_none(), "{}", unnamed.outcome.data);
+    assert!(!gate_set(&unnamed), "and it lifts or sets no gate");
     // A dialog the input opened blocks the page: nothing is read behind it.
-    let dialog = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), |_, _, _, _| now(json!({"executed":true,"verified":{"dialogPending":true}}))).await;
+    let dialog = drive(input("browser_fill", json!({"ref":"s1f0e1","text":"x"})), |_, _, _, params| now(json!({"executed":true,"marked":params["mark"],"verified":{"dialogPending":true}}))).await;
     assert_eq!(methods(&dialog), ["browser.fill"]);
 }
 

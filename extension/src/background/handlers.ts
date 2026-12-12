@@ -41,6 +41,8 @@ type Running = {
     frame?: FrameInfo;
     /** Top document before child-frame input, to distinguish navigation from iframe removal. */
     sourceTopDocument?: string;
+    /** This snapshot has waited for the page to stop changing; a repeated read does not wait again. */
+    quieted?: boolean;
 };
 /** Trusted input, when the user enabled it: decides per tab whether clicks and keys go through the debugger. */
 export type TrustedHooks = { ensure(tabId: number): Promise<boolean>; screenshot(tabId: number): Promise<string>; stopping?(tabId:number):boolean };
@@ -87,14 +89,12 @@ function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () =
 /** Up to `ms`, cut to what is left before the Bridge stops waiting for this request. */
 const within = (run: Running, ms: number) => run.replyBy === undefined ? ms : Math.min(ms, run.replyBy - Date.now());
 
-/** A snapshot asked to wait until the page stops changing (`quietMs`) still has to be read and
- * answered inside the reply window. Only the top document waits: frames are read one after another. */
+/** A wait for the page to stop changing (`quietMs`) leaves this much of the reply window for the
+ * read that follows it and its answer. */
 const QUIET_READ_MS = 1500;
-function quietWithin(run: Running, frame: FrameInfo, params: Record<string, unknown>): Record<string, unknown> {
-    const { quietMs, ...rest } = params;
-    const wait = frame.frameId === 0 && typeof quietMs === 'number' ? Math.floor(within(run, quietMs + QUIET_READ_MS) - QUIET_READ_MS) : 0;
-    return wait > 0 ? { ...rest, quietMs: wait } : rest;
-}
+const quietWithin = (run: Running, quietMs: unknown) => typeof quietMs === 'number' ? Math.max(0, Math.floor(within(run, quietMs + QUIET_READ_MS) - QUIET_READ_MS)) : 0;
+/** Inputs whose frame is remembered for the `appeared` read that follows them. */
+const MARKS_KEPT = 8;
 
 /** The content script marks a click that changed nothing it could see. A tab the click opened, or a
  * navigation found afterwards, is an effect only the background knows about. */
@@ -123,6 +123,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         return left <= 0 ? Promise.reject(spent()) : answered(work(), left, write, extend);
     };
     const writes=new Map<number,Promise<unknown>>();
+    /** Per tab, the document the last input was sent to: that document's content script timed what
+     * the page did since (see `quiet`). Absent after an input that reached no content script. */
+    const acted = new Map<number, string | undefined>();
     /** A link click may still be committing the next document; read the page it produced. Wait for
      * the commit, then give subresources only a short grace: slow ads must not delay a readable DOM. */
     async function settled(tabId: number, ms: number, signal: AbortSignal) {
@@ -186,7 +189,11 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         const own = Math.max(0, Number(params.timeoutMs) || 0, Number(params.settleMs) || 0, Number((params.waitFor as { timeoutMs?: unknown } | undefined)?.timeoutMs) || 0);
         // A write sent without the time to hear back would run unseen; keep it unsent instead.
         if (WRITE.has(run.req.method) && within(run, own + PAGE_REPLY_MS) < FAIR_WAIT_MS) throw spent();
-        if (WRITE.has(run.req.method)) { advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true; }
+        if (WRITE.has(run.req.method)) {
+            advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true;
+            acted.set(tabId, frame.documentId);
+            for (const old of acted.keys()) { if (acted.size <= MARKS_KEPT) break; acted.delete(old); }
+        }
         const tabs = tracksTabs ? trackCreatedTabs(api,tabId,frame.frameId,run.controller.signal) : undefined;
         let response: any;
         run.frame=frame;
@@ -260,6 +267,41 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         return result;
     }
+    /** Where each marked input ran: the `appeared` read that follows asks that document only. */
+    const marked = new Map<number, { tabId: number; frame: FrameInfo }>();
+    /** Waits, within the reply window, until the top document has stopped changing. The read comes
+     * after it as its own step: an address the page changes while it settles (a route change after a
+     * click) then belongs to the wait, and is not taken for a navigation under the read. A document
+     * that cannot wait is read as it is; one that does not answer at all (a page dialog may be open)
+     * would not answer the read either, so its silence is reported as the read's own. */
+    async function quiet(run: Running, tabId: number) {
+        const p = run.req.params, wait = quietWithin(run, p.quietMs);
+        if (wait <= 0) return;
+        try {
+            const top = (await frames.list(tabId)).find(frame => frame.frameId === 0);
+            if (!top) return;
+            await onPage(run, () => frames.inject(tabId, top));
+            // Only the document the last input ran in timed that input's changes: asked after an input
+            // elsewhere (a subframe, a navigation), the top document waits a whole window.
+            await send(tabId, top, 'quiet', { operationId: p.operationId, generation: p.generation, quietMs: wait, sinceInput: acted.has(tabId) && acted.get(tabId) === top.documentId }, run);
+        } catch (e) {
+            if (run.controller.signal.aborted || asError(e).code === 'CANCELLED' || unanswered(e)) throw e;
+        }
+    }
+    /** What the input marked `token` brought onto the page: asked of the document that input ran in,
+     * and of no other frame. It is no snapshot: nothing is bound to the operation, so the page counts
+     * as unseen exactly as before. The token is echoed so the Bridge can tell this answer from a
+     * snapshot. Nothing is listed when the input is unknown here or its document is gone. */
+    async function appeared(run: Running, tab: chrome.tabs.Tab, token: number) {
+        const p = run.req.params, tabId = tab.id!, none = { appeared: token, tabId, frames: [] };
+        const at = marked.get(token);
+        if (!at || at.tabId !== tabId || tab.pendingUrl) return none;
+        const frame = (await frames.list(tabId)).find(live => live.frameId === at.frame.frameId && live.documentId === at.frame.documentId);
+        if (!frame) return none;
+        const result = await send(tabId, frame, 'appeared', { operationId: p.operationId, generation: p.generation, frameId: frame.frameId, appeared: token,
+            ...(typeof p.maxElements === 'number' ? { maxElements: p.maxElements } : {}), waitMs: quietWithin(run, p.quietMs) }, run);
+        return { ...none, frames: [{ ...result, documentId: frame.documentId }] };
+    }
     async function requireSnapshot(p:Record<string,unknown>, tabId?:number, documentId?:string) {
         if (!(await store.hasSnapshot(String(p.operationId),tabId,documentId)))
             throw new ProtocolError('STALE_ELEMENT','Take a fresh browser_snapshot for this operation before writing.');
@@ -306,7 +348,13 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             }
         }
         const tab = await getTab(api, Number(p.tabId));
+        // Whatever this write turns out to be, the document that timed the last one did not time it.
+        if (WRITE.has(req.method) && tab.id !== undefined) acted.delete(tab.id);
         const goto = req.method === 'browser.navigate' && (p.action ?? 'goto') === 'goto';
+        if (req.method === 'browser.snapshot' && typeof p.appeared === 'number') {
+            await check(req, signal);
+            return appeared(run, tab, p.appeared);
+        }
         if(req.method==='browser.snapshot'&&(tab.pendingUrl||(!isWeb(tab.url)&&tab.status==='loading'))){
             if(Date.now()>=snapshotDeadline)
                 throw new ProtocolError('FRAME_UNAVAILABLE','Navigation has not committed. Wait for the destination document before taking a snapshot.','safe');
@@ -426,11 +474,17 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             } finally { off(); clearTimeout(timer); }
         }
         if (req.method === 'browser.snapshot') {
+            if (typeof p.quietMs === 'number' && !run.quieted) {
+                run.quieted = true;
+                await quiet(run, tabId);
+                // The page as the wait left it: its tab, address and documents are looked up again.
+                return dispatch(run, snapshotAttempt);
+            }
             return readSnapshot({
                 api, store, frames, check,
                 onPage: work => onPage(run, work),
                 hasFrameBudget: () => within(run, PAGE_REPLY_MS) > 0,
-                sendFrameSnapshot: (id, frame, params) => send(id, frame, 'snapshot', quietWithin(run, frame, params), run),
+                sendFrameSnapshot: (id, frame, { quietMs: _waited, ...params }) => send(id, frame, 'snapshot', params, run),
                 asError, unanswered, errorPage,
                 retry: (nextAttempt, deadline) => dispatch(run, nextAttempt, deadline),
             }, tab, tabId, req, signal, snapshotAttempt, snapshotDeadline);
@@ -530,6 +584,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if (req.method === 'browser.wait' && typeof p.urlIncludes === 'string')
                 return urlWait(tabId, p, run, prepare);
             const frame = await prepare();
+            if (typeof p.mark === 'number') {
+                marked.delete(p.mark); marked.set(p.mark, { tabId, frame: { ...frame } });
+                for (const old of marked.keys()) { if (marked.size <= MARKS_KEPT) break; marked.delete(old); }
+            }
             // A drag target is bound like the source ref: this operation and tab, and the same document.
             if (req.method === 'browser.click' && p.mode === 'drag' && typeof p.toRef === 'string') {
                 const target = await frames.bound(tabId, p.toRef, String(p.operationId));

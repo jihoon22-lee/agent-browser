@@ -2,6 +2,7 @@ import { accessibleName, composedClosest, composedContains, composedParent, crea
 import { baselineOf, keepSide, refResolves, registerTable, RefTable, SIDE_REFS, sideTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
+import { nextChange, pageQuiet } from "./observe";
 
 export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
@@ -215,28 +216,59 @@ function counted(el: Element, checkLayout: boolean, cache: StyleCache): { pointe
   return (interactive || isTable || pointer) && isRendered(el, { checkLayout, cache }) ? { pointer } : undefined;
 }
 
-/** The frame just before an input (fill, select, scroll): every element a snapshot would then have
- * counted. An `appeared` read lists what the page shows now and did not show then. */
-let mark: { at: number; had: WeakSet<Element>; checkLayout: boolean } | undefined;
-/** A mark is the page before one input. Its read follows within seconds; an older mark belongs to an
- * input whose read never came (a batch step), and what appeared since then is not this input's doing. */
+/** The frame just before one input (a fill or select the Bridge will ask about): every element a
+ * snapshot would then have counted. An `appeared` read lists what the page shows now and did not show
+ * then. Marks are kept by the id the Bridge gave the input, so a read is answered from its own input's
+ * mark whatever else ran in between, and reading a mark again gives the same answer. */
+type Mark = { at: number; had: WeakSet<Element>; checkLayout: boolean; expects: boolean };
+const marks = new Map<number, Mark>();
+const MARKS_KEPT = 4;
+/** The read follows its input within seconds; what appeared long after is not that input's doing. */
 const MARK_MS = 10_000;
-export function markPage(checkLayout: boolean) {
+/** A field that says it has a popup of choices: its suggestions usually come after a pause and a request. */
+const announcesChoices = (el: Element) => el.getAttribute("role") === "combobox" || el.hasAttribute("aria-controls") || el.hasAttribute("aria-owns") || el.hasAttribute("aria-expanded")
+  || (el.getAttribute("aria-autocomplete") ?? "none") !== "none" || (el.getAttribute("aria-haspopup") ?? "false") !== "false";
+export function markPage(id: number, checkLayout: boolean, field?: Element) {
   const had = new WeakSet<Element>(), cache = createStyleCache();
   walkDeep(document, el => { if (counted(el, checkLayout, cache)) had.add(el); }, false, hiddenSubtree(cache));
-  mark = { at: Date.now(), had, checkLayout };
+  marks.delete(id);
+  marks.set(id, { at: Date.now(), had, checkLayout, expects: !!field && announcesChoices(field) });
+  for (const old of marks.keys()) { if (marks.size <= MARKS_KEPT) break; marks.delete(old); }
 }
-export function clearMark() { mark = undefined; }
+export const hasMark = (id: unknown) => typeof id === "number" && marks.has(id);
+export function clearMarks() { marks.clear(); }
 
-export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; appeared?: boolean }): FrameSnapshot {
-  // `appeared` lists only the elements that are on the page now and were not when the last input began
-  // (`markPage`), with no page text. Their refs are side refs: this read is no snapshot of the page, so
-  // it must not push out one the model still holds refs from. A frame with no mark, or no snapshot yet
-  // to number refs after, lists nothing.
-  const marked = o.appeared && mark && Date.now() - mark.at <= MARK_MS ? mark : undefined;
-  if (o.appeared) mark = undefined;
+/** The longest an `appeared` read waits, whatever it was asked for. */
+const APPEARED_MAX_MS = 3000;
+/** How long after its input a field that announces choices is given to show the first one. */
+const EXPECT_MS = 1200;
+/** What the input marked `appeared` brought onto the page. The page is read once it has stopped
+ * changing since that input (within `waitMs`); a page the input did not change is read as soon as a
+ * quiet window has passed since the input. A field that announces choices and has shown none yet is
+ * given `EXPECT_MS` from its input for the first one. `still` throws when the command was stopped. */
+export async function readAppeared(o: { appeared: number; frameId: number; maxElements?: number; waitMs?: number }, signal?: AbortSignal, still: () => void = () => {}): Promise<FrameSnapshot> {
+  const read = () => takeSnapshot({ snapshotId: 0, frameId: o.frameId, maxChars: 1, offset: 0, checkLayout: true, ...(o.maxElements === undefined ? {} : { maxElements: o.maxElements }), appeared: o.appeared });
+  const mark = marks.get(o.appeared);
+  if (!mark) return read();
+  const until = Date.now() + Math.max(0, Math.min(Number(o.waitMs) || 0, APPEARED_MAX_MS));
+  for (;;) {
+    await pageQuiet(until - Date.now(), signal);
+    still();
+    const result = read(), expectUntil = Math.min(until, mark.at + EXPECT_MS);
+    if (result.elementsTotal > 0 || !mark.expects || Date.now() >= expectUntil) return result;
+    if (!(await nextChange(expectUntil - Date.now(), signal))) { still(); return result; }
+  }
+}
+
+export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; appeared?: number }): FrameSnapshot {
+  // `appeared` (a mark's id) lists only the elements that are on the page now and were not when that
+  // input began (`markPage`), with no page text. Their refs are side refs: this read is no snapshot of
+  // the page, so it must not push out one the model still holds refs from. Without that mark, with one
+  // too old, or in a frame with no snapshot yet to number refs after, it lists nothing.
+  const listing = o.appeared !== undefined, known = listing ? marks.get(o.appeared!) : undefined;
+  const marked = known && Date.now() - known.at <= MARK_MS ? known : undefined;
   const side = marked ? sideTable() : undefined;
-  if (o.appeared && !side) return {
+  if (listing && !side) return {
     frameId: o.frameId, url: clipText(location.href, 2048), title: clipText(document.title, 256), text: sliceText("", 0, 0),
     elements: [], elementsTruncated: false, elementsTotal: 0, elementsOffset: 0, elementsNextOffset: null, limits: [],
   };

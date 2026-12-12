@@ -1,11 +1,11 @@
 import { visualTarget } from './visual-target';
 import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
-import { takeSnapshot } from "./snapshot";
+import { clearMarks, readAppeared, takeSnapshot } from "./snapshot";
 import { runAction } from "./actions";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, checkCancelled, withCommandCancellation } from "./cancellation";
-import { pageQuiet } from "./observe";
+import { endWatch, pageQuiet, watchChanges } from "./observe";
 import { deliveringAgentInput, observeUserInput } from "./user-input";
 import { interruptPicker, pickerAt, startPicker, stopPicker } from "./picker";
 import { PICKER_SINK_PATH } from "../protocol/picker";
@@ -19,9 +19,11 @@ if (!window.__agentBrowserContent) {
   window.__agentBrowserContent = true;
   const inputState = observeUserInput(window);
   // BFCache restores the same document and JS heap: old refs must not revive.
-  window.addEventListener('pagehide', resetRegistry);
+  // A page that is left keeps nothing timed or noted of the input that ran in it: it may come back
+  // from the back/forward cache with its script state as it was.
+  window.addEventListener('pagehide', () => { resetRegistry(); endWatch(); clearMarks(); });
   // Commands that only read the page; any other is the agent's input, which no element pick may sit under.
-  const READS = new Set(["snapshot", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
+  const READS = new Set(["snapshot", "quiet", "appeared", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
   let acting = 0;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
@@ -66,15 +68,14 @@ if (!window.__agentBrowserContent) {
     }
     if (msg?.kind !== "cmd") return;
     const input = !READS.has(String(msg.method));
-    if (input) { interruptPicker(); acting++; }
+    // What the page does from here on is timed, for the reads that follow this input (`pageQuiet`).
+    if (input) { interruptPicker(); acting++; watchChanges(); }
     (async () => {
-      if (msg.method === "snapshot") return withCommandCancellation(msg.params, async (signal) => {
-        // A snapshot attached to an action (quietMs) reads the page that action produced: wait, within
-        // that time, until the page has stopped changing.
-        const { quietMs, ...params } = msg.params ?? {};
-        if (Number(quietMs) > 0) { await pageQuiet(Math.min(Number(quietMs), MAX_QUIET_MS), signal); checkCancelled(params, signal); }
-        return takeSnapshot({ ...params, checkLayout: true });
-      });
+      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => takeSnapshot({ ...msg.params, checkLayout: true }));
+      // Before the snapshot attached to an action is read: wait, within that time, until the page the
+      // action produced has stopped changing.
+      if (msg.method === "quiet") return withCommandCancellation(msg.params, (signal) => pageQuiet(Math.min(Number(msg.params?.quietMs) || 0, MAX_QUIET_MS), signal, undefined, msg.params?.sinceInput === true));
+      if (msg.method === "appeared") return withCommandCancellation(msg.params, (signal) => readAppeared(msg.params, signal, () => checkCancelled(msg.params, signal)));
       if (msg.method === "webmcp.list" || msg.method === "webmcp.call") return pageTools(msg.method, msg.params);
       return runAction(msg.method, msg.params);
     })().finally(() => { if (input) acting--; }).then(

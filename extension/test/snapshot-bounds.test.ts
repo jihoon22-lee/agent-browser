@@ -81,8 +81,9 @@ it("gives side refs that resolve like the latest snapshot's own and evict nothin
     expect(resolveRef(ref!)).toBe(document.querySelector("#c"));
   }
   expect(resolveRef(held)).toBe(document.querySelector("#a"));
-  // A number nobody gave out stays unlisted.
-  expect(() => resolveRef("sbf0e1999999")).toThrow("was never listed");
+  // A number in the side range that resolves to nothing is an earlier result's ref that is no longer
+  // kept (nobody counts that far): stale, and not answered with a part of the snapshot's list to read.
+  expect(() => resolveRef("sbf0e1999999")).toThrow("came with an earlier result and is no longer kept");
 });
 it("pages the aggregate size bound without losing the next element", () => {
   document.body.innerHTML = Array.from({ length: 160 }, (_, i) => `<textarea aria-label='field${i}'>${"v".repeat(1000)}</textarea>`).join("");

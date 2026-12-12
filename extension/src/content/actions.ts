@@ -7,7 +7,7 @@ import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
 import { observePage } from "./observe";
-import { markPage } from "./snapshot";
+import { hasMark, markPage } from "./snapshot";
 import { INPUT_TEXT, keyOf, preparePress, pressKey } from "./keyboard";
 import { cancellationError, cancelCommands, checkCancelled, withCommandCancellation, type CommandScope } from "./cancellation";
 
@@ -384,9 +384,18 @@ async function afterInput(ref: string, signal: AbortSignal) {
 export async function runAction(method: string, p: P, signal?: AbortSignal): Promise<Record<string, unknown>> {
   return withCommandCancellation(p, async (activeSignal) => {
     settleTyped();
-    try { return await executeAction(method, p, activeSignal); } finally { settleTyped(); }
+    try {
+      const result = await executeAction(method, p, activeSignal);
+      // `marked` tells the Bridge there is a mark to read from: an extension that made none is not asked.
+      return hasMark(p.mark) ? { ...result, marked: p.mark } : result;
+    } finally { settleTyped(); }
   }, signal);
 }
+
+/** A fill or select the Bridge will ask about carries `mark`: what the input brings onto the page
+ * (suggestions, the fields a choice reveals) is reported after it by an `appeared` read, so note what
+ * the page shows before the input changes it. Steps of a batch carry none and pay nothing. */
+function noteBefore(p: P, field?: Element) { if (Number.isSafeInteger(p.mark)) markPage(p.mark as number, hasLayout(), field); }
 
 /** Drag ref onto toRef: trusted mouse input when allowed and the source is not an HTML5 drag source,
  * otherwise pointer events followed, for HTML5 sources, by a drag sequence sharing one DataTransfer. */
@@ -441,9 +450,6 @@ async function dragOnto(el: Element, target: Element, p: P, signal: AbortSignal)
 }
 
 async function executeAction(method: string, p: P, signal: AbortSignal): Promise<Record<string, unknown>> {
-  // What an input brings onto the page (suggestions, revealed fields, loaded rows) is reported after
-  // it by an `appeared` read: note what the page shows before the input changes it.
-  if (method === "fill" || method === "select" || method === "scroll") markPage(hasLayout());
   switch (method) {
     case "link": {
       const el=resolveRef(String(p.ref));
@@ -577,6 +583,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
     case "fill": {
       const el = resolveRef(String(p.ref));
       assertInteractable(el);
+      noteBefore(p, el);
       const text = String(p.text ?? "");
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
         if (el instanceof HTMLInputElement && el.type === 'file') throw new ProtocolError('ELEMENT_NOT_INTERACTABLE','File upload is not supported by browser_fill; it cannot read a local path or choose a file.');
@@ -646,6 +653,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
     case "select": {
       const el = resolveRef(String(p.ref));
       assertInteractable(el);
+      noteBefore(p);
       commitTypedUnless(el);
       if (el instanceof HTMLSelectElement) {
         // Without this, a call that forgot `option` selected the empty placeholder and reported a match.

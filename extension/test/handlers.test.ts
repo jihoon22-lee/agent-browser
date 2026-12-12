@@ -1119,6 +1119,15 @@ describe('a page that stops answering', () => {
     await vi.advanceTimersByTimeAsync(12_000);
     expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive' } });
   });
+  it('says a dialog may be open when the page cannot even wait for quiet before a read', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    stuck(w, 'quiet');
+    const outcome = await settle(h(request('browser.snapshot', { quietMs: 2_500, replyWithinMs: 8_000 })));
+    await vi.advanceTimersByTimeAsync(9_000);
+    // The wait is not swallowed into a later "ran out of time before it reached the page".
+    expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive' } });
+    expect(outcome().error.message).toContain('dialog');
+  });
   it('does not cut a request short of its own wait budget', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     stuck(w, 'wait');
@@ -1144,24 +1153,109 @@ describe('a page that stops answering', () => {
     await vi.advanceTimersByTimeAsync(7_800);
     expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive' } });
   });
-  it('lets only the top document wait for a quiet page, and only as long as the Bridge budget leaves', async () => {
+  it('waits for a quiet page as its own step before the read, in the top document only and within the Bridge budget', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     w.frames.get(1)!.push({ frameId: 7, documentId: 'child', url: 'https://example.test/child' });
-    const quiet = () => w.sent.filter(s => s.msg.method === 'snapshot').map(s => [s.frame.frameId, s.msg.params.quietMs]);
+    const steps = () => w.sent.map(s => [s.msg.method, s.frame.frameId, s.msg.params.quietMs]);
     await h(request('browser.snapshot', { maxChars: 1500, settleMs: 6_000, quietMs: 2_500, maxElements: 40, replyWithinMs: 8_000 }));
-    expect(quiet()).toEqual([[0, 2_500], [7, undefined]]);
+    expect(steps()).toEqual([['quiet', 0, 2_500], ['snapshot', 0, undefined], ['snapshot', 7, undefined]]);
     // 3 s to answer, 0.5 s kept back for the reply and 1.5 s for the read: 1 s is left to wait.
     w.sent.length = 0;
     await h(request('browser.snapshot', { maxChars: 1500, settleMs: 6_000, quietMs: 2_500, maxElements: 40, replyWithinMs: 3_000 }));
-    expect(quiet()).toEqual([[0, 1_000], [7, undefined]]);
+    expect(steps()).toEqual([['quiet', 0, 1_000], ['snapshot', 0, undefined], ['snapshot', 7, undefined]]);
     // No time to spare: the page is read as it is.
     w.sent.length = 0;
     await h(request('browser.snapshot', { maxChars: 1500, settleMs: 6_000, quietMs: 2_500, maxElements: 40, replyWithinMs: 1_800 }));
-    expect(quiet()).toEqual([[0, undefined], [7, undefined]]);
-    // Without a named budget the wait is the one asked for.
+    expect(steps()).toEqual([['snapshot', 0, undefined], ['snapshot', 7, undefined]]);
+    // Without a named budget the wait is the one asked for; a snapshot that asks for none does not wait.
     w.sent.length = 0;
     await h(request('browser.snapshot', { quietMs: 2_500 }));
-    expect(quiet()).toEqual([[0, 2_500], [7, undefined]]);
+    await h(request('browser.snapshot'));
+    expect(steps()).toEqual([['quiet', 0, 2_500], ['snapshot', 0, undefined], ['snapshot', 7, undefined], ['snapshot', 0, undefined], ['snapshot', 7, undefined]]);
+  });
+
+  it('tells the wait whether the last input ran in the document it asks', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    w.frames.get(1)!.push({ frameId: 7, documentId: 'child', url: 'https://example.test/child' });
+    const first: any = await h(request('browser.snapshot'));
+    const waited = async () => { w.sent.length = 0; await h(request('browser.snapshot', { quietMs: 2_500 })); return w.sent.find(s => s.msg.method === 'quiet')!.msg.params.sinceInput; };
+    // No input yet.
+    expect(await waited()).toBe(false);
+    await h(request('browser.fill', { ref: first.frames[0].elements[0].ref, text: 'a' }));
+    expect(await waited()).toBe(true);
+    // An input in a subframe: what the top document timed belongs to an earlier input.
+    await h(request('browser.fill', { ref: first.frames[1].elements[0].ref, text: 'b' }));
+    expect(await waited()).toBe(false);
+    await h(request('browser.fill', { ref: first.frames[0].elements[0].ref, text: 'c' }));
+    expect(await waited()).toBe(true);
+    // An input that never reaches a content script (a navigation): the page it leaves timed nothing of it.
+    const left = h(request('browser.navigate', { action: 'reload' })).catch(() => {});
+    await vi.advanceTimersByTimeAsync(60_000); await left;
+    expect(await waited()).toBe(false);
+  });
+
+  it('an address the page changes while it settles is not taken for a navigation under the read', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore()), base = w.api.sendToFrame;
+    // A route change after a click: the page calls pushState while the wait is running.
+    w.api.sendToFrame = async (tab, frame, msg: any) => {
+      if (msg.method === 'quiet') { w.sent.push({ tabId: tab, frame, msg }); w.tabs.get(1)!.url = 'https://example.test/1?page=2'; return { ok: true, result: { quiet: true } }; }
+      return base(tab, frame, msg);
+    };
+    const result: any = await h(request('browser.snapshot', { quietMs: 2_500 }));
+    expect(result.url).toBe('https://example.test/1?page=2');
+    expect(w.sent.map(s => s.msg.method)).toEqual(['quiet', 'snapshot']);
+  });
+
+  it('waits once: a read repeated because the document changed under it does not wait again, and a page that cannot wait is still read', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore()), base = w.api.sendToFrame;
+    let reads = 0;
+    w.api.sendToFrame = async (tab, frame, msg: any) => {
+      // The first read finds the address changed by the time it is done.
+      if (msg.method === 'snapshot' && ++reads === 1) w.tabs.get(1)!.url = 'https://example.test/1#next';
+      return base(tab, frame, msg);
+    };
+    await h(request('browser.snapshot', { quietMs: 2_500 }));
+    expect(w.sent.map(s => s.msg.method)).toEqual(['quiet', 'snapshot', 'snapshot']);
+    w.sent.length = 0;
+    w.api.sendToFrame = async (tab, frame, msg: any) => { if (msg.method === 'quiet') throw new Error('Could not establish connection. Receiving end does not exist.'); return base(tab, frame, msg); };
+    const read: any = await h(request('browser.snapshot', { quietMs: 2_500 }));
+    expect(read.frames).toHaveLength(1);
+  });
+
+  it('reads what a marked input brought up from that input\'s document only, and binds nothing to the operation', async () => {
+    const w = world(), store = memorySessionStore(), h = createHandlers(w.api, store), base = w.api.sendToFrame;
+    w.frames.get(1)!.push({ frameId: 7, documentId: 'child', url: 'https://example.test/child' });
+    w.api.sendToFrame = async (tab, frame, msg: any) => {
+      if (msg.method === 'appeared') { w.sent.push({ tabId: tab, frame, msg }); return { ok: true, result: { frameId: frame.frameId, elements: [{ ref: 's1f7e1000001', role: 'option', name: 'Seoul' }], elementsTotal: 1 } }; }
+      return base(tab, frame, msg);
+    };
+    const first: any = await h(request('browser.snapshot'));
+    const ref = first.frames[1].elements[0].ref as string;
+    await h(request('browser.fill', { ref, text: 'Se', mark: 5 }));
+    expect(w.sent.at(-1)!.msg).toMatchObject({ method: 'fill', params: { mark: 5 } });
+    w.sent.length = 0;
+    const read: any = await h(request('browser.snapshot', { appeared: 5, quietMs: 1_500, maxElements: 20, replyWithinMs: 5_000 }));
+    expect(w.sent.map(s => [s.msg.method, s.frame.frameId])).toEqual([['appeared', 7]]);
+    expect(w.sent[0]!.msg.params).toMatchObject({ appeared: 5, frameId: 7, maxElements: 20, waitMs: 1_500, operationId: 'op-1', generation: 1 });
+    expect(read).toEqual({ appeared: 5, tabId: 1, frames: [{ frameId: 7, documentId: 'child', elements: [{ ref: 's1f7e1000001', role: 'option', name: 'Seoul' }], elementsTotal: 1 }] });
+    expect(read).not.toHaveProperty('snapshotId');
+    // The wait is cut to what the reply window leaves.
+    w.sent.length = 0;
+    await h(request('browser.snapshot', { appeared: 5, quietMs: 1_500, replyWithinMs: 2_500 }));
+    expect(w.sent[0]!.msg.params.waitMs).toBe(500);
+    // An input this extension never marked, or one in another tab: nothing is asked of the page.
+    w.sent.length = 0;
+    expect(await h(request('browser.snapshot', { appeared: 6, quietMs: 1_500 }))).toEqual({ appeared: 6, tabId: 1, frames: [] });
+    expect(await h(request('browser.snapshot', { appeared: 5, quietMs: 1_500, tabId: 2 }))).toEqual({ appeared: 5, tabId: 2, frames: [] });
+    expect(w.sent).toEqual([]);
+    // The input replaced its document (a select that navigates): the new page is not read, and stays
+    // unseen, so a write without a ref is still refused until the model has looked at it.
+    w.frames.get(1)![0] = { frameId: 0, documentId: 'next', url: 'https://example.test/next' };
+    w.frames.get(1)![1] = { frameId: 7, documentId: 'child-next', url: 'https://example.test/child' };
+    expect(await h(request('browser.snapshot', { appeared: 5, quietMs: 1_500 }))).toEqual({ appeared: 5, tabId: 1, frames: [] });
+    expect(w.sent).toEqual([]);
+    expect(await store.hasSnapshot('op-1', 1, 'next')).toBe(false);
+    await expect(h(request('browser.scroll', { direction: 'down' }))).rejects.toMatchObject({ code: 'STALE_ELEMENT' });
   });
   it('answers a write inside the Bridge budget and keeps the click it sent unknown', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore()), ref = await firstRef(h);

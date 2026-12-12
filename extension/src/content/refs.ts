@@ -140,7 +140,8 @@ let tables: RefTable[] = [];
 /** Tables for refs given out apart from a snapshot's list (`sideRefs`). They are kept on their own, so
  * giving such refs out never evicts a snapshot the model still holds refs from. */
 let sideTables: RefTable[] = [];
-const SIDE_KEEP = 3;
+/** A result that tells of elements (a covering layer's controls, what an input brought up) uses one. */
+const SIDE_KEEP = 8;
 /** Side refs are numbered from here, far past any position in a frame's element list. */
 const SIDE_FROM = 1_000_000, SIDE_STEP = 100;
 let sideCount = 0;
@@ -205,8 +206,11 @@ export function findRef(el: Element): string | undefined {
 export function resolveRef(ref: string, allowDetached = false, scope: RefScope = 'record'): Element {
   const p = RefTable.parse(ref);
   if (!p) throw new ProtocolError("ELEMENT_NOT_FOUND", `"${ref}" is not an element ref. Use a ref like s3f0e12 from browser_snapshot.`);
-  const t = sideTables.find(side => side.snapshotId === p.snapshotId && side.frameId === p.frameId && p.index >= side.listed.from && p.index <= side.listed.to)
-    ?? findTable(p.snapshotId, p.frameId);
+  const side = sideTables.find(side => side.snapshotId === p.snapshotId && side.frameId === p.frameId && p.index >= side.listed.from && p.index <= side.listed.to);
+  // A side ref whose table is no longer kept was listed once, by a result and not by the snapshot it is
+  // numbered after: it is stale, not a number counted on past that snapshot's list.
+  if (!side && p.index > SIDE_FROM) throw new ProtocolError("STALE_ELEMENT", `Element ref ${ref} came with an earlier result and is no longer kept. Take a new browser_snapshot.`, "never", { ref });
+  const t = side ?? findTable(p.snapshotId, p.frameId);
   if (t && (p.index < t.listed.from || p.index > t.listed.to)) {
     // A number the snapshot never printed, usually one counted on past the end of a cut list. Another
     // snapshot of the same part would not print it either. Where a plain list has a part that could hold
