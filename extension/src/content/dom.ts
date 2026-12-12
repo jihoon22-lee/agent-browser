@@ -165,6 +165,8 @@ function nameOf(el: Element, excludeEditableValue: boolean, visiting: Set<Elemen
   const editable = el instanceof HTMLInputElement || (el as HTMLElement).isContentEditable;
   const text = excludeEditableValue && editable ? '' : clean((el as HTMLElement).innerText ?? el.textContent);
   if (text) return text;
+  // A web component's button shows its label through a slot; that text is the host's, so innerText does not hold it.
+  if (!editable && el.querySelector('slot')) { const slotted = clean(shownText(el)); if (slotted) return slotted; }
   const nested = nestedLabel(el);
   if (nested) return nested;
   const title = clean(el.getAttribute("title"));
@@ -173,6 +175,23 @@ function nameOf(el: Element, excludeEditableValue: boolean, visiting: Set<Elemen
   // submit/button/reset inputs use their value as the visible label.
   if (el instanceof HTMLInputElement && ["submit", "button", "reset"].includes(el.type)) return clean(el.value);
   return "";
+}
+
+/** Child nodes as the page shows them: a host's open root stands in for its light children and a slot shows what is assigned to it. */
+export function shownNodes(node: Element): Node[] {
+  if (node instanceof HTMLSlotElement) { const assigned = node.assignedNodes({ flatten: true }); if (assigned.length) return assigned; }
+  return [...(node.shadowRoot ?? node).childNodes];
+}
+/** The start of an element's shown text, one space between elements. */
+export function shownText(root: Element): string {
+  let text = "";
+  const visit = (node: Node) => {
+    if (text.length > 400) return;
+    if (node.nodeType === Node.TEXT_NODE) text += node.textContent ?? "";
+    else if (node instanceof Element && !node.matches("script, style, noscript, template")) { for (const child of shownNodes(node)) visit(child); text += " "; }
+  };
+  visit(root);
+  return text.replace(/\s+/g, " ").trim();
 }
 
 export function walkDeep(root: Document | ShadowRoot, visit: (el: Element, inShadow: boolean) => void, inShadow = false, skipSubtree?: (el: Element) => boolean) {
