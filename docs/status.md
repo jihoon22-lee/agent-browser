@@ -30,27 +30,71 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - **운영 설치:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.9.1`, 포트 4317, Startup 바로 가기 유지(해시가 설치 기록과 같음), `Kept`·`Skipped` 없음. 토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필(`runtime.json` 바이트 동일)이 그대로이고, 새 Bridge(`app\0.9.1-e9d5be532b70`)가 4317에서 듣는다. `status`는 `serverVersion: 0.9.1`, `doctor`는 `ok: true`(Bridge 0.9.1 인증, WSL 사전 조건 통과, 프로필의 OpenCode는 v2 2.5.1, 런타임은 중지 상태)다. 설치된 확장 폴더의 manifest는 0.9.1이다. 이전 버전 폴더는 `app\0.9.0-…`만 남았다. OpenCode 런타임은 시작하지 않았다.
 - **확장 반영:** 설치된 확장 폴더의 파일은 0.9.1로 바뀌었다. 확장은 자기보다 높은 버전의 Bridge에 처음 연결하면 스스로 한 번 다시 읽으므로(`reloadIfOutdated`), Chrome의 확장이 Bridge 0.9.1에 연결되는 때에 0.9.1로 바뀐다. 확인 시점(업데이트 직후와 그 몇 분 뒤)에 확장이 Bridge에 연결돼 있지 않아 이 PC에서 그 전환을 직접 보지는 못했다. `chrome://extensions`에 버전이 0.9.0으로 남아 있으면 거기서 새로고침을 한 번 누르면 된다. 확장이 0.9.0인 동안에는 확장 쪽 변경(가려진 대상의 컨트롤, 웹 컴포넌트 버튼 이름, 키 이름·일시 정지)이 적용되지 않는다.
 
-## 관찰·입력 개선 3가지 — 구현, 미측정 (초안 PR, 2026-12-12)
+## 관찰·입력 개선 3가지 — 구현·검토 수정, 실사이트 미측정 (초안 PR #86, 2026-12-13)
 
-코드 검토에서 먼저 할 것으로 꼽은 세 가지를 커밋 하나씩으로 만들었다. 브랜치 `feat/action-observation-and-typing`, `main`(`8357d24`) 기준. 병합하지 않았고, 효과는 재지 않았다.
+브랜치 `feat/action-observation-and-typing`, `main`(`8357d24`) 기준. 2026-12-12에 세 변경을 커밋 하나씩으로 만들었고(`882403e`·`dde40a3`·`8310419`), 2026-12-13에 PR을 검토해 찾은 결함을 같은 브랜치에 새 커밋으로 고쳤다. 병합하지 않았다. 호출당 지연 시간은 합성 fixture로 쟀고, 실사이트 과제에서의 효과(성공률·호출 수·실패 비율)는 재지 않았다.
 
-### 만든 것
+### 지금의 동작
 
-- **멈춘 화면을 읽는 스냅샷 (`882403e`):** 결과에 붙는 스냅샷이 최상위 문서의 DOM 변화가 0.4초 멈출 때까지(최대 2.5초) 기다린 뒤 읽는다(`quietMs`).
-- **입력이 불러온 요소 (`dde40a3`):** 단독 `browser_fill`·`browser_select`·`browser_scroll` 결과에 그 입력 뒤 새로 나타난 요소를 `data.appeared`로 20개까지 싣는다. 들고 있던 ref는 밀려나지 않는다.
-- **글자 단위 입력 (`8310419`):** `browser_fill`의 `typing:true`가 한 글자씩 키 이벤트와 함께 넣고 change는 포커스가 떠날 때 보낸다. 주지 않으면 전과 같다.
+- **멈춘 화면을 읽는 스냅샷:** 결과에 붙는 스냅샷은 최상위 문서의 DOM 변화가 0.4초 멈출 때까지(최대 2.5초) 기다린 뒤 읽는다. 0.4초는 그 입력 뒤 페이지가 마지막으로 바뀐 때부터 세므로, 입력에 바로 반응하고 멈춘 페이지는 더 기다리지 않는다. 대기는 읽기와 별도 단계다.
+- **입력이 불러온 요소:** 단독 `browser_fill`·`browser_select` 결과에 그 입력 뒤 새로 나타난 요소를 `data.appeared`로 20개까지 싣는다. 입력이 실행된 문서만 읽고, 화면을 본 것으로 치지 않는다. `browser_scroll`과 batch 단계에는 붙이지 않는다.
+- **글자 단위 입력:** `browser_fill`의 `typing:true`가 한 글자씩 키 이벤트(`key`·`code`·`keyCode`·`which`·`charCode` 포함)와 함께 넣고 change는 포커스가 떠날 때(또는 다른 요소에 키를 누르기 전에) 보낸다. 주지 않으면 전과 같다.
 
-### 검증 (Linux 클라우드 작업 공간, 실제 실행)
+### 검토에서 찾아 고친 것 (2026-12-13)
 
-- 마지막 커밋에서: Extension 단위 테스트 109 files / 1,406 tests 통과, `tsc --noEmit`, Extension build, E2E 타입 검사(`pnpm --filter agent-browser-e2e check`), `cargo test --offline --locked -p agent-browser-bridge` 455개 통과(1개는 원래 ignored), `cargo clippy … -D warnings`, `node --test scripts/ci-checks.test.mjs`, `python3 tests/install/package_release_test.py`, `node scripts/ci-checks.mjs`, `git diff --check`.
-- 커밋별로: `882403e`만 있을 때 Extension 1,390 tests·`tsc`·Bridge 453개 통과, `dde40a3`까지 있을 때 Extension 1,397 tests·`tsc`·Bridge 전체·clippy 통과.
-- CI의 synthetic Node regressions 133개 중 132개 통과. `tests/agent/runner-process.test.mjs`의 "v2 runner deletes the copied config and stops OpenCode on SIGTERM" 1개는 이 작업 공간에서 실패했고, 바꾸기 전 `main`(`8357d24`)에서도 같은 자리에서 같은 식으로 실패했다. 이 변경이 건드리는 파일이 아니다.
+원래 세 커밋을 코드로 읽어 확인한 것과, 고친 뒤 독립 검토에서 더 나온 것이다. 괄호 안은 그 결함을 먼저 실패로 보인 테스트다.
+
+- **입력 뒤 읽기가 새 문서를 "본 것"으로 묶었다.** `appeared` 읽기가 일반 스냅샷 경로를 타서, 이동을 일으킨 select 뒤에 새 페이지가 관찰된 것으로 기록되고 ref 없는 쓰기가 통과했다. 이제 그 읽기는 입력이 실행된 문서에만 묻고 아무것도 묶지 않는다(`handlers.test.ts`, E2E O04).
+- **표시가 프레임당 하나였고 한 번 읽으면 사라졌다.** 두 입력이 이어지면 앞 입력의 목록이 뒤 입력 기준으로 나왔고, 확장이 읽기를 되풀이하면 빈 목록이 나왔다. 호출마다 다른 번호(`mark`)로 표시하고 다시 읽어도 같은 답을 낸다. Bridge는 응답이 그 번호를 되돌려 줄 때만 목록으로 받는다(`snapshot-appeared.test.ts`, `batch_tests.rs`).
+- **늦게 뜨는 자동완성을 놓쳤다.** 고요 대기가 바로 시작되어 디바운스(입력 후 수백 ms 뒤 요청)된 제안이 뜨기 전에 읽었다. 선택지 팝업을 알리는 칸은 입력 후 1.2초까지 첫 변화를 기다린다(`snapshot-appeared.test.ts`, E2E O02).
+- **모든 fill·select·scroll마다 문서 전체를 한 번 더 훑었다(batch 단계 포함).** 이제 Bridge가 번호를 붙인 단독 fill·select에서만 표시한다.
+- **대기가 읽기 재시도 안에 있었다.** 대기 중 주소가 바뀌면(클릭 뒤 pushState) 읽기와 대기를 되풀이했고 세 번째 변화에서 `FRAME_UNAVAILABLE`이 났다. 대기를 읽기 앞의 별도 단계로 뺐다(`handlers.test.ts`, E2E O01).
+- **붙는 스냅샷마다 0.4초를 일률로 더했다.** 입력이 시작된 때부터 그 문서의 마지막 변화 시각을 기록해 이미 멈춘 시간을 빼 준다(`observe.test.ts`, `content-messages.test.ts`).
+- **제품이 그리는 클릭 대상 테두리가 페이지 변화로 세어졌다(독립 검토).** 테두리를 떼는 시점이 "마지막 변화"가 되어, 조건(`waitFor`)이 먼저 충족된 클릭은 페이지가 다 그리기 전에 읽혔고 일반 클릭은 다시 0.35초쯤 기다렸다. id가 `agent-browser-`로 시작하는 제품 표시는 변화로 세지 않는다(`observe.test.ts`, E2E O06: 고치기 전 빌드에서 실패).
+- **기록한 시간을 다른 입력에 적용할 수 있었다(독립 검토).** 하위 frame에서 실행된 입력이나 navigate 뒤에도 최상위 문서의 앞선 기록으로 대기를 건너뛸 수 있었다. 확장이 그 탭의 마지막 입력이 바로 그 문서에 전달됐을 때만 기록을 쓰게 하고, 문서를 떠나면(`pagehide`) 기록을 버린다(`handlers.test.ts`, `content-messages.test.ts`).
+- **대화상자로 막힌 페이지에서 붙는 스냅샷의 오류가 일반 시간 초과로 바뀌었다(내 수정이 만든 회귀).** 대기 명령이 응답 없음을 삼켜, 읽기가 "페이지에 닿기 전에 시간이 다 됐다"로 끝났다. 전체 E2E의 D22가 잡았고, 응답 없음은 그대로 돌려준다(`handlers.test.ts`, E2E D22).
+- **typing이 글자마다 바뀌는 행에서 멈췄다.** 글자 사이 대상 확인이 레코드 글까지 비교해, 글자 수 표시가 있는 칸은 첫 글자 뒤 `EXECUTION_UNKNOWN`이 났다. 입력 뒤 값 확인과 같은 기준으로 바꿨다(`fill-typing.test.ts`, E2E O05).
+- **키 이벤트의 `keyCode`·`which`·`charCode`가 0이었고 기호의 `code`가 비어 있었다.** 번호나 `code`로 키를 거르는 칸(숫자만 받는 칸)에서 한 글자도 들어가지 않았다. US 자판 기준 값을 싣는다(`fill-typing.test.ts`, E2E O05).
+- **포커스가 없는 페이지에서 다른 요소에 키를 누르면 change보다 키가 먼저 갔다.** ref를 준 press 앞에서 밀린 change를 보낸다(`fill-typing.test.ts`, E2E O05).
+- **밀려난 `appeared` ref가 "보여 준 적 없는 ref"로 답했다.** 별도 표를 프레임당 3개에서 8개로 늘리고, 밀려난 ref는 그냥 `STALE_ELEMENT`로 답한다(`snapshot-bounds.test.ts`).
+
+`browser_scroll`을 뺀 근거(v0.9.1 실사이트 기록 100개 과제·2,130개 호출, 건수만 셈): 스크롤 뒤 바로 스냅샷을 부른 63건 중 요소가 실제로 늘어난 것은 15건이고 늘어난 양의 중앙값이 91개라 20개 목록으로 대신할 수 없었다. 같은 기록에서 단독 성공 fill 63건 중 7건, select 12건 중 5건이 바로 다음에 스냅샷을 불렀다. 붙는 스냅샷은 877건(호출의 41%)이었고, 그 다음 호출이 스냅샷인 것이 106건(12.1%), 낡은 ref·못 찾음 오류인 것이 38건(4.3%)이었다.
+
+고치지 않고 남긴 것: `appeared` 읽기가 기다리는 동안 같은 문서에서 다른 입력이 실행되면(한 차례에 도구를 동시에 부른 경우) 그 입력이 불러온 요소가 앞 입력의 목록에 섞일 수 있다. ref는 맞는 요소를 가리킨다.
+
+### 호출당 지연 시간 (합성 fixture, 2026-12-13)
+
+`pnpm bench:browser`(Playwright Chromium headless, WSL2 Linux, debug Bridge, 시나리오당 20회)를 같은 작업 스펙으로 빌드만 바꿔 돌렸다. 값은 실행별 p50(ms)의 범위다. 결과 파일은 ignored `tests/agent/results/browser-metrics/review-1213-*`.
+
+| 시나리오 | `main` `8357d24` (3회) | PR 원본 `009ebef` (2회) | 수정본 (2회) |
+|---|---|---|---|
+| `fill` (아무것도 불러오지 않는 칸) | 46.7~54.1 | 418.6~438.4 | 418.1~433.3 |
+| `click-dom-change` (바로 반응하는 클릭 + 붙는 스냅샷) | 668.3~731.6 | 1075.6~1097.3 | 682.3~717.6 |
+| `click-no-change` (스냅샷이 붙지 않음) | 1620.5~1683.6 | 1622.0~1628.8 | 1652.6~1662.1 |
+
+- 바로 반응하는 클릭은 PR 원본에서 0.4초쯤 늘었다가 수정본에서 `main` 수준으로 돌아왔다. 테두리 결함을 고치기 전의 중간 빌드는 963.9~988.2였다.
+- **단독 fill은 수정본에서도 0.37초쯤 더 걸린다.** 아무 반응이 없는 칸도 늦게 뜨는 제안을 놓치지 않으려고 0.4초를 지켜보기 때문이다. select도 같은 읽기를 한다(재지 않았다). 위 기록에서 fill 뒤 스냅샷은 63건 중 7건이었으므로, 이 대기가 줄이는 왕복보다 비용이 큰지는 실사이트 측정으로 가려야 한다.
+- `snapshot-*`·`query-miss-*`·`tabs`는 빌드 간 차이가 실행 간 차이보다 작았다.
+- 변화가 늦게 오는 페이지(대기가 실제로 일하는 경우)의 지연과 정확도는 이 벤치에 없다. 그 동작은 E2E `action-observation.spec.ts`(O01~O06)가 통과 여부로만 확인한다.
+
+### 검증 (WSL2 Linux, 실제 실행, 2026-12-13)
+
+- Extension 단위 테스트 109 files / 1,429 tests 통과, `tsc --noEmit`, Extension build, E2E 타입 검사(`pnpm --filter agent-browser-e2e check`).
+- `cargo test --offline --locked -p agent-browser-bridge` 455개 통과(1개는 원래 ignored), `cargo clippy --offline --locked -p agent-browser-bridge --all-targets -- -D warnings`.
+- `node --test scripts/ci-checks.test.mjs` 6개 통과, `node scripts/ci-checks.mjs`, `git diff --check`.
+- Playwright Chromium E2E 전체: 마지막 코드에서 347개 중 338개 통과, 9개 건너뜀, 실패 0(14.5분). 건너뛴 9개는 이 변경이 건드리지 않은 스펙(다운로드, back/forward cache, 북마크, PDF 저장)의 것이고 수정 도중의 실행에서도 같았다. 수정 도중의 전체 실행(346개)은 336개 통과·9개 건너뜀·1개 실패(D22)였고, 그 실패가 위의 대화상자 회귀다.
+- 새 E2E `action-observation.spec.ts` 6개: 수정본에서 통과. PR 원본 빌드(Extension+Bridge)에서는 O01~O05 중 2개 통과·3개 실패였고, 테두리 결함을 고치기 전 빌드에서는 O06이 실패했다.
+- typing 수정만 담은 중간 커밋 상태에서 `fill-typing.test.ts` 12개와 `tsc` 통과.
 
 ### 실행하지 않은 것
 
-- **Playwright Chromium E2E 전체, synthetic 품질 지표(`bench:browser`), Windows 네이티브 테스트·패키징:** 이 작업 공간은 브라우저 내려받기가 막혀 있어 실제 브라우저로는 한 번도 돌리지 못했다. PR의 CI가 처음 실행한다.
-- **실사이트 측정(`tests/agent/live/`)과 `eval:browser`:** OpenCode와 모델이 필요해 실행하지 않았다. 세 변경 모두 실사이트에서의 효과(과제 성공률, 호출 수, 실패 호출 비율)는 모른다. 과제별 실행 간 차이가 크므로 커밋마다 과제당 3회 이상 돌려 전후를 비교해야 한다.
-- **실제 Chrome에서의 동작:** 0.4초 고요 대기가 늘리는 시간, `data.appeared`가 자동완성·무한 스크롤 사이트에서 싣는 내용, `typing`에 대한 실제 프레임워크(React·Vue·Angular 입력 칸)의 반응은 jsdom 단위 테스트로만 확인했다. jsdom에는 레이아웃과 포커스 이벤트의 실제 동작이 없다.
+- **Windows 네이티브 테스트·패키징, CI의 synthetic Node regressions:** 로컬에서 돌리지 않았다. PR의 CI가 실행한다.
+- **실사이트 측정(`tests/agent/live/`)과 `eval:browser`:** 실행하지 않았다. 세 변경 모두 과제 성공률·호출 수·실패 호출 비율에 대한 효과는 모른다. 원래 커밋과 수정 커밋이 섞였으므로 비교는 `main`(`8357d24`)과 브랜치 끝을 과제당 3회 이상 돌려서 한다.
+- **실제 프레임워크 입력 칸(React·Vue·Angular)에서의 `typing`:** 합성 fixture(글자마다 다시 그리는 행, 키 번호로 거르는 칸)로만 확인했다.
+
+### 병합 전에 볼 것
+
+- 원래 네 커밋(`882403e`·`dde40a3`·`8310419`·`009ebef`)의 작성자가 저장소 규칙의 GitHub noreply 주소가 아니다. 고치려면 이력을 다시 써야 하므로 그대로 뒀다. squash 병합이면 병합 커밋의 작성자만 남는다.
 
 ## 실패 호출 줄이기 — 구현·실사이트 재측정 (v0.9.1에 포함, 2026-12-12)
 
