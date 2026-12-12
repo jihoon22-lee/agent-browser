@@ -2,9 +2,37 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## 실패 호출 줄이기 — 구현·실사이트 재측정 (미게시, 2026-12-12)
+## v0.9.1 — 게시 완료 (2026-12-12)
 
-v0.9.0 실사이트 측정에서 브라우저 도구 호출의 약 20%가 실패로 끝난 것을 줄이려는 묶음이다. [PR #84](https://github.com/jihoon22-lee/agent-browser/pull/84)를 병합 커밋 **`0d52a0aae08af4051c2adec2eac44f3ae8fa93cc`** 로 main에 반영했다. PR의 마지막 커밋 `28eb32d` CI는 Linux 14m47s·Windows 28m14s로 통과했다(첫 push의 Linux 작업은 새 E2E 테스트의 타입 오류로 실패해 고쳤고, 그 뒤 `pnpm --filter agent-browser-e2e check`와 CI의 Node 회귀 묶음 133개를 로컬에서도 돌렸다). 같은 100개 과제로 다시 재서 **겨냥한 실패 종류는 줄었지만 전체 실패율·모델 왕복·토큰·성공 판정은 실행 간 변동 범위 안**이라는 결과를 얻었다. 새 버전은 게시하지 않았고 이 PC의 설치도 v0.9.0 그대로다.
+[v0.9.1](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.1)을 정식 Release(Latest, prerelease 아님)로 **2026-12-12 06:02:51 UTC / 15:02:51 KST**에 게시했다(사용자 결정, 2026-12-12). 주석 태그는 [PR #85](https://github.com/jihoon22-lee/agent-browser/pull/85)의 main 병합 커밋 **`f96b743f0783262e9fa80ebef16de0a0d5873131`** 를 가리킨다. 내용은 아래 "실패 호출 줄이기"와 "v0.9.0 게시 뒤 main에 반영한 것" 두 묶음, 그리고 게시 전 확인에서 찾아 고친 두 가지다.
+
+- **배포 ZIP:** **4,988,088 bytes / 40 files**, SHA256 **`182f2b38b55c9fa484e7c4daccd6c7a983ec913bf0dba27161885439934b26ec`**. ZIP은 [병합 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/48936510338)의 Windows 작업이 만든 아티팩트다. main CI는 Linux 14m59s·Windows 29m23s, PR의 마지막 커밋 `0fbc35c` CI는 Linux 14m28s·Windows 25m57s로 통과했다. 그 CI가 끝날 때까지 main에는 아무것도 push하지 않았다.
+- **게시본 검증:** CI 아티팩트에서 `SHA256SUMS`, `package-manifest.json`(39개 파일 SHA-256 일치, `Version: "0.9.1"`), `extension/manifest.json`(`0.9.1`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.9.1`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트가 같고 `sha256sum -c`가 통과함을 확인했다. ZIP 내용과 새 확인 폴더·로그에서 허용 모델 공급자의 키·주소·호스트·표시 이름·모델 ID·모델 이름은 0건이었다(건수만 확인).
+- **실행하지 않은 것:** 측정 뒤 수정분을 넣은 100개 과제 재측정(아래 사유), 게시본 `AgentBrowser-Setup.exe`의 화면 조작과 설치 GUI 회귀(설치 프로그램은 이번 버전에서 바꾸지 않음), 실제 Windows Chrome의 headed 확인.
+
+### 게시 전 실사이트 확인 (측정 아님)
+
+측정 뒤에 넣은 수정은 실사이트에서 돌린 적이 없어, 게시 전에 그 수정이 닿는 사이트의 과제만 골라 한 번씩 돌렸다(허용 모델, OpenCode 2.5.1, 격리 Chromium). 100개 전체 재측정은 하지 않았다. 같은 빌드끼리도 실패율이 약 1%p, 성공 판정이 8개 달라지는 실행 간 변동 아래에서는 이 크기의 변경을 전체 지표로 가려낼 수 없기 때문이다.
+
+- **1차(15개 과제, `79eb1bb`와 같은 코드):** 가려짐 답 18건 모두에 컨트롤이 실렸고(빈 것 0건), 11건은 세 호출 안에 모델이 실린 ref를 눌렀다. 소식지 팝업은 두 과제 모두 닫기 아이콘이 `clickable`·`hint`로 실려 그 ref로 닫혔다(재측정 때는 한 과제가 시간 한도까지 갔다). 설문·필터 대화상자의 이름 있는 선택지는 전처럼 실렸고, 이름 없는 아이콘이 그 자리를 밀어내지 않았다. 3개 과제는 모델이 브라우저를 거의 쓰지 않고 답해(호출 0~1회) 확인할 것이 없었다.
+- **여기서 찾은 문제 — 웹 컴포넌트 버튼의 이름:** 한 사이트의 동의창은 버튼 둘이 이름 없이 `hint: root`로 실렸다. 실제 `<button>`은 shadow root에 있고 글자는 호스트의 slot으로 보이는 구조라 `innerText`가 비어 있었다. 스냅샷에서도 이름 없는 버튼이었고 `find`로 지정할 수 없었다. 실패 테스트로 재현해 slot에 보이는 글자를 이름으로 쓰게 고쳤고(`0fbc35c`), 그 테스트에서 드러난 두 번째 문제도 같이 고쳤다. slot에 들어간 글자 위의 클릭 지점은 호스트로 hit-test되는데 호스트는 버튼의 자손이 아니어서 "다른 요소에 가려 있다"고 거절됐다.
+- **2차(7개 과제, 최종 빌드 `0fbc35c`):** 가려짐 답 11건 모두에 컨트롤이 실렸고 7건은 세 호출 안에 눌렸다. 위 동의창은 동의·필수만 버튼 둘이 이름으로 실려 모델이 바로 눌렀고, 그 사이트 스냅샷의 shadow 안 버튼 가운데 이름 없는 것은 0개였다. 한 필터 대화상자 과제는 실패 호출이 7 → 14건으로 많았는데, 내용은 같은 이름의 체크박스와 버튼이 함께 있어 `find`가 고르지 않은 경우 5건과 사이트의 대기 조건 미충족이었고 이번 수정이 닿는 경로가 아니었다.
+- **`V2-10` 간헐 실패의 원인:** 게시 PR의 첫 CI가 사이드 패널 테스트 `V2-10`에서 실패했다(전날 로컬에서 한 번 본 것과 같은 실패). 테스트가 세션을 만든 직후 답글의 첫 이벤트를 보내면서 그 메시지를 fixture의 메시지 목록에는 넣지 않았다. 패널이 새 세션의 로그를 처음 동기화하며 메시지 목록을 다시 읽는 일이 그 이벤트보다 늦으면, 답글이 없는 목록이 화면의 답글을 지웠고 다시 그려 줄 이벤트가 없어 시간 초과가 났다. 로그 응답을 500 ms 늦춰 그 순서를 강제하면 매번 재현됐다(보였다가 사라짐). 실제 서버의 목록은 진행 중인 답글을 담고 있으므로 fixture에도 넣게 고쳤고, 강제한 순서에서 6회, 원래 조건에서 그 파일 전체 5회(65개)를 통과했다. 제품 코드는 바꾸지 않았다.
+- **검증:** 최종 커밋에서 Extension 단위 테스트 107 files / 1,383 tests, `tsc --noEmit`, E2E 타입 검사, `tests/e2e/issue8-content.spec.ts` 16개, 전체 E2E **332개 통과 / 9개 선택 실행 제외**(11.1분), `node scripts/ci-checks.mjs` 통과.
+
+### 이 PC 설치 업데이트 (운영배포, 2026-12-12)
+
+이 PC의 운영 설치(`%LOCALAPPDATA%\AgentBrowser`, 0.9.0)를 게시본으로 올렸다.
+
+- **사전 확인:** 운영 Bridge(0.9.0, 포트 4317)에 확장이 연결돼 있지 않았고 진행 중인 작업과 관리 런타임 기록(`runtimes: {}`)이 없어 `runtime stop-all`은 필요 없었다.
+- **리허설:** 운영 설치를 임시 폴더에 복사해 설치 ID·포트(4391)를 바꾸고 Startup 없이 게시본 `setup.ps1`을 실행했다. `Version 0.9.1`, `Kept`·`Skipped` 없음, 토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필(`runtime.json` 바이트 동일) 보존, `status`의 `serverVersion: 0.9.1`, `doctor` `ok: true`를 확인하고 복사본의 `uninstall.ps1 -RemoveData`로 제거했다. 리허설 전후로 운영 설치의 상태 파일·설정·`runtime.json`·Startup 바로 가기·Bridge 프로세스는 그대로였다.
+- **리허설 중 내 실수와 정리:** 복사본의 `status`·`doctor`를 처음 부를 때 `WSLENV`에 경로 변환 표시(`/p`) 대신 `/w`를 써서 데이터 폴더 경로가 변환되지 않았다. 그 결과 CLI가 `C:\mnt\c\…\rehearsal\data`에 새 설정 파일 하나를 만들고 인증 실패를 보고했다. 내가 만든 그 폴더(`C:\mnt\c\Users\USER\AppData`, 파일 1개)만 지웠고, 같은 위치에 2026-08-02부터 있던 다른 도구의 폴더는 건드리지 않았다. `/p`로 다시 불러 위 결과를 얻었다. 운영 설치에는 영향이 없었다.
+- **운영 설치:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.9.1`, 포트 4317, Startup 바로 가기 유지(해시가 설치 기록과 같음), `Kept`·`Skipped` 없음. 토큰(해시 비교)·페어링된 확장 ID·`wsl-main` 프로필(`runtime.json` 바이트 동일)이 그대로이고, 새 Bridge(`app\0.9.1-e9d5be532b70`)가 4317에서 듣는다. `status`는 `serverVersion: 0.9.1`, `doctor`는 `ok: true`(Bridge 0.9.1 인증, WSL 사전 조건 통과, 프로필의 OpenCode는 v2 2.5.1, 런타임은 중지 상태)다. 설치된 확장 폴더의 manifest는 0.9.1이다. 이전 버전 폴더는 `app\0.9.0-…`만 남았다. OpenCode 런타임은 시작하지 않았다.
+- **남은 사용자 동작:** `chrome://extensions`에서 AgentBrowser 확장 새로고침 한 번. 그 전까지는 Bridge 0.9.1에 0.9.0 확장이 붙으므로 확장 쪽 변경(가려진 대상의 컨트롤, 웹 컴포넌트 버튼 이름, 키 이름·일시 정지)은 적용되지 않는다. 확인 시점에 확장은 Bridge에 연결돼 있지 않았다.
+
+## 실패 호출 줄이기 — 구현·실사이트 재측정 (v0.9.1에 포함, 2026-12-12)
+
+v0.9.0 실사이트 측정에서 브라우저 도구 호출의 약 20%가 실패로 끝난 것을 줄이려는 묶음이다. [PR #84](https://github.com/jihoon22-lee/agent-browser/pull/84)를 병합 커밋 **`0d52a0aae08af4051c2adec2eac44f3ae8fa93cc`** 로 main에 반영했다. PR의 마지막 커밋 `28eb32d` CI는 Linux 14m47s·Windows 28m14s로 통과했다(첫 push의 Linux 작업은 새 E2E 테스트의 타입 오류로 실패해 고쳤고, 그 뒤 `pnpm --filter agent-browser-e2e check`와 CI의 Node 회귀 묶음 133개를 로컬에서도 돌렸다). 같은 100개 과제로 다시 재서 **겨냥한 실패 종류는 줄었지만 전체 실패율·모델 왕복·토큰·성공 판정은 실행 간 변동 범위 안**이라는 결과를 얻었다. v0.9.1로 게시했다(위).
 
 ### 만든 것
 
@@ -73,20 +101,20 @@ v0.9.0 실사이트 측정에서 브라우저 도구 호출의 약 20%가 실패
 - 컨트롤과 글을 화면에 보이는 구성(shadow root, slot 배정)으로 찾는다.
 - 스냅샷이 싣는 것과 같은 범위(포인터 커서만 가진 `clickable` 포함)를 싣고, 이름 없는 것은 id·class를 `hint`로 단다. 이름 있는 버튼이 먼저 오고, 가리는 요소 자신(포인터 커서를 가진 배경막·배지)은 이름이 없으면 컨트롤로 세지 않는다.
 - `tabs attach` 단계 하나뿐인 첫 batch는 탭을 붙이고 그대로 실행한다(보류하지 않음).
-- **실사이트 확인(측정 아님, 1회):** 컨트롤이 비었던 사이트의 과제 8개를 `275e69f` 빌드로 한 번 돌렸다. 가려짐 답 13건 모두에 컨트롤이 실렸고(빈 것 0건), 동의·거부 버튼이 목록에 나왔으며 4건은 세 호출 안에 그 ref를 눌렀다. 같은 8개 과제의 가려짐은 재측정 때 대조군 17건·새 빌드 27건이었다. 한 사이트의 동의창은 링크 하나만 실렸다(버튼이 이름 없이 shadow 안에 있는 것으로 보이나 원인은 확인하지 못했다). `73915a0`(닫기 아이콘 `hint`)과 그 뒤 커밋은 fixture와 Bridge 테스트로만 확인했고 실사이트에서는 돌리지 않았다.
+- **실사이트 확인(측정 아님, 1회):** 컨트롤이 비었던 사이트의 과제 8개를 `275e69f` 빌드로 한 번 돌렸다. 가려짐 답 13건 모두에 컨트롤이 실렸고(빈 것 0건), 동의·거부 버튼이 목록에 나왔으며 4건은 세 호출 안에 그 ref를 눌렀다. 같은 8개 과제의 가려짐은 재측정 때 대조군 17건·새 빌드 27건이었다. 한 사이트의 동의창은 링크 하나만 실렸다(원인은 게시 전 확인에서 찾아 고쳤다. 위 "웹 컴포넌트 버튼의 이름"). `73915a0`(닫기 아이콘 `hint`)과 그 뒤 커밋은 fixture와 Bridge 테스트로만 확인했고 실사이트에서는 돌리지 않았다.
 - **남은 것:** 겹친 이중 슬라이더에서 한쪽 입력이 다른 쪽에 가려지는 경우(9건), 캔버스 시뮬레이션의 접근성 요소(14건)는 그대로다.
 
 ### 검증 (Linux, 실제 실행)
 
 - Bridge `cargo test` 전체(lib 305개), `cargo clippy --all-targets -- -D warnings`, Extension `tsc --noEmit`·단위 테스트 107 files / 1,383 tests, `node scripts/ci-checks.mjs`, `tests/agent/live/failed-calls.test.mjs` 3개 통과.
 - `tests/e2e/issue8-content.spec.ts` 15개 통과(측정 뒤 더한 3개는 수정 전 실패 확인: 컨트롤 없음 2건, `hint` 없음 1건. 포인터 커서 배경막과 이름 있는 버튼 우선도 고치기 전 실패 확인). attach만 든 첫 batch는 Bridge 테스트 `r6_a_first_write_attaches_and_returns_the_page_without_acting`에 더해 고치기 전 실패를 확인했다.
-- 전체 E2E: 최종 코드 커밋 `79eb1bb`에서 **331개 통과 / 9개 선택 실행 제외**(10.3분, Chromium 156.0.8078.4 headless, debug Bridge). 그 앞의 `73915a0`도 같은 결과였다. `738a045`의 전체 실행은 판정 작업 두 개가 같이 돌던 중에 329개 통과·1개 실패였다. 실패한 것은 이번 변경과 무관한 사이드 패널 테스트 `V2-10`(이벤트 스트림 재연결 중의 답글)으로, 그 테스트만 30회·그 파일 전체 3회를 다시 돌려 모두 통과했고 원인은 재현하지 못했다.
+- 전체 E2E: 최종 코드 커밋 `79eb1bb`에서 **331개 통과 / 9개 선택 실행 제외**(10.3분, Chromium 156.0.8078.4 headless, debug Bridge). 그 앞의 `73915a0`도 같은 결과였다. `738a045`의 전체 실행은 판정 작업 두 개가 같이 돌던 중에 329개 통과·1개 실패였다. 실패한 것은 이번 변경과 무관한 사이드 패널 테스트 `V2-10`(이벤트 스트림 재연결 중의 답글)으로, 그 테스트만 30회·그 파일 전체 3회를 다시 돌려 모두 통과했다. 원인은 게시 전에 재현해 테스트를 고쳤다(위 "`V2-10` 간헐 실패의 원인").
 - 측정·확인 폴더(`tests/agent/results`, ignored, 15,573 files)와 추적 파일 580개에서 허용 모델 공급자의 키·주소·호스트·표시 이름·모델 ID·모델 이름을 바이트 단위로 찾아 모두 0건이었다(건수만 확인).
 - **실행하지 않은 것:** 이 PC의 Windows exe와 실제 Windows Chrome에서의 이번 변경 확인(CI의 Windows 작업이 Windows Bridge 테스트와 Windows E2E를 실행), 측정 뒤 수정분의 100개 재측정.
 
-## v0.9.0 게시 뒤 main에 반영한 것 (미게시, 2026-12-11)
+## v0.9.0 게시 뒤 main에 반영한 것 (v0.9.1에 포함, 2026-12-11)
 
-[PR #83](https://github.com/jihoon22-lee/agent-browser/pull/83)을 병합 커밋 **`ff1adcd1a8927a235e466e8cfe1aac9b4ae40764`** 로 main에 반영했다. PR의 마지막 커밋 `2df7177` CI는 Linux 15m09s·Windows 28m32s, 병합 커밋의 main CI는 Linux 16m22s·Windows 24m51s로 모두 통과했다. 새 버전은 게시하지 않았고 이 PC의 설치도 v0.9.0 그대로다.
+[PR #83](https://github.com/jihoon22-lee/agent-browser/pull/83)을 병합 커밋 **`ff1adcd1a8927a235e466e8cfe1aac9b4ae40764`** 로 main에 반영했다. PR의 마지막 커밋 `2df7177` CI는 Linux 15m09s·Windows 28m32s, 병합 커밋의 main CI는 Linux 16m22s·Windows 24m51s로 모두 통과했다. v0.9.1로 게시했다(위).
 
 - **보여 준 적 없는 ref의 답이 없는 부분을 가리키던 문제:** v0.9.0의 `resolveRef`는 스냅샷 표의 범위를 벗어난 번호면 언제나 `elementOffset`을 안내했고 Bridge가 그 위치의 스냅샷을 붙였다. 게시 뒤 검토에서 두 경우를 실패 테스트로 재현했다. 요소 45개를 전부 보여 준 스냅샷의 `e50`은 `elementOffset=45`를 안내받아 빈 목록이 붙었고, `query`(또는 `since`)로 걸러 낸 스냅샷의 번호는 거르지 않고 찍는 후속 스냅샷의 위치와 맞지 않았다. 거르지 않은 스냅샷의 목록이 더 이어질 때(또는 `elementOffset`으로 건너뛴 앞부분의 번호일 때)만 안내하고, 그 밖에는 `details.elementOffset` 없이 평소의 첫 부분 스냅샷이 붙도록 고쳤다. 크기 제한(`snapshot-size-limited`)으로 잘린 뒤쪽 번호는 표에 남아 있어 보여 준 적 없는데도 해석되던 것을 같은 답으로 맞췄다.
 - **검증(Linux, 실제 실행):** `extension/test/snapshot-bounds.test.ts` 7개(새 테스트는 수정 전 `expected 45 to be undefined`로 실패 확인), Extension 단위 테스트 전체 107 files / 1,366 tests, `tsc --noEmit`, Bridge `a_ref_past_the_listed_elements_gets_the_next_part_of_the_list`(안내가 있는 경우와 없는 경우, 단일 fill과 batch), 실제 Linux Bridge·확장·Playwright Chromium의 `tests/e2e/issue8-content.spec.ts` 10개 통과. Windows exe와 실제 Windows Chrome에서는 직접 실행하지 않았다(CI의 Windows 작업은 이를 대신하지 않는다). v0.9.0 게시본과 이 PC의 설치에는 들어 있지 않다.
