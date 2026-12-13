@@ -376,13 +376,14 @@ mod code_mode_tests {
             assert!(guide.contains(&format!("- {}(", tool.name)), "{} missing", tool.name);
         }
         // Required arguments plain, optional ones with `?`, enum values inline.
-        assert!(guide.contains("- browser_fill({text, find?, ref?, operationId?})"), "{guide}");
+        assert!(guide.contains("- browser_fill({text, find?, ref?, typing?, operationId?})"), "{guide}");
         assert!(guide.contains("action: list|windows|attach|new|switch|close|release"), "{guide}");
         assert!(guide.contains("waitFor?: {match?: all|any, text?, textGone?, timeoutMs?, urlIncludes?}"), "{guide}");
         assert!(guide.contains("steps: [{tool: click|fill|select|press|scroll|wait|snapshot|extract|navigate|tabs, …}]"), "{guide}");
         eprintln!("code mode guide: every setting on {} chars, settings off {} chars", guide.len(),
             code_mode_guide(&all_tools().into_iter().filter(|t| !tools::SETTING_GATED.contains(&t.name)).collect::<Vec<_>>()).len());
-        assert!(guide.len() <= 3500, "the guide grew to {} chars", guide.len());
+        // 3500 until browser_fill's `typing?` added 9 chars to its line.
+        assert!(guide.len() <= 3510, "the guide grew to {} chars", guide.len());
     }
 
     #[test]
