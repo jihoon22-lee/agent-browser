@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Typing page</title>
+</head>
+<body>
+<h1>Typing page</h1>
+
+<!-- Fields that follow each key: a row that counts the characters, and one that takes digits only. -->
+<ul>
+  <li><label for="title">Title</label> <input id="title"> <span id="chars">0/100</span></li>
+  <li><label for="amount">Amount</label> <input id="amount"></li>
+</ul>
+<button id="save">Save</button>
+<p id="saved">Saved nothing</p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+$("title").addEventListener("input", (event) => { $("chars").textContent = event.target.value.length + "/100"; });
+$("amount").addEventListener("keypress", (event) => { if (event.charCode < 48 || event.charCode > 57) event.preventDefault(); });
+let committed = "";
+$("title").addEventListener("change", (event) => { committed = event.target.value; });
+$("save").addEventListener("click", () => { $("saved").textContent = "Saved " + (committed || "nothing"); });
+</script>
+</body>
+</html>
