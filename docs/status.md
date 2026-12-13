@@ -2,7 +2,15 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## 글자 단위 입력 — main 반영, 관찰 개선 2가지는 측정 후 뺌 (2026-12-14)
+## v0.9.2 — 게시 완료 (2026-12-14)
+
+[v0.9.2](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.2)를 정식 Release(Latest, prerelease 아님)로 **2026-12-13 23:19:20 UTC / 2026-12-14 08:19:20 KST**에 게시했다. 주석 태그는 [PR #89](https://github.com/jihoon22-lee/agent-browser/pull/89)의 main 병합 커밋 **`ef2c939fe04c3ea090ee209ee35199c7fd96aaa3`** 를 가리킨다. 내용은 아래 "글자 단위 입력"([PR #88](https://github.com/jihoon22-lee/agent-browser/pull/88)) 하나다.
+
+- **배포 ZIP:** **4,988,691 bytes / 40 files**, SHA256 **`c1e903f00f41bf628c25b46a0315dccb8dff552b3cff16c0270dab68e90d8b30`**. ZIP은 [병합 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/49175136124)의 Windows 작업이 만든 아티팩트다. main CI는 Linux 16m49s·Windows 25m18s, PR #89 CI는 Linux 16m41s·Windows 26m6s, PR #88 CI는 Linux 16m39s·Windows 28m33s로 통과했다.
+- **게시본 검증:** CI 아티팩트에서 `SHA256SUMS`, `package-manifest.json`(39개 파일 SHA-256 일치, `Version: "0.9.2"`), `extension/manifest.json`(`0.9.2`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.9.2`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트가 같고 `sha256sum -c`가 통과함을 확인했다. ZIP 내용에서 허용 모델 공급자 설정의 값을 찾았을 때 공급자 ID·주소·키·모델 이름은 0건이었다. 일치한 1건은 그 설정에 적힌 일반 API 필드 이름(`max_tokens`)이 exe의 라이브러리 문자열과 겹친 것이었다(건수만 확인).
+- **실행하지 않은 것:** 게시본 `AgentBrowser-Setup.exe`의 화면 조작과 설치 GUI 회귀(설치 프로그램은 이번 버전에서 바꾸지 않음), 실제 Windows Chrome의 headed 확인, 이 PC 운영 설치의 업데이트(요청 시 진행).
+
+## 글자 단위 입력 — v0.9.2에 포함, 관찰 개선 2가지는 측정 후 뺌 (2026-12-14)
 
 초안 [PR #86](https://github.com/jihoon22-lee/agent-browser/pull/86)은 세 변경을 담았다: (1) 결과에 붙는 스냅샷이 DOM 변화가 0.4초 멈출 때까지(최대 2.5초) 기다린 뒤 읽기, (2) 단독 fill·select 결과에 그 입력 뒤 나타난 요소를 `data.appeared`로 싣기, (3) `browser_fill`의 `typing:true`. 검토에서 찾은 결함을 고친 뒤 실사이트에서 쟀고, 효과가 없고 브라우저 호출만 느려진 (1)·(2)는 빼고 (3)만 `main`에 반영한다(사용자 결정, 2026-12-14). PR #86은 닫았고 그 구현·검토·측정 기록은 PR 본문과 그 커밋(`4c64312`, 측정 기록 `b4225fc`)에 남아 있다.
 
