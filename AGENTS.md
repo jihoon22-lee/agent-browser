@@ -3,7 +3,7 @@
 AgentBrowser(가칭)는 기존 OpenCode v1의 에이전트로 사용자의 Windows Chrome을 읽고 조작하고,
 그 작업을 Chrome 안에서 지시·확인·관리하는 도구다. 산출물은 Chrome Extension과
 Windows용 Browser Bridge(`browser-bridge.exe`) 두 가지다.
-원격은 `https://github.com/jihoon22-lee/agent-browser`(private)다.
+원격은 `https://github.com/jihoon22-lee/agent-browser`(public)다.
 
 ## 먼저 읽을 문서
 
