@@ -99,7 +99,7 @@ export function normalizeToolPart(
       metadata: st.metadata ?? {},
       title: typeof st.metadata?.title === "string" ? st.metadata.title : "",
       ...(attachments.length ? { attachments } : {}),
-      time: { start, end: part.time?.completed ?? start },
+      time: { start, end: part.time?.completed },
     };
   } else {
     const attachments = extractToolFiles(st.content);
@@ -110,7 +110,7 @@ export function normalizeToolPart(
       output: extractToolText(st.content),
       metadata: st.metadata ?? {},
       ...(attachments.length ? { attachments } : {}),
-      time: { start, end: part.time?.completed ?? start },
+      time: { start, end: part.time?.completed },
     };
   }
   return {

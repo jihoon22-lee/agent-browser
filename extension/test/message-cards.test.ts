@@ -128,3 +128,24 @@ it("says code is running while an execute part runs", async () => {
   expect(host.querySelector(".tool-card .tool-status-badge")?.textContent).toBe("코드 실행 중");
   expect(host.querySelector(".nested-calls .tool-status-badge")?.textContent).toBe("실행 중");
 });
+
+it("labels each attempted step independently and warns that a covered control is not consent", async () => {
+  const details = {target:{name:"결과 보기"}, coveredBy:{controls:[{ref:"r1",name:"닫기"}]}};
+  const output = {tool:"browser_batch",ok:false,verified:{completed:2,total:3},
+    data:{steps:[{step:1,ok:true,verified:{matches:true}},{step:2,ok:false,executed:"no"}]},
+    error:{code:"ELEMENT_NOT_INTERACTABLE",details,message:"covered"}};
+  const state = {status:"completed",input:{steps:[{tool:"fill"},{tool:"click"},{tool:"press"}]},output:JSON.stringify(output)};
+  await act(async () => root.render(createElement(MessageCard,{message:{info:{id:"a",role:"assistant"},parts:[{id:"b",type:"tool",tool:"browser_batch",state}]},onFork:vi.fn(),onRevert:vi.fn()})));
+  expect([...host.querySelectorAll(".batch-steps li")].map(li => li.textContent)).toEqual([
+    expect.stringContaining("검증됨"),expect.stringContaining("실패"),expect.stringContaining("미실행"),
+  ]);
+  const cover = host.querySelector(".covered-guidance");
+  expect(cover?.textContent).toMatch(/결과 보기.*닫기.*동의/);
+  expect(cover?.querySelector("button")).toBeNull();
+});
+
+it("does not mark a mismatched field value as completed", async () => {
+  const state = {status:"completed",output:{tool:"browser_fill",ok:true,verified:{matches:false}}};
+  await act(async () => root.render(createElement(MessageCard,{message:{info:{id:"a",role:"assistant"},parts:[{id:"b",type:"tool",tool:"browser_fill",state}]},onFork:vi.fn(),onRevert:vi.fn()})));
+  expect(host.querySelector(".tool-card summary")?.textContent).toContain("검증 불일치");
+});
