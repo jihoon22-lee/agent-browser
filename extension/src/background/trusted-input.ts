@@ -251,7 +251,8 @@ export function trustedInput(api: DebuggerApi, advanced = () => false, recovery?
       const notice=takeDialog(tabId);
       const cleanup=await settle(held,interrupted);
       if(failed){
-        if(held.pressed||(held.attempted&&!(failure instanceof InputNotDelivered)&&!(failure as any)?.verificationFailed&&(failure as any)?.code!=='STALE_ELEMENT'))throw new PartlyDelivered(failure instanceof Error?failure.message:String(failure),cleanup.inputRecoveryRequired===true);
+    const failFlags = failure as { verificationFailed?: unknown; code?: unknown } | null | undefined;
+        if(held.pressed||(held.attempted&&!(failure instanceof InputNotDelivered)&&!failFlags?.verificationFailed&&failFlags?.code!=='STALE_ELEMENT'))throw new PartlyDelivered(failure instanceof Error?failure.message:String(failure),cleanup.inputRecoveryRequired===true);
         if(failure&&typeof failure==='object')Object.assign(failure,{dispatched:false,verificationFailed:!('cancelled' in failure&&failure.cancelled)});
         throw failure;
       }
@@ -345,7 +346,7 @@ export function chromeDebugger(): DebuggerApi {
     attach: tabId => wrap<void>(done => chrome.debugger.attach({ tabId }, "1.3", () => done())),
     detach: tabId => wrap<void>(done => chrome.debugger.detach({ tabId }, () => done())),
     attachedTabs: async () => (await chrome.debugger.getTargets()).filter(t => t.attached && t.tabId !== undefined).map(t => t.tabId!),
-    send: (tabId, method, params) => wrap(done => chrome.debugger.sendCommand({ tabId }, method, (params ?? {}) as { [key: string]: unknown }, result => done(result as any))),
+    send: <T = unknown>(tabId: number, method: string, params?: object) => wrap<T>(done => chrome.debugger.sendCommand({ tabId }, method, (params ?? {}) as { [key: string]: unknown }, result => done(result as T))),
     onDetach: listener => { const fn = (source: chrome.debugger.Debuggee, reason: string) => { if (source.tabId !== undefined) listener(source.tabId, reason); }; chrome.debugger.onDetach.addListener(fn); return () => chrome.debugger.onDetach.removeListener(fn); },
     onEvent: listener => { const fn = (source: chrome.debugger.Debuggee, method: string, params?: object) => { if (source.tabId !== undefined) listener(source.tabId, method, params); }; chrome.debugger.onEvent.addListener(fn); return () => chrome.debugger.onEvent.removeListener(fn); },
   };

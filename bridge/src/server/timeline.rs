@@ -12,16 +12,22 @@ pub struct TimelineEntry {
 }
 
 #[derive(Default)]
-pub struct Timeline { inner: Mutex<VecDeque<TimelineEntry>> }
+pub struct Timeline {
+    inner: Mutex<VecDeque<TimelineEntry>>,
+}
 
 impl Timeline {
     pub const MAX: usize = 200;
     pub fn push(&self, e: TimelineEntry) {
         let mut q = self.inner.lock_or_recover();
-        if q.len() == Self::MAX { q.pop_front(); }
+        if q.len() == Self::MAX {
+            q.pop_front();
+        }
         q.push_back(e);
     }
-    pub fn entries(&self) -> Vec<TimelineEntry> { self.inner.lock_or_recover().iter().cloned().collect() }
+    pub fn entries(&self) -> Vec<TimelineEntry> {
+        self.inner.lock_or_recover().iter().cloned().collect()
+    }
 }
 
 #[cfg(test)]
@@ -31,7 +37,13 @@ mod tests {
     fn keeps_only_latest_entries() {
         let t = Timeline::default();
         for i in 0..(Timeline::MAX + 5) {
-            t.push(TimelineEntry { at_ms: i as u64, operation_id: None, tool: "x".into(), summary: String::new(), outcome: "ok".into() });
+            t.push(TimelineEntry {
+                at_ms: i as u64,
+                operation_id: None,
+                tool: "x".into(),
+                summary: String::new(),
+                outcome: "ok".into(),
+            });
         }
         let e = t.entries();
         assert_eq!(e.len(), Timeline::MAX);

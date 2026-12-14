@@ -1,25 +1,30 @@
+use super::{
+    now_ms,
+    operation::OperationGate,
+    registry::{ConnId, Registry},
+    router,
+    timeline::Timeline,
+};
 use crate::MutexExt;
-use super::{now_ms, operation::OperationGate, registry::{ConnId, Registry}, router, timeline::Timeline};
-use crate::config::{self, Config};
 use crate::auth;
-use crate::rpc::{parse_envelope, Envelope, ErrorCode, Retry, RpcError, PROTOCOL_VERSION};
+use crate::config::{self, Config};
+use crate::rpc::{Envelope, ErrorCode, PROTOCOL_VERSION, Retry, RpcError, parse_envelope};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex as StdMutex},
     time::Duration,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
-    accept_hdr_async_with_config,
+    WebSocketStream, accept_hdr_async_with_config,
     tungstenite::{
+        Message,
         handshake::server::{ErrorResponse, Request, Response},
         http::StatusCode,
         protocol::WebSocketConfig,
-        Message,
     },
-    WebSocketStream,
 };
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,15 +49,42 @@ impl Role {
     /// Methods a connection of this role may call on serve. Anything else is FORBIDDEN_METHOD.
     fn allows(self, method: &str) -> bool {
         match self {
-            Role::Extension => matches!(method, "heartbeat" | "status.get" | "operation.abort" | "operation.pause" | "operation.resume" | "request.begin" | "request.end" | "browser.use" | "profile.list" | "profile.save" | "profile.delete" | "runtime.ensure" | "runtime.status" | "runtime.stop" | "doctor.run" | "settings.get" | "settings.set"),
-            Role::Mcp => matches!(method, "tool.call" | "tool.cancel" | "status.get" | "pairing.open"),
+            Role::Extension => matches!(
+                method,
+                "heartbeat"
+                    | "status.get"
+                    | "operation.abort"
+                    | "operation.pause"
+                    | "operation.resume"
+                    | "request.begin"
+                    | "request.end"
+                    | "browser.use"
+                    | "profile.list"
+                    | "profile.save"
+                    | "profile.delete"
+                    | "runtime.ensure"
+                    | "runtime.status"
+                    | "runtime.stop"
+                    | "doctor.run"
+                    | "settings.get"
+                    | "settings.set"
+            ),
+            Role::Mcp => matches!(
+                method,
+                "tool.call" | "tool.cancel" | "status.get" | "pairing.open" | "tools.watch"
+            ),
         }
     }
 }
 
 /// A short window the installer opens so the extension can receive the existing token. The user
 /// types the code the installer shows: Origin can be forged by any local account, the code cannot.
-pub struct PairingWindow { pub extension_id: String, pub until: std::time::Instant, pub code: String, pub failures: u32 }
+pub struct PairingWindow {
+    pub extension_id: String,
+    pub until: std::time::Instant,
+    pub code: String,
+    pub failures: u32,
+}
 const PAIRING_MAX_FAILURES: u32 = 5;
 
 pub struct ServerState {
@@ -88,13 +120,13 @@ pub(super) const DISCONNECT_GRACE: Duration = Duration::from_secs(45);
 impl ServerState {
     pub fn new(home: std::path::PathBuf, cfg: Config) -> Self {
         let port = cfg.port;
-        Self::new_with_port(home,cfg,port)
+        Self::new_with_port(home, cfg, port)
     }
     pub fn new_with_port(home: std::path::PathBuf, cfg: Config, port: u16) -> Self {
         let registry = Registry::new(cfg.selected_client_id.clone());
         let mcp_links = std::sync::Arc::new(crate::runtime::Links::default());
         Self {
-            runtime: crate::runtime::Manager::new(home.clone(),port).with_links(mcp_links.clone()),
+            runtime: crate::runtime::Manager::new(home.clone(), port).with_links(mcp_links.clone()),
             mcp_links,
             session_parents: Default::default(),
             confirmations: Default::default(),
@@ -115,18 +147,41 @@ impl ServerState {
 
     /// Keeps a browser's report of the tools it would run now (`{tool: bool}`, known tools only).
     pub fn report_tools(&self, client_id: &str, report: &Value) {
-        let Some(report) = report.as_object() else { return };
-        let known = report.iter().filter(|(name, runs)| crate::mcp::tools::find(name).is_some() && runs.is_boolean())
-            .map(|(name, runs)| (name.clone(), runs.clone())).collect();
-        self.tool_reports.lock_or_recover().insert(client_id.to_string(), known);
+        let Some(report) = report.as_object() else {
+            return;
+        };
+        let known = report
+            .iter()
+            .filter(|(name, runs)| crate::mcp::tools::find(name).is_some() && runs.is_boolean())
+            .map(|(name, runs)| (name.clone(), runs.clone()))
+            .collect();
+        self.tool_reports
+            .lock_or_recover()
+            .insert(client_id.to_string(), known);
         self.publish_tools();
     }
 
     /// Offers MCP clients the tools of the selected browser's last report. Without one, the list stays as it was.
     pub fn publish_tools(&self) {
-        let Some(selected) = self.registry.selected_client() else { return };
-        let Some(hidden) = self.tool_reports.lock_or_recover().get(&selected).map(crate::mcp::tools::hidden_by) else { return };
-        self.hidden_tools.send_if_modified(|current| if *current == hidden { false } else { *current = hidden; true });
+        let Some(selected) = self.registry.selected_client() else {
+            return;
+        };
+        let Some(hidden) = self
+            .tool_reports
+            .lock_or_recover()
+            .get(&selected)
+            .map(crate::mcp::tools::hidden_by)
+        else {
+            return;
+        };
+        self.hidden_tools.send_if_modified(|current| {
+            if *current == hidden {
+                false
+            } else {
+                *current = hidden;
+                true
+            }
+        });
     }
 
     /// Payload shared by `status.get` and the `status.changed` event.
@@ -141,7 +196,8 @@ impl ServerState {
     }
 
     pub fn broadcast_status(&self) {
-        self.registry.broadcast(&Envelope::evt("status.changed", self.status()).to_text());
+        self.registry
+            .broadcast(&Envelope::evt("status.changed", self.status()).to_text());
         // A connect, disconnect or new selection may change which browser decides the tool list.
         self.publish_tools();
     }
@@ -149,16 +205,22 @@ impl ServerState {
     /// Writes the registry's current selection to config.json when it changed. On failure the
     /// selection still holds for this run; the reason is returned for the caller to report.
     async fn persist_selection(&self) -> Result<(), String> {
-        let selected = self.registry.selected_client();
         let mut cfg = self.cfg.lock().await;
+        let selected = self.registry.selected_client();
         if cfg.selected_client_id == selected {
             return Ok(());
         }
         let mut updated = cfg.clone();
         updated.selected_client_id = selected;
         match config::save(&self.home, &updated) {
-            Ok(()) => { *cfg = updated; Ok(()) }
-            Err(e) => { tracing::error!("cannot save selected browser: {e:#}"); Err(format!("{e:#}")) }
+            Ok(()) => {
+                *cfg = updated;
+                Ok(())
+            }
+            Err(e) => {
+                tracing::error!("cannot save selected browser: {e:#}");
+                Err(format!("{e:#}"))
+            }
         }
     }
 }
@@ -209,7 +271,11 @@ async fn send(ws: &mut Ws, env: &Envelope) -> bool {
 }
 
 async fn send_err_and_close(ws: &mut Ws, id: &str, code: ErrorCode, message: &str) {
-    let _ = send(ws, &Envelope::err(id, RpcError::new(code, Retry::Never, message))).await;
+    let _ = send(
+        ws,
+        &Envelope::err(id, RpcError::new(code, Retry::Never, message)),
+    )
+    .await;
     let _ = ws.close(None).await;
 }
 
@@ -229,7 +295,10 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
                 },
                 MCP_PATH => {
                     if origin.is_some() {
-                        return Err(reject(StatusCode::FORBIDDEN, "browser origins are not allowed"));
+                        return Err(reject(
+                            StatusCode::FORBIDDEN,
+                            "browser origins are not allowed",
+                        ));
                     }
                     (Role::Mcp, None)
                 }
@@ -245,7 +314,12 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
     let ws_cfg = WebSocketConfig::default()
         .max_message_size(Some(24 * 1024 * 1024))
         .max_frame_size(Some(16 * 1024 * 1024));
-    let mut ws = match tokio::time::timeout(HELLO_TIMEOUT, accept_hdr_async_with_config(stream, callback, Some(ws_cfg))).await {
+    let mut ws = match tokio::time::timeout(
+        HELLO_TIMEOUT,
+        accept_hdr_async_with_config(stream, callback, Some(ws_cfg)),
+    )
+    .await
+    {
         Ok(Ok(ws)) => ws,
         Ok(Err(e)) => {
             tracing::debug!("handshake refused: {e}");
@@ -256,9 +330,13 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             return;
         }
     };
-    let Some((role, extension_id)) = slot.lock_or_recover().take() else { return };
+    let Some((role, extension_id)) = slot.lock_or_recover().take() else {
+        return;
+    };
     let connection_id = format!("conn-{}", uuid::Uuid::new_v4());
-    let Some((hello_id, hello)) = authenticate(&mut ws, role, extension_id, &state).await else { return };
+    let Some((hello_id, hello)) = authenticate(&mut ws, role, extension_id, &state).await else {
+        return;
+    };
     tracing::debug!(role = role.name(), %connection_id, "connection authenticated");
     match role {
         Role::Extension => {
@@ -266,8 +344,17 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             let conn = state.registry.register(&hello.client_id, tx);
             // An unsaved automatic selection is already logged; the browser stays selected for this run.
             let _ = state.persist_selection().await;
-            let selected = state.registry.selected_client().as_deref() == Some(hello.client_id.as_str());
-            if send_hello_ok(&mut ws, hello_id, &connection_id, selected, &hello.client_id).await {
+            let selected =
+                state.registry.selected_client().as_deref() == Some(hello.client_id.as_str());
+            if send_hello_ok(
+                &mut ws,
+                hello_id,
+                &connection_id,
+                selected,
+                &hello.client_id,
+            )
+            .await
+            {
                 state.broadcast_status();
                 serve_extension(&mut ws, rx, &state, conn).await;
             }
@@ -281,7 +368,10 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             tokio::spawn(async move {
                 tokio::time::sleep(grace).await;
                 // A browser that reconnected and dropped again is judged by the timer of that later disconnect.
-                if orphan_state.registry.stayed_away_since(&orphan_client, conn) {
+                if orphan_state
+                    .registry
+                    .stayed_away_since(&orphan_client, conn)
+                {
                     let (aborted, cleared) = orphan_state.ops.abort_client(&orphan_client);
                     if !aborted.is_empty() || cleared {
                         tracing::info!(client_id = %orphan_client, ops = aborted.len(), cleared_requests = cleared, "reaped orphaned browser state after disconnect");
@@ -291,9 +381,17 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             });
         }
         Role::Mcp => {
-            let caller = router::Caller { runtime_id: hello.runtime_id.clone(), cwd: hello.cwd.clone(), connection_id: Some(connection_id.clone()), ..Default::default() };
+            let caller = router::Caller {
+                runtime_id: hello.runtime_id.clone(),
+                cwd: hello.cwd.clone(),
+                connection_id: Some(connection_id.clone()),
+                ..Default::default()
+            };
             if send_hello_ok(&mut ws, hello_id, &connection_id, false, &hello.client_id).await {
-                let _linked = hello.runtime_id.as_deref().map(|instance| state.mcp_links.enter(instance));
+                let _linked = hello
+                    .runtime_id
+                    .as_deref()
+                    .map(|instance| state.mcp_links.enter(instance));
                 serve_mcp(&mut ws, &state, &caller).await;
                 super::abandoned::link_closed(&state, &connection_id);
             }
@@ -301,31 +399,74 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
     }
 }
 
-async fn handle_pair_request(ws: &mut Ws, role: Role, extension_id: Option<&str>, id: &str, params: &Value, state: &ServerState) {
+async fn handle_pair_request(
+    ws: &mut Ws,
+    role: Role,
+    extension_id: Option<&str>,
+    id: &str,
+    params: &Value,
+    state: &ServerState,
+) {
     let Some(extension_id) = extension_id.filter(|_| role == Role::Extension) else {
-        send_err_and_close(ws, id, ErrorCode::AuthRequired, "pair.request is only for the extension").await;
+        send_err_and_close(
+            ws,
+            id,
+            ErrorCode::AuthRequired,
+            "pair.request is only for the extension",
+        )
+        .await;
         return;
     };
-    *state.pair_seen.lock_or_recover() = Some((extension_id.to_string(), std::time::Instant::now()));
+    *state.pair_seen.lock_or_recover() =
+        Some((extension_id.to_string(), std::time::Instant::now()));
     // A request without a code only announces that the extension is loaded; it never receives the token.
     let Some(code) = params["code"].as_str() else {
-        send_err_and_close(ws, id, ErrorCode::AuthRequired, "Enter the pairing code shown by AgentBrowser setup.").await;
+        send_err_and_close(
+            ws,
+            id,
+            ErrorCode::AuthRequired,
+            "Enter the pairing code shown by AgentBrowser setup.",
+        )
+        .await;
         return;
     };
     let granted = {
         let mut guard = state.pairing.lock_or_recover();
         match guard.as_mut() {
-            Some(window) if window.until > std::time::Instant::now() && window.extension_id == extension_id => {
-                if crate::config::tokens_equal(&window.code, code) { *guard = None; Some(true) }
-                else { window.failures += 1; if window.failures >= PAIRING_MAX_FAILURES { *guard = None; } Some(false) }
+            Some(window)
+                if window.until > std::time::Instant::now()
+                    && window.extension_id == extension_id =>
+            {
+                if crate::config::tokens_equal(&window.code, code) {
+                    *guard = None;
+                    Some(true)
+                } else {
+                    window.failures += 1;
+                    if window.failures >= PAIRING_MAX_FAILURES {
+                        *guard = None;
+                    }
+                    Some(false)
+                }
             }
             _ => None,
         }
     };
     match granted {
         Some(true) => {}
-        Some(false) => { send_err_and_close(ws, id, ErrorCode::AuthFailed, "The pairing code is incorrect. Check the code shown by AgentBrowser setup.").await; return; }
-        None => { send_err_and_close(ws, id, ErrorCode::AuthRequired, "No pairing window is open. Open the [Chrome 연결] step in AgentBrowser setup again, or press [코드 다시 받기] there.").await; return; }
+        Some(false) => {
+            send_err_and_close(
+                ws,
+                id,
+                ErrorCode::AuthFailed,
+                "The pairing code is incorrect. Check the code shown by AgentBrowser setup.",
+            )
+            .await;
+            return;
+        }
+        None => {
+            send_err_and_close(ws, id, ErrorCode::AuthRequired, "No pairing window is open. Open the [Chrome 연결] step in AgentBrowser setup again, or press [코드 다시 받기] there.").await;
+            return;
+        }
     }
     let token = state.cfg.lock().await.token.clone();
     let _ = send(ws, &Envelope::ok(id, json!({ "token": token }))).await;
@@ -333,14 +474,37 @@ async fn handle_pair_request(ws: &mut Ws, role: Role, extension_id: Option<&str>
 }
 
 fn open_pairing(state: &ServerState, params: &Value) -> Result<Value, RpcError> {
-    let extension_id = params["extensionId"].as_str().filter(|id| is_valid_extension_id(id))
-        .ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, Retry::Never, "extensionId must be a 32-character Chrome extension id"))?;
+    let extension_id = params["extensionId"]
+        .as_str()
+        .filter(|id| is_valid_extension_id(id))
+        .ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::InvalidParams,
+                Retry::Never,
+                "extensionId must be a 32-character Chrome extension id",
+            )
+        })?;
     let seconds = params["seconds"].as_u64().unwrap_or(120);
-    if !(10..=300).contains(&seconds) { return Err(RpcError::new(ErrorCode::InvalidParams, Retry::Never, "seconds must be 10-300")); }
+    if !(10..=300).contains(&seconds) {
+        return Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            Retry::Never,
+            "seconds must be 10-300",
+        ));
+    }
     // Six digits from the OS CSPRNG; at most PAIRING_MAX_FAILURES guesses per window.
-    let random = u32::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..4].try_into().expect("four bytes"));
+    let random = u32::from_le_bytes(
+        uuid::Uuid::new_v4().as_bytes()[..4]
+            .try_into()
+            .expect("four bytes"),
+    );
     let code = format!("{:06}", random % 1_000_000);
-    *state.pairing.lock_or_recover() = Some(PairingWindow { extension_id: extension_id.into(), until: std::time::Instant::now() + Duration::from_secs(seconds), code: code.clone(), failures: 0 });
+    *state.pairing.lock_or_recover() = Some(PairingWindow {
+        extension_id: extension_id.into(),
+        until: std::time::Instant::now() + Duration::from_secs(seconds),
+        code: code.clone(),
+        failures: 0,
+    });
     Ok(json!({ "open": true, "seconds": seconds, "code": code }))
 }
 
@@ -357,23 +521,45 @@ async fn authenticate(
     let first = match tokio::time::timeout(HELLO_TIMEOUT, ws.next()).await {
         Ok(Some(Ok(Message::Text(t)))) => t,
         _ => {
-            send_err_and_close(ws, "", ErrorCode::AuthRequired, "auth.hello must be the first message").await;
+            send_err_and_close(
+                ws,
+                "",
+                ErrorCode::AuthRequired,
+                "auth.hello must be the first message",
+            )
+            .await;
             return None;
         }
     };
     if first.len() > PRE_AUTH_MAX_BYTES {
-        send_err_and_close(ws, "", ErrorCode::InvalidParams, "pre-authentication message exceeds 16 KiB limit").await;
+        send_err_and_close(
+            ws,
+            "",
+            ErrorCode::InvalidParams,
+            "pre-authentication message exceeds 16 KiB limit",
+        )
+        .await;
         return None;
     }
     let (id, params) = match parse_envelope(&first) {
-        Ok(Envelope::Req { id, method, params, .. }) if method == "auth.hello" => (id, params),
-        Ok(Envelope::Req { id, method, params, .. }) if method == "pair.request" => {
+        Ok(Envelope::Req {
+            id, method, params, ..
+        }) if method == "auth.hello" => (id, params),
+        Ok(Envelope::Req {
+            id, method, params, ..
+        }) if method == "pair.request" => {
             handle_pair_request(ws, role, extension_id.as_deref(), &id, &params, state).await;
             return None;
         }
         Ok(other) => {
             let id = other.id().unwrap_or_default().to_string();
-            send_err_and_close(ws, &id, ErrorCode::AuthRequired, "auth.hello must be the first message").await;
+            send_err_and_close(
+                ws,
+                &id,
+                ErrorCode::AuthRequired,
+                "auth.hello must be the first message",
+            )
+            .await;
             return None;
         }
         Err(e) => {
@@ -382,7 +568,9 @@ async fn authenticate(
             return None;
         }
     };
-    if params.get("authVersion").and_then(Value::as_u64) != Some(auth::VERSION) || params.get("token").is_some() {
+    if params.get("authVersion").and_then(Value::as_u64) != Some(auth::VERSION)
+        || params.get("token").is_some()
+    {
         let error = RpcError::new(ErrorCode::AuthFailed, Retry::Never,
             "Mutual authentication v1 is required. Update both the Bridge and extension, then reconnect.")
             .with_details(json!({ "serverName": SERVER_NAME, "authVersion": auth::VERSION }));
@@ -393,48 +581,120 @@ async fn authenticate(
     let hello: Hello = match serde_json::from_value(params) {
         Ok(h) => h,
         Err(e) => {
-            send_err_and_close(ws, &id, ErrorCode::InvalidParams, &format!("invalid auth.hello params: {e}")).await;
+            send_err_and_close(
+                ws,
+                &id,
+                ErrorCode::InvalidParams,
+                &format!("invalid auth.hello params: {e}"),
+            )
+            .await;
             return None;
         }
     };
-    if hello.auth_version != auth::VERSION || hello.role != role.name()
-        || !auth::valid_hex(&hello.client_nonce) || hello.client_id.is_empty() || hello.client_id.len() > 256
+    if hello.auth_version != auth::VERSION
+        || hello.role != role.name()
+        || !auth::valid_hex(&hello.client_nonce)
+        || hello.client_id.is_empty()
+        || hello.client_id.len() > 256
     {
-        send_err_and_close(ws, &id, ErrorCode::AuthFailed, "Invalid authentication role, clientId or nonce").await;
+        send_err_and_close(
+            ws,
+            &id,
+            ErrorCode::AuthFailed,
+            "Invalid authentication role, clientId or nonce",
+        )
+        .await;
         return None;
     }
     let expected_token = state.cfg.lock().await.token.clone();
     let server_nonce = auth::nonce();
-    let server_proof = auth::proof(&expected_token, &auth::transcript(
-        "server", &hello.role, &hello.client_id, &hello.client_nonce, &server_nonce, hello.repair));
-    if !send(ws, &Envelope::ok(&id, json!({
-        "authVersion": auth::VERSION, "serverName": SERVER_NAME,
-        "serverNonce": server_nonce, "serverProof": server_proof
-    }))).await { return None; }
+    let server_proof = auth::proof(
+        &expected_token,
+        &auth::transcript(
+            "server",
+            &hello.role,
+            &hello.client_id,
+            &hello.client_nonce,
+            &server_nonce,
+            hello.repair,
+        ),
+    );
+    if !send(
+        ws,
+        &Envelope::ok(
+            &id,
+            json!({
+                "authVersion": auth::VERSION, "serverName": SERVER_NAME,
+                "serverNonce": server_nonce, "serverProof": server_proof
+            }),
+        ),
+    )
+    .await
+    {
+        return None;
+    }
     let text = match tokio::time::timeout(HELLO_TIMEOUT, ws.next()).await {
         Ok(Some(Ok(Message::Text(text)))) => text,
         _ => {
-            send_err_and_close(ws, "", ErrorCode::AuthRequired, "auth.prove must complete within five seconds").await;
+            send_err_and_close(
+                ws,
+                "",
+                ErrorCode::AuthRequired,
+                "auth.prove must complete within five seconds",
+            )
+            .await;
             return None;
         }
     };
     if text.len() > PRE_AUTH_MAX_BYTES {
-        send_err_and_close(ws, "", ErrorCode::InvalidParams, "pre-authentication message exceeds 16 KiB limit").await;
+        send_err_and_close(
+            ws,
+            "",
+            ErrorCode::InvalidParams,
+            "pre-authentication message exceeds 16 KiB limit",
+        )
+        .await;
         return None;
     }
     let (id, params) = match parse_envelope(&text) {
-        Ok(Envelope::Req { id, method, params, .. }) if method == "auth.prove" => (id, params),
+        Ok(Envelope::Req {
+            id, method, params, ..
+        }) if method == "auth.prove" => (id, params),
         _ => {
-            send_err_and_close(ws, &raw_id(&text), ErrorCode::AuthRequired, "auth.prove must follow auth.hello").await;
+            send_err_and_close(
+                ws,
+                &raw_id(&text),
+                ErrorCode::AuthRequired,
+                "auth.prove must follow auth.hello",
+            )
+            .await;
             return None;
         }
     };
     if params.get("authVersion").and_then(Value::as_u64) != Some(auth::VERSION)
-        || !auth::verify(&expected_token, &auth::transcript(
-            "client", &hello.role, &hello.client_id, &hello.client_nonce, &server_nonce, hello.repair),
-            params.get("proof").and_then(Value::as_str).unwrap_or_default())
+        || !auth::verify(
+            &expected_token,
+            &auth::transcript(
+                "client",
+                &hello.role,
+                &hello.client_id,
+                &hello.client_nonce,
+                &server_nonce,
+                hello.repair,
+            ),
+            params
+                .get("proof")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
     {
-        send_err_and_close(ws, &id, ErrorCode::AuthFailed, "Client authentication proof is invalid; check pairing credentials").await;
+        send_err_and_close(
+            ws,
+            &id,
+            ErrorCode::AuthFailed,
+            "Client authentication proof is invalid; check pairing credentials",
+        )
+        .await;
         return None;
     }
     if let Some(ext_id) = extension_id {
@@ -469,7 +729,13 @@ async fn authenticate(
     Some((id, hello))
 }
 
-async fn send_hello_ok(ws: &mut Ws, id: String, connection_id: &str, selected: bool, client_id: &str) -> bool {
+async fn send_hello_ok(
+    ws: &mut Ws,
+    id: String,
+    connection_id: &str,
+    selected: bool,
+    client_id: &str,
+) -> bool {
     let result = json!({
         "serverName": SERVER_NAME,
         "authVersion": auth::VERSION,
@@ -498,20 +764,34 @@ async fn parse_or_reject(ws: &mut Ws, text: &str) -> Result<Envelope, bool> {
 }
 
 fn forbidden(id: String, method: &str) -> Envelope {
-    Envelope::err(id, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, format!("{method} is not allowed for this connection")))
+    Envelope::err(
+        id,
+        RpcError::new(
+            ErrorCode::ForbiddenMethod,
+            Retry::Never,
+            format!("{method} is not allowed for this connection"),
+        ),
+    )
 }
 
 /// Ends an operation whose creating call was cancelled or could not be answered. Like every
 /// other abort, the browser that owns it is told so it stops that operation's work.
 pub(super) fn abort_created_operation(state: &ServerState, operation_id: &str) {
     if let Some(op) = state.ops.abort(Some(operation_id)) {
-        state.registry.notify_for(&op.client_id, "browser.cancel", json!({ "operationId": op.id, "generation": op.generation }));
+        state.registry.notify_for(
+            &op.client_id,
+            "browser.cancel",
+            json!({ "operationId": op.id, "generation": op.generation }),
+        );
     }
     state.broadcast_status();
 }
 
 async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
-    use futures_util::{future::{AbortHandle, Abortable}, stream::FuturesUnordered};
+    use futures_util::{
+        future::{AbortHandle, Abortable},
+        stream::FuturesUnordered,
+    };
     let mut pending = FuturesUnordered::new();
     let mut running = std::collections::HashMap::<String, AbortHandle>::new();
     // A cancellation may cross an attach reply in flight. Track recent created operations per
@@ -618,12 +898,20 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
 
 const EXTENSION_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
-type PendingBeginMap = std::collections::HashMap<String, (String, Option<tokio::task::AbortHandle>)>;
+type PendingBeginMap =
+    std::collections::HashMap<String, (String, Option<tokio::task::AbortHandle>)>;
 struct PendingBegins(Arc<StdMutex<PendingBeginMap>>);
 impl PendingBegins {
-    fn new() -> Self { Self(Arc::new(StdMutex::new(std::collections::HashMap::new()))) }
+    fn new() -> Self {
+        Self(Arc::new(StdMutex::new(std::collections::HashMap::new())))
+    }
     fn reserve(&self, request_id: String, rpc_id: String) {
-        if let Some((_, Some(prev))) = self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(request_id, (rpc_id, None)) {
+        if let Some((_, Some(prev))) = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(request_id, (rpc_id, None))
+        {
             prev.abort();
         }
     }
@@ -638,25 +926,46 @@ impl PendingBegins {
         }
     }
     fn cancel_one(&self, request_id: &str) -> Option<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(request_id).map(|(rpc_id, handle)| {
-            if let Some(handle) = handle { handle.abort(); }
-            rpc_id
-        })
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id)
+            .map(|(rpc_id, handle)| {
+                if let Some(handle) = handle {
+                    handle.abort();
+                }
+                rpc_id
+            })
     }
     fn cancel_all(&self) -> Vec<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, (rpc_id, handle))| {
-            if let Some(handle) = handle { handle.abort(); }
-            rpc_id
-        }).collect()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, (rpc_id, handle))| {
+                if let Some(handle) = handle {
+                    handle.abort();
+                }
+                rpc_id
+            })
+            .collect()
     }
 }
 impl Drop for PendingBegins {
-    fn drop(&mut self) { let _ = self.cancel_all(); }
+    fn drop(&mut self) {
+        let _ = self.cancel_all();
+    }
 }
 
-async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::UnboundedReceiver<String>, state: &Arc<ServerState>, conn: ConnId) {
+async fn serve_extension(
+    ws: &mut Ws,
+    mut outbound: tokio::sync::mpsc::UnboundedReceiver<String>,
+    state: &Arc<ServerState>,
+    conn: ConnId,
+) {
     let (replies, mut pending) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
     let pending_begins = PendingBegins::new();
+    let mgmt_slots = Arc::new(tokio::sync::Semaphore::new(16));
     let idle = tokio::time::sleep(EXTENSION_IDLE_TIMEOUT);
     tokio::pin!(idle);
     loop {
@@ -699,8 +1008,13 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
                     Envelope::Req { id, method, params, .. } => {
                         let auth_client = state.registry.client_id_of(conn);
                         if Role::Extension.allows(&method) && (method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run") {
+                            let Ok(permit) = mgmt_slots.clone().try_acquire_owned() else {
+                                let reply = Envelope::err(id, RpcError::new(ErrorCode::BrowserBusy, Retry::Safe, "Too many concurrent management requests."));
+                                if !send(ws, &reply).await { break; }
+                                continue;
+                            };
                             let state = state.clone(); let replies = replies.clone();
-                            tokio::spawn(async move { let reply = extension_request(&state,id,&method,&params,auth_client.as_deref()).await; let _ = replies.send(reply); });
+                            tokio::spawn(async move { let _permit = permit; let reply = extension_request(&state,id,&method,&params,auth_client.as_deref()).await; let _ = replies.send(reply); });
                             continue;
                         }
                         if method == "request.begin" && super::abandoned::has_idle_candidates(state, None) {
@@ -780,10 +1094,23 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
     }
 }
 
-async fn extension_request(state: &ServerState, id: String, method: &str, params: &Value, authenticated_client: Option<&str>) -> Envelope {
-    if method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run" {
-        let result = management_request(state,method,params).await;
-        return match result { Ok(value) => Envelope::ok(id,value), Err(error) => Envelope::err(id,error) };
+async fn extension_request(
+    state: &ServerState,
+    id: String,
+    method: &str,
+    params: &Value,
+    authenticated_client: Option<&str>,
+) -> Envelope {
+    if method.starts_with("profile.")
+        || method.starts_with("runtime.")
+        || method.starts_with("settings.")
+        || method == "doctor.run"
+    {
+        let result = management_request(state, method, params).await;
+        return match result {
+            Ok(value) => Envelope::ok(id, value),
+            Err(error) => Envelope::err(id, error),
+        };
     }
     match method {
         "heartbeat" => Envelope::ok(id, json!({ "at": now_ms() })),
@@ -793,60 +1120,181 @@ async fn extension_request(state: &ServerState, id: String, method: &str, params
             // Never wait on this socket: attach may need its tabs.get response.
             // End remains independent so Stop can invalidate an in-flight attach.
             // Idle outside-panel operations are released off the socket loop before calling here.
-            let _selection = if method=="request.begin" {
+            let _selection = if method == "request.begin" {
                 match state.selection.try_read() {
-                    Ok(lock)=>Some(lock),
-                    Err(_)=>return Envelope::err(id,RpcError::new(ErrorCode::BrowserBusy,Retry::Never,"Browser selection is in progress.")),
+                    Ok(lock) => Some(lock),
+                    Err(_) => {
+                        return Envelope::err(
+                            id,
+                            RpcError::new(
+                                ErrorCode::BrowserBusy,
+                                Retry::Never,
+                                "Browser selection is in progress.",
+                            ),
+                        );
+                    }
                 }
-            } else { None };
-            let Some(request)=params["requestId"].as_str().filter(|s|!s.is_empty()&&s.len()<=128) else {
-                return Envelope::err(id,RpcError::new(ErrorCode::InvalidParams,Retry::Never,"requestId is required"));
+            } else {
+                None
+            };
+            let Some(request) = params["requestId"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+            else {
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        Retry::Never,
+                        "requestId is required",
+                    ),
+                );
             };
             let Some(auth_client) = authenticated_client.filter(|s| !s.is_empty()) else {
-                return Envelope::err(id, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "Authenticated browser clientId is missing."));
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::ForbiddenMethod,
+                        Retry::Never,
+                        "Authenticated browser clientId is missing.",
+                    ),
+                );
             };
-            if let Some(claimed) = params.get("clientId").and_then(Value::as_str).filter(|s| !s.is_empty())
+            if let Some(claimed) = params
+                .get("clientId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 && claimed != auth_client
             {
-                return Envelope::err(id, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "clientId does not match the authenticated browser connection."));
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::ForbiddenMethod,
+                        Retry::Never,
+                        "clientId does not match the authenticated browser connection.",
+                    ),
+                );
             }
-            if method != "request.end" && Some(auth_client) != state.registry.selected_client().as_deref() {
-                return Envelope::err(id,RpcError::new(ErrorCode::BrowserBusy,Retry::Never,"This request's browser is not selected."));
+            if method != "request.end"
+                && Some(auth_client) != state.registry.selected_client().as_deref()
+            {
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::BrowserBusy,
+                        Retry::Never,
+                        "This request's browser is not selected.",
+                    ),
+                );
             }
             let client = auth_client;
-            let scope=match (params["profileId"].as_str(),params["sessionId"].as_str(),params["directory"].as_str()) {
-                (Some(p),Some(s),Some(d)) if !p.is_empty() && p.len()<=128 && !s.is_empty() && s.len()<=128 && !d.is_empty() && d.len()<=4096 =>
-                    Some(super::operation::RequestScope{profile:p.into(),session:s.into(),directory:d.into()}),
-                _=>None,
+            let scope = match (
+                params["profileId"].as_str(),
+                params["sessionId"].as_str(),
+                params["directory"].as_str(),
+            ) {
+                (Some(p), Some(s), Some(d))
+                    if !p.is_empty()
+                        && p.len() <= 128
+                        && !s.is_empty()
+                        && s.len() <= 128
+                        && !d.is_empty()
+                        && d.len() <= 4096 =>
+                {
+                    Some(super::operation::RequestScope {
+                        profile: p.into(),
+                        session: s.into(),
+                        directory: d.into(),
+                    })
+                }
+                _ => None,
             };
-            let result=if method=="request.begin" {
-                state.ops.begin_request_with(request,client,params["tabId"].as_i64().filter(|n|*n>0),scope,params["concurrent"]==true).map(|_|None)
-            } else if params["abort"] == true { state.ops.cancel_request(request,client) }
-            else { state.ops.end_request(request,client) };
+            let result = if method == "request.begin" {
+                state
+                    .ops
+                    .begin_request_with(
+                        request,
+                        client,
+                        params["tabId"].as_i64().filter(|n| *n > 0),
+                        scope,
+                        params["concurrent"] == true,
+                    )
+                    .map(|_| None)
+            } else if params["abort"] == true {
+                state.ops.cancel_request(request, client)
+            } else {
+                state.ops.end_request(request, client)
+            };
             match result {
-                Ok(operation)=>{
-                    if let Some(op)=operation {state.registry.notify_for(&op.client_id,"browser.cancel",json!({"operationId":op.id,"generation":op.generation}));}
-                    state.broadcast_status();Envelope::ok(id,json!({"requestId":request}))
-                },
-                Err(error)=>Envelope::err(id,error),
+                Ok(operation) => {
+                    if let Some(op) = operation {
+                        state.registry.notify_for(
+                            &op.client_id,
+                            "browser.cancel",
+                            json!({"operationId":op.id,"generation":op.generation}),
+                        );
+                    }
+                    state.broadcast_status();
+                    Envelope::ok(id, json!({"requestId":request}))
+                }
+                Err(error) => Envelope::err(id, error),
             }
-        },
+        }
         "operation.pause" | "operation.resume" => {
             let Some(operation_id) = params["operationId"].as_str() else {
-                return Envelope::err(id, RpcError::new(ErrorCode::InvalidParams, Retry::Never, "operationId and clientId are required"));
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        Retry::Never,
+                        "operationId and clientId are required",
+                    ),
+                );
             };
             let Some(auth_client) = authenticated_client.filter(|s| !s.is_empty()) else {
-                return Envelope::err(id, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "Authenticated browser clientId is missing."));
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::ForbiddenMethod,
+                        Retry::Never,
+                        "Authenticated browser clientId is missing.",
+                    ),
+                );
             };
-            let Some(claimed) = params.get("clientId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                return Envelope::err(id, RpcError::new(ErrorCode::InvalidParams, Retry::Never, "operationId and clientId are required"));
+            let Some(claimed) = params
+                .get("clientId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        Retry::Never,
+                        "operationId and clientId are required",
+                    ),
+                );
             };
             if claimed != auth_client {
-                return Envelope::err(id, RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "clientId does not match the authenticated browser connection."));
+                return Envelope::err(
+                    id,
+                    RpcError::new(
+                        ErrorCode::ForbiddenMethod,
+                        Retry::Never,
+                        "clientId does not match the authenticated browser connection.",
+                    ),
+                );
             }
-            let result = if method == "operation.pause" { state.ops.pause(operation_id, auth_client) } else { state.ops.resume(operation_id, auth_client) };
+            let result = if method == "operation.pause" {
+                state.ops.pause(operation_id, auth_client)
+            } else {
+                state.ops.resume(operation_id, auth_client)
+            };
             match result {
-                Ok(op) => { state.broadcast_status(); Envelope::ok(id, json!(op)) }
+                Ok(op) => {
+                    state.broadcast_status();
+                    Envelope::ok(id, json!(op))
+                }
                 Err(error) => Envelope::err(id, error),
             }
         }
@@ -854,130 +1302,152 @@ async fn extension_request(state: &ServerState, id: String, method: &str, params
             let operation_id = params.get("operationId").and_then(Value::as_str);
             let (aborted, cleared_requests) = state.ops.abort_user_with_requests(operation_id);
             // The closed operation's owner receives cancellation, never a later selection.
-            for op in &aborted { state.registry.notify_for(&op.client_id, "browser.cancel", json!({ "operationId": op.id, "generation": op.generation })); }
+            for op in &aborted {
+                state.registry.notify_for(
+                    &op.client_id,
+                    "browser.cancel",
+                    json!({ "operationId": op.id, "generation": op.generation }),
+                );
+            }
             match aborted.first() {
-                Some(op) => { state.broadcast_status(); Envelope::ok(id, json!({ "aborted": true, "operationId": op.id })) }
-                None if cleared_requests => { state.broadcast_status(); Envelope::ok(id, json!({ "aborted": true, "operationId": Value::Null })) }
+                Some(op) => {
+                    state.broadcast_status();
+                    Envelope::ok(id, json!({ "aborted": true, "operationId": op.id }))
+                }
+                None if cleared_requests => {
+                    state.broadcast_status();
+                    Envelope::ok(id, json!({ "aborted": true, "operationId": Value::Null }))
+                }
                 None => Envelope::ok(id, json!({ "aborted": false, "operationId": Value::Null })),
             }
         }
-        "browser.use" => match params.get("clientId").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        "browser.use" => match params
+            .get("clientId")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        {
             Some(client_id) => {
                 // Waiting here could block this socket from delivering attach's tabs.get response.
                 let Ok(_selection) = state.selection.try_write() else {
-                    return Envelope::err(id, RpcError::new(ErrorCode::BrowserBusy, Retry::Never,
-                        "A browser operation is being attached. Wait for it to finish before selecting a browser."));
+                    return Envelope::err(
+                        id,
+                        RpcError::new(
+                            ErrorCode::BrowserBusy,
+                            Retry::Never,
+                            "A browser operation is being attached. Wait for it to finish before selecting a browser.",
+                        ),
+                    );
                 };
-                if let Err(error) = state.ops.select_browser(client_id, || state.registry.use_browser(client_id)) {
+                if let Err(error) = state
+                    .ops
+                    .select_browser(client_id, || state.registry.use_browser(client_id))
+                {
                     return Envelope::err(id, error);
                 }
                 let persisted = state.persist_selection().await;
                 state.broadcast_status();
                 // The selection holds for this run either way; an unsaved one is lost at the next start.
-                Envelope::ok(id, match persisted {
-                    Ok(()) => json!({ "selected": client_id, "persisted": true }),
-                    Err(reason) => json!({ "selected": client_id, "persisted": false, "persistError": reason }),
-                })
+                Envelope::ok(
+                    id,
+                    match persisted {
+                        Ok(()) => json!({ "selected": client_id, "persisted": true }),
+                        Err(reason) => {
+                            json!({ "selected": client_id, "persisted": false, "persistError": reason })
+                        }
+                    },
+                )
             }
-            None => Envelope::err(id, RpcError::new(ErrorCode::InvalidParams, Retry::Never, "clientId is required")),
+            None => Envelope::err(
+                id,
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    Retry::Never,
+                    "clientId is required",
+                ),
+            ),
         },
         _ => forbidden(id, method),
     }
 }
 
-async fn management_request(state: &ServerState, method: &str, params: &Value) -> Result<Value,RpcError> {
-    let profile_id = || params.get("profileId").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or_else(|| crate::runtime::profile::invalid("profileId is required"));
+async fn management_request(
+    state: &ServerState,
+    method: &str,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let profile_id = || {
+        params
+            .get("profileId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| crate::runtime::profile::invalid("profileId is required"))
+    };
     match method {
         // Settings of the runtimes this Bridge starts (Code Mode); they apply from the next start.
         "settings.get" => state.runtime.settings(),
         "settings.set" => state.runtime.save_settings(params),
         "profile.list" => state.runtime.list(),
         "profile.save" => {
-            let profile = serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null)).map_err(|_| crate::runtime::profile::invalid("Invalid profile object"))?;
-            state.runtime.save(profile,params.get("makeDefault").and_then(Value::as_bool).unwrap_or(false))
+            let profile =
+                serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| crate::runtime::profile::invalid("Invalid profile object"))?;
+            state.runtime.save(
+                profile,
+                params
+                    .get("makeDefault")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            )
         }
         "profile.delete" => state.runtime.delete(profile_id()?).await,
         "runtime.ensure" => {
-            let extension = state.cfg.lock().await.paired_extension_id.clone().ok_or_else(|| crate::runtime::profile::invalid("Pair a Chrome extension before starting OpenCode"))?;
-            state.runtime.ensure(profile_id()?,&format!("chrome-extension://{extension}")).await
+            let extension = state
+                .cfg
+                .lock()
+                .await
+                .paired_extension_id
+                .clone()
+                .ok_or_else(|| {
+                    crate::runtime::profile::invalid(
+                        "Pair a Chrome extension before starting OpenCode",
+                    )
+                })?;
+            state
+                .runtime
+                .ensure(profile_id()?, &format!("chrome-extension://{extension}"))
+                .await
         }
-        "runtime.status" => if params["includeConnection"] == true { state.runtime.connection_status(profile_id()?).await } else { state.runtime.status(profile_id()?).await },
+        "runtime.status" => {
+            if params["includeConnection"] == true {
+                state.runtime.connection_status(profile_id()?).await
+            } else {
+                state.runtime.status(profile_id()?).await
+            }
+        }
         "runtime.stop" => state.runtime.stop(profile_id()?).await,
         "doctor.run" => {
-            let mut report = state.runtime.doctor(params.get("profileId").and_then(Value::as_str)).await?;
+            let mut report = state
+                .runtime
+                .doctor(params.get("profileId").and_then(Value::as_str))
+                .await?;
             let browsers = state.registry.snapshot();
-            let selected = browsers.iter().any(|browser| browser.selected && browser.connected);
-            if let Some(check) = report["checks"].as_array_mut().and_then(|checks| checks.iter_mut().find(|check| check["id"] == "extension")) {
+            let selected = browsers
+                .iter()
+                .any(|browser| browser.selected && browser.connected);
+            if let Some(check) = report["checks"]
+                .as_array_mut()
+                .and_then(|checks| checks.iter_mut().find(|check| check["id"] == "extension"))
+            {
                 *check = json!({"id":"extension","status":if selected {"ok"} else {"warning"},"message":if selected {"Selected Chrome profile is authenticated and connected"} else {"Select an authenticated, connected Chrome profile"},"browsers":browsers});
             }
             Ok(report)
         }
-        _ => Err(crate::runtime::profile::invalid("Unknown management method")),
+        _ => Err(crate::runtime::profile::invalid(
+            "Unknown management method",
+        )),
     }
 }
-
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn request_begin_cannot_cross_browser_selection_and_end_does_not_wait_for_attach() {
-        let home = tempfile::tempdir().unwrap();
-        let state = ServerState::new(home.path().into(), config::load_or_init(home.path()).unwrap());
-        let (a, _rx) = tokio::sync::mpsc::unbounded_channel();
-        state.registry.register("A", a);
-        let params=json!({"requestId":"request-a","clientId":"A","tabId":42});
-        let lock=state.selection.write().await;
-        let reply=extension_request(&state,"busy".into(),"request.begin",&params,Some("A")).await;
-        assert!(matches!(reply,Envelope::Res{ok:false,..}),"{reply:?}");
-        drop(lock);
-        let reply=extension_request(&state,"begin".into(),"request.begin",&params,Some("A")).await;
-        assert!(matches!(reply,Envelope::Res{ok:true,..}),"{reply:?}");
-        let _lock=state.selection.write().await;
-        let reply=extension_request(&state,"stop".into(),"request.end",&params,Some("A")).await;
-        assert!(matches!(reply,Envelope::Res{ok:true,..}),"{reply:?}");
-        assert!(state.ops.request_target(Some("request-a"),"A",None).is_err());
-    }
-
-    #[tokio::test]
-    async fn browser_use_reports_a_selection_it_could_not_save() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = config::load_or_init(dir.path()).unwrap();
-        let blocker = dir.path().join("blocker");
-        std::fs::write(&blocker, "").unwrap();
-        for (home, saved) in [(blocker.join("home"), false), (dir.path().to_path_buf(), true)] {
-            let state = ServerState::new(home, cfg.clone());
-            let (a, _from_a) = tokio::sync::mpsc::unbounded_channel();
-            let (b, _from_b) = tokio::sync::mpsc::unbounded_channel();
-            state.registry.register("A", a);
-            state.registry.register("B", b);
-            let reply = extension_request(&state, "use".into(), "browser.use", &json!({"clientId":"B"}), Some("A")).await;
-            let Envelope::Res { ok: true, result: Some(result), .. } = reply else { panic!("the selection itself must succeed: {reply:?}") };
-            assert_eq!(result["selected"], "B");
-            assert_eq!(result["persisted"], saved, "{result}");
-            assert_eq!(result["persistError"].as_str().is_some_and(|reason| !reason.is_empty()), !saved, "{result}");
-            assert_eq!(state.registry.selected_client().as_deref(), Some("B"));
-        }
-        assert_eq!(config::load_or_init(dir.path()).unwrap().selected_client_id.as_deref(), Some("B"));
-    }
-
-    #[tokio::test]
-    async fn abort_notifies_the_operation_owner_after_selection_has_changed() {
-        let home = tempfile::tempdir().unwrap();
-        let state = ServerState::new(home.path().into(), config::load_or_init(home.path()).unwrap());
-        let (a, mut from_a) = tokio::sync::mpsc::unbounded_channel();
-        let (b, mut from_b) = tokio::sync::mpsc::unbounded_channel();
-        state.registry.register("A", a);
-        state.registry.register("B", b);
-        let op = state.ops.attach(1, "A").unwrap();
-        state.registry.use_browser("B");
-        let reply = extension_request(&state, "stop".into(), "operation.abort", &json!({"operationId":op.id}), Some("B")).await;
-        assert!(matches!(reply, Envelope::Res { ok: true, .. }));
-        let cancel = parse_envelope(&from_a.recv().await.unwrap()).unwrap();
-        assert!(matches!(cancel, Envelope::Req { ref method, ref params, .. } if method == "browser.cancel" && params["operationId"] == op.id));
-        while let Ok(text) = from_b.try_recv() {
-            assert!(matches!(parse_envelope(&text).unwrap(), Envelope::Evt { .. }), "B may receive status, but never A's cancellation");
-        }
-    }
-}
+#[path = "conn_tests.rs"]
+mod tests;

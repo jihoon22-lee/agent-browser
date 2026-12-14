@@ -21,7 +21,9 @@ pub fn home_dir() -> anyhow::Result<PathBuf> {
     if let Some(p) = std::env::var_os("AGENT_BROWSER_HOME") {
         return Ok(absolute_home(PathBuf::from(p)));
     }
-    Ok(dirs::data_local_dir().context("no local data directory for this user")?.join("AgentBrowser"))
+    Ok(dirs::data_local_dir()
+        .context("no local data directory for this user")?
+        .join("AgentBrowser"))
 }
 
 /// The home is handed to processes with another working directory (the MCP proxy runs in
@@ -32,7 +34,11 @@ pub fn absolute_home(home: PathBuf) -> PathBuf {
 
 fn new_token() -> String {
     // Two v4 UUIDs = 244 random bits from the OS CSPRNG.
-    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 const INIT_LOCK: &str = "config.init.lock";
@@ -41,11 +47,21 @@ const INIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 fn read_config(path: &Path) -> anyhow::Result<Option<Config>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
-            let cfg: Config = serde_json::from_str(&text).with_context(|| format!("invalid config at {}", path.display()))?;
+            let cfg: Config = serde_json::from_str(&text)
+                .with_context(|| format!("invalid config at {}", path.display()))?;
             // A newer layout must not be half-read and written back, and an empty token would
             // make the pairing proof computable by anyone.
-            anyhow::ensure!(cfg.version == 1, "unsupported config version {} at {}; its contents were preserved", cfg.version, path.display());
-            anyhow::ensure!(!cfg.token.trim().is_empty(), "config at {} has no pairing token; its contents were preserved", path.display());
+            anyhow::ensure!(
+                cfg.version == 1,
+                "unsupported config version {} at {}; its contents were preserved",
+                cfg.version,
+                path.display()
+            );
+            anyhow::ensure!(
+                !cfg.token.trim().is_empty(),
+                "config at {} has no pairing token; its contents were preserved",
+                path.display()
+            );
             Ok(Some(cfg))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -55,16 +71,23 @@ fn read_config(path: &Path) -> anyhow::Result<Option<Config>> {
 
 struct InitLock(PathBuf);
 impl Drop for InitLock {
-    fn drop(&mut self) { let _ = std::fs::remove_dir(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
 }
 
 pub fn load_or_init(home: &Path) -> anyhow::Result<Config> {
-    load_or_init_with_lock(home,|path| std::fs::create_dir(path))
+    load_or_init_with_lock(home, |path| std::fs::create_dir(path))
 }
 
-fn load_or_init_with_lock(home: &Path, mut create_lock: impl FnMut(&Path) -> std::io::Result<()>) -> anyhow::Result<Config> {
+fn load_or_init_with_lock(
+    home: &Path,
+    mut create_lock: impl FnMut(&Path) -> std::io::Result<()>,
+) -> anyhow::Result<Config> {
     let path = home.join(FILE);
-    if let Some(cfg) = read_config(&path)? { return Ok(cfg); }
+    if let Some(cfg) = read_config(&path)? {
+        return Ok(cfg);
+    }
     std::fs::create_dir_all(home).with_context(|| format!("cannot create {}", home.display()))?;
     let lock_path = home.join(INIT_LOCK);
     let deadline = std::time::Instant::now() + INIT_WAIT;
@@ -73,8 +96,16 @@ fn load_or_init_with_lock(home: &Path, mut create_lock: impl FnMut(&Path) -> std
             Ok(()) => {
                 let _lock = InitLock(lock_path);
                 // A previous initializer may have published between our first read and lock acquisition.
-                if let Some(cfg) = read_config(&path)? { return Ok(cfg); }
-                let cfg = Config { version: 1, token: new_token(), port: DEFAULT_PORT, paired_extension_id: None, selected_client_id: None };
+                if let Some(cfg) = read_config(&path)? {
+                    return Ok(cfg);
+                }
+                let cfg = Config {
+                    version: 1,
+                    token: new_token(),
+                    port: DEFAULT_PORT,
+                    paired_extension_id: None,
+                    selected_client_id: None,
+                };
                 save(home, &cfg)?;
                 return Ok(cfg);
             }
@@ -82,11 +113,25 @@ fn load_or_init_with_lock(home: &Path, mut create_lock: impl FnMut(&Path) -> std
                 // Publication may race lock-directory deletion. Windows can report
                 // AccessDenied for that delete-pending directory, not AlreadyExists.
                 // The already-published config wins regardless of the lock error.
-                if let Some(cfg) = read_config(&path)? { return Ok(cfg); }
-                if !retry_init_lock(&e) { return Err(e).with_context(|| format!("cannot acquire config initialization lock {}",lock_path.display())); }
+                if let Some(cfg) = read_config(&path)? {
+                    return Ok(cfg);
+                }
+                if !retry_init_lock(&e) {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "cannot acquire config initialization lock {}",
+                            lock_path.display()
+                        )
+                    });
+                }
                 if std::time::Instant::now() >= deadline {
-                    if e.kind() != std::io::ErrorKind::AlreadyExists { return Err(e).with_context(|| format!("cannot acquire config initialization lock {} after waiting two seconds",lock_path.display())); }
-                    anyhow::bail!("config initialization lock {} remained held for two seconds; verify no bridge or pair process is initializing before removing a stale lock", lock_path.display());
+                    if e.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(e).with_context(|| format!("cannot acquire config initialization lock {} after waiting two seconds",lock_path.display()));
+                    }
+                    anyhow::bail!(
+                        "config initialization lock {} remained held for two seconds; verify no bridge or pair process is initializing before removing a stale lock",
+                        lock_path.display()
+                    );
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -95,15 +140,21 @@ fn load_or_init_with_lock(home: &Path, mut create_lock: impl FnMut(&Path) -> std
 }
 
 fn retry_init_lock(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::AlreadyExists { return true; }
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        return true;
+    }
     #[cfg(windows)]
-    if matches!(error.raw_os_error(),Some(5 | 32 | 303)) { return true; }
+    if matches!(error.raw_os_error(), Some(5 | 32 | 303)) {
+        return true;
+    }
     false
 }
 
 struct TempConfig(PathBuf);
 impl Drop for TempConfig {
-    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 pub fn save(home: &Path, cfg: &Config) -> anyhow::Result<()> {
@@ -158,7 +209,10 @@ mod tests {
     fn a_relative_home_is_resolved_against_the_current_directory() {
         let resolved = absolute_home(PathBuf::from("relative-home"));
         assert!(resolved.is_absolute(), "{}", resolved.display());
-        assert_eq!(resolved, std::env::current_dir().unwrap().join("relative-home"));
+        assert_eq!(
+            resolved,
+            std::env::current_dir().unwrap().join("relative-home")
+        );
         let absolute = std::env::temp_dir().join("absolute-home");
         assert_eq!(absolute_home(absolute.clone()), absolute);
     }
@@ -169,7 +223,10 @@ mod tests {
         let mut c = load_or_init(dir.path()).unwrap();
         c.paired_extension_id = Some("abcdefghijklmnopabcdefghijklmnop".into());
         save(dir.path(), &c).unwrap();
-        assert_eq!(load_or_init(dir.path()).unwrap().paired_extension_id, c.paired_extension_id);
+        assert_eq!(
+            load_or_init(dir.path()).unwrap().paired_extension_id,
+            c.paired_extension_id
+        );
     }
 
     #[test]
@@ -187,45 +244,87 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let start = Arc::new(Barrier::new(16));
         let results = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..16).map(|_| {
-                let start = start.clone();
-                let home = dir.path();
-                scope.spawn(move || { start.wait(); load_or_init(home) })
-            }).collect();
-            handles.into_iter().map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+            let handles: Vec<_> = (0..16)
+                .map(|_| {
+                    let start = start.clone();
+                    let home = dir.path();
+                    scope.spawn(move || {
+                        start.wait();
+                        load_or_init(home)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
         });
         let published = load_or_init(dir.path()).unwrap();
         for result in results {
             let config = result.expect("concurrent initialization must not fail");
-            assert!(tokens_equal(&config.token, &published.token), "initializers returned different tokens");
+            assert!(
+                tokens_equal(&config.token, &published.token),
+                "initializers returned different tokens"
+            );
         }
     }
 
     #[test]
     fn published_config_wins_even_when_lock_creation_reports_access_denied() {
         let home = tempfile::tempdir().unwrap();
-        let expected = Config {version:1,token:"published-once".into(),port:DEFAULT_PORT,paired_extension_id:None,selected_client_id:None};
+        let expected = Config {
+            version: 1,
+            token: "published-once".into(),
+            port: DEFAULT_PORT,
+            paired_extension_id: None,
+            selected_client_id: None,
+        };
         let observed = load_or_init_with_lock(home.path(), |_| {
-            save(home.path(),&expected).unwrap();
-            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"lock directory is delete-pending"))
-        }).unwrap();
-        assert_eq!(observed,expected);
+            save(home.path(), &expected).unwrap();
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "lock directory is delete-pending",
+            ))
+        })
+        .unwrap();
+        assert_eq!(observed, expected);
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_delete_pending_lock_retries_without_hiding_permanent_access_denial() {
-        let home = tempfile::tempdir().unwrap(); let mut attempts = 0;
+        let home = tempfile::tempdir().unwrap();
+        let mut attempts = 0;
         let config = load_or_init_with_lock(home.path(), |path| {
             attempts += 1;
-            if attempts == 1 { Err(std::io::Error::from_raw_os_error(5)) } else { std::fs::create_dir(path) }
-        }).unwrap();
-        assert_eq!(attempts,2); assert!(tokens_equal(&config.token,&load_or_init(home.path()).unwrap().token));
-        let denied = tempfile::tempdir().unwrap(); let started = std::time::Instant::now();
-        let error = load_or_init_with_lock(denied.path(), |_| Err(std::io::Error::from_raw_os_error(5))).unwrap_err();
-        assert!(error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|error| error.raw_os_error() == Some(5))));
-        assert!(!error.to_string().contains("stale lock"),"Permission failure must retain its actual cause");
-        assert!(started.elapsed() < std::time::Duration::from_secs(3)); assert!(!denied.path().join(FILE).exists());
+            if attempts == 1 {
+                Err(std::io::Error::from_raw_os_error(5))
+            } else {
+                std::fs::create_dir(path)
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(tokens_equal(
+            &config.token,
+            &load_or_init(home.path()).unwrap().token
+        ));
+        let denied = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let error =
+            load_or_init_with_lock(denied.path(), |_| Err(std::io::Error::from_raw_os_error(5)))
+                .unwrap_err();
+        assert!(error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.raw_os_error() == Some(5))
+        }));
+        assert!(
+            !error.to_string().contains("stale lock"),
+            "Permission failure must retain its actual cause"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert!(!denied.path().join(FILE).exists());
     }
 
     #[test]
@@ -237,8 +336,14 @@ mod tests {
         assert!(error.contains("config initialization lock"));
         assert!(error.contains("stale lock"));
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
-        assert!(!dir.path().join(FILE).exists(), "a contender must not invent a second token");
-        assert!(dir.path().join(INIT_LOCK).exists(), "never remove another process's lock");
+        assert!(
+            !dir.path().join(FILE).exists(),
+            "a contender must not invent a second token"
+        );
+        assert!(
+            dir.path().join(INIT_LOCK).exists(),
+            "never remove another process's lock"
+        );
     }
 
     #[test]
@@ -254,18 +359,31 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         load_or_init(dir.path()).unwrap();
-        let mode = std::fs::metadata(dir.path().join("config.json")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(dir.path().join("config.json"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
     fn another_version_or_an_empty_token_is_refused_and_left_untouched() {
-        for text in [r#"{"version":2,"token":"0123456789abcdef","port":4317}"#, r#"{"version":1,"token":"","port":4317}"#, r#"{"version":1,"token":"  ","port":4317}"#] {
+        for text in [
+            r#"{"version":2,"token":"0123456789abcdef","port":4317}"#,
+            r#"{"version":1,"token":"","port":4317}"#,
+            r#"{"version":1,"token":"  ","port":4317}"#,
+        ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("config.json"), text).unwrap();
             let error = load_or_init(dir.path()).unwrap_err().to_string();
-            assert!(error.contains("unsupported config version") || error.contains("no pairing token"), "{error}");
-            assert_eq!(std::fs::read_to_string(dir.path().join("config.json")).unwrap(), text);
+            assert!(
+                error.contains("unsupported config version") || error.contains("no pairing token"),
+                "{error}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("config.json")).unwrap(),
+                text
+            );
         }
     }
 

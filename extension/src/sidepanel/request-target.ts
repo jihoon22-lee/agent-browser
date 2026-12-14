@@ -120,7 +120,7 @@ const FINISH_MAX_TRIES = 20;
  * Resolves to the background's answer, or undefined when it stopped without one.
  */
 export async function finishRequest(
-  send: () => Promise<any>,
+  send: () => Promise<{ ok?: boolean; result?: unknown } | undefined>,
   stillHeld: () => Promise<boolean>,
   control: { cancelled: boolean },
   delays: readonly number[] = FINISH_RETRY_DELAYS,
@@ -132,7 +132,7 @@ export async function finishRequest(
     }
     try { if (!(await stillHeld())) return undefined; } catch { /* storage unreadable: still ask */ }
     if (control.cancelled) return undefined;
-    let reply: any;
+    let reply: { ok?: boolean; result?: unknown } | undefined;
     try { reply = await send(); } catch { reply = undefined; }
     if (reply?.ok === true) return reply.result === true;
   }

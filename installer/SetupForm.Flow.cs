@@ -23,7 +23,16 @@ namespace AgentBrowser.Installer {
                 var state=detectionState;string id=detectionExtensionId;
                 // Starting (or verifying) the Bridge hashes files and queries processes: once per page visit.
                 // One attempt per page visit, successful or not: a failing start must not be repeated every tick.
-                if(!detectionBridgeStarted){detectionBridgeStarted=true;await Task.Run(()=>BridgeControl.Start(state));if(page!=4||IsDisposed||Disposing)return;}
+                if(!detectionBridgeStarted){
+                    detectionBridgeStarted=true;
+                    try{await Task.Run(()=>BridgeControl.Start(state));}
+                    catch(Exception startError){
+                        if(page==4&&!IsDisposed&&!Disposing&&extensionDetected.ForeColor!=Notice.Good)
+                            extensionDetected.Text="자동 감지용 Bridge 시작을 확인하지 못했습니다("+Friendly.Message(startError)+"). [다음]을 눌러 직접 연결할 수 있습니다.";
+                        return;
+                    }
+                    if(page!=4||IsDisposed||Disposing)return;
+                }
                 var current=await Task.Run(()=>BridgeStatus(state));
                 if(IsDisposed||Disposing)return;
                 if(page==4&&Pairing.Seen(current,id)){
@@ -268,19 +277,28 @@ namespace AgentBrowser.Installer {
         /// After installing, and from [기존 설치의 연결 설정]: opens the first step that still needs the user,
         /// so an update does not walk a finished setup through every step again. Returns the failure, or null.
         async Task<string> OpenSetup(){
-            int from=page;InstallState state;
-            try{state=PrepareConnection();}catch(Exception error){string failure=Friendly.Message(error);status.Fail(failure);return failure;}
-            int target=4;string id=detectionExtensionId;bool started=false;
+            int from=page,currentRevision=revision;InstallState state;string id;
             manage.Enabled=false;status.Text="연결 상태를 확인하고 있습니다.";
+            try{
+                if(operation.SelectedIndex==2)throw new IOException("제거하려면 [다음]을 눌러 진행하세요. 연결 설정은 설치 또는 업데이트에서 열 수 있습니다.");
+                string selectedFolder=folder.Text;
+                var verified=await Task.Run(()=>{var s=Verified(selectedFolder);return new KeyValuePair<InstallState,string>(s,Pairing.ExtensionId(Path.Combine(s.InstallDir,"extension","manifest.json")));});
+                if(IsDisposed||Disposing)return null;
+                if(page!=from||currentRevision!=revision){manage.Enabled=page==0&&operation.SelectedIndex!=2&&InstalledHere();if(status.Text=="연결 상태를 확인하고 있습니다.")status.Clear();return null;}
+                state=verified.Key;id=verified.Value;
+                extensionFolder.Text=Path.Combine(state.InstallDir,"extension");
+                detectionState=state;detectionExtensionId=id;
+            }catch(Exception error){string failure=Friendly.Message(error);if(!IsDisposed&&!Disposing){manage.Enabled=page==0&&operation.SelectedIndex!=2&&InstalledHere();status.Fail(failure);}return failure;}
+            int target=4;bool started=false;
             try{
                 await Task.Run(()=>BridgeControl.Start(state));started=true;
                 var current=await Task.Run(()=>BridgeStatus(state));
                 var listed=await Task.Run(()=>NativeIO.Json.Deserialize<Dictionary<string,object>>(BridgeControl.Invoke(state,new[]{"profile","list","--json"})));
                 target=ResumePage(current,listed,id);
             }catch(Exception){/* The state is unknown: start at the first step. Each step reports its own errors. */}
-            if(IsDisposed)return null;
+            if(IsDisposed||Disposing)return null;
             // The user moved on while the state was read.
-            if(page!=from){manage.Enabled=page==0&&operation.SelectedIndex!=2&&InstalledHere();if(status.Text=="연결 상태를 확인하고 있습니다.")status.Clear();return null;}
+            if(page!=from||currentRevision!=revision){manage.Enabled=page==0&&operation.SelectedIndex!=2&&InstalledHere();if(status.Text=="연결 상태를 확인하고 있습니다.")status.Clear();return null;}
             status.Clear();
             if(target==4){detectionState=state;detectionExtensionId=id;SetPage(4);detectionBridgeStarted=started;connectionAuto=true;WaitForExtension();}
             else{
@@ -338,9 +356,10 @@ namespace AgentBrowser.Installer {
                 var options=new SetupOptions{Operation=new[]{"install","update","uninstall"}[operation.SelectedIndex],InstallDir=folder.Text,PackageDir=package.Text,Port=(int)port.Value,Start=start.Checked,Startup=startup.Checked,StartupDir=startupPath.Text};
                 if(options.Operation!="uninstall"&&register.Checked)options.Registrations.AddRange(selected);
                 plan=await Task.Run(()=>InstallerEngine.Prepare(options));
+                if(IsDisposed||Disposing)return;
                 preview.Text=plan.Preview;
                 SetPage(2);status.Text="준비가 완료됐습니다.";
-            }catch(Exception error){plan=null;status.Fail(Friendly.Message(error));}finally{working=false;prepare.Enabled=true;back.Enabled=true;input.Enabled=true;}
+            }catch(Exception error){plan=null;if(!IsDisposed&&!Disposing)status.Fail(Friendly.Message(error));}finally{working=false;if(!IsDisposed&&!Disposing){prepare.Enabled=true;back.Enabled=true;input.Enabled=true;}}
         }
         async Task Apply(){
             if(working||plan==null)return;working=true;cancellation=new CancellationTokenSource();SetPage(3);status.Text="설치 중입니다.";
@@ -348,8 +367,9 @@ namespace AgentBrowser.Installer {
             // arrive after the result is shown. It must not replace that result.
             bool reporting=true;
             try{string result;
-                try{result=await Task.Run(()=>InstallerEngine.Apply(plan,cancellation.Token,message=>BeginInvoke((Action)(()=>{if(reporting)status.Text=message;}))));}
+                try{result=await Task.Run(()=>InstallerEngine.Apply(plan,cancellation.Token,message=>{if(!reporting||!IsHandleCreated||IsDisposed||Disposing)return;try{BeginInvoke((Action)(()=>{if(reporting&&!IsDisposed&&!Disposing)status.Text=message;}));}catch(ObjectDisposedException){}catch(InvalidOperationException){}}));}
                 finally{reporting=false;}
+                if(IsDisposed||Disposing)return;
                 // Kept copies and skipped items are shown before the connection steps take over the window.
                 if(plan.Next!=null&&(plan.Kept.Count>0||plan.Skipped.Count>0)){
                     ShowResult(result,false);pendingResult=result;
@@ -358,9 +378,9 @@ namespace AgentBrowser.Installer {
                     return;
                 }
                 await AfterApply(result);
-            }catch(OperationCanceledException){SetPage(2);status.Text="취소됐습니다. 변경 사항을 복구했습니다.";}
-            catch(Exception error){SetPage(2);status.Fail(Friendly.Message(error)+"\r\n[뒤로]를 눌러 확인하고 다시 시도하세요.");}
-            finally{working=false;cancellation.Dispose();cancellation=null;}
+            }catch(OperationCanceledException){if(!IsDisposed&&!Disposing){SetPage(2);status.Text="취소됐습니다. 변경 사항을 복구했습니다.";}}
+            catch(Exception error){if(!IsDisposed&&!Disposing){SetPage(2);status.Fail(Friendly.Message(error)+"\r\n[뒤로]를 눌러 확인하고 다시 시도하세요.");}}
+            finally{working=false;if(cancellation!=null){cancellation.Dispose();cancellation=null;}}
         }
         /// After the files are committed: the connection steps for an installation, the result for a removal.
         async Task AfterApply(string result){

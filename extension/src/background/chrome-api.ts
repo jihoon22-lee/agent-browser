@@ -1,12 +1,18 @@
 import type { BookmarkAccess } from './bookmarks';
 import type { KeyValueStore } from './bridge-connection';
 import { ProtocolError } from '../protocol/errors';
+type NavigationApi = {
+    entries(): unknown[];
+    canGoBack: boolean;
+    canGoForward: boolean;
+    currentEntry?: { key?: unknown };
+};
 async function traverse(id: number, documentId: string | undefined, direction: 'back' | 'forward') {
     const results = await chrome.scripting.executeScript({
         target: {tabId:id,...(documentId ? {documentIds:[documentId]} : {frameIds:[0]})},
         args: [direction],
         func: (direction: 'back' | 'forward') => {
-            const nav=(window as any).navigation;
+            const nav=(window as Window & { navigation?: NavigationApi }).navigation;
             // Navigation API hides cross-origin entries. Only treat its boundary
             // as definitive when it exposes the complete session history.
             if(history.length===1 || (nav && nav.entries().length===history.length && !(direction==='back' ? nav.canGoBack : nav.canGoForward))) return false;
@@ -65,7 +71,7 @@ export const realChromeApi: ChromeApi = {
     tabsGoForward: (id, documentId) => traverse(id,documentId,'forward'), tabsReload: id => chrome.tabs.reload(id),
     historyEntry: async(id,documentId)=>{
         const [result]=await chrome.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},func:()=>{
-            const entry=(window as any).navigation?.currentEntry;
+            const entry=(window as Window & { navigation?: NavigationApi }).navigation?.currentEntry;
             return typeof entry?.key==='string' ? entry.key : undefined;
         }});
         return result?.result;

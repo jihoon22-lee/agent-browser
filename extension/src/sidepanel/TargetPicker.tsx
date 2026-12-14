@@ -21,8 +21,9 @@ export function TargetPicker({ chosen, onChange }: { chosen: number | null; onCh
       timer = setTimeout(load, Math.max(0, Math.min(300, first + 1000 - Date.now())));
     };
     const removed = (tabId: number) => { if (tabId === chosenRef.current) changeRef.current(null, true); later(); };
-    const events: Array<[chrome.events.Event<any> | undefined, (...args: any[]) => void]> = [
-      [chrome.tabs?.onCreated, later], [chrome.tabs?.onUpdated, later], [chrome.tabs?.onRemoved, removed],
+    type ListenerEvent = { addListener(fn: (...args: never[]) => void): void; removeListener(fn: (...args: never[]) => void): void };
+    const events: Array<[ListenerEvent | undefined, (...args: never[]) => void]> = [
+      [chrome.tabs?.onCreated, later], [chrome.tabs?.onUpdated, later], [chrome.tabs?.onRemoved, removed as (...args: never[]) => void],
       [chrome.tabs?.onAttached, later], [chrome.tabs?.onDetached, later],
       [chrome.windows?.onCreated, later], [chrome.windows?.onRemoved, later], [chrome.windows?.onFocusChanged, later],
     ];

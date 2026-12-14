@@ -1,6 +1,10 @@
 //! HTTP health, OpenAPI discovery, MCP readiness, and session-status queries for OpenCode v1 and v2.
+use super::{
+    RuntimeRecord,
+    profile::{self, Profile, invalid},
+    storage::failure,
+};
 use crate::MutexExt;
-use super::{profile::{self, invalid, Profile}, storage::failure, RuntimeRecord};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -90,19 +94,32 @@ pub(super) fn parse_cli_version(output: &str) -> Option<(String, ApiVersion)> {
 /// Every session that is not idle counts as working, so an unknown new state never reads as free;
 /// a reply that is not a map is an error, never "no busy sessions".
 pub(super) fn busy_from(statuses: &Value) -> Result<Vec<String>, RpcError> {
-    let map = statuses.as_object().ok_or_else(|| failure("The runtime's session status is not a map"))?;
-    Ok(map.iter().filter(|(_, status)| status["type"].as_str() != Some("idle")).map(|(id, _)| id.clone()).collect())
+    let map = statuses
+        .as_object()
+        .ok_or_else(|| failure("The runtime's session status is not a map"))?;
+    Ok(map
+        .iter()
+        .filter(|(_, status)| status["type"].as_str() != Some("idle"))
+        .map(|(id, _)| id.clone())
+        .collect())
 }
 
 /// v2 `/api/session/active` wraps the active session map inside `{"data": {...}}`.
 pub(super) fn busy_from_v2(active: &Value) -> Result<Vec<String>, RpcError> {
-    let map = active.get("data").and_then(Value::as_object)
+    let map = active
+        .get("data")
+        .and_then(Value::as_object)
         .ok_or_else(|| failure("The runtime's active session list is not a map"))?;
-    Ok(map.iter().filter(|(_, status)| status["type"].as_str() != Some("idle")).map(|(id, _)| id.clone()).collect())
+    Ok(map
+        .iter()
+        .filter(|(_, status)| status["type"].as_str() != Some("idle"))
+        .map(|(id, _)| id.clone())
+        .collect())
 }
 
 pub(super) const UNREACHABLE: &str = "OpenCode is not reachable";
-pub(super) const MCP_UNFINISHED: &str = "OpenCode HTTP is available but browser MCP initialization did not finish";
+pub(super) const MCP_UNFINISHED: &str =
+    "OpenCode HTTP is available but browser MCP initialization did not finish";
 pub(super) const MCP_UNLINKED: &str = "OpenCode reports browser MCP connected, but that process has not reached this Bridge. Check the Bridge port and home in this profile's environment";
 
 fn capabilities_from_v2(info: &Value, doc: &Value) -> RuntimeCapabilities {
@@ -119,7 +136,9 @@ fn capabilities_from_v2(info: &Value, doc: &Value) -> RuntimeCapabilities {
         saved_permissions: has("/api/permission/saved"),
         vcs: has("/api/vcs") && has("/api/vcs/status"),
         revert_stage: has("/api/session/{sessionID}/revert/stage"),
-        persistent_pty: info["capabilities"]["persistentPty"].as_bool().unwrap_or(false),
+        persistent_pty: info["capabilities"]["persistentPty"]
+            .as_bool()
+            .unwrap_or(false),
     }
 }
 
@@ -152,7 +171,11 @@ pub(super) async fn health(
     // Auto-detect when hint is absent (external profiles or legacy records).
     let mut v2_auth_status: Option<u16> = None;
     if managed {
-        let unauth_v2 = client.get(endpoint("api/info")).send().await.map_err(|_| failure(UNREACHABLE))?;
+        let unauth_v2 = client
+            .get(endpoint("api/info"))
+            .send()
+            .await
+            .map_err(|_| failure(UNREACHABLE))?;
         if unauth_v2.status() == reqwest::StatusCode::UNAUTHORIZED
             && let Ok(info) = health_v2(base, &client, &endpoint, &authed, false, verified).await
         {
@@ -176,7 +199,8 @@ pub(super) async fn health(
         Err(error) => {
             // On an unauthenticated v2 server, /global/health serves HTML (invalid JSON) while /api/info returns 401/403.
             if let Some(code) = v2_auth_status
-                && (error.message.contains("invalid JSON") || error.message.contains("Only OpenCode"))
+                && (error.message.contains("invalid JSON")
+                    || error.message.contains("Only OpenCode"))
             {
                 return Err(failure(format!("OpenCode health returned HTTP {code}")));
             }
@@ -194,18 +218,30 @@ async fn health_v2(
     verified: &DocCache,
 ) -> Result<HealthInfo, RpcError> {
     if managed {
-        let response = client.get(endpoint("api/info")).send().await.map_err(|_| failure(UNREACHABLE))?;
+        let response = client
+            .get(endpoint("api/info"))
+            .send()
+            .await
+            .map_err(|_| failure(UNREACHABLE))?;
         if response.status() != reqwest::StatusCode::UNAUTHORIZED {
-            return Err(failure("Managed OpenCode must require Basic authentication"));
+            return Err(failure(
+                "Managed OpenCode must require Basic authentication",
+            ));
         }
     }
-    let response = authed("api/info").send().await
-        .map_err(|_| failure("OpenCode connection failed; verify URL, system proxy, and trusted certificates"))?;
+    let response = authed("api/info").send().await.map_err(|_| {
+        failure("OpenCode connection failed; verify URL, system proxy, and trusted certificates")
+    })?;
     if !response.status().is_success() {
-        return Err(failure(format!("OpenCode health returned HTTP {}", response.status().as_u16())));
+        return Err(failure(format!(
+            "OpenCode health returned HTTP {}",
+            response.status().as_u16()
+        )));
     }
     let value = limited_json(response, 64 * 1024).await?;
-    let version = value["version"].as_str().filter(|v| v.starts_with("2."))
+    let version = value["version"]
+        .as_str()
+        .filter(|v| v.starts_with("2."))
         .ok_or_else(|| failure("Only OpenCode v1 and v2 are supported"))?;
     finish_v2(base, version, &value, authed, verified).await
 }
@@ -221,17 +257,25 @@ async fn finish_v2(
     if let Some(cached) = verified.lock_or_recover().get(&key).cloned() {
         return Ok(cached);
     }
-    let doc_response = authed("openapi.json").timeout(Duration::from_secs(10)).send().await
+    let doc_response = authed("openapi.json")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
         .map_err(|_| failure("OpenCode v2 API discovery failed"))?;
     if !doc_response.status().is_success() {
-        return Err(failure(format!("OpenCode v2 API discovery returned HTTP {}", doc_response.status().as_u16())));
+        return Err(failure(format!(
+            "OpenCode v2 API discovery returned HTTP {}",
+            doc_response.status().as_u16()
+        )));
     }
     let doc = limited_json(doc_response, 4 * 1024 * 1024).await?;
     if !["/api/session", "/api/provider", "/api/event", "/api/mcp"]
         .iter()
         .all(|path| doc["paths"].get(*path).is_some())
     {
-        return Err(failure("The server does not expose the required OpenCode v2 APIs"));
+        return Err(failure(
+            "The server does not expose the required OpenCode v2 APIs",
+        ));
     }
     let result = HealthInfo {
         version: version.into(),
@@ -251,18 +295,30 @@ async fn health_v1(
     verified: &DocCache,
 ) -> Result<HealthInfo, RpcError> {
     if managed {
-        let response = client.get(endpoint("global/health")).send().await.map_err(|_| failure(UNREACHABLE))?;
+        let response = client
+            .get(endpoint("global/health"))
+            .send()
+            .await
+            .map_err(|_| failure(UNREACHABLE))?;
         if response.status() != reqwest::StatusCode::UNAUTHORIZED {
-            return Err(failure("Managed OpenCode must require Basic authentication"));
+            return Err(failure(
+                "Managed OpenCode must require Basic authentication",
+            ));
         }
     }
-    let response = authed("global/health").send().await
-        .map_err(|_| failure("OpenCode connection failed; verify URL, system proxy, and trusted certificates"))?;
+    let response = authed("global/health").send().await.map_err(|_| {
+        failure("OpenCode connection failed; verify URL, system proxy, and trusted certificates")
+    })?;
     if !response.status().is_success() {
-        return Err(failure(format!("OpenCode health returned HTTP {}", response.status().as_u16())));
+        return Err(failure(format!(
+            "OpenCode health returned HTTP {}",
+            response.status().as_u16()
+        )));
     }
     let value = limited_json(response, 64 * 1024).await?;
-    let version = value["version"].as_str().filter(|v| v.starts_with("1."))
+    let version = value["version"]
+        .as_str()
+        .filter(|v| v.starts_with("1."))
         .ok_or_else(|| failure("Only OpenCode v1 and v2 are supported"))?;
     if value["healthy"] != true {
         return Err(failure("OpenCode reported unhealthy"));
@@ -272,17 +328,25 @@ async fn health_v1(
     if let Some(cached) = verified.lock_or_recover().get(&key).cloned() {
         return Ok(cached);
     }
-    let doc_response = authed("doc").timeout(Duration::from_secs(10)).send().await
+    let doc_response = authed("doc")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
         .map_err(|_| failure("OpenCode v1 API discovery failed"))?;
     if !doc_response.status().is_success() {
-        return Err(failure(format!("OpenCode v1 API discovery returned HTTP {}", doc_response.status().as_u16())));
+        return Err(failure(format!(
+            "OpenCode v1 API discovery returned HTTP {}",
+            doc_response.status().as_u16()
+        )));
     }
     let doc = limited_json(doc_response, 4 * 1024 * 1024).await?;
     if !["/session", "/provider", "/event", "/mcp"]
         .iter()
         .all(|path| doc["paths"].get(*path).is_some())
     {
-        return Err(failure("The server does not expose the required OpenCode v1 APIs"));
+        return Err(failure(
+            "The server does not expose the required OpenCode v1 APIs",
+        ));
     }
     let result = HealthInfo {
         version: version.into(),
@@ -310,9 +374,11 @@ pub(super) async fn browser_mcp_with_timeout(
     ))
     .map_err(|_| failure("Invalid managed runtime URL"))?;
     if is_v2 {
-        url.query_pairs_mut().append_pair("location[directory]", &profile.directory);
+        url.query_pairs_mut()
+            .append_pair("location[directory]", &profile.directory);
     } else {
-        url.query_pairs_mut().append_pair("directory", &profile.directory);
+        url.query_pairs_mut()
+            .append_pair("directory", &profile.directory);
     }
     let response = http_client(&record.base_url)?
         .get(url)
@@ -337,8 +403,13 @@ pub(super) async fn browser_mcp_with_timeout(
 /// such as the user's own `browser` beside a Code Mode `agentbrowser`, does not count.
 fn server_connected(value: &Value, is_v2: bool, server: &str) -> bool {
     if is_v2 {
-        value["data"].as_array()
-            .and_then(|servers| servers.iter().find(|entry| entry["name"].as_str() == Some(server)))
+        value["data"]
+            .as_array()
+            .and_then(|servers| {
+                servers
+                    .iter()
+                    .find(|entry| entry["name"].as_str() == Some(server))
+            })
             .is_some_and(|entry| entry["status"]["status"].as_str() == Some("connected"))
     } else {
         value[server]["status"] == "connected"
@@ -346,29 +417,50 @@ fn server_connected(value: &Value, is_v2: bool, server: &str) -> bool {
 }
 
 pub(super) fn http_client(base: &str) -> Result<reqwest::Client, RpcError> {
-    static LOOPBACK: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    static LOOPBACK: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
     static PROXY: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
     let url = reqwest::Url::parse(base).map_err(|_| invalid("Invalid OpenCode URL"))?;
     let is_loopback = profile::is_loopback_host(url.host_str());
     let slot = if is_loopback { &LOOPBACK } else { &PROXY };
     slot.get_or_init(|| {
-        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(3));
-        if is_loopback { builder = builder.no_proxy(); }
-        builder.build().map_err(|_| "Cannot initialize the system TLS client".to_string())
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3));
+        if is_loopback {
+            builder = builder.no_proxy();
+        }
+        builder
+            .build()
+            .map_err(|_| "Cannot initialize the system TLS client".to_string())
     })
     .as_ref()
     .cloned()
     .map_err(|msg| failure(msg.as_str()))
 }
 
-pub(super) async fn limited_json(mut response: reqwest::Response, limit: usize) -> Result<Value, RpcError> {
-    if response.content_length().is_some_and(|length| length > limit as u64) {
-        return Err(failure("OpenCode response exceeded the diagnostic size limit"));
+pub(super) async fn limited_json(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Value, RpcError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(failure(
+            "OpenCode response exceeded the diagnostic size limit",
+        ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| failure("Cannot read OpenCode response"))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| failure("Cannot read OpenCode response"))?
+    {
         if bytes.len() + chunk.len() > limit {
-            return Err(failure("OpenCode response exceeded the diagnostic size limit"));
+            return Err(failure(
+                "OpenCode response exceeded the diagnostic size limit",
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -381,8 +473,19 @@ mod mcp_status_tests {
     fn readiness_waits_for_the_server_this_launch_registered() {
         let status = serde_json::json!({"data":[{"name":"browser","status":{"status":"connected"}},{"name":"agentbrowser","status":{"status":"pending"}}]});
         assert!(super::server_connected(&status, true, "browser"));
-        assert!(!super::server_connected(&status, true, "agentbrowser"), "the user's own browser entry is not this launch's server");
-        assert!(super::server_connected(&serde_json::json!({"browser":{"status":"connected"}}), false, "browser"));
-        assert!(!super::server_connected(&serde_json::json!({"data":[]}), true, "agentbrowser"));
+        assert!(
+            !super::server_connected(&status, true, "agentbrowser"),
+            "the user's own browser entry is not this launch's server"
+        );
+        assert!(super::server_connected(
+            &serde_json::json!({"browser":{"status":"connected"}}),
+            false,
+            "browser"
+        ));
+        assert!(!super::server_connected(
+            &serde_json::json!({"data":[]}),
+            true,
+            "agentbrowser"
+        ));
     }
 }

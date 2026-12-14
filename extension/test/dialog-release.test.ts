@@ -3,7 +3,7 @@ import { trustedInput, type DebuggerApi } from '../src/background/trusted-input'
 function fixture(advanced=true,recovery?:InputRecovery) {
  const calls:{method:string;params:any}[]=[];
  let event!:(tab:number,method:string,params:any)=>void;
- const api:DebuggerApi={attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),onDetach:()=>()=>{},onEvent:fn=>{event=fn;return()=>{};},send:vi.fn(async(methodTab,method,params)=>{calls.push({method,params});return {} as any;})};
+ const api:DebuggerApi={attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),onDetach:()=>()=>{},onEvent:fn=>{event=fn;return()=>{};},send:vi.fn(async(_methodTab,method,params)=>{calls.push({method,params});return {} as any;})};
  const input=trustedInput(api,()=>advanced,recovery);
  return {input,api,calls,event:(method:string,params={})=>event(1,method,params)};
 }

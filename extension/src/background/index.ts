@@ -86,7 +86,7 @@ function ownOperations(clientId: unknown = ownClientId) { return typeof clientId
 /** The icon shows a hand-over first: the person is holding one of this browser's operations. */
 const badgeOperation = (clientId: string | undefined) => { const mine = ownOperations(clientId); return mine.find(op => op.paused) ?? mine[0] ?? null; };
 let marked: Set<number> | null = null, marking: Promise<unknown> = Promise.resolve();
-const markerApi = { executeScript: (tabId: number, func: (...args: any[]) => void, args: [boolean, string]) => chrome.scripting.executeScript({ target: { tabId }, func, args }) };
+const markerApi = { executeScript: (tabId: number, func: (active: boolean, color: string) => void, args: [boolean, string]) => chrome.scripting.executeScript({ target: { tabId }, func, args }) };
 /** Frames this browser's operation tabs; serialized so quick status bursts cannot interleave. */
 const refreshMarkers = () => { marking = marking.then(async () => {
   if (lastStatus.state !== "connected" && !everConnected) return;
@@ -204,8 +204,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         };
         const result = await (msg.action==='text'?trusted.text(tabId,msg.text,checked,sender.documentId):msg.action==='click'?trusted.click(tabId,from.x,from.y,msg.mode,checked,sender.documentId):msg.action==='drag'?trusted.drag(tabId,from,to,checked,sender.documentId):trusted.key(tabId,msg.key,msg.modifiers,checked,sender.documentId));
         sendResponse({ok:true,...result});
-      } catch (error: any) {
-        sendResponse({ok:false,reason:trusted.cancelledReason(tabId)??'debugger-error',dispatched:error?.dispatched!==false,cancelled:error?.cancelled===true,verificationFailed:error?.verificationFailed===true,inputRecoveryRequired:error?.inputRecoveryRequired===true});
+      } catch (error) {
+        const err = error as { dispatched?: unknown; cancelled?: unknown; verificationFailed?: unknown; inputRecoveryRequired?: unknown } | null | undefined;
+        sendResponse({ok:false,reason:trusted.cancelledReason(tabId)??'debugger-error',dispatched:err?.dispatched!==false,cancelled:err?.cancelled===true,verificationFailed:err?.verificationFailed===true,inputRecoveryRequired:err?.inputRecoveryRequired===true});
       } finally { inputDone(); }
     });
     return true;

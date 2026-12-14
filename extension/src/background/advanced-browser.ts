@@ -19,9 +19,13 @@ export const advancedMethod=(method:string,p:Record<string,unknown>,enabled:bool
 type Dialog={dialogId:string;type:string;message:string;requestId?:string;operationId:string;generation:number;tabId:number;owned:boolean;state:"open"|"responding"|"uncertain";detached?:boolean};
 /** The user confirmed leaving through this very dialog; any other leave-page dialog is a new question. */
 const confirmsLeave=(confirmed:unknown,d:Dialog)=>{const answer=confirmed as {kind?:unknown;dialogId?:unknown}|null|undefined;return answer?.kind==='leavePage'&&answer.dialogId===d.dialogId;};
+type LayoutMetrics = { cssContentSize: { width: number; height: number } };
+type RegionRect = { x: number; y: number; width: number; height: number };
+type ScreenshotResult = { mimeType: 'image/png'; base64: string; captureId?: string; scope: unknown; geometry: CaptureGeometry; coordinates: string };
+type RaceOutcome = { ok: boolean; result?: unknown; error?: unknown };
 type StoredCapture={geometry:CaptureGeometry;bitmap:ImageBitmap};
 export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedInput,enabled:()=>boolean,ensure:(tabId:number)=>Promise<boolean>,vision:(requestId:unknown,args:Record<string,unknown>)=>Promise<boolean>,current:(tabId:number)=>{id?:string;generation?:number;tabs?:number[]}|null=()=>null,inputStatus?:(tabId:number)=>Promise<{required:boolean;pending?:boolean}>) {
- const works=new Map<string,{tabId:number;method:string;promise:Promise<any>}>();
+ const works=new Map<string,{tabId:number;method:string;promise:Promise<unknown>}>();
  const captures=new Map<string,StoredCapture>(),pending=new Map<number,Dialog>(),observers=new Map<number,{req:Req;notify:(dialog:Dialog)=>void}>();
  const forget=(operationId?:string)=>{for(const [key,c] of captures)if(operationId===undefined||c.geometry.operationId===operationId){c.bitmap.close();captures.delete(key);}};
  const gate=()=>{if(!advancedAvailable()||!enabled())throw new ProtocolError('FORBIDDEN_METHOD','Enable advanced browser features in Settings (Chrome 125 or later).');};
@@ -81,21 +85,22 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
    }
    throw new ProtocolError('STALE_ELEMENT','The viewport is still resizing. Capture again after it settles.','safe');
  }
- async function screenshot(req:Req,signal:AbortSignal,attempt=0):Promise<any> {
+ async function screenshot(req:Req,signal:AbortSignal,attempt=0):Promise<ScreenshotResult> {
    const tabId=Number(req.params.tabId);await requireDebugger(tabId);aborted(signal);
    const before=await stableGeometry(req,signal),scope=req.params.scope??'viewport';
    if(before.scale!==1)throw new ProtocolError('ELEMENT_NOT_INTERACTABLE','Reset pinch zoom before capturing. Browser zoom is supported.');
-   const metrics=await debug.send<any>(tabId,'Page.getLayoutMetrics');
-   let region={x:0,y:0,width:before.width,height:before.height};
+   const metrics=await debug.send<LayoutMetrics>(tabId,'Page.getLayoutMetrics');
+   let region:RegionRect={x:0,y:0,width:before.width,height:before.height};
    if(scope==='fullPage')region={x:0,y:0,width:Math.ceil(metrics.cssContentSize.width),height:Math.ceil(metrics.cssContentSize.height)};
-   else if(scope==='region') {const r=req.params.region as any;if(!r||![r.x,r.y,r.width,r.height].every(Number.isFinite)||r.x<0||r.y<0||r.width<=0||r.height<=0||r.x+r.width>before.width||r.y+r.height>before.height)throw new ProtocolError('INVALID_PARAMS','region must be a CSS rectangle inside the viewport.');region=r;}
+   else if(scope==='region') {const r=req.params.region as Partial<RegionRect>|undefined;if(!r||![r.x,r.y,r.width,r.height].every(v=>typeof v==='number'&&Number.isFinite(v))||r.x!<0||r.y!<0||r.width!<=0||r.height!<=0||r.x!+r.width!>before.width||r.y!+r.height!>before.height)throw new ProtocolError('INVALID_PARAMS','region must be a CSS rectangle inside the viewport.');region=r as RegionRect;}
    else if(scope!=='viewport')throw new ProtocolError('INVALID_PARAMS','Unknown screenshot scope.');
    if(region.width*region.height*before.dpr**2>8_000_000)throw new ProtocolError('INVALID_PARAMS','Capture is too large; use a smaller region.');
    aborted(signal);
    const shot=await interruptible(debug.send<{data:string}>(tabId,'Page.captureScreenshot',{format:'png',captureBeyondViewport:scope==='fullPage',clip:{x:region.x+(scope==='fullPage'?0:before.scrollX),y:region.y+(scope==='fullPage'?0:before.scrollY),width:region.width,height:region.height,scale:1}}),signal);
    const after=await geometry(req),c:CaptureGeometry={...before,created:Date.now(),region,imageWidth:0,imageHeight:0};try{validateCapture(c,after);}catch(error){
      // Chrome's debugger infobar animates the viewport on attach. Retry only the read, bounded.
-     if(attempt<3&&error instanceof ProtocolError&&['height','width'].includes(String((error.details as any)?.changed)))return screenshot(req,signal,attempt+1);
+     const changed=(error instanceof ProtocolError&&error.details&&typeof error.details==='object')?(error.details as {changed?:unknown}).changed:undefined;
+     if(attempt<3&&error instanceof ProtocolError&&['height','width'].includes(String(changed)))return screenshot(req,signal,attempt+1);
      throw error;
    }aborted(signal);
    const image=await bitmap(shot.data);c.imageWidth=image.width;c.imageHeight=image.height;
@@ -145,7 +150,8 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
        validateCapture(c,await geometry(req));if(signal.aborted)return false;
        started();return true;
      };
-     const delivered=action==='drag'?await trusted.drag(tabId,from,to!,checked,c.documentId):action==='wheel'?await trusted.wheel(tabId,from,Number(p.deltaX??0),Number(p.deltaY??0),checked,c.documentId):await trusted.click(tabId,from.x,from.y,action as any,checked,c.documentId);
+     const clickMode = action as 'click' | 'double' | 'right' | 'hover';
+     const delivered=action==='drag'?await trusted.drag(tabId,from,to!,checked,c.documentId):action==='wheel'?await trusted.wheel(tabId,from,Number(p.deltaX??0),Number(p.deltaY??0),checked,c.documentId):await trusted.click(tabId,from.x,from.y,clickMode,checked,c.documentId);
      return {executed:true,verified:{trusted:true,mode:action,...('incomplete' in delivered&&delivered.incomplete?{incomplete:true,gestureIncomplete:true}:{}),...('inputRecoveryRequired' in delivered&&delivered.inputRecoveryRequired?{inputRecoveryRequired:true}:{})},nextStep:'Take a new screenshot or snapshot to check the result. The previous capture cannot be reused.'};
    } finally {capture.bitmap.close();const top=(await api.listFrames(tabId).catch(()=>[])).find(f=>f.documentId===capture.geometry.documentId);if(top)void api.sendToFrame(tabId,top,{kind:'visual-target',action:'drop',key:req.id}).catch(()=>{});}
  }
@@ -180,12 +186,12 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
    };
    return (await race(req,respond,true)).result;
  }
- async function race(req:Req,work:()=>Promise<any>,responding=false) {
+ async function race<T = RaceOutcome>(req:Req,work:()=>Promise<T>,responding=false):Promise<T|RaceOutcome> {
    if(!enabled()||!advancedAvailable())return work();
    const tabId=Number(req.params.tabId);
    if(!responding&&pending.has(tabId))throw new ProtocolError('BROWSER_BUSY','Respond to the pending browser_dialog before another page action.');
-   let resolve!:(v:any)=>void;
-   const notice=new Promise(r=>{resolve=r;});
+   let resolve!:(v:RaceOutcome)=>void;
+   const notice=new Promise<RaceOutcome>(r=>{resolve=r;});
    observers.set(tabId,{req,notify:d=>resolve({ok:true,result:{executed:true,verified:{dialogPending:true,gestureIncomplete:true},dialog:d}})});
    const original=Promise.resolve().then(work);
    works.set(req.id,{tabId,method:req.method,promise:original});
