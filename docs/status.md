@@ -2,6 +2,39 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.9.3 — 게시 완료 (2026-12-15)
+
+[v0.9.3](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.3)를 정식 Release(Latest, prerelease 아님)로 **2026-12-14 22:04:19 UTC / 2026-12-15 07:04:19 KST**에 게시했다. 주석 태그는 [PR #95](https://github.com/jihoon22-lee/agent-browser/pull/95)의 main 병합 커밋 **`e3df651d81b3a1aaa0475da660f886467b62c00f`** 를 가리킨다. 코드 리뷰 개선 로드맵 Phase 0([PR #92](https://github.com/jihoon22-lee/agent-browser/pull/92)), Phase 1([PR #93](https://github.com/jihoon22-lee/agent-browser/pull/93)), Phase 2–3([PR #94](https://github.com/jihoon22-lee/agent-browser/pull/94))을 담았다.
+
+- **배포 ZIP:** **4,280,395 bytes / 42 files**(v0.9.2 4,988,691 bytes 대비 -14.2%), SHA256 **`0ccce9a2d2a54d786397180d4c4d895f86bebf93c0164d5f77488f2236793ea8`**. `browser-bridge.exe`는 **9,630,208 bytes**(v0.9.2 11.96 MB 대비 -23.2%), `AgentBrowser-Setup.exe`는 192,000 bytes다. ZIP은 [병합 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/49398004381)의 Windows 작업이 만든 아티팩트다.
+- **CI 통과 기록:**
+  - main 병합 커밋 CI(`49398004381`): Linux 17m08s · Windows 29m29s
+  - PR #95(`chore/release-0.9.3`): Linux 15m16s · Windows 26m20s
+  - PR #94(Phase 2–3): Linux 16m39s · Windows 30m01s
+  - PR #93(Phase 1): Linux 14m56s · Windows 30m46s
+  - PR #92(Phase 0): Linux 15m15s · Windows 27m41s
+- **게시본 검증:** CI 아티팩트에서 `SHA256SUMS`, `package-manifest.json`(41개 파일 SHA-256 일치, `Version: "0.9.3"`), `extension/manifest.json`(`0.9.3`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.9.3`)을 확인했다. ZIP 내부의 비밀 패턴 검사(`ghp_`, `sk-`, `AIza`, `PRIVATE KEY`) 결과는 0건이었다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트가 같고 `sha256sum -c`가 통과함을 확인했다.
+- **측정 수치 변화 (v0.9.2 `b998e11` → v0.9.3 `e3df651`):**
+  - `browser-bridge.exe` 크기: 11.96 MB → 9.18 MB (-23.2%) / Release ZIP: 4.99 MB → 4.28 MB (-14.2%)
+  - `options.js` 초기 동기 로드: 883.4 KB → 301.3 KB (-65.9%, `a2ui` 0 B)
+  - `sidepanel.js` 초기 동기 로드: 1,088.5 KB → 507.5 KB (-53.4%, `A2uiCard + a2ui` 595.6 KB 지연 로드)
+  - `themes` 청크: 284.0 KB → 32.3 KB (-88.6%)
+  - Extension 빠른 단위 테스트(Vitest): 47.89s → 28.33s (111 files / 1,411 tests; 스트레스 테스트 3건 `test:stress` 19.33s 분리, CI 양쪽 모두 실행)
+  - Extension V8 커버리지(최초 실측): Lines 88.36%, Statements 83.05%, Functions 77.74%, Branches 73.47%
+  - Extension `src/` 명시적 `any`: 64 → 2 (-96.9%), `tsc --noUnusedLocals --noUnusedParameters` 오류 8 → 0, Biome 린트 0건(CI 강제)
+  - Bridge 프로덕션 `Mutex::lock().unwrap()`: 104 → 0, `clippy::unwrap_used --lib`: 117 → 17 (-85.5%), `cargo fmt --check` diff 1,468 hunks → 0(CI 강제)
+  - 대형 파일 분해: `a2ui/parser.ts` 2,021 → 565 LOC, `router/mod.rs` 4,108 → 1,520 LOC, `runtime/mod.rs` 3,898 → 2,035 LOC, `operation/mod.rs` 2,301 → 1,313 LOC, `InstallerEngine.cs` 744 → 494 LOC
+- **실행하지 않은 것:** 게시본 `AgentBrowser-Setup.exe`의 실제 Windows 화면 육안·수동 클릭 조작(자동화된 `SetupDisplayTests`/`NativeEngineTests`/`NativeCoreTests`/`ManagedPathTests`는 Windows CI에서 통과), 실제 Windows Chrome의 headed 확인, 실사이트 벤치마크 재측정.
+
+### 이 PC 설치 업데이트 (운영배포, 2026-12-15)
+
+이 PC의 운영 설치(`%LOCALAPPDATA%\AgentBrowser`, 0.9.2)를 게시본으로 올렸다.
+
+- **사전 확인:** 운영 Bridge(0.9.2, 포트 4317)에 확장이 연결돼 있지 않았고 관리 런타임 기록(`runtimes: {}`, 프로필 1개)이 없어 `runtime stop-all`은 필요 없었다. 설치 기록의 OpenCode MCP 등록은 없다(`Mcp: null`). 게시본 ZIP은 GitHub Release에서 내려받아 `SHA256SUMS`로 확인했다.
+- **리허설:** 운영 설치를 임시 폴더에 복사해 설치 ID·포트(4391)를 바꾸고 Startup 기록을 지운 뒤, 게시본 `setup.ps1 -Port 4391 -NoStartup`을 실행했다. `Version 0.9.3`, `Kept`·`Skipped` 없음, 토큰(해시 비교)·페어링된 확장 ID 보존, `runtime.json` 바이트 동일, `status`의 `serverVersion: 0.9.3`, `doctor` `ok: true`를 확인하고 복사본의 `uninstall.ps1 -RemoveData`로 제거했다. 리허설 전후로 운영 설치의 상태 파일·설정·`runtime.json`·데이터 소유 표시는 해시가 같았고 운영 Bridge는 그대로였다.
+- **운영 설치:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.9.3`, 포트 4317, Startup 바로 가기 유지(해시 일치), `Kept`·`Skipped` 없음. 토큰(해시 비교)·페어링된 확장 ID(`icgmjjcpnaenpfjfoggnaodeaidbnihl`)가 그대로이고 `runtime.json`은 바이트가 같다. 새 Bridge(`app\0.9.3-53e549aaf83b`, PID 32152)가 4317에서 듣는다. `status`는 `serverVersion: 0.9.3`, `doctor`는 `ok: true`다. 설치된 확장 폴더의 manifest는 0.9.3이며 `app\`에는 `0.9.2-afb80313732a`와 `0.9.3-53e549aaf83b`만 남았다(구 0.9.1 정리됨). OpenCode 런타임은 시작하지 않았다.
+- **확장 반영:** 확인 시점에 확장이 Bridge에 연결돼 있지 않아 자동 재로딩 전환은 직접 보지 못했다. `chrome://extensions`에 0.9.2로 남아 있으면 새로고침을 한 번 누르면 된다.
+
 ## v0.9.2 — 게시 완료 (2026-12-14)
 
 [v0.9.2](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.2)를 정식 Release(Latest, prerelease 아님)로 **2026-12-13 23:19:20 UTC / 2026-12-14 08:19:20 KST**에 게시했다. 주석 태그는 [PR #89](https://github.com/jihoon22-lee/agent-browser/pull/89)의 main 병합 커밋 **`ef2c939fe04c3ea090ee209ee35199c7fd96aaa3`** 를 가리킨다. 내용은 아래 "글자 단위 입력"([PR #88](https://github.com/jihoon22-lee/agent-browser/pull/88)) 하나다.
