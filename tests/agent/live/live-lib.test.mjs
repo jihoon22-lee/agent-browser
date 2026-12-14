@@ -131,3 +131,12 @@ test('driver arguments: a plain label, bounded limit and parallel, judge alone n
   for (const bad of [['--probe', '--judge'], ['--probe', '--set', 'x'], ['--probe', '--reserve', '-1'], ['--label', 'a', '--reserve', '3'], ['--label', 'a', '--reuse', '/p'], ['--label', 'a', '--set', 'x', '--sample', 'y'], ['--resume', '/x', '--set', 'y']]) assert.throws(() => parseLiveArgs(bad));
   for (const bad of [[], ['--label', '../x'], ['--label', 'a', '--limit', '0'], ['--label', 'a', '--parallel', '9'], ['--label', 'a', '--resume', '/x']]) assert.throws(() => parseLiveArgs(bad));
 });
+
+test('a stopped batch never credits the unexecuted tail or blames it for a failure', () => {
+  const steps = [{tool:'fill',ref:'e1',text:'A'}, {tool:'click',ref:'e2'}];
+  const result = outcome('browser_batch',{steps:[{step:1,ok:false,verified:{matches:false}}]}, {ok:false, error:{code:'ELEMENT_NOT_INTERACTABLE'},verified:{completed:1,stopped:'verificationMismatch'}});
+  const history = r => actionHistory([native('browser_batch',{steps},r)]);
+  assert.deepEqual(history(result), ['fill e1 = "A" (failed: ELEMENT_NOT_INTERACTABLE)']);
+  assert.deepEqual(history(outcome('browser_batch',{}, {verified:{completed:1,stopped:'observe'}})), ['fill e1 = "A"', 'batch stopped: observe']);
+  assert.deepEqual(history({ok:false,tool:'browser_batch',error:{code:'INVALID_PARAMS'}}), ['batch (failed: INVALID_PARAMS)']);
+});

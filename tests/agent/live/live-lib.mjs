@@ -81,7 +81,13 @@ export function actionHistory(events) {
     const input = call.input && typeof call.input === 'object' ? call.input : {};
     const failed = call.success ? '' : ` (failed: ${call.outcome?.error?.code ?? call.status ?? 'unknown'})`;
     if (call.name === 'browser_batch' && Array.isArray(input.steps)) {
-      input.steps.forEach((step, i) => lines.push(describe('browser_' + step?.tool, step ?? {}, refs) + (failed && i === input.steps.length - 1 ? failed : '')));
+      // completed includes the failing step. A rejected plan may have no step at all.
+      const {data,verified} = call.outcome ?? {};
+      const reported = Array.isArray(data?.steps) ? data.steps.length : verified?.completed;
+      const count = Number.isInteger(reported) ? Math.max(0, Math.min(reported, input.steps.length)) : failed ? 0 : input.steps.length;
+      input.steps.slice(0, count).forEach((step, i) => lines.push(describe('browser_' + step?.tool, step ?? {}, refs) + (i === count - 1 ? failed : '')));
+      if (!count && failed) lines.push('batch' + failed);
+      else if (!failed && count < input.steps.length) lines.push('batch stopped: ' + (verified?.stopped ?? 'incomplete'));
     } else lines.push(describe(call.name, input, refs) + failed);
     if (call.outcome) collectRefs(call.outcome.data, refs);
   }
