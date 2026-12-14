@@ -1,9 +1,68 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading.Tasks;
 namespace AgentBrowser.Installer {
     internal static class NativeCoreTests {
         static void Assert(bool value,string message) { if(!value) throw new Exception(message); }
+        static void TestRequireIdleRuntimes(string root) {
+            // Serve one-shot HTTP responses on loopback and verify both v2 (/api/session/active) and v1 (/session/status).
+            Func<string, string, string, Action<InstallState>, bool> probe = (expectedPath, body, apiVersion, check) => {
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                string seenPath = null;
+                var server = Task.Run(() => {
+                    using(var client = listener.AcceptTcpClient())
+                    using(var stream = client.GetStream()) {
+                        var buf = new byte[4096];
+                        int n = stream.Read(buf, 0, buf.Length);
+                        var firstLine = Encoding.ASCII.GetString(buf, 0, n).Split('\n')[0];
+                        var parts = firstLine.Split(' ');
+                        seenPath = parts.Length > 1 ? parts[1] : "";
+                        var payload = Encoding.UTF8.GetBytes(body);
+                        var header = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + payload.Length + "\r\nConnection: close\r\n\r\n");
+                        stream.Write(header, 0, header.Length);
+                        stream.Write(payload, 0, payload.Length);
+                    }
+                    listener.Stop();
+                });
+                string dataDir = Path.Combine(root, "idle-data-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dataDir);
+                var runtimeJson = new Dictionary<string, object> {
+                    { "version", 1 },
+                    { "profiles", new Dictionary<string, object> {
+                        { "p1", new Dictionary<string, object> { { "id", "p1" }, { "kind", "windows" }, { "directory", root } } }
+                    } },
+                    { "runtimes", new Dictionary<string, object> {
+                        { "p1", new Dictionary<string, object> {
+                            { "profileId", "p1" },
+                            { "baseUrl", "http://127.0.0.1:" + port },
+                            { "username", "opencode" },
+                            { "password", "synthetic-test-pw" },
+                            { "apiVersion", apiVersion }
+                        } }
+                    } }
+                };
+                File.WriteAllText(Path.Combine(dataDir, "runtime.json"), NativeIO.Json.Serialize(runtimeJson), NativeIO.Utf8);
+                var state = new InstallState { DataDir = dataDir };
+                bool threw = false;
+                try { check(state); } catch(IOException) { threw = true; }
+                server.Wait(5000);
+                Assert(seenPath == expectedPath, "expected " + expectedPath + " for " + apiVersion + ", got " + seenPath);
+                return !threw;
+            };
+            Assert(probe("/api/session/active", "{\"data\":{}}", "v2", BridgeControl.RequireIdleRuntimes), "v2 idle empty map should pass");
+            Assert(probe("/api/session/active", "{\"data\":{\"s1\":{\"type\":\"idle\"}}}", "v2", BridgeControl.RequireIdleRuntimes), "v2 idle session should pass");
+            Assert(!probe("/api/session/active", "{\"data\":{\"s1\":{\"type\":\"busy\"}}}", "v2", BridgeControl.RequireIdleRuntimes), "v2 busy session must block update");
+            Assert(probe("/session/status", "{\"s1\":{\"type\":\"idle\"}}", "v1", BridgeControl.RequireIdleRuntimes), "v1 idle session should pass");
+            Assert(!probe("/session/status", "{\"s1\":{\"type\":\"busy\"}}", "v1", BridgeControl.RequireIdleRuntimes), "v1 busy session must block update");
+            Console.WriteLine("PASS RequireIdleRuntimes handles both OpenCode v1 (/session/status) and v2 (/api/session/active)");
+        }
         public static int Main(string[] args) {
             string root=Path.Combine(Path.GetTempPath(),"AgentBrowser-native-test-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
@@ -27,13 +86,14 @@ namespace AgentBrowser.Installer {
                 string v1Entry=NativeIO.Json.Serialize(entry.Invoke(null,new object[]{fixture,new McpRecord{Kind="windows"}}));
                 Assert(!v1Entry.Contains("codemode")&&v1Entry.Contains("\"enabled\":true"),"a v1 registration has no Code Mode option: "+v1Entry);
                 Console.WriteLine("PASS v2 registration turns Code Mode off");
+                TestRequireIdleRuntimes(root);
                 var found=Discovery.Find();
                 Console.WriteLine("DISCOVERY "+NativeIO.Json.Serialize(new {Installs=found.Installs.Count,Distributions=found.Distributions,OpenCode=found.OpenCode.Select(c=>new {c.Kind,c.Distribution,c.User,c.Version,c.Error,SettingsCount=c.Settings.Count}).ToArray(),Notices=found.Notices}));
                 if(args.Length>0) {var selected=found.OpenCode.FirstOrDefault(c=>c.Kind=="wsl"&&c.Distribution==args[0]);Assert(selected!=null&&selected.Version==null&&selected.Error==null,"expected unprobed WSL candidate not found");Assert(Discovery.Version(selected)=="1.18.29","explicit selected-candidate version probe failed");}
                 Console.WriteLine("PASS native discovery smoke test");
                 return 0;
             } catch(Exception error) { Console.Error.WriteLine(error);return 1; }
-            finally { foreach(var file in Directory.GetFiles(root)) File.Delete(file); Directory.Delete(root); }
+            finally { if(Directory.Exists(root)) Directory.Delete(root, true); }
         }
     }
 }

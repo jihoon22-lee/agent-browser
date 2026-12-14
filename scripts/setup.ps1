@@ -285,12 +285,21 @@ try {
 } catch {
     $failure = $_
     if ($transaction -and -not $committed) {
-        try {
-            # Through the transaction: a marker cleaned up here must still roll back cleanly.
-            if ($startedNew) { $null = Stop-OwnedBridge $state $transaction }
-            Undo-FileTransaction $transaction
-            if ($stoppedOld) { $null = Start-OwnedBridge $old }
-        } catch { $rollbackOk = $false; Write-Warning ('Rollback needs inspection: ' + $transaction.Stage + '. ' + $_.Exception.Message) }
+        $rollbackErrors = New-Object 'System.Collections.Generic.List[string]'
+        # Through the transaction: a marker cleaned up here must still roll back cleanly.
+        if ($startedNew) {
+            try { $null = Stop-OwnedBridge $state $transaction }
+            catch { $rollbackOk = $false; $rollbackErrors.Add('stop new bridge: ' + $_.Exception.Message) }
+        }
+        try { Undo-FileTransaction $transaction }
+        catch { $rollbackOk = $false; $rollbackErrors.Add('restore files: ' + $_.Exception.Message) }
+        if ($stoppedOld) {
+            try { $null = Start-OwnedBridge $old }
+            catch { $rollbackOk = $false; $rollbackErrors.Add('restart previous bridge: ' + $_.Exception.Message) }
+        }
+        if ($rollbackErrors.Count -gt 0) {
+            Write-Warning ('Rollback needs inspection: ' + $transaction.Stage + '. ' + ($rollbackErrors -join '; '))
+        }
     }
     throw $failure
 } finally {
