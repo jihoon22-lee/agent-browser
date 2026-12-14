@@ -1633,3 +1633,71 @@ async fn a_fill_passes_typing_on_to_the_extension() {
         fills[1]
     );
 }
+
+#[tokio::test]
+async fn verification_mismatch_stops_before_next_write_and_preserves_actual_state() {
+    for change in [
+        json!({"tool":"fill","ref":"s1f0e1","text":"new"}),
+        json!({"tool":"select","ref":"s1f0e3","option":"new"}),
+    ] {
+        let run = batch(
+            json!([change, {"tool":"click","ref":"s1f0e4"}]),
+            |_, _, method, _| match method {
+                "browser.snapshot" => now(form()),
+                _ => now(json!({"executed":true,"verified":{"matches":false,"value":"before"}})),
+            },
+        )
+        .await;
+        assert!(!methods(&run).contains(&"browser.click"));
+        assert!(!run.outcome.ok);
+        assert_eq!(run.outcome.error.as_ref().unwrap().retry, Retry::Never);
+        assert_eq!(run.outcome.executed, Executed::Yes);
+        assert_eq!(run.outcome.verified["stopped"], "verificationMismatch");
+        assert_eq!(run.outcome.verified["completed"], 1);
+        assert_eq!(run.outcome.data["steps"][0]["verified"]["value"], "before");
+        assert!(run.outcome.data["snapshot"].is_object());
+    }
+}
+
+#[tokio::test]
+async fn verification_requires_a_complete_search_even_for_one_exact_name() {
+    for single in [true, false] {
+        let run = drive(
+            move |state, op| {
+                tokio::spawn(async move {
+                    if single {
+                        call_tool(
+                            &state,
+                            "browser_click",
+                            json!({"operationId":op,"find":"저장"}),
+                        )
+                        .await
+                    } else {
+                        call_tool(
+                            &state,
+                            "browser_batch",
+                            json!({"operationId":op,"steps":[{"tool":"click","find":"저장"}]}),
+                        )
+                        .await
+                    }
+                })
+            },
+            |_, _, method, _| {
+                if method == "browser.snapshot" {
+                    let mut data = form();
+                    data["framesTruncated"] = json!(true);
+                    now(data)
+                } else {
+                    now(json!({"executed":true}))
+                }
+            },
+        )
+        .await;
+        assert!(methods(&run).iter().all(|m| *m == "browser.snapshot"));
+        assert_eq!(methods(&run).len(), if single { 1 } else { 2 });
+        assert_eq!(run.outcome.executed, Executed::No);
+        let error = run.outcome.error.unwrap();
+        assert_eq!(error.code, ErrorCode::ElementNotFound);
+        assert_eq!(error.details["candidates"][0]["name"], "저장");
+    }
+}
