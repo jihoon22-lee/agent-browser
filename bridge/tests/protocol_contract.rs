@@ -1,4 +1,4 @@
-use agent_browser_bridge::rpc::{parse_envelope, ErrorCode, Envelope};
+use agent_browser_bridge::rpc::{Envelope, ErrorCode, parse_envelope};
 use std::path::PathBuf;
 
 fn repo_root() -> PathBuf {
@@ -11,7 +11,10 @@ fn every_valid_fixture_round_trips() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        if !name.ends_with(".json") || name == "tools-list.json" || name.starts_with("res-unknown-version") {
+        if !name.ends_with(".json")
+            || name == "tools-list.json"
+            || name.starts_with("res-unknown-version")
+        {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
@@ -24,7 +27,9 @@ fn every_valid_fixture_round_trips() {
 
 #[test]
 fn unknown_version_is_rejected_with_specific_code() {
-    let text = std::fs::read_to_string(repo_root().join("protocol/fixtures/res-unknown-version.json")).unwrap();
+    let text =
+        std::fs::read_to_string(repo_root().join("protocol/fixtures/res-unknown-version.json"))
+            .unwrap();
     let err = parse_envelope(&text).unwrap_err();
     assert_eq!(err.code, ErrorCode::ProtocolVersionUnsupported);
 }
@@ -37,7 +42,13 @@ fn error_codes_match_ledger() {
     .unwrap();
     let ours: Vec<String> = ErrorCode::ALL
         .iter()
-        .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_string())
+        .map(|c| {
+            serde_json::to_value(c)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert_eq!(ours, ledger);
 }

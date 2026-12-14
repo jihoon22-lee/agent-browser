@@ -1,14 +1,17 @@
-pub mod conn;
 mod abandoned;
 pub mod binding;
 pub mod confirm;
+pub mod conn;
 pub mod operation;
 pub mod registry;
 pub mod router;
 pub mod timeline;
 
 use crate::config;
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::net::TcpListener;
 
 pub(crate) fn now_ms() -> u64 {
@@ -20,7 +23,10 @@ pub(crate) fn now_ms() -> u64 {
 
 const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
 
-pub struct ServeOptions { pub home: PathBuf, pub port: u16 }
+pub struct ServeOptions {
+    pub home: PathBuf,
+    pub port: u16,
+}
 #[derive(Debug)]
 pub struct ServeHandle {
     pub port: u16,
@@ -42,32 +48,48 @@ pub async fn start(opts: ServeOptions) -> anyhow::Result<ServeHandle> {
 
 /// Integration tests: like [`start`], with a shorter wait before a disconnected browser's requests are reclaimed.
 #[doc(hidden)]
-pub async fn start_with_disconnect_grace(opts: ServeOptions, grace: std::time::Duration) -> anyhow::Result<ServeHandle> {
+pub async fn start_with_disconnect_grace(
+    opts: ServeOptions,
+    grace: std::time::Duration,
+) -> anyhow::Result<ServeHandle> {
     start_with(opts, None, grace).await
 }
 
 /// Like [`start`], and publishes this process's PID to `pid_file` once it owns the port but
 /// before it accepts a client. A serve that loses a startup race therefore never touches the
 /// file, and a client that has authenticated always finds the winner's PID there.
-pub async fn start_publishing_pid(opts: ServeOptions, pid_file: &Path) -> anyhow::Result<ServeHandle> {
+pub async fn start_publishing_pid(
+    opts: ServeOptions,
+    pid_file: &Path,
+) -> anyhow::Result<ServeHandle> {
     start_with(opts, Some(pid_file), conn::DISCONNECT_GRACE).await
 }
 
 /// Removes `pid_file` only while it still names this process, so a later serve's PID survives.
 pub fn remove_own_pid_file(pid_file: &Path) {
-    if std::fs::read_to_string(pid_file).is_ok_and(|text| text.trim() == std::process::id().to_string()) {
+    if std::fs::read_to_string(pid_file)
+        .is_ok_and(|text| text.trim() == std::process::id().to_string())
+    {
         let _ = std::fs::remove_file(pid_file);
     }
 }
 
-async fn start_with(opts: ServeOptions, pid_file: Option<&Path>, disconnect_grace: std::time::Duration) -> anyhow::Result<ServeHandle> {
+async fn start_with(
+    opts: ServeOptions,
+    pid_file: Option<&Path>,
+    disconnect_grace: std::time::Duration,
+) -> anyhow::Result<ServeHandle> {
     let listener = match TcpListener::bind(("127.0.0.1", opts.port)).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             if crate::mcp::client::probe(opts.port).await {
                 return Err(ServeError::AlreadyRunning { port: opts.port }.into());
             }
-            return Err(ServeError::PortInUse { port: opts.port, source: e }.into());
+            return Err(ServeError::PortInUse {
+                port: opts.port,
+                source: e,
+            }
+            .into());
         }
         Err(e) => return Err(e.into()),
     };
@@ -75,7 +97,10 @@ async fn start_with(opts: ServeOptions, pid_file: Option<&Path>, disconnect_grac
     // Persist only a successfully bound port. Read the current configuration here so
     // the token, pairing, and browser selection survive a custom-port start.
     let mut cfg = config::load_or_init(&opts.home)?;
-    if cfg.port != port { cfg.port = port; config::save(&opts.home,&cfg)?; }
+    if cfg.port != port {
+        cfg.port = port;
+        config::save(&opts.home, &cfg)?;
+    }
     if let Some(pid_file) = pid_file
         && let Err(error) = std::fs::write(pid_file, std::process::id().to_string())
     {
@@ -102,5 +127,9 @@ async fn start_with(opts: ServeOptions, pid_file: Option<&Path>, disconnect_grac
         }
     });
     tracing::info!(port, "serve listening");
-    Ok(ServeHandle { port, shutdown: tx, join })
+    Ok(ServeHandle {
+        port,
+        shutdown: tx,
+        join,
+    })
 }

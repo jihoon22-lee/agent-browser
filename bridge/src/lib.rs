@@ -13,7 +13,8 @@ pub(crate) trait MutexExt<T> {
 
 impl<T> MutexExt<T> for std::sync::Mutex<T> {
     fn lock_or_recover(&self) -> std::sync::MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -25,12 +26,25 @@ struct Tee {
 /// A log file that never grows past its limit while the process runs. The resident Bridge stays up for
 /// weeks; checking the size only at startup let serve.log grow without bound. Each event is one write,
 /// so the file is emptied between lines, never inside one.
-struct BoundedLog { file: std::fs::File, path: std::path::PathBuf, written: u64, limit: u64 }
+struct BoundedLog {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+    written: u64,
+    limit: u64,
+}
 impl BoundedLog {
     fn open(path: &std::path::Path, limit: u64) -> std::io::Result<Self> {
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
         let written = file.metadata()?.len();
-        Ok(Self { file, path: path.to_path_buf(), written, limit })
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+            written,
+            limit,
+        })
     }
     fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
@@ -38,7 +52,11 @@ impl BoundedLog {
             // On Windows an append handle has no right to truncate (os error 5): empty the file through
             // a second handle. If a viewer transiently locks the file, keep logging up to a hard cap
             // instead of dropping every future line forever.
-            match std::fs::OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(0)) {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_len(0))
+            {
                 Ok(()) => {
                     self.file.write_all(b"log truncated\n")?;
                     self.written = 14;
@@ -78,7 +96,9 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 pub fn init_logging(log_file: Option<std::path::PathBuf>) {
     let file = log_file.and_then(|path| {
         std::fs::create_dir_all(path.parent()?).ok()?;
-        Some(std::sync::Arc::new(std::sync::Mutex::new(BoundedLog::open(&path, MAX_LOG_BYTES).ok()?)))
+        Some(std::sync::Arc::new(std::sync::Mutex::new(
+            BoundedLog::open(&path, MAX_LOG_BYTES).ok()?,
+        )))
     });
     tracing_subscriber::fmt()
         .with_writer(move || Tee { file: file.clone() })
@@ -93,7 +113,7 @@ pub fn init_logging(log_file: Option<std::path::PathBuf>) {
 async fn wait_shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).ok();
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
@@ -128,7 +148,14 @@ pub fn run_serve(port: Option<u16>) -> anyhow::Result<()> {
     rt.block_on(async move {
         // Lets `start`, the installer, and tests find the detached process; removed again on a graceful exit.
         let pid_file = home.join("serve.pid");
-        let handle = server::start_publishing_pid(server::ServeOptions { home: home.clone(), port: resolve_port(port, &cfg) }, &pid_file).await?;
+        let handle = server::start_publishing_pid(
+            server::ServeOptions {
+                home: home.clone(),
+                port: resolve_port(port, &cfg),
+            },
+            &pid_file,
+        )
+        .await?;
         wait_shutdown_signal().await;
         // Removed while this process still holds the port, so no successor's PID can be in it yet.
         server::remove_own_pid_file(&pid_file);
@@ -151,23 +178,40 @@ pub fn run_mcp() -> anyhow::Result<()> {
         let link = client.clone();
         // Until the selected browser says otherwise, tools behind settings are left out.
         let (hidden, view) = tokio::sync::watch::channel(mcp::tools::default_hidden());
-        tokio::spawn(async move { link.warm_up().await; link.watch_tools(hidden).await });
-        let server = mcp::BridgeMcp { client, tools: mcp::ToolView::new(view), code_mode: mcp::code_mode_from_env() }.serve(rmcp::transport::stdio()).await?;
+        tokio::spawn(async move {
+            link.warm_up().await;
+            link.watch_tools(hidden).await
+        });
+        let server = mcp::BridgeMcp {
+            client,
+            tools: mcp::ToolView::new(view),
+            code_mode: mcp::code_mode_from_env(),
+        }
+        .serve(rmcp::transport::stdio())
+        .await?;
         server.waiting().await?;
         Ok(())
     })
 }
 fn bridge_port(cfg: &config::Config) -> u16 {
-    std::env::var("AGENT_BROWSER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(cfg.port)
+    std::env::var("AGENT_BROWSER_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(cfg.port)
 }
 
 pub fn run_pair(open: bool, extension_id: Option<String>, seconds: u64) -> anyhow::Result<()> {
     let home = config::home_dir()?;
     let cfg = config::load_or_init(&home)?;
     if open {
-        let extension_id = extension_id.ok_or_else(|| anyhow::anyhow!("--extension-id is required with --open"))?;
-        let result = tokio::runtime::Runtime::new()?.block_on(mcp::client::admin_request(&home, bridge_port(&cfg), "pairing.open",
-            serde_json::json!({ "extensionId": extension_id, "seconds": seconds })))?;
+        let extension_id = extension_id
+            .ok_or_else(|| anyhow::anyhow!("--extension-id is required with --open"))?;
+        let result = tokio::runtime::Runtime::new()?.block_on(mcp::client::admin_request(
+            &home,
+            bridge_port(&cfg),
+            "pairing.open",
+            serde_json::json!({ "extensionId": extension_id, "seconds": seconds }),
+        ))?;
         println!("{}", serde_json::to_string(&result)?);
         return Ok(());
     }
@@ -180,19 +224,34 @@ pub fn run_pair(open: bool, extension_id: Option<String>, seconds: u64) -> anyho
 pub fn run_status() -> anyhow::Result<()> {
     let home = config::home_dir()?;
     let cfg = config::load_or_init(&home)?;
-    let result = tokio::runtime::Runtime::new()?.block_on(mcp::client::admin_request(&home, bridge_port(&cfg), "status.get", serde_json::json!({})))?;
+    let result = tokio::runtime::Runtime::new()?.block_on(mcp::client::admin_request(
+        &home,
+        bridge_port(&cfg),
+        "status.get",
+        serde_json::json!({}),
+    ))?;
     println!("{}", serde_json::to_string(&result)?);
     Ok(())
 }
 
 pub fn run_start(port: Option<u16>) -> anyhow::Result<()> {
-    let home = config::home_dir()?; let cfg = config::load_or_init(&home)?;
-    let port = resolve_port(port, &cfg); let exe = std::env::current_exe()?;
+    let home = config::home_dir()?;
+    let cfg = config::load_or_init(&home)?;
+    let port = resolve_port(port, &cfg);
+    let exe = std::env::current_exe()?;
     tokio::runtime::Runtime::new()?.block_on(async {
-        let client = mcp::client::ServeClient::connect_or_start(&home,port,&exe).await?;
-        anyhow::ensure!(client.connected().await,"Cannot start or authenticate the resident Bridge");
-        let pid = std::fs::read_to_string(home.join("serve.pid")).ok().and_then(|text| text.trim().parse::<u32>().ok());
-        println!("{}",serde_json::json!({"running":true,"port":port,"pid":pid,"home":home}));
+        let client = mcp::client::ServeClient::connect_or_start(&home, port, &exe).await?;
+        anyhow::ensure!(
+            client.connected().await,
+            "Cannot start or authenticate the resident Bridge"
+        );
+        let pid = std::fs::read_to_string(home.join("serve.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        println!(
+            "{}",
+            serde_json::json!({"running":true,"port":port,"pid":pid,"home":home})
+        );
         Ok(())
     })
 }
@@ -207,11 +266,20 @@ mod log_tests {
         let path = directory.join("serve.log");
         let line = format!("{}\n", "x".repeat(199));
         let mut log = BoundedLog::open(&path, 1024).unwrap();
-        for _ in 0..20 { log.write_line(line.as_bytes()).unwrap(); }
+        for _ in 0..20 {
+            log.write_line(line.as_bytes()).unwrap();
+        }
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.len() as u64 <= 1024 + line.len() as u64, "log grew to {}", text.len());
+        assert!(
+            text.len() as u64 <= 1024 + line.len() as u64,
+            "log grew to {}",
+            text.len()
+        );
         assert_eq!(text.lines().next(), Some("log truncated"));
-        assert!(text.lines().skip(1).all(|kept| kept.len() == 199), "a line was cut");
+        assert!(
+            text.lines().skip(1).all(|kept| kept.len() == 199),
+            "a line was cut"
+        );
         // An existing file that is already over the limit is emptied by the next line.
         drop(log);
         std::fs::write(&path, "y".repeat(4096)).unwrap();
