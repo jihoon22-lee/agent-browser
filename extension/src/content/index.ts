@@ -2,7 +2,8 @@ import { visualTarget } from './visual-target';
 import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
 import { takeSnapshot } from "./snapshot";
-import { runAction } from "./actions";
+import { reaches, resetTyped, runAction, topAt } from "./actions";
+import { composedContains, deepActiveElement } from "./dom";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, withCommandCancellation } from "./cancellation";
 import { deliveringAgentInput, observeUserInput } from "./user-input";
@@ -15,8 +16,8 @@ declare global { interface Window { __agentBrowserContent?: boolean } }
 if (!window.__agentBrowserContent) {
   window.__agentBrowserContent = true;
   const inputState = observeUserInput(window);
-  // BFCache restores the same document and JS heap: old refs must not revive.
-  window.addEventListener('pagehide', resetRegistry);
+  // BFCache restores the same document and JS heap: old refs and pending change listeners must not revive.
+  window.addEventListener('pagehide', () => { resetRegistry(); resetTyped(); });
   // Commands that only read the page; any other is the agent's input, which no element pick may sit under.
   const READS = new Set(["snapshot", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
   let acting = 0;
@@ -32,13 +33,14 @@ if (!window.__agentBrowserContent) {
       try{sendResponse(visualTarget(msg.action,msg.key,msg.points));}catch{sendResponse({ok:false});}return;
     }
     if (msg?.kind === "trusted-verify") {
-      try {const el=resolveRef(msg.ref,false,'dispatch');let focused:Element|null=document.activeElement;while(focused?.shadowRoot?.activeElement)focused=focused.shadowRoot.activeElement;
-        let hit:Element|null=msg.point?document.elementFromPoint(msg.point.x,msg.point.y):null;
-        while(hit?.shadowRoot){const next=hit.shadowRoot.elementFromPoint(msg.point.x,msg.point.y);if(!next||next===hit)break;hit=next;}
-        let within=false;for(let n:Element|null=hit;n;n=n.parentElement??(n.getRootNode() as ShadowRoot).host??null)if(n===el){within=true;break;}
-        const label=hit?.closest('label');if(label&&'labels' in el&&[...((el as HTMLInputElement).labels??[])].includes(label))within=true;
-        sendResponse({ok:(!msg.focus || el===focused || el.contains(focused))&&(!msg.point||within)});
-      }catch{sendResponse({ok:false});}return;
+      try {
+        const el = resolveRef(msg.ref, false, 'dispatch');
+        const focused = deepActiveElement(document);
+        const hit = msg.point ? topAt({ clientX: msg.point.x, clientY: msg.point.y }) : null;
+        const within = hit ? reaches(hit, el) : false;
+        sendResponse({ ok: (!msg.focus || composedContains(el, focused)) && (!msg.point || within) });
+      } catch { sendResponse({ ok: false }); }
+      return;
     }
     if (msg?.kind === "cancel") {
       cancelCommands(msg);

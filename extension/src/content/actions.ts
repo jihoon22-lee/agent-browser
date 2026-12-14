@@ -2,7 +2,7 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
+import { accessibleName, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions } from "./wait";
 import { extract } from "./extract";
@@ -34,7 +34,7 @@ function candidatePoints(el: Element): Point[] {
   }
   return points;
 }
-function topAt({ clientX: x, clientY: y }: Point): Element | null {
+export function topAt({ clientX: x, clientY: y }: Point): Element | null {
   let top = document.elementFromPoint(x, y);
   // Document hit testing retargets shadow children to their host. Descend each
   // open root so an overlay inside that same root still blocks the click.
@@ -57,7 +57,7 @@ function topAt({ clientX: x, clientY: y }: Point): Element | null {
   }
   return top;
 }
-function reaches(top: Element | null, el: Element): boolean {
+export function reaches(top: Element | null, el: Element): boolean {
   let hit: Element | null = top;
   while (hit && hit !== el) hit = composedParent(hit);
   if (hit) return true;
@@ -100,7 +100,7 @@ function assertInteractable(el: Element, allowScroll = true): Point | undefined 
   points = candidatePoints(el);
   const centred = pick(points, () => true);
   if (centred) return centred;
-  const top = points[0] ? topAt(points[0]) : null;
+  const top = points.map(point => topAt(point)).find((hit): hit is Element => hit !== null) ?? null;
   if (top) {
     const coveringRef = findRef(top);
     // What covers a target is most often a consent banner or a dialog. Its own controls are what
@@ -278,6 +278,12 @@ const TYPED_TYPES = new Set(["text", "search", "tel", "url", "password", "email"
 type TextField = HTMLInputElement | HTMLTextAreaElement;
 /** A typed field's `change` is owed until focus leaves it or Enter is pressed in it, as with a person's typing. */
 let owed: { el: TextField; from: string; off(): void } | undefined;
+/** Clears any pending typed-change listener on pagehide/BFCache without firing change. */
+export function resetTyped() {
+  if (!owed) return;
+  owed.off();
+  owed = undefined;
+}
 function commitTyped() {
   const typed = owed;
   if (!typed) return;
@@ -508,7 +514,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       // A real pointer event targets the deepest element under the pointer and bubbles to the ref.
       // Pages listen on that inner element (a span in a labelled wrapper) or read event.target (a td).
       // Never into a separate control nested in the ref: that is another ref.
-      const under = (at: Point = point): Element => { const top = hasLayout() ? topAt(at) : null; return top && top !== el && el.contains(top) && ownHit(top, el) ? top : el; };
+      const under = (at: Point = point): Element => { const top = hasLayout() ? topAt(at) : null; return top && top !== el && composedContains(el, top) && ownHit(top, el) ? top : el; };
       const pointer = (type: string, init: Record<string, unknown>) =>
         under().dispatchEvent(new (type.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent)(type, {...base,pointerId:1,pointerType:'mouse',isPrimary:true,...init}));
       // Nothing observable happened: say so instead of leaving a bare "executed". (With waitFor the
@@ -524,7 +530,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       if (mode === "hover") {
         // enter events do not bubble: like a pointer arriving from outside, enter each ancestor, outermost first.
         const chain: Element[] = [];
-        for (let node: Element | null = el; node; node = node.parentElement ?? (node.getRootNode() instanceof ShadowRoot ? (node.getRootNode() as ShadowRoot).host : null)) chain.unshift(node);
+        for (let node: Element | null = el; node; node = composedParent(node)) chain.unshift(node);
         for (const type of ["pointerover", "pointerenter", "mouseover", "mouseenter", "pointermove", "mousemove"]) {
           if (!type.endsWith("enter")) { pointer(type, { buttons: 0, detail: 0 }); continue; }
           for (const node of chain) node.dispatchEvent(new (type.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent)(type, {...base,buttons:0,detail:0,bubbles:false,pointerId:1,pointerType:'mouse',isPrimary:true}));

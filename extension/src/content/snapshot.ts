@@ -380,6 +380,21 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       const probe = { ...result, elements: elements.slice(0, mid) };
       if (utf8Bytes(JSON.stringify(probe)) <= MAX_SNAPSHOT_BYTES - 512) lo = mid; else hi = mid - 1;
     }
+    // Guarantee forward pagination progress: when elements exist at this offset, keep at least the first
+    // element (trimming its verbose fields if necessary) so elementsNextOffset is strictly > offset.
+    if (lo === 0 && elements.length > 0) {
+      const first = elements[0]!;
+      delete first.context;
+      delete first.options;
+      if (first.href && first.href.length > 160) first.href = clip(first.href, 160);
+      if (first.value && first.value.length > 120) first.value = clip(first.value, 120);
+      if (first.name.length > 120) first.name = clip(first.name, 120);
+      if (utf8Bytes(JSON.stringify({ ...result, elements: [first] })) > MAX_SNAPSHOT_BYTES - 512 && result.text.length > 256) {
+        result.text = clip(result.text, Math.max(256, Math.floor(result.text.length / 2)));
+        result.textTruncated = true;
+      }
+      lo = 1;
+    }
     // Refs cut here were never shown: a later diff must not treat them as known.
     for (const entry of shown.slice(lo)) Object.assign(entry, { ref: undefined, role: undefined, name: undefined });
     elements.length = lo;
