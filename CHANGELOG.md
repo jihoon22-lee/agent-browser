@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-14
+
+코드 리뷰를 바탕으로 보안·안정성 결함(Phase 0), 콘텐츠·MV3·A2UI·Bridge 신뢰성과 번들 최적화(Phase 1), 정적 품질 게이트·타입 안전·설치기 보강(Phase 2), 대형 모듈 분해(Phase 3)를 반영한 패치 릴리스입니다. 설정 형식은 그대로 유지됩니다. 업데이트 뒤 `chrome://extensions`에서 확장을 한 번 새로고침해야 합니다.
+
+- **보안·안정성 (P0):**
+  - OpenCode v2 파일 읽기(`readFileContent`)에 경로 정규화와 `/api/fs/read/` 접두 검증을 적용했습니다.
+  - A2UI `FormCard`에 정규식 ReDoS 가드와 동기 중복 제출 방지를 추가하고, `QuestionCard`의 조건부 React Hook 호출을 분리했습니다.
+  - Bridge 관리 런타임 상태 조회(`Manager::status`)에서 느린 MCP 프로브 전에 프로필 락을 해제(5초 타임아웃 적용)하고, `request.begin`의 유휴 작업 정리를 소켓 이벤트 루프 밖으로 분리했습니다.
+  - GUI 설치기의 `RequireIdleRuntimes`가 OpenCode v2(`/api/session/active`)를 지원하도록 수정하고, C#/PowerShell 롤백 단계를 독립 예외 처리로 격리했으며 `uninstall.ps1`의 `-RemoveData` 삭제를 설치 락 내부로 옮겼습니다.
+- **콘텐츠·MV3·A2UI·Bridge 신뢰성 및 번들 최적화 (P1):**
+  - `react` 청크 분리, `A2uiCard` 지연 로딩, 테마 팔레트 경량화로 초기 동기 번들 크기를 크게 줄였습니다(`options.js` 883.4 KB → 301.3 KB, `sidepanel.js` 1,088.5 KB → 507.5 KB, `themes` 청크 284.0 KB → 32.3 KB). Cargo 릴리스 프로필에 `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`를 적용했습니다.
+  - `visibility: visible` 상속, 슬롯 Shadow DOM `trusted-verify`, 스냅샷 페이지네이션 전진 보장, WebMCP 직렬화/타임아웃 안전성을 고쳤습니다.
+  - MV3 서비스 워커의 불필요한 알람·마커 재실행을 줄이고, `debugReads` 동시 시작 직렬화 및 도메인 정리, SSE `onEvent` 예외 격리, v2 장기 턴(>200 엔트리) 완료 판별을 보강했습니다.
+  - A2UI `updateComponents` 중복 정규화와 v0.9 `Modal`/중복 `createSurface` 병합을 고치고, 세션 전환 시 오래된 아티팩트·메타데이터 잔류, `autoSend` 경합, `sameMessage` 대용량 직렬화를 개선했습니다.
+  - Bridge 프로덕션 코드의 `std::sync::Mutex::lock().unwrap()` 104건을 모두 `MutexExt::lock_or_recover`로 교체해 패닉 연쇄와 `Drop` 중단을 방지했습니다(`clippy::unwrap_used --lib` 117 → 17).
+- **품질 게이트·하드닝·모듈 분해 (P2~P3):**
+  - Biome 린트, TypeScript `noUnusedLocals`/`noUnusedParameters`, `cargo fmt --check`, Vitest V8 커버리지(측정치 88.36% lines)를 도입했습니다.
+  - Extension 프로덕션 코드의 명시적 `any`를 64건에서 2건으로 줄였습니다(-96.9%).
+  - Bridge의 TCP 연결(128)·관리 요청(16) 동시성 상한, `CreatedOperation` 조기 가드, Windows 프로세스 핸들 직접 식별, WSL 런타임 필드 영속화, `ToolView` 구독자별 알림 추적을 추가했습니다.
+  - WinForms `SetupForm.Flow.cs`의 스레드·폐기 가드, `setup.ps1`의 `-V2` 및 `settings-backups` 정렬, `Read-VerifiedPackage` 예약 경로 차단을 보강했습니다.
+  - 대형 파일(`router/mod.rs`, `runtime/mod.rs`, `operation/mod.rs`, `a2ui/parser.ts`, `Workbench.tsx`, `InstallerEngine.cs`)을 역할별 모듈과 테스트 파일로 분리했습니다.
+
 ## [0.9.2] - 2026-12-14
 
 `browser_fill`에 글자 단위 입력 선택 사항을 더한 패치 릴리스입니다. 함께 검토한 두 가지(결과에 붙는 스냅샷이 화면이 멈출 때까지 기다리기, 입력이 불러온 요소를 결과에 싣기)는 같은 100개 실사이트 과제로 3회씩 쟀을 때 성공률·호출 수·실패 호출 비율을 바꾸지 못하고 브라우저 호출만 느리게 해서 넣지 않았습니다. 설치 프로그램과 설정 형식은 바뀌지 않았습니다. 업데이트 뒤 `chrome://extensions`에서 확장을 한 번 새로고침해야 합니다.
