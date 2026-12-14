@@ -1701,3 +1701,16 @@ async fn verification_requires_a_complete_search_even_for_one_exact_name() {
         assert_eq!(error.details["candidates"][0]["name"], "저장");
     }
 }
+
+#[tokio::test]
+async fn verification_reports_no_write_if_checked_state_already_matched() {
+    let run = batch(
+        json!([{"tool":"select","ref":"s1f0e3","checked":true}]),
+        |_, _, _, _| now(json!({"executed":false,"verified":{"checked":true,"matches":true}})),
+    )
+    .await;
+    assert!(run.outcome.ok);
+    assert_eq!(run.outcome.executed, Executed::No);
+    assert_eq!(run.outcome.data["steps"][0]["executed"], "no");
+    assert_eq!(run.outcome.data["steps"][0]["verified"]["matches"], true);
+}

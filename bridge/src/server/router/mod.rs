@@ -1240,7 +1240,8 @@ fn finish(
                     other => json!({ "result": other, "abortedAfter": true }),
                 };
             }
-            let executed = if class == CommandClass::Write {
+            // A checkbox/radio already in the requested state is verified without a click.
+            let executed = if class == CommandClass::Write && data["executed"] != false {
                 Executed::Yes
             } else {
                 Executed::No
