@@ -98,3 +98,18 @@ it('keeps a ref a diff carried forward usable after the snapshot that issued it 
     await expect(h(click(ref))).rejects.toMatchObject({ code: 'STALE_ELEMENT', message: expect.stringMatching(/does not belong/) });
   } finally { vi.useRealTimers(); }
 });
+
+it("reuses an installed content script for reads of the same document and reinjects if the receiver went away", async () => {
+  const w = world(), h = createHandlers(w.api,memorySessionStore());
+  const inject = vi.spyOn(w.api,"inject");
+  const first: any = await h(request());
+  expect(first.note.length).toBeLessThan(220);
+  expect(inject).toHaveBeenCalledTimes(2);
+  await h(request());
+  expect(inject).toHaveBeenCalledTimes(2);
+  const send = vi.spyOn(w.api,"sendToFrame").mockRejectedValueOnce(Error("Receiving end does not exist."));
+  const again: any = await h(request());
+  expect(inject).toHaveBeenCalledTimes(3);
+  expect(again.frames).toHaveLength(2);
+  expect(send).toHaveBeenCalledTimes(3);
+});

@@ -199,7 +199,17 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // so the debugger stays attached until browser_dialog responds.
             const extendForDialog = WRITE.has(run.req.method) && advanced ? () => !!advanced.pending(tabId) : undefined;
             const work=()=>onPage(run, () => api.sendToFrame(tabId, frame, { kind: 'cmd', method, params: { ...params, requestId: run.req.id } }), WRITE.has(run.req.method), own + PAGE_REPLY_MS, extendForDialog);
-            response = await interruptible(WRITE.has(run.req.method) && advanced ? advanced.race(run.req,work) : work(), run.controller.signal);
+            if (method === "snapshot") {
+                // A fresh worker does not assume a receiver. If a known receiver
+                // vanished, retry only this undelivered, document-bound read.
+                response = await interruptible(work().catch(async error => {
+                    if (error instanceof ProtocolError || !undelivered(error)) throw error;
+                    await check(run.req,run.controller.signal);
+                    await onPage(run, () => frames.inject(tabId, frame));
+                    await check(run.req,run.controller.signal);
+                    return work();
+                }),run.controller.signal);
+            } else response = await interruptible(WRITE.has(run.req.method) && advanced ? advanced.race(run.req,work) : work(), run.controller.signal);
         }
         catch (e) {
             tabs?.dispose();

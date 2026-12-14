@@ -24,7 +24,7 @@ type FrameSnapRecord = {
 export type SnapshotDeps = {
     api: ChromeApi;
     store: SessionStore;
-    frames: { list(tabId: number): Promise<FrameInfo[]>; inject(tabId: number, frame: FrameInfo): Promise<unknown> };
+    frames: { list(tabId: number): Promise<FrameInfo[]>; installed(tabId: number, frame: FrameInfo): boolean; inject(tabId: number, frame: FrameInfo): Promise<unknown> };
     check: (req: Req, signal: AbortSignal) => Promise<void>;
     onPage: <T>(work: () => Promise<T>) => Promise<T>;
     hasFrameBudget: () => boolean;
@@ -68,7 +68,7 @@ export async function readSnapshot(
         await deps.check(req, signal);
         try {
             // Injection into a page blocked by a dialog never returns either.
-            await deps.onPage(() => deps.frames.inject(tabId, f));
+            if (!deps.frames.installed(tabId,f)) await deps.onPage(() => deps.frames.inject(tabId, f));
             const reason = since === undefined ? undefined : await fullReason(f);
             const { since: _since, ...rest } = p;
             const { carried: frameCarried, ...result } = (await deps.sendFrameSnapshot(tabId, f, {
@@ -130,5 +130,5 @@ export async function readSnapshot(
     };
 }
 type SinceReason = 'unknown-snapshot' | 'not-in-snapshot' | 'document-changed' | 'expired';
-const FULL_NOTE = 'DOM element list, not the accessibility tree. After navigation, sorting, pagination, or rerender, wait for expected text then snapshot again and identify the target by name/href; never reuse an element index. Use frameOffset, elementOffset, or text offset to continue truncated results. Pass query to read only matching lines, rows and elements.';
-const DIFF_NOTE = (since: number) => `Only changes since snapshot ${since} of this document: elements added or changed (marked change, with new refs; one that snapshot did not list counts as added), removed elements by their old ref, and text lines added (+) or removed (-). Refs you hold for unchanged elements still work. Continue with elementOffset or offset and the same since; a frame marked since.diff=false is read in full.`;
+const FULL_NOTE = 'DOM refs. After page changes use fresh refs or find by name, never guess indices. query filters; continue via frameOffset, elementOffset or text offset.';
+const DIFF_NOTE = (since: number) => `Only changes since snapshot ${since} of this document. Unseen counts as added; unchanged refs still work. Text +/-; continue with the same since and offsets. since.diff=false means a full frame.`;

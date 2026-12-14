@@ -18,7 +18,7 @@ import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input
 import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
 import { concurrentRequestsOn } from './concurrency';
-import { operationChanges, statusOperations, type LiveOperation } from './operations';
+import { operationChanges, sameTargets, statusOperations, type LiveOperation } from './operations';
 import { acceptTrustedRequest } from './trusted-message';
 import { groupTargets, loadGroupState, saveGroupState, chromeGroups, syncGroup, type GroupState } from './tab-groups';
 import { contextTab } from './context-tab';
@@ -116,9 +116,11 @@ const conn = new BridgeConnection({
       const next = statusOperations(data), { ended, moved } = operationChanges(liveOperations, next);
       // Each operation keeps its own screenshots and dialogs; only an ended or retargeted one loses them.
       if (!liveOperations.length || !next.length) advanced.reset(); else { for (const id of ended) advanced.forgetOperation(id); for (const id of moved) advanced.clear(id); }
+      const update = !liveOperations.length || !sameTargets(liveOperations,next);
       liveOperations = next;
       const mine = ownOperations(); void downloadTracker.observe(mine.length === 1 ? mine[0]!.id : undefined).catch(() => {});
-      refreshBadge(); refreshMarkers(); syncTrusted(); syncGroups();
+      if (update) { refreshBadge(); refreshMarkers(); syncGroups(); }
+      syncTrusted();
     }
     void chrome.runtime.sendMessage({ kind: "bridge-event", event, data }).catch(() => {});
   },
@@ -135,6 +137,8 @@ chrome.runtime.onInstalled.addListener(() => {
 // WebSocket keeps it alive. Neither path starts an unavailable OpenCode profile.
 const reconcile=()=>{
   if(lastStatus.state!=='connected')return;
+  // Repair markers lost to page replacement and pick up changed group permissions.
+  if (liveOperations.length) { refreshMarkers(); syncGroups(); }
   void requests.reconcile().catch(()=>{});
   void requests.attention().then(found=>{ if(found.waiting!==waiting){ waiting=found.waiting; refreshBadge(); } });
 };

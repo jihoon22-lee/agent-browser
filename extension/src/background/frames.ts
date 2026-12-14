@@ -63,5 +63,7 @@ export function frameRouter(api: ChromeApi, store: SessionStore) {
         for (const { tabId, frame } of injected.values())
             void api.sendToFrame(tabId, frame, { kind: 'cancel', ...params }).catch(() => { injected.delete(`${tabId}:${frame.documentId}`); });
     }
-    return { list, inject, resolve, bound, cancel };
+    const installed = (tabId: number, frame: FrameInfo) =>
+        injected.get(`${tabId}:${frame.documentId}`)?.frame.frameId === frame.frameId;
+    return { list, inject, installed, resolve, bound, cancel };
 }
