@@ -115,6 +115,11 @@ test('a target under a consent layer is answered with that layer\'s controls',as
   expect(refused.error).toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
   const covering=refused.error.details.coveredBy;
   expect(covering.text).toContain('We value your privacy');
+  expect(refused.error.details.target).toMatchObject({name:"Does nothing",role:"button",ref:idle});
+  expect(refused.error.details.recovery).toBe("inspect-controls");
+  expect(refused.error.message).toContain("snapshot");
+  expect(refused.error.message).not.toContain("repeat this action");
+  expect(await page.locator('#consent').count()).toBe(1);
   expect(covering.controls.map((c:any)=>c.name)).toEqual(['Accept all','Reject','Cookie policy']);
   expect(covering.controls[0]).toMatchObject({role:'button'});
   expect(refused.error.message).toContain('details.coveredBy.controls');

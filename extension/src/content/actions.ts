@@ -118,8 +118,13 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     const refs = sideRefs(controls);
     const text = clipText(shownText(layer), 200);
     const listed = refs.map((ref, at) => { const name = clipText(accessibleName(controls[at]!), 80); return { ref, role: controlRole(controls[at]!), name, ...(name ? {} : { hint: controlHint(controls[at]!) }) }; });
-    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el)} is covered by another element.${listed.length ? " Its controls are in details.coveredBy.controls: close or answer it with one of them, then repeat this action." : ""}`, "never",
-      { coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
+    const target = {ref:findRef(el),role:controlRole(el),name:accessibleName(el)};
+    const next = listed.length
+      ? "Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don't assume consent. Then snapshot to verify the target."
+      : "Inspect the layer and viewport in a fresh snapshot before acting.";
+    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
+      { target, recovery:listed.length ? "inspect-controls" : "inspect-viewport",
+        coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
   }
   // Nothing is hit outside the viewport: the element could not be scrolled into it (fixed or
   // clipped off screen). A visually hidden native control is used through its label instead.
