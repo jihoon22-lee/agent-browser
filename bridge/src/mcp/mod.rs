@@ -330,10 +330,20 @@ fn narrowing_hint(name: &str) -> String {
 
 /// The tools offered now: every tool but the ones the selected browser would refuse for a settings
 /// reason. `listed` is what the client last read, so a change is announced only when it differs.
-#[derive(Clone)]
 pub struct ToolView {
     hidden: watch::Receiver<Vec<String>>,
     listed: Arc<Mutex<Option<Vec<&'static str>>>>,
+    last_announced: Option<Vec<&'static str>>,
+}
+
+impl Clone for ToolView {
+    fn clone(&self) -> Self {
+        Self {
+            hidden: self.hidden.clone(),
+            listed: self.listed.clone(),
+            last_announced: None,
+        }
+    }
 }
 
 impl ToolView {
@@ -341,6 +351,7 @@ impl ToolView {
         Self {
             hidden,
             listed: Arc::default(),
+            last_announced: None,
         }
     }
 
@@ -363,18 +374,23 @@ impl ToolView {
         visible
     }
 
-    /// Whether the client's last list differs from the current one. Once true, the current one counts
-    /// as announced, so one change is announced once even if the client never lists again.
-    fn stale(&self) -> bool {
+    /// Whether the client's last list differs from the current one for this subscriber. Once true,
+    /// the current one counts as announced on this subscriber so each change is sent once per subscriber.
+    fn stale(&mut self) -> bool {
         let now = self.names();
-        let mut listed = self.listed.lock_or_recover();
-        match listed.as_ref() {
-            Some(before) if *before != now => {
-                *listed = Some(now);
-                true
-            }
-            _ => false,
+        let listed = self.listed.lock_or_recover().clone();
+        let Some(before) = listed else {
+            return false;
+        };
+        if before == now {
+            self.last_announced = Some(now);
+            return false;
         }
+        if self.last_announced.as_ref() == Some(&now) {
+            return false;
+        }
+        self.last_announced = Some(now);
+        true
     }
 
     /// Resolves at the next change of the hidden tools; `false` once no more changes can come.
@@ -518,6 +534,7 @@ impl ServerHandler for BridgeMcp {
         let mut content = vec![];
         if ok && req.name == "browser_screenshot" {
             if let Some(data) = outcome.get_mut("data").and_then(|v| v.as_object_mut())
+                && data.get("base64").is_some_and(serde_json::Value::is_string)
                 && let Some(serde_json::Value::String(b64)) = data.insert(
                     "base64".into(),
                     serde_json::Value::String("<image attached>".into()),
@@ -861,5 +878,25 @@ mod tests {
             "{note}"
         );
         assert_eq!(parsed["error"]["code"], "EXECUTION_UNKNOWN");
+    }
+
+    #[test]
+    fn tool_view_announces_each_change_independently_per_subscriber() {
+        let (tx, rx) = watch::channel(Vec::<String>::new());
+        let root = ToolView::new(rx);
+        let mut sub_a = root.clone();
+        let mut sub_b = root.clone();
+        // Before any list_tools call, neither subscriber considers the list stale.
+        assert!(!sub_a.stale());
+        assert!(!sub_b.stale());
+        let _ = root.list();
+        assert!(!sub_a.stale());
+        assert!(!sub_b.stale());
+        // Changing hidden tools marks BOTH subscribers stale once each.
+        tx.send(vec!["browser_pointer".into()]).unwrap();
+        assert!(sub_a.stale());
+        assert!(!sub_a.stale());
+        assert!(sub_b.stale());
+        assert!(!sub_b.stale());
     }
 }

@@ -110,6 +110,7 @@ async fn start_with(
     state.disconnect_grace = disconnect_grace;
     let state = Arc::new(state);
     let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let conn_slots = Arc::new(tokio::sync::Semaphore::new(128));
     let join = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -120,8 +121,13 @@ async fn start_with(
                         // Out of handles and similar errors repeat at once: say so and back off instead of spinning.
                         Err(error) => { tracing::warn!(%error, "accept failed"); tokio::time::sleep(ACCEPT_RETRY).await; continue; }
                     };
+                    let Ok(permit) = conn_slots.clone().try_acquire_owned() else {
+                        tracing::warn!("connection limit reached; rejecting client");
+                        drop(stream);
+                        continue;
+                    };
                     let state = state.clone();
-                    tokio::spawn(async move { conn::handle(stream, state).await });
+                    tokio::spawn(async move { let _permit = permit; conn::handle(stream, state).await });
                 }
             }
         }

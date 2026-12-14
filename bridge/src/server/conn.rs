@@ -71,7 +71,7 @@ impl Role {
             ),
             Role::Mcp => matches!(
                 method,
-                "tool.call" | "tool.cancel" | "status.get" | "pairing.open"
+                "tool.call" | "tool.cancel" | "status.get" | "pairing.open" | "tools.watch"
             ),
         }
     }
@@ -205,8 +205,8 @@ impl ServerState {
     /// Writes the registry's current selection to config.json when it changed. On failure the
     /// selection still holds for this run; the reason is returned for the caller to report.
     async fn persist_selection(&self) -> Result<(), String> {
-        let selected = self.registry.selected_client();
         let mut cfg = self.cfg.lock().await;
+        let selected = self.registry.selected_client();
         if cfg.selected_client_id == selected {
             return Ok(());
         }
@@ -965,6 +965,7 @@ async fn serve_extension(
 ) {
     let (replies, mut pending) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
     let pending_begins = PendingBegins::new();
+    let mgmt_slots = Arc::new(tokio::sync::Semaphore::new(16));
     let idle = tokio::time::sleep(EXTENSION_IDLE_TIMEOUT);
     tokio::pin!(idle);
     loop {
@@ -1007,8 +1008,13 @@ async fn serve_extension(
                     Envelope::Req { id, method, params, .. } => {
                         let auth_client = state.registry.client_id_of(conn);
                         if Role::Extension.allows(&method) && (method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run") {
+                            let Ok(permit) = mgmt_slots.clone().try_acquire_owned() else {
+                                let reply = Envelope::err(id, RpcError::new(ErrorCode::BrowserBusy, Retry::Safe, "Too many concurrent management requests."));
+                                if !send(ws, &reply).await { break; }
+                                continue;
+                            };
                             let state = state.clone(); let replies = replies.clone();
-                            tokio::spawn(async move { let reply = extension_request(&state,id,&method,&params,auth_client.as_deref()).await; let _ = replies.send(reply); });
+                            tokio::spawn(async move { let _permit = permit; let reply = extension_request(&state,id,&method,&params,auth_client.as_deref()).await; let _ = replies.send(reply); });
                             continue;
                         }
                         if method == "request.begin" && super::abandoned::has_idle_candidates(state, None) {

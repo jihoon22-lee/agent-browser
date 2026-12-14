@@ -523,21 +523,23 @@ impl OperationGate {
         {
             return false;
         }
-        // A name the caller gave an operation that ended now means this one.
-        g.finished_aliases
-            .retain(|(alias, _)| !alias.of(name, session, connection));
-        let Some(op) = g.op_mut(id) else { return false };
-        if op
+        let Some(idx) = g.ops.iter().position(|op| op.id == id) else {
+            return false;
+        };
+        if g.ops[idx]
             .aliases
             .iter()
             .any(|alias| alias.of(name, session, connection))
         {
             return true;
         }
-        if op.aliases.len() >= MAX_ALIASES {
+        if g.ops[idx].aliases.len() >= MAX_ALIASES {
             return false;
         }
-        op.aliases.push(Alias {
+        // A name the caller gave an operation that ended now means this one.
+        g.finished_aliases
+            .retain(|(alias, _)| !alias.of(name, session, connection));
+        g.ops[idx].aliases.push(Alias {
             name: name.into(),
             session: session.map(String::from),
             connection: connection.map(String::from),

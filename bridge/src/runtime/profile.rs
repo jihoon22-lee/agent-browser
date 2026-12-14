@@ -148,7 +148,13 @@ impl Profile {
                 if !std::path::Path::new(executable).is_absolute() {
                     return Err(invalid("An absolute executable path is required"));
                 }
-                if executable.to_ascii_lowercase().ends_with(".cmd")
+                if self.directory.contains('"') {
+                    return Err(invalid(
+                        "Windows working directory must not contain double quotes",
+                    ));
+                }
+                let lower = executable.to_ascii_lowercase();
+                if (lower.ends_with(".cmd") || lower.ends_with(".bat"))
                     && executable.contains(['%', '!', '&', '|', '<', '>', '^', '"'])
                 {
                     return Err(invalid(
@@ -287,5 +293,28 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn windows_profile_rejects_quoted_directory_and_bat_metacharacters() {
+        let quoted_dir: Profile = serde_json::from_value(json!({
+            "id": "win1",
+            "name": "Win",
+            "kind": "windows",
+            "directory": "/tmp/bad\"dir",
+            "executable": "/usr/bin/opencode"
+        }))
+        .unwrap();
+        assert!(quoted_dir.validate().is_err());
+
+        let bad_bat: Profile = serde_json::from_value(json!({
+            "id": "win2",
+            "name": "Win",
+            "kind": "windows",
+            "directory": "/tmp/ok",
+            "executable": "/tmp/open&calc.bat"
+        }))
+        .unwrap();
+        assert!(bad_bat.validate().is_err());
     }
 }

@@ -11,16 +11,12 @@ pub struct Identity {
 }
 
 #[cfg(windows)]
-pub fn identity(pid: u32) -> Option<Identity> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME},
-        System::Threading::*,
-    };
+unsafe fn identity_from_handle(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    pid: u32,
+) -> Option<Identity> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return None;
-        }
         let mut created: FILETIME = std::mem::zeroed();
         let mut exit = created;
         let mut kernel = created;
@@ -32,12 +28,25 @@ pub fn identity(pid: u32) -> Option<Identity> {
             && QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut len) != 0
             && GetExitCodeProcess(handle, &mut code) != 0
             && code == 259;
-        CloseHandle(handle);
         okay.then(|| Identity {
             pid,
             created: ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64,
             image: String::from_utf16_lossy(&image[..len as usize]),
         })
+    }
+}
+
+#[cfg(windows)]
+pub fn identity(pid: u32) -> Option<Identity> {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let result = identity_from_handle(handle, pid);
+        CloseHandle(handle);
+        result
     }
 }
 
@@ -324,8 +333,14 @@ fn spawn_windows(
             )
         };
         if created != 0 {
-            let owner = identity(process.dwProcessId);
+            let owner = unsafe { identity_from_handle(process.hProcess, process.dwProcessId) };
             unsafe {
+                if owner.is_none() {
+                    let mut code = 0;
+                    if GetExitCodeProcess(process.hProcess, &mut code) != 0 && code == 259 {
+                        let _ = TerminateProcess(process.hProcess, 1);
+                    }
+                }
                 CloseHandle(process.hThread);
                 CloseHandle(process.hProcess);
             }

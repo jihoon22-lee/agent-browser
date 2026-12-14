@@ -644,6 +644,14 @@ async fn run_as(
     {
         error.message = "This conversation already has a browser operation. Continue with its operationId (action=new or switch for another tab), or release it first.".into();
     }
+    let mut created = CreatedOperation {
+        state,
+        id: if creates && outcome.ok {
+            outcome.operation_id.clone()
+        } else {
+            None
+        },
+    };
     if let Some(id) = outcome.operation_id.as_deref() {
         state.ops.note_caller(
             id,
@@ -667,14 +675,6 @@ async fn run_as(
     {
         state.ops.pin_input_connection(id, conn);
     }
-    let mut created = CreatedOperation {
-        state,
-        id: if creates && outcome.ok {
-            outcome.operation_id.clone()
-        } else {
-            None
-        },
-    };
     if follow_up {
         add_follow_up_snapshot(state, name, args, &mut outcome).await;
         if name == "browser_tabs" {

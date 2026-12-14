@@ -558,7 +558,12 @@ impl Manager {
         };
         // Recorded only when it is not the usual one, so a native launch writes the record it always did.
         record.mcp_server = (server_key != NATIVE_SERVER).then(|| server_key.to_string());
-        if profile.kind != Kind::Wsl {
+        if profile.kind == Kind::Wsl {
+            if let Err(error) = self.persist(&record) {
+                self.terminate(profile, &record).await;
+                return Err(error);
+            }
+        } else {
             // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
             if let Err(error) = self.store.update(|config| {
                 config.reservations.remove(&profile.id);
