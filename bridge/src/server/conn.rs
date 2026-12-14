@@ -617,8 +617,45 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
 
 const EXTENSION_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
+type PendingBeginMap = std::collections::HashMap<String, (String, Option<tokio::task::AbortHandle>)>;
+struct PendingBegins(Arc<StdMutex<PendingBeginMap>>);
+impl PendingBegins {
+    fn new() -> Self { Self(Arc::new(StdMutex::new(std::collections::HashMap::new()))) }
+    fn reserve(&self, request_id: String, rpc_id: String) {
+        if let Some((_, Some(prev))) = self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(request_id, (rpc_id, None)) {
+            prev.abort();
+        }
+    }
+    fn attach_handle(&self, request_id: &str, rpc_id: &str, handle: tokio::task::AbortHandle) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((stored, slot)) = map.get_mut(request_id)
+            && stored == rpc_id
+        {
+            *slot = Some(handle);
+        } else {
+            handle.abort();
+        }
+    }
+    fn cancel_one(&self, request_id: &str) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(request_id).map(|(rpc_id, handle)| {
+            if let Some(handle) = handle { handle.abort(); }
+            rpc_id
+        })
+    }
+    fn cancel_all(&self) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, (rpc_id, handle))| {
+            if let Some(handle) = handle { handle.abort(); }
+            rpc_id
+        }).collect()
+    }
+}
+impl Drop for PendingBegins {
+    fn drop(&mut self) { let _ = self.cancel_all(); }
+}
+
 async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::UnboundedReceiver<String>, state: &Arc<ServerState>, conn: ConnId) {
     let (replies, mut pending) = tokio::sync::mpsc::unbounded_channel::<Envelope>();
+    let pending_begins = PendingBegins::new();
     let idle = tokio::time::sleep(EXTENSION_IDLE_TIMEOUT);
     tokio::pin!(idle);
     loop {
@@ -664,6 +701,44 @@ async fn serve_extension(ws: &mut Ws, mut outbound: tokio::sync::mpsc::Unbounded
                             let state = state.clone(); let replies = replies.clone();
                             tokio::spawn(async move { let reply = extension_request(&state,id,&method,&params,auth_client.as_deref()).await; let _ = replies.send(reply); });
                             continue;
+                        }
+                        if method == "request.begin" && super::abandoned::has_idle_candidates(state, None) {
+                            let state = state.clone();
+                            let replies = replies.clone();
+                            let begins = pending_begins.0.clone();
+                            let req_key = params["requestId"].as_str().map(str::to_string);
+                            let rpc_id = id.clone();
+                            if let Some(ref key) = req_key {
+                                pending_begins.reserve(key.clone(), rpc_id.clone());
+                            }
+                            let task_key = req_key.clone();
+                            let task_rpc = rpc_id.clone();
+                            let handle = tokio::spawn(async move {
+                                super::abandoned::release_idle(&state, None).await;
+                                if let Some(ref key) = task_key {
+                                    let mut map = begins.lock().unwrap_or_else(|e| e.into_inner());
+                                    if !map.get(key).is_some_and(|(stored, _)| stored == &task_rpc) { return; }
+                                    map.remove(key);
+                                }
+                                if state.registry.client_id_of(conn).is_none() { return; }
+                                let reply = extension_request(&state, id, &method, &params, auth_client.as_deref()).await;
+                                let _ = replies.send(reply);
+                            });
+                            if let Some(ref key) = req_key {
+                                pending_begins.attach_handle(key, &rpc_id, handle.abort_handle());
+                            }
+                            continue;
+                        }
+                        if method == "request.end"
+                            && let Some(req_id) = params["requestId"].as_str()
+                            && let Some(begin_rpc_id) = pending_begins.cancel_one(req_id)
+                        {
+                            let _ = replies.send(Envelope::err(begin_rpc_id, RpcError::new(ErrorCode::Cancelled, Retry::Never, "This panel request ended before it started.")));
+                        }
+                        if method == "operation.abort" {
+                            for begin_rpc_id in pending_begins.cancel_all() {
+                                let _ = replies.send(Envelope::err(begin_rpc_id, RpcError::new(ErrorCode::Cancelled, Retry::Never, "This panel request was stopped before it started.")));
+                            }
                         }
                         let reply = if Role::Extension.allows(&method) {
                             extension_request(state, id, &method, &params, auth_client.as_deref()).await
@@ -716,9 +791,7 @@ async fn extension_request(state: &ServerState, id: String, method: &str, params
             // Selection validation and reservation must be atomic with browser.use.
             // Never wait on this socket: attach may need its tabs.get response.
             // End remains independent so Stop can invalidate an in-flight attach.
-            // A conversation outside the panel that has finished no longer holds the browser. This is
-            // the only wait here, it is bounded, and it happens only while such an operation exists.
-            if method=="request.begin" { super::abandoned::release_idle(state,None).await; }
+            // Idle outside-panel operations are released off the socket loop before calling here.
             let _selection = if method=="request.begin" {
                 match state.selection.try_read() {
                     Ok(lock)=>Some(lock),

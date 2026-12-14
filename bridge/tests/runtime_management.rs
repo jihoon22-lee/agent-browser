@@ -482,3 +482,42 @@ async fn a_guessed_start_is_restarted_at_most_once() {
     assert_eq!(pure_flags(home.path(),"twice"),[true,false],"one restart, never a loop");
     manager.save(fixture_profile(home.path(),"twice",json!({})),false).expect("no ownership record may remain");
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn status_releases_profile_locks_before_slow_network_probes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let probe_hit = std::sync::Arc::new(tokio::sync::Notify::new());
+    let hit = probe_hit.clone();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf).await;
+        hit.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        let body = r#"{"healthy":true,"version":"1.18.29"}"#;
+        let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await;
+    });
+    let home = tempfile::tempdir().unwrap();
+    let manager = std::sync::Arc::new(Manager::new(home.path().into(), 54401));
+    let ext: Profile = serde_json::from_value(json!({
+        "id": "ext-slow",
+        "name": "External Slow",
+        "kind": "external",
+        "directory": "/tmp",
+        "baseUrl": format!("http://{addr}")
+    })).unwrap();
+    manager.save(ext.clone(), false).unwrap();
+    let status_mgr = manager.clone();
+    let status_task = tokio::spawn(async move { status_mgr.status("ext-slow").await });
+    probe_hit.notified().await;
+    // While status() is waiting on the 1.2s HTTP probe, another profile operation must acquire the lock immediately.
+    let started = std::time::Instant::now();
+    let mut renamed = ext;
+    renamed.name = "Renamed While Status Probing".into();
+    manager.save(renamed, false).expect("profile lock should be released before slow network probe");
+    assert!(started.elapsed() < std::time::Duration::from_millis(400), "save waited on status network probe: {:?}", started.elapsed());
+    let _ = status_task.await.unwrap();
+    server.abort();
+}

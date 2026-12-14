@@ -606,6 +606,9 @@ impl Manager {
         let profile = self.profile(id)?; // Re-read under the cross-process lock before persisting ownership.
         if profile.kind == Kind::External {
             let url = profile.external_url()?.to_string();
+            // External status is read-only: release profile/file locks before waiting on network I/O.
+            drop(_operation);
+            drop(_guard);
             return Ok(match health(&url, profile.username.as_deref(), profile.password.as_deref(), false, None, &self.verified_docs).await {
                 Ok(found) => json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
                 Err(error) => json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
@@ -625,7 +628,13 @@ impl Manager {
                     record.api_version = Some(found.api_version);
                     record.capabilities = Some(found.capabilities);
                     let _ = self.persist_changed(&record);
-                    if browser_mcp(&profile,&record).await.is_ok() { return Ok(info(&profile,&record,"ready",false,&self.home)); }
+                    // All state mutations are finished; drop both profile and cross-process locks before the
+                    // read-only MCP HTTP probe so Stop/Save/CLI stop-all are never blocked behind a slow /mcp.
+                    drop(_operation);
+                    drop(_guard);
+                    if browser_mcp_with_timeout(&profile, &record, Duration::from_secs(5)).await.is_ok() {
+                        return Ok(info(&profile, &record, "ready", false, &self.home));
+                    }
                     let mut value=info(&profile,&record,"error",false,&self.home);
                     value["httpReady"]=json!(true);
                     value["error"]=json!("OpenCode HTTP is available but browser MCP is not ready");

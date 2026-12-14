@@ -402,6 +402,9 @@ async fn fake_opencode_v2(world: Arc<Mutex<Value>>) -> (String, Arc<Mutex<Vec<St
             let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
             log.lock().unwrap().push(path.clone());
             let world = world.lock().unwrap().clone();
+            if let Some(delay) = world["delayMs"].as_u64() {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
             let (status, body) = match path.strip_prefix("/api/session/") {
                 Some("active") => ("200 OK", json!({"data": world["active"]}).to_string()),
                 Some(id) if world["missing"].as_array().is_some_and(|missing| missing.contains(&json!(id))) => ("404 Not Found", json!({"name":"SessionNotFoundError"}).to_string()),
@@ -624,4 +627,24 @@ async fn a_finished_sub_session_under_a_working_conversation_keeps_its_operation
     let blocked = f.begin("req", "ses_panel", 11, false).await;
     assert_eq!(err_code(&blocked), Some(agent_browser_bridge::rpc::ErrorCode::BrowserBusy), "{blocked:?}");
     assert!(f.asked.lock().unwrap().is_empty(), "nothing to ask the runtime about");
+}
+
+#[tokio::test]
+async fn request_begin_idle_check_does_not_block_extension_socket() {
+    let f = setup_v2(LONG).await;
+    *f.world.lock().unwrap() = json!({"active": {}, "parents": {}, "delayMs": 1200});
+    let mut mcp = f.proxy().await;
+    let attached = tool_as(&mut mcp, "ses_cli", "browser_tabs", json!({"action":"attach","tabId":11})).await;
+    assert_eq!(attached["ok"], true, "{attached}");
+    let begin_fut = f.begin("req-slow", "ses_panel", 11, false);
+    let hb_fut = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let started = std::time::Instant::now();
+        let reply = f.ext.request("heartbeat", json!({})).await;
+        (reply, started.elapsed())
+    };
+    let (begun, (hb, hb_elapsed)) = tokio::join!(begin_fut, hb_fut);
+    assert!(matches!(hb, Envelope::Res { ok: true, .. }), "{hb:?}");
+    assert!(hb_elapsed < std::time::Duration::from_millis(500), "heartbeat was stalled by request.begin idle check: {hb_elapsed:?}");
+    assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
 }
