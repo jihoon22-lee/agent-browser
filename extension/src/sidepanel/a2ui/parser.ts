@@ -1,6 +1,7 @@
 import { MAX_GLOBAL_DEPTH, type ProcessableMessage } from "@a2ui/web_core";
+import { AGENT_BROWSER_CATALOG_ID } from "./action";
 
-export const AGENT_BROWSER_CATALOG_ID = "https://agent-browser.local/catalogs/v1";
+export { AGENT_BROWSER_CATALOG_ID };
 const STANDARD_V1_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const V09_BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";
 const V09_LEGACY_CATALOG_ID = "https://a2ui.org/specification/v0_9/basic_catalog.json";

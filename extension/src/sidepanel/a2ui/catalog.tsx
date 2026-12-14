@@ -26,14 +26,13 @@ import {
 import { basicCatalog as v09BasicCatalog } from "@a2ui/web_core/v0_9/basic_catalog";
 import { ImagePreview, InteractiveTable } from "../RichResultViewers";
 import { AlertIcon, CheckIcon, ExternalIcon, TabIcon } from "../Icons";
-import { safeLink } from "../SafeMarkdown";
+import { safeLink } from "../safe-link";
+import { ArtifactCard } from "../ArtifactCard";
+import { isSafeRasterDataUrl } from "./action";
 import { AGENT_BROWSER_CATALOG_ID } from "./parser";
+export { ArtifactCard };
 
 const ToneSchema = z.enum(["neutral", "accent", "ai", "success", "warning", "danger"]).optional();
-
-function isSafeRasterDataUrl(url: string): boolean {
-  return /^data:image\/(png|jpeg|webp|gif);base64,/i.test(url.trim());
-}
 
 /**
  * Hardened Image replacement:
@@ -491,49 +490,6 @@ export const ArtifactEmbedApi = {
     caption: CommonSchemas.DynamicString.optional(),
   }),
 };
-
-export function ArtifactCard({
-  title,
-  kind,
-  url,
-  text,
-  filename,
-  caption,
-}: {
-  title?: string;
-  kind?: string;
-  url?: string;
-  text?: string;
-  filename?: string;
-  caption?: string;
-}) {
-  const rawUrl = typeof url === "string" ? url.trim() : "";
-  const safeHref = rawUrl ? safeLink(rawUrl) : undefined;
-  const isInlineImg = rawUrl ? isSafeRasterDataUrl(rawUrl) : false;
-  const label = title || filename || "아티팩트";
-  return (
-    <div className="a2ui-artifact-card">
-      <div className="a2ui-artifact-head">
-        <strong title={label}>{label}</strong>
-        {kind && <span className="a2ui-badge">{kind}</span>}
-      </div>
-      {caption && <small className="muted">{caption}</small>}
-      {isInlineImg && <ImagePreview src={rawUrl} alt={label} downloadName={filename || "artifact.png"} />}
-      {typeof text === "string" && text && (
-        <pre className="a2ui-artifact-text">{text.slice(0, 16_000)}{text.length > 16_000 ? "\n…" : ""}</pre>
-      )}
-      {!isInlineImg && safeHref && (
-        <a className="a2ui-tab-link" href={safeHref} target="_blank" rel="noopener noreferrer">
-          <ExternalIcon size={14} />
-          <span className="a2ui-tab-link-text">
-            <strong>{filename || "아티팩트 열기"}</strong>
-            <small>{safeHref}</small>
-          </span>
-        </a>
-      )}
-    </div>
-  );
-}
 
 export const ArtifactEmbedComponent = createComponentImplementation(ArtifactEmbedApi, ({ props }) => (
   <ArtifactCard

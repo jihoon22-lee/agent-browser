@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SafeMarkdown } from "../src/sidepanel/SafeMarkdown";
+import { preloadA2uiCard, SafeMarkdown } from "../src/sidepanel/SafeMarkdown";
 it("renders markdown without executing raw HTML or javascript links", () => {
   const html = renderToStaticMarkup(createElement(SafeMarkdown, { text: "# 제목\n\n## 부제목\n\n**굵게** [링크](https://example.test) [위험](javascript:alert(1))\n<script>alert(1)</script>\n\n```js\nconst x = '<img onerror=alert(1)>';\n```" }));
   expect(html).toContain("<h3"); expect(html).toContain("<h4"); expect(html).toContain("<strong>"); expect(html).toContain("<pre>");
@@ -29,7 +29,8 @@ it("parses indented fenced code blocks cleanly", () => {
   expect(html).toContain("code-block");
   expect(html).toContain("&quot;ok&quot;:true");
 });
-it("handles 4-backtick a2ui fences, a2ui info strings, unclosed non-streaming fences, hr, pipe-less tables, and strikethrough", () => {
+it("handles 4-backtick a2ui fences, a2ui info strings, unclosed non-streaming fences, hr, pipe-less tables, and strikethrough", async () => {
+  await preloadA2uiCard();
   const fourTick = '````a2ui json\n{"version":"1.0","createSurface":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"hello"}]}}\n````';
   const html4 = renderToStaticMarkup(createElement(SafeMarkdown, { text: fourTick, enableA2ui: true }));
   expect(html4).toContain("a2ui-shell");

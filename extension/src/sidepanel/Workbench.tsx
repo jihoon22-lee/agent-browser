@@ -27,8 +27,8 @@ import { pickedChip } from "./element-pick";
 import { SaveAsPanel } from "./SaveAsPanel";
 import { latestUserText } from "./save-as";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
-import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
-import { ArtifactCard } from "./a2ui/catalog";
+import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/action";
+import { ArtifactCard } from "./ArtifactCard";
 import { A2UI_SKILL_MARKDOWN, A2UI_SYSTEM_PROMPT } from "./a2ui/skill";
 
 export type WorkspaceView = "chat" | "sessions" | "browser";

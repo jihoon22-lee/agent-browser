@@ -57,28 +57,8 @@ function isolateValidComponents(messages: ProcessableMessage[]): ProcessableMess
   return changed ? recovered : null;
 }
 
-export type A2uiActionEvent = {
-  name: string;
-  surfaceId: string;
-  sourceComponentId: string;
-  context: Record<string, unknown>;
-  userMessage?: string;
-};
-
-export type A2uiActionResult = "sent" | "drafted" | "blocked";
-
-/** Formats an A2UI user interaction into a clean structured message sent back to OpenCode. */
-export function formatA2uiActionMessage(action: A2uiActionEvent): string {
-  const entries = Object.entries(action.context ?? {}).filter(([, v]) => v !== undefined);
-  const lines = [`[A2UI 액션: ${action.name}]`];
-  if (action.userMessage) lines.push(action.userMessage);
-  if (entries.length) {
-    lines.push("```json");
-    lines.push(JSON.stringify(action.context, null, 2));
-    lines.push("```");
-  }
-  return lines.join("\n");
-}
+import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./action";
+export { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult };
 
 class A2uiErrorBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },

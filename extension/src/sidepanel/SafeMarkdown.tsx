@@ -1,9 +1,35 @@
-import { Fragment, memo, useMemo, type ReactNode } from "react";
+import { Fragment, Suspense, lazy, memo, useMemo, type ComponentType, type ReactNode } from "react";
 import { CopyButton } from "./CopyButton";
-import { A2uiCard, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/A2uiCard";
-export function safeLink(url: string): string | undefined {
-  try { const parsed = new URL(url); return ["https:", "http:", "mailto:"].includes(parsed.protocol) ? parsed.href : undefined; } catch { return undefined; }
+import { safeLink } from "./safe-link";
+import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/action";
+export { safeLink };
+
+type A2uiCardProps = {
+  source: string;
+  streaming?: boolean;
+  markdownRenderer: ComponentType<{ markdown: string }>;
+  onAction?: (action: A2uiActionEvent) => A2uiActionResult | void;
+};
+
+let loadedA2uiCard: ComponentType<A2uiCardProps> | null = null;
+let loadA2uiPromise: Promise<{ default: ComponentType<A2uiCardProps> }> | null = null;
+
+export function preloadA2uiCard(): Promise<void> {
+  if (loadedA2uiCard) return Promise.resolve();
+  loadA2uiPromise ??= import("./a2ui/A2uiCard").then(m => {
+    loadedA2uiCard = m.A2uiCard;
+    return { default: m.A2uiCard };
+  });
+  return loadA2uiPromise.then(() => {});
 }
+
+const LazyA2uiCard = lazy(() => {
+  loadA2uiPromise ??= import("./a2ui/A2uiCard").then(m => {
+    loadedA2uiCard = m.A2uiCard;
+    return { default: m.A2uiCard };
+  });
+  return loadA2uiPromise;
+});
 function inline(text: string, depth = 0): ReactNode[] {
   if (depth > 4) return [text];
   const result: ReactNode[] = [];
@@ -119,15 +145,22 @@ export const SafeMarkdown = memo(function SafeMarkdown({
         const joined = code.join("\n");
         const isJsonA2ui = enableA2ui && closed && /^json$/i.test(language) && looksLikeA2uiJsonEnvelope(joined);
         if (a2uiFence || isJsonA2ui) {
-          out.push(
-            <A2uiCard
-              key={`a2ui-${start}`}
-              source={joined}
-              streaming={!closed && isStreaming !== false}
-              markdownRenderer={PlainA2uiMarkdown}
-              onAction={onA2uiAction}
-            />,
-          );
+          const cardProps: A2uiCardProps = {
+            source: joined,
+            streaming: !closed && isStreaming !== false,
+            markdownRenderer: PlainA2uiMarkdown,
+            onAction: onA2uiAction,
+          };
+          if (loadedA2uiCard) {
+            const SyncA2uiCard = loadedA2uiCard;
+            out.push(<SyncA2uiCard key={`a2ui-${start}`} {...cardProps} />);
+          } else {
+            out.push(
+              <Suspense key={`a2ui-${start}`} fallback={<div className="a2ui-loading muted">카드를 불러오는 중…</div>}>
+                <LazyA2uiCard {...cardProps} />
+              </Suspense>,
+            );
+          }
           continue;
         }
         out.push(<div className="code-block" key={`code-${start}`}><div><span>{language}</span><CopyButton text={joined} label="코드 복사" /></div><pre><code>{joined}</code></pre></div>); continue;
