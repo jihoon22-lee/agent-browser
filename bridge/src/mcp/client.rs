@@ -1,4 +1,5 @@
 //! The `mcp` side of the bridge: a lazily connected, auto-starting client of `serve`.
+use crate::MutexExt;
 use super::tools;
 use crate::{auth, config};
 use crate::rpc::{parse_envelope, Envelope, ErrorCode, Retry, RpcError};
@@ -193,7 +194,7 @@ impl Lanes {
     /// A client that names its session gets one lane per conversation, so conversations do not wait
     /// behind one another and a conversation's id-less calls stay on the lane of its operation.
     fn lane_for(&self, args: &Value, session: Option<&str>) -> usize {
-        let mut routes = self.routes.lock().unwrap();
+        let mut routes = self.routes.lock_or_recover();
         let lane = Self::pick(&mut routes, args, session);
         if lane > 0 && let Some(session) = session { Self::remember(&mut routes.sessions, session, lane); }
         lane
@@ -229,13 +230,13 @@ impl Lanes {
     }
     /// Counts a call on its lane until the returned guard drops.
     fn enter(&self, lane: usize) -> Flight<'_> {
-        if lane > 0 { self.routes.lock().unwrap().inflight[lane - 1] += 1; }
+        if lane > 0 { self.routes.lock_or_recover().inflight[lane - 1] += 1; }
         Flight { lanes: self, lane }
     }
     /// An id-less call came back naming `operation`. If the operation already has a lane it keeps it,
     /// and the calling session's later calls go there too; otherwise it takes the lane of this call.
     fn settle(&self, operation: &str, lane: usize, session: Option<&str>) {
-        let mut routes = self.routes.lock().unwrap();
+        let mut routes = self.routes.lock_or_recover();
         match routes.operations.iter().find(|(id, _)| id == operation).map(|(_, owner)| *owner) {
             Some(owner) => if let Some(session) = session { Self::remember(&mut routes.sessions, session, owner); },
             None if lane > 0 => Self::remember(&mut routes.operations, operation, lane),
@@ -246,7 +247,7 @@ impl Lanes {
     /// The name and the calling conversation follow the operation's lane, so visual input reaches
     /// the link the operation is pinned to. A lane-0 operation gets no route (see `pick`).
     fn named(&self, given: &str, operation: &str, lane: usize, session: Option<&str>) {
-        let mut routes = self.routes.lock().unwrap();
+        let mut routes = self.routes.lock_or_recover();
         let owner = match routes.operations.iter().find(|(id, _)| id == operation).map(|(_, owner)| *owner) {
             Some(owner) => owner,
             None => { if lane > 0 { Self::remember(&mut routes.operations, operation, lane); } lane }
@@ -255,7 +256,7 @@ impl Lanes {
         if let Some(session) = session { Self::remember(&mut routes.sessions, session, owner); }
     }
     fn unbind_operation(&self, operation: &str) {
-        self.routes.lock().unwrap().operations.retain(|(id, _)| id != operation);
+        self.routes.lock_or_recover().operations.retain(|(id, _)| id != operation);
     }
     fn remember(list: &mut Vec<(String, usize)>, id: &str, lane: usize) {
         list.retain(|(known, _)| known != id);
@@ -266,7 +267,7 @@ impl Lanes {
 
 struct Flight<'a> { lanes: &'a Lanes, lane: usize }
 impl Drop for Flight<'_> {
-    fn drop(&mut self) { if self.lane > 0 { let mut routes = self.lanes.routes.lock().unwrap(); routes.inflight[self.lane - 1] = routes.inflight[self.lane - 1].saturating_sub(1); } }
+    fn drop(&mut self) { if self.lane > 0 { let mut routes = self.lanes.routes.lock_or_recover(); routes.inflight[self.lane - 1] = routes.inflight[self.lane - 1].saturating_sub(1); } }
 }
 
 /// What the MCP client said about a call besides its arguments.
@@ -359,7 +360,7 @@ impl ServeClient {
     }
 
     async fn open(&self) -> Result<Ws, String> {
-        let current = self.token.lock().unwrap().clone();
+        let current = self.token.lock_or_recover().clone();
         match self.open_with_token(&current).await {
             Ok(ws) => Ok(ws),
             Err(err) if err.starts_with("AUTH_FAILED:") => {
@@ -369,7 +370,7 @@ impl ServeClient {
                     && let Ok(cfg) = config::load_or_init(&self.home)
                     && cfg.token != current
                 {
-                    *self.token.lock().unwrap() = cfg.token.clone();
+                    *self.token.lock_or_recover() = cfg.token.clone();
                     return self.open_with_token(&cfg.token).await;
                 }
                 Err(err)
@@ -416,15 +417,15 @@ impl ServeClient {
         let mut cause = match self.open().await {
             Ok(ws) => {
                 *slot = Some(ws);
-                *self.last_error.lock().unwrap() = None;
-                *self.start_failed_at.lock().unwrap() = None;
+                *self.last_error.lock_or_recover() = None;
+                *self.start_failed_at.lock_or_recover() = None;
                 return;
             }
             Err(e) => e,
         };
         // A running Bridge rejected our credentials: never spawn a duplicate serve or enter cooldown.
         if cause.starts_with("AUTH_FAILED:") {
-            *self.last_error.lock().unwrap() = Some(cause);
+            *self.last_error.lock_or_recover() = Some(cause);
             return;
         }
         // Serialize detached serve spawning across lanes so simultaneous disconnects do not double-spawn.
@@ -436,20 +437,20 @@ impl ServeClient {
             match self.open().await {
                 Ok(ws) => {
                     *slot = Some(ws);
-                    *self.last_error.lock().unwrap() = None;
-                    *self.start_failed_at.lock().unwrap() = None;
+                    *self.last_error.lock_or_recover() = None;
+                    *self.start_failed_at.lock_or_recover() = None;
                     return;
                 }
                 Err(e) => cause = e,
             }
         }
-        let cooling_down = self.start_failed_at.lock().unwrap().is_some_and(|at| at.elapsed() < START_COOLDOWN);
+        let cooling_down = self.start_failed_at.lock_or_recover().is_some_and(|at| at.elapsed() < START_COOLDOWN);
         if cooling_down {
-            *self.last_error.lock().unwrap() = Some(cause);
+            *self.last_error.lock_or_recover() = Some(cause);
             return;
         }
         if let Err(e) = spawn_detached_serve(&self.exe, self.port, &self.home) {
-            *self.last_error.lock().unwrap() = Some(format!("cannot launch {}: {e}", self.exe.display()));
+            *self.last_error.lock_or_recover() = Some(format!("cannot launch {}: {e}", self.exe.display()));
             return;
         }
         let deadline = tokio::time::Instant::now() + START_WAIT;
@@ -458,15 +459,15 @@ impl ServeClient {
             match self.open().await {
                 Ok(ws) => {
                     *slot = Some(ws);
-                    *self.last_error.lock().unwrap() = None;
-                    *self.start_failed_at.lock().unwrap() = None;
+                    *self.last_error.lock_or_recover() = None;
+                    *self.start_failed_at.lock_or_recover() = None;
                     return;
                 }
                 Err(e) => cause = e,
             }
         }
-        *self.start_failed_at.lock().unwrap() = Some(tokio::time::Instant::now());
-        *self.last_error.lock().unwrap() = Some(cause);
+        *self.start_failed_at.lock_or_recover() = Some(tokio::time::Instant::now());
+        *self.last_error.lock_or_recover() = Some(cause);
     }
 
     fn failure(&self, name: &str, args: &Value, delivered: bool, executed: &str, error: RpcError) -> Value {
@@ -558,7 +559,7 @@ impl ServeClient {
             }
         }
         if !sent {
-            let cause = self.last_error.lock().unwrap().clone().unwrap_or_else(|| "connection lost".to_string());
+            let cause = self.last_error.lock_or_recover().clone().unwrap_or_else(|| "connection lost".to_string());
             let error = RpcError::new(
                 ErrorCode::BrowserDisconnected,
                 Retry::Safe,
@@ -779,7 +780,7 @@ mod auth_tests {
         assert_eq!(lanes.lane_for(&json!({"x":1,"y":2}), Some("ses_1")), 0, "the conversation's id-less calls stay with the operation");
         assert_eq!(lanes.lane_for(&json!({"operationId":"mine"}), Some("ses_1")), 0);
         assert_eq!(lanes.lane_for(&json!({"operationId":"op-m"}), Some("ses_1")), 0);
-        assert!(lanes.routes.lock().unwrap().operations.is_empty(), "no lane-0 routes: the v1 id-less rule reads the last one");
+        assert!(lanes.routes.lock_or_recover().operations.is_empty(), "no lane-0 routes: the v1 id-less rule reads the last one");
         // An operation made id-less on a session lane, later named by attach on lane 0.
         let lanes = Lanes::default();
         let session_lane = lanes.lane_for(&json!({"action":"attach"}), Some("ses_2"));

@@ -1,3 +1,4 @@
+use crate::MutexExt;
 use std::{collections::VecDeque, sync::Mutex};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -16,11 +17,11 @@ pub struct Timeline { inner: Mutex<VecDeque<TimelineEntry>> }
 impl Timeline {
     pub const MAX: usize = 200;
     pub fn push(&self, e: TimelineEntry) {
-        let mut q = self.inner.lock().unwrap();
+        let mut q = self.inner.lock_or_recover();
         if q.len() == Self::MAX { q.pop_front(); }
         q.push_back(e);
     }
-    pub fn entries(&self) -> Vec<TimelineEntry> { self.inner.lock().unwrap().iter().cloned().collect() }
+    pub fn entries(&self) -> Vec<TimelineEntry> { self.inner.lock_or_recover().iter().cloned().collect() }
 }
 
 #[cfg(test)]

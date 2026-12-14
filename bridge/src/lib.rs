@@ -5,6 +5,18 @@ pub mod rpc;
 pub mod runtime;
 pub mod server;
 
+/// Extension for `std::sync::Mutex` that recovers the inner guard on poison instead of panicking.
+/// Prevents cascading panics across unrelated connections and prevents process aborts in `Drop`.
+pub(crate) trait MutexExt<T> {
+    fn lock_or_recover(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> MutexExt<T> for std::sync::Mutex<T> {
+    fn lock_or_recover(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// Writes every log line to stderr and, when a file is given, to that file as well.
 struct Tee {
     file: Option<std::sync::Arc<std::sync::Mutex<BoundedLog>>>,
@@ -45,14 +57,14 @@ impl std::io::Write for Tee {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let _ = std::io::stderr().write_all(buf);
         if let Some(file) = &self.file {
-            let mut guard = file.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = file.lock_or_recover();
             let _ = guard.write_line(buf);
         }
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         if let Some(file) = &self.file {
-            let mut guard = file.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = file.lock_or_recover();
             let _ = guard.file.flush();
         }
         std::io::stderr().flush()
@@ -207,5 +219,20 @@ mod log_tests {
         log.write_line(line.as_bytes()).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() < 1024);
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn lock_or_recover_recovers_after_mutex_poisoning() {
+        use super::MutexExt;
+        let m = std::sync::Arc::new(std::sync::Mutex::new(1u32));
+        let m2 = std::sync::Arc::clone(&m);
+        let _ = std::thread::spawn(move || {
+            let mut g = m2.lock().unwrap();
+            *g = 42;
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        assert_eq!(*m.lock_or_recover(), 42);
     }
 }

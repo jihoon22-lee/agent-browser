@@ -1,3 +1,4 @@
+use crate::MutexExt;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use serde_json::json;
 use std::collections::HashSet;
@@ -156,10 +157,10 @@ impl OperationGate {
     }
 
     pub fn pin_input_connection(&self,id:&str,connection:&str) {
-        let mut g=self.inner.lock().unwrap();if let Some(op)=g.op_mut(id) && op.input_connection.is_none(){op.input_connection=Some(connection.into());}
+        let mut g=self.inner.lock_or_recover();if let Some(op)=g.op_mut(id) && op.input_connection.is_none(){op.input_connection=Some(connection.into());}
     }
     pub fn input_connection_matches(&self,id:&str,connection:Option<&str>)->bool {
-        let g=self.inner.lock().unwrap();g.op(id).is_some_and(|op|connection.is_some()&&op.input_connection.as_deref()==connection)
+        let g=self.inner.lock_or_recover();g.op(id).is_some_and(|op|connection.is_some()&&op.input_connection.as_deref()==connection)
     }
 
     pub fn attach(&self, tab_id: i64, client_id: &str) -> Result<Operation, RpcError> {
@@ -177,7 +178,7 @@ impl OperationGate {
 
     /// `concurrent` requests may run beside each other, up to the gate's limit; any other request runs alone.
     pub fn begin_request_with(&self, id: &str, client: &str, tab: Option<i64>, scope: Option<RequestScope>, concurrent: bool) -> Result<(), RpcError> {
-        let mut g=self.inner.lock().unwrap();
+        let mut g=self.inner.lock_or_recover();
         if let Some(r)=g.request(id) {
             if r.client==client { return Ok(()); }
             return Err(RpcError::new(ErrorCode::BrowserBusy,Retry::Never,"Another user request owns the browser. Wait for it to finish or stop it."));
@@ -198,7 +199,7 @@ impl OperationGate {
 
     /// The panel request that owns this active operation, if any: only its attachments may be uploaded.
     pub fn panel_request_of(&self, op_id: &str) -> Option<String> {
-        let g=self.inner.lock().unwrap();
+        let g=self.inner.lock_or_recover();
         let op=g.op(op_id).filter(|o| o.state==OpState::Active)?;
         let r=g.request(op.request.as_deref()?)?;
         (r.client==op.client_id).then(|| r.id.clone())
@@ -211,7 +212,7 @@ impl OperationGate {
     /// With `session` (reported by a runtime the Bridge launched), the request of that session.
     /// Without it, only a lone request that never ran beside another: no guessing between conversations.
     pub fn bound_request_for(&self, session: Option<&str>) -> Option<BoundRequest> {
-        let g=self.inner.lock().unwrap();
+        let g=self.inner.lock_or_recover();
         let r=match session {
             Some(session)=>g.requests.iter().find(|r| r.scope.as_ref().is_some_and(|scope| scope.session==session))?,
             None=>{ let [r]=g.requests.as_slice() else { return None }; if r.overlapped { return None; } r }
@@ -221,13 +222,13 @@ impl OperationGate {
 
     /// The open scoped request with this id, as it is now: a binding is checked again after any wait.
     pub fn request_binding(&self, id: &str) -> Option<BoundRequest> {
-        let g=self.inner.lock().unwrap();
+        let g=self.inner.lock_or_recover();
         g.request(id).and_then(|r| Self::binding_of(&g,r))
     }
 
     /// Every open panel request whose runtime session the panel named.
     pub fn scoped_requests(&self) -> Vec<BoundRequest> {
-        let g=self.inner.lock().unwrap();
+        let g=self.inner.lock_or_recover();
         g.requests.iter().filter_map(|r| Self::binding_of(&g,r)).collect()
     }
 
@@ -240,7 +241,7 @@ impl OperationGate {
     /// Records who is using an operation: the MCP connection of this call and, once, the
     /// session and runtime launch its client reported.
     pub fn note_caller(&self, id: &str, connection: Option<&str>, session: Option<&str>, runtime: Option<&str>) {
-        let mut g=self.inner.lock().unwrap();
+        let mut g=self.inner.lock_or_recover();
         let Some(op)=g.op_mut(id) else { return };
         if let Some(connection)=connection { op.caller_connection=Some(connection.into()); }
         if op.session.is_none() && let Some(session)=session {
@@ -254,44 +255,44 @@ impl OperationGate {
 
     /// Whether this session has made an operation, running or ended (among the last `STARTED_SESSIONS`).
     pub fn session_started(&self, session: &str) -> bool {
-        self.inner.lock().unwrap().started_sessions.iter().any(|started| started==session)
+        self.inner.lock_or_recover().started_sessions.iter().any(|started| started==session)
     }
 
     /// Running operations outside every panel request: nothing but their caller ends them.
     pub fn outside_requests(&self) -> Vec<Operation> {
-        self.inner.lock().unwrap().ops.iter().filter(|op| op.request.is_none()).cloned().collect()
+        self.inner.lock_or_recover().ops.iter().filter(|op| op.request.is_none()).cloned().collect()
     }
 
     /// Whether this operation still runs outside every panel request with the same last caller.
     pub fn left_by(&self, id: &str, connection: &str) -> bool {
-        self.inner.lock().unwrap().op(id).is_some_and(|op| op.request.is_none() && op.caller_connection.as_deref()==Some(connection))
+        self.inner.lock_or_recover().op(id).is_some_and(|op| op.request.is_none() && op.caller_connection.as_deref()==Some(connection))
     }
 
     /// Whether this operation still runs outside every panel request for the same session.
     pub fn held_by_session(&self, id: &str, session: &str) -> bool {
-        self.inner.lock().unwrap().op(id).is_some_and(|op| op.request.is_none() && op.session.as_deref()==Some(session))
+        self.inner.lock_or_recover().op(id).is_some_and(|op| op.request.is_none() && op.session.as_deref()==Some(session))
     }
 
     /// The session that made this running operation, inside or outside a panel request.
     pub fn session_of(&self, id: &str) -> Option<String> {
-        self.inner.lock().unwrap().op(id).and_then(|op| op.session.clone())
+        self.inner.lock_or_recover().op(id).and_then(|op| op.session.clone())
     }
 
     /// The running operations this session made.
     pub fn session_operations(&self, session: &str) -> Vec<String> {
-        self.inner.lock().unwrap().ops.iter().filter(|op| op.session.as_deref() == Some(session)).map(|op| op.id.clone()).collect()
+        self.inner.lock_or_recover().ops.iter().filter(|op| op.session.as_deref() == Some(session)).map(|op| op.id.clone()).collect()
     }
 
     /// Whether `id` is an operation's own id, running or ended; such an id is never a name.
     pub fn known_id(&self, id: &str) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         g.op(id).is_some() || g.finished.iter().any(|(ended, _)| ended == id)
     }
 
     /// The operation this caller gave `name`: a running one, else the ended one so its end is reported.
     /// A real running id is never read as a name.
     pub fn resolve_alias(&self, name: &str, session: Option<&str>, connection: Option<&str>) -> Option<String> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         if g.op(name).is_some() { return None; }
         g.ops.iter().rev().find(|op| op.aliases.iter().any(|alias| alias.of(name, session, connection))).map(|op| op.id.clone())
             .or_else(|| g.finished_aliases.iter().rev().find(|(alias, _)| alias.of(name, session, connection)).map(|(_, id)| id.clone()))
@@ -300,7 +301,7 @@ impl OperationGate {
     /// Lets this caller name a running operation `name`. Refused for a name that is too long, an
     /// operation's own id, or an operation that already has four names.
     pub fn add_alias(&self, id: &str, name: &str, session: Option<&str>, connection: Option<&str>) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let length = name.chars().count();
         if length == 0 || length > MAX_ALIAS_CHARS || g.op(name).is_some() || g.finished.iter().any(|(ended, _)| ended == name)
             || g.ops.iter().any(|op| op.id != id && op.aliases.iter().any(|alias| alias.of(name, session, connection))) { return false; }
@@ -329,7 +330,7 @@ impl OperationGate {
     }
 
     pub fn request_target(&self,id:Option<&str>,client:&str,explicit:Option<i64>)->Result<Option<i64>,RpcError> {
-        let g=self.inner.lock().unwrap(); Self::request_matches(&g,id,client)?;
+        let g=self.inner.lock_or_recover(); Self::request_matches(&g,id,client)?;
         if explicit.is_some() { return Ok(explicit); }
         match id.and_then(|id| g.request(id)) {
             Some(r)=>r.tab.map(Some).ok_or_else(||RpcError::new(ErrorCode::TabNotFound,Retry::Never,"No safe active tab was available when the user submitted this request. Ask for an explicit tab.")),
@@ -352,7 +353,7 @@ impl OperationGate {
     }
 
     fn finish_request(&self,id:&str,client:&str,cancel:bool)->Result<Option<AbortedOperation>,RpcError> {
-        let mut g=self.inner.lock().unwrap();Self::request_matches(&g,Some(id),client)?;
+        let mut g=self.inner.lock_or_recover();Self::request_matches(&g,Some(id),client)?;
         if cancel { Self::stop_client(&mut g,client); }
         g.requests.retain(|r| r.id!=id);g.request_ended(id);g.generation+=1;let generation=g.generation;
         let state=if cancel {OpState::Aborted} else {OpState::Released};
@@ -371,7 +372,7 @@ impl OperationGate {
     }
 
     fn begin(&self,tab_id:Option<i64>,client_id:&str,request_id:Option<&str>)->Result<Operation,RpcError> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         Self::request_matches(&g,request_id,client_id)?;
         if let Some(op) = request_id.and_then(|id| g.ops.iter().find(|op| op.request.as_deref()==Some(id) && op.client_id==client_id)) {
             return Err(RpcError::new(ErrorCode::BrowserBusy,Retry::Safe,"This request already has an operation. Use its operationId with action=new or switch to continue; do not create a new requestId per tab.").with_details(json!({"operationId":op.id})));
@@ -404,7 +405,7 @@ impl OperationGate {
 
     /// Validates operation identity/state, even when its current tab has closed.
     pub fn check_active(&self, id: &str) -> Result<Operation, RpcError> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         Self::active(&g, id).cloned()
     }
 
@@ -416,7 +417,7 @@ impl OperationGate {
     /// The callback is synchronous: validation and command enqueue share this lock with
     /// abort/release/switch. Never wait for a browser response while holding the gate.
     pub fn with_checked<T>(&self, id: &str, require_open_tab: bool, f: impl FnOnce(&Operation) -> Result<T, RpcError>) -> Result<T, RpcError> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         let op = Self::active(&g, id)?;
         if require_open_tab && op.current_tab_closed {
             return Err(RpcError::new(ErrorCode::TabClosed, Retry::Never,
@@ -427,7 +428,7 @@ impl OperationGate {
     }
 
     pub fn select_browser<T>(&self, client_id: &str, select: impl FnOnce() -> T) -> Result<T, RpcError> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         if g.requests.iter().any(|r|r.client!=client_id) {
             return Err(RpcError::new(ErrorCode::BrowserBusy,Retry::Never,"Another request has captured a different browser."));
         }
@@ -461,7 +462,7 @@ impl OperationGate {
 
     #[cfg(test)]
     pub(crate) fn add_tab(&self, id: &str, tab: i64) -> Result<(), RpcError> {
-        let mut g = self.inner.lock().unwrap(); Self::active(&g,id)?;
+        let mut g = self.inner.lock_or_recover(); Self::active(&g,id)?;
         let op = g.op_mut(id).unwrap();
         if op.closed_tabs.contains(&tab) { return Err(RpcError::new(ErrorCode::TabClosed,Retry::Never,"The new tab closed before it could join the operation")); }
         op.owned_tabs.insert(tab);
@@ -469,7 +470,7 @@ impl OperationGate {
     }
 
     pub fn add_and_switch_tab(&self, id: &str, tab: i64) -> Result<(), RpcError> {
-        let mut g = self.inner.lock().unwrap(); Self::active(&g,id)?;
+        let mut g = self.inner.lock_or_recover(); Self::active(&g,id)?;
         if let Some(other) = g.held_elsewhere(Some(id), tab) { return Err(Self::tab_taken(other)); }
         let op = g.op_mut(id).unwrap();
         if op.closed_tabs.contains(&tab) { return Err(RpcError::new(ErrorCode::TabClosed,Retry::Never,"The new tab closed before it could join the operation")); }
@@ -485,7 +486,7 @@ impl OperationGate {
     /// The source was captured under the same gate lock as command enqueue. Only
     /// that operation/generation/profile may adopt Chrome-confirmed child tabs.
     pub fn adopt_children(&self,id: &str,generation: u64,client: &str,source: i64,tabs: &[i64]) -> Result<Operation,RpcError> {
-        let mut g = self.inner.lock().unwrap(); Self::active(&g,id)?;
+        let mut g = self.inner.lock_or_recover(); Self::active(&g,id)?;
         let elsewhere: Vec<i64> = tabs.iter().copied().filter(|tab| g.held_elsewhere(Some(id), *tab).is_some()).collect();
         let op = g.op_mut(id).unwrap();
         if op.generation != generation || op.client_id != client || !op.owned_tabs.contains(&source) {
@@ -509,14 +510,14 @@ impl OperationGate {
 
     #[cfg(test)]
     pub(crate) fn switch_tab(&self, id: &str, tab: i64) -> Result<(), RpcError> {
-        let mut g=self.inner.lock().unwrap();let op=Self::active(&g,id)?;
+        let mut g=self.inner.lock_or_recover();let op=Self::active(&g,id)?;
         if !op.tabs.contains(&tab) {return Err(RpcError::new(ErrorCode::TabNotFound,Retry::Never,"Tab has not been verified for this operation"));}
         Self::select_tab(g.op_mut(id).unwrap(),tab);Ok(())
     }
 
     /// Only call after this operation's browser has returned the exact tab.
     pub fn visit_verified_tab(&self, id: &str, tab: i64) -> Result<(), RpcError> {
-        let mut g=self.inner.lock().unwrap();Self::active(&g,id)?;
+        let mut g=self.inner.lock_or_recover();Self::active(&g,id)?;
         if let Some(other) = g.held_elsewhere(Some(id), tab) { return Err(Self::tab_taken(other)); }
         let op=g.op_mut(id).unwrap();
         if op.closed_tabs.contains(&tab) {return Err(RpcError::new(ErrorCode::TabClosed,Retry::Never,"The selected tab closed during verification"));}
@@ -540,7 +541,7 @@ impl OperationGate {
     /// A single page action that arrived at `arrived` has finished. Returns whether the one before
     /// it had finished more than `gap` earlier: the model spent a turn between two actions.
     pub fn note_action(&self, id: &str, arrived: std::time::Instant, gap: std::time::Duration) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let Some(op) = g.op_mut(id) else { return false };
         let separate = op.last_action.is_some_and(|before| arrived.checked_duration_since(before).is_some_and(|since| since > gap));
         op.last_action = Some(std::time::Instant::now());
@@ -548,32 +549,32 @@ impl OperationGate {
     }
 
     pub fn observe_target(&self, origin: &Operation) {
-        let mut g=self.inner.lock().unwrap();
+        let mut g=self.inner.lock_or_recover();
         if let Some(op)=g.op_mut(&origin.id).filter(|op|op.target_epoch==origin.target_epoch && op.current_tab==origin.current_tab && !op.current_tab_closed) {op.needs_observation=false;op.handed_back=false;}
     }
 
     #[cfg(test)]
     pub(crate) fn remove_tab(&self, tab: i64) {
-        let mut g=self.inner.lock().unwrap();
+        let mut g=self.inner.lock_or_recover();
         for op in &mut g.ops {Self::remove_current_tab(op,tab);}
     }
 
     pub fn remove_tab_for_operation(&self, id: &str, tab: i64) {
-        let mut g=self.inner.lock().unwrap();
+        let mut g=self.inner.lock_or_recover();
         if let Some(op)=g.op_mut(id) {Self::remove_current_tab(op,tab);}
     }
 
     /// The browser no longer has a tab this operation asked for. Only a tab the operation held is
     /// recorded as closed: an id it never held may be a guess that Chrome assigns later.
     pub fn forget_missing_tab(&self, id: &str, tab: i64) {
-        let mut g=self.inner.lock().unwrap();
+        let mut g=self.inner.lock_or_recover();
         if let Some(op)=g.op_mut(id).filter(|op|op.tabs.contains(&tab)) {Self::remove_current_tab(op,tab);}
     }
 
     /// A close event from another browser must not change this request's target.
     /// Returns true if any active operation of this browser owned the closed tab.
     pub fn remove_tab_for_client(&self, client_id: &str, tab: i64) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let mut changed = false;
         for op in g.ops.iter_mut().filter(|op| op.client_id == client_id) {
             if op.tabs.contains(&tab) {
@@ -587,7 +588,7 @@ impl OperationGate {
     /// Chrome gave a tab a new id (it unloads idle tabs to save memory and swaps them): whatever
     /// held the old id now holds the new one. Its page is gone, so reads reload it.
     pub fn replace_tab_for_client(&self, client_id: &str, removed: i64, added: i64) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let mut changed = false;
         for request in g.requests.iter_mut().filter(|r| r.client == client_id && r.tab == Some(removed)) { request.tab = Some(added); changed = true; }
         for op in g.ops.iter_mut().filter(|op| op.client_id == client_id && op.tabs.contains(&removed)) {
@@ -613,7 +614,7 @@ impl OperationGate {
     }
 
     pub fn release(&self, id: &str) -> Result<(), RpcError> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         Self::active(&g, id)?;
         Self::finish(&mut g, id, OpState::Released);
         drop(g); self.resumed.notify_waiters();
@@ -622,7 +623,7 @@ impl OperationGate {
 
     /// The user takes the browser over; only the operation's own browser may do so.
     pub fn pause(&self, id: &str, client: &str) -> Result<Operation, RpcError> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         Self::active(&g, id)?;
         let op = g.op_mut(id).filter(|op| op.client_id == client)
             .ok_or_else(|| RpcError::new(ErrorCode::OperationInvalid, Retry::Never, "Only the browser running this operation can take it over."))?;
@@ -632,7 +633,7 @@ impl OperationGate {
 
     /// Hands the browser back. The user may have changed the page, so the next write needs a fresh snapshot.
     pub fn resume(&self, id: &str, client: &str) -> Result<Operation, RpcError> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         Self::active(&g, id)?;
         let op = g.op_mut(id).filter(|op| op.client_id == client && op.paused)
             .ok_or_else(|| RpcError::new(ErrorCode::OperationInvalid, Retry::Never, "This operation is not held by this browser."))?;
@@ -683,7 +684,7 @@ impl OperationGate {
 
     /// Reaps orphaned operations and open panel requests owned by a client that failed to reconnect.
     pub fn abort_client(&self, client_id: &str) -> (Vec<AbortedOperation>, bool) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let before_reqs = g.requests.len();
         g.requests.retain(|r| r.client != client_id);
         let cleared_reqs = g.requests.len() < before_reqs;
@@ -704,7 +705,7 @@ impl OperationGate {
     }
 
     fn abort_inner(&self,id:Option<&str>,user:bool)->(Vec<AbortedOperation>, bool) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         // Without an id, the user's Stop ends everything; any other caller ends only the oldest.
         let targets: Vec<String> = g.ops.iter().filter(|o| id.is_none_or(|i| i == o.id)).take(if user || id.is_some() { usize::MAX } else { 1 }).map(|o| o.id.clone()).collect();
         let mut cleared_reqs = false;
@@ -733,12 +734,12 @@ impl OperationGate {
 
     /// Every running operation, oldest first.
     pub fn all(&self) -> Vec<Operation> {
-        self.inner.lock().unwrap().ops.clone()
+        self.inner.lock_or_recover().ops.clone()
     }
 
     /// The oldest running operation; the panel's status shows this one.
     pub fn current(&self) -> Option<Operation> {
-        self.inner.lock().unwrap().ops.first().cloned()
+        self.inner.lock_or_recover().ops.first().cloned()
     }
 }
 

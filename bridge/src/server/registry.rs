@@ -1,3 +1,4 @@
+use crate::MutexExt;
 use crate::rpc::{Envelope, ErrorCode, Retry, RpcError};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
@@ -40,7 +41,7 @@ impl QueuedCommand<'_> {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(lost_error(self.class, "The bridge dropped the request.")),
             Err(_) => {
-                self.registry.inner.lock().unwrap().pending.remove(&self.id);
+                self.registry.inner.lock_or_recover().pending.remove(&self.id);
                 let _ = self.conn_tx.send(Envelope::req("browser.cancel", json!({ "requestId": self.id })).to_text());
                 Err(match self.class {
                     CommandClass::Read => RpcError::new(ErrorCode::Timeout, Retry::Safe, "The browser did not answer in time."),
@@ -56,7 +57,7 @@ impl QueuedCommand<'_> {
 
 impl Drop for QueuedCommand<'_> {
     fn drop(&mut self) {
-        if !self.complete && self.registry.inner.lock().unwrap().pending.remove(&self.id).is_some() {
+        if !self.complete && self.registry.inner.lock_or_recover().pending.remove(&self.id).is_some() {
             let _ = self.conn_tx.send(Envelope::req("browser.cancel", json!({ "requestId": self.id })).to_text());
         }
     }
@@ -68,7 +69,7 @@ impl Registry {
     }
 
     pub fn register(&self, client_id: &str, tx: UnboundedSender<String>) -> ConnId {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let id = g.next;
         g.next += 1;
         g.conns.insert(id, Conn { client_id: client_id.into(), tx });
@@ -80,7 +81,7 @@ impl Registry {
     }
 
     pub fn unregister(&self, conn: ConnId) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         g.conns.remove(&conn);
         let lost: Vec<String> = g.pending.iter().filter(|(_, p)| p.conn == conn).map(|(k, _)| k.clone()).collect();
         for id in lost {
@@ -89,33 +90,33 @@ impl Registry {
         }
     }
 
-    pub fn use_browser(&self, client_id: &str) { self.inner.lock().unwrap().selected = Some(client_id.into()); }
-    pub fn selected_client(&self) -> Option<String> { self.inner.lock().unwrap().selected.clone() }
+    pub fn use_browser(&self, client_id: &str) { self.inner.lock_or_recover().selected = Some(client_id.into()); }
+    pub fn selected_client(&self) -> Option<String> { self.inner.lock_or_recover().selected.clone() }
     pub fn client_id_of(&self, conn: ConnId) -> Option<String> {
-        self.inner.lock().unwrap().conns.get(&conn).map(|c| c.client_id.clone())
+        self.inner.lock_or_recover().conns.get(&conn).map(|c| c.client_id.clone())
     }
 
     /// True while the browser has stayed away since `conn` closed: it is not connected and has made no
     /// later connection. A later connection gets its own grace period when it closes.
     pub fn stayed_away_since(&self, client_id: &str, conn: ConnId) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         g.newest.get(client_id) == Some(&conn) && !g.conns.values().any(|c| c.client_id == client_id)
     }
 
     pub fn has_client(&self, client_id: &str) -> bool {
-        self.inner.lock().unwrap().conns.values().any(|c| c.client_id == client_id)
+        self.inner.lock_or_recover().conns.values().any(|c| c.client_id == client_id)
     }
 
     /// Only the selected profile's newest authenticated worker may send tab lifecycle events.
     pub fn selected_connection_client(&self, conn: ConnId) -> Option<String> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         newest_for(&g, g.selected.as_deref())
             .filter(|(id, _)| *id == conn)
             .map(|(_, c)| c.client_id.clone())
     }
 
     pub fn snapshot(&self) -> Vec<BrowserInfo> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         let mut ids: Vec<(ConnId, &str)> = g.conns.iter().map(|(k, c)| (*k, c.client_id.as_str())).collect();
         ids.sort_by_key(|(k, _)| *k);
         let mut out: Vec<BrowserInfo> = Vec::new();
@@ -131,12 +132,12 @@ impl Registry {
     }
 
     pub fn broadcast(&self, text: &str) {
-        for c in self.inner.lock().unwrap().conns.values() { let _ = c.tx.send(text.to_string()); }
+        for c in self.inner.lock_or_recover().conns.values() { let _ = c.tx.send(text.to_string()); }
     }
 
     /// Cancellation follows the operation owner, even if another profile is now selected.
     pub fn notify_for(&self, client_id: &str, method: &str, params: Value) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock_or_recover();
         let Some((_, c)) = newest_for(&g, Some(client_id)) else { return false };
         c.tx.send(Envelope::req(method, params).to_text()).is_ok()
     }
@@ -153,7 +154,7 @@ impl Registry {
         let id = req.id().unwrap().to_string();
         let text = req.to_text();
         let (tx, rx) = oneshot::channel();
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let Some((conn, conn_tx)) = newest_for(&g, Some(client_id)).map(|(id, c)| (id, c.tx.clone())) else {
             return Err(RpcError::new(ErrorCode::BrowserDisconnected, Retry::Safe,
                 "Chrome is not connected to the bridge. Ask the user to open Chrome with the AgentBrowser extension."));
@@ -168,7 +169,7 @@ impl Registry {
 
     pub fn handle_response(&self, conn: ConnId, env: Envelope) {
         let Envelope::Res { id, ok, result, error, .. } = env else { return };
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         let Some(p) = g.pending.get(&id) else {
             tracing::debug!(%id, "late or unknown response ignored");
             return;
@@ -188,7 +189,7 @@ impl Registry {
     /// A reply that named this connection's command but could not be read: end the command now
     /// instead of at its timeout. A write may have run, so it is reported like a lost reply.
     pub fn fail_unreadable_response(&self, conn: ConnId, id: &str, reason: &str) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock_or_recover();
         if g.pending.get(id).is_none_or(|p| p.conn != conn) { return; }
         let p = g.pending.remove(id).unwrap();
         drop(g);
