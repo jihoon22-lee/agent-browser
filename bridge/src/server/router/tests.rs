@@ -1026,3 +1026,45 @@ fn navigation_budget_includes_extension_load_and_response_time() {
         Duration::from_secs(15)
     );
 }
+
+#[test]
+fn field_and_result_conditions_have_an_explicit_contract() {
+    for (name, args) in [
+        (
+            "browser_click",
+            json!({"ref":"s1f0e1","waitFor":{"newText":"Saved","elementGone":"Processing"}}),
+        ),
+        (
+            "browser_press",
+            json!({"key":"Enter","waitFor":{"element":"Next"}}),
+        ),
+        ("browser_wait", json!({"ref":"s1f0e1","value":""})),
+        ("browser_wait", json!({"ref":"s1f0e1","option":"Small"})),
+        ("browser_wait", json!({"ref":"s1f0e1","checked":false})),
+        (
+            "browser_wait",
+            json!({"element":"Next","elementGone":"Back","match":"all"}),
+        ),
+    ] {
+        assert_eq!(without_null_options(name, args.clone()), args);
+        validate(&tools::find(name).unwrap().schema, &args).unwrap();
+        validate_action(name, &args).unwrap();
+    }
+    for args in [
+        json!({"value":"a"}),
+        json!({"ref":"s1f0e1"}),
+        json!({"ref":"s1f0e1","checked":true,"value":"yes"}),
+        json!({"ref":"s1f0e1","value":"a","refGone":"s1f0e2"}),
+        json!({"element":" "}),
+    ] {
+        assert!(validate_action("browser_wait", &args).is_err(), "{args}");
+    }
+    let unknown = without_null_options(
+        "browser_click",
+        json!({"ref":"s1f0e1","waitFor":{"typo":"x"}}),
+    );
+    assert!(
+        validate_action("browser_click", &unknown).is_err(),
+        "must not silently discard invalid expectations"
+    );
+}

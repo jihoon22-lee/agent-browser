@@ -73,3 +73,12 @@ it('a wait with no condition waits its timeoutMs, at most ten seconds, one secon
     }
   } finally { vi.useRealTimers(); }
 });
+
+it("distinguishes new text from an existing match and skips hidden controls", () => {
+  document.body.innerHTML = '<button hidden>Next</button><span>Existing</span>';
+  expect(textConditions({newText:"Existing",beforeTextCount:1,element:"Next",elementGone:"Next"}))
+    .toEqual({newText:false,element:false,elementGone:true});
+  document.querySelector("button")!.hidden=false;
+  document.querySelector("span")!.textContent += " Existing";
+  expect(textConditions({newText:"Existing",beforeTextCount:1,element:"Next"})).toEqual({newText:true,element:true});
+});

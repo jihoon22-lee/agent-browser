@@ -5,7 +5,7 @@ import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } f
 import { ProtocolError } from "../protocol/errors";
 import { accessibleName, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
-import { waitFor, textConditions } from "./wait";
+import { waitFor, textConditions, textCount } from "./wait";
 import { extract } from "./extract";
 import { observePage } from "./observe";
 import { INPUT_TEXT, keyOf, preparePress, pressKey } from "./keyboard";
@@ -392,7 +392,12 @@ async function afterInput(ref: string, signal: AbortSignal) {
 export async function runAction(method: string, p: P, signal?: AbortSignal): Promise<Record<string, unknown>> {
   return withCommandCancellation(p, async (activeSignal) => {
     settleTyped();
-    try { return await executeAction(method, p, activeSignal); } finally { settleTyped(); }
+    try {
+      const needle = (p.waitFor as {newText?:string} | undefined)?.newText;
+      const beforeTextCount = typeof needle === "string" ? textCount(needle) : undefined;
+      const result = await executeAction(method,p,activeSignal);
+      return beforeTextCount === undefined ? result : {...result,beforeTextCount};
+    } finally { settleTyped(); }
   }, signal);
 }
 

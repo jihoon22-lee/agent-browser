@@ -1,7 +1,7 @@
 import { ProtocolError, type Req } from '../protocol/envelope';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { getTab, requireWeb, aborted, interruptible } from './tabs';
-import { CONDITION_KEYS, type PageConditions } from '../protocol/conditions';
+import { CONDITION_KEYS, FIELD_KEYS, type PageConditions } from '../protocol/conditions';
 import type { ActionResult } from './late-navigation';
 
 export type WaitRunContext = {
@@ -41,6 +41,12 @@ export async function waitForConditions(
     const started = Date.now(), keys = CONDITION_KEYS.filter(k => expected[k] !== undefined), originalDocumentId = original.documentId;
     const staleWait = () => new ProtocolError('STALE_ELEMENT', 'The waited-for document changed. Take a fresh snapshot before waiting again.');
     let injected = originalDocumentId;
+    const documentKeys = keys.filter(k => k !== 'urlIncludes');
+    const field = FIELD_KEYS.find(k => expected[k] !== undefined);
+    let firstMatch: number | undefined;
+    // Captured by the action in the same document, before dispatch. A new
+    // document or an explicitly opened tab always starts with zero occurrences.
+    const {beforeTextCount, ...reported} = action ?? {executed:false};
     try {
         return await interruptible((async () => {
             while (true) {
@@ -50,7 +56,7 @@ export async function waitForConditions(
                 const checks: Record<string, boolean> = {};
                 if (expected.urlIncludes !== undefined) checks.urlIncludes = !tab.pendingUrl && !!tab.url?.includes(expected.urlIncludes);
                 let live: FrameInfo | undefined;
-                if (!tab.pendingUrl && (expected.text !== undefined || expected.textGone !== undefined)) {
+                if (!tab.pendingUrl && documentKeys.length) {
                     try {
                         const documents = await interruptible(deps.frames.list(tabId), signal), top = documents.find(f => f.frameId === 0);
                         // A child can disappear without navigation. Follow frame 0 only after
@@ -60,14 +66,24 @@ export async function waitForConditions(
                         if (!executed && live?.documentId !== originalDocumentId) throw staleWait();
                         if (live) {
                             if (injected !== live.documentId) { await interruptible(deps.frames.inject(tabId, live), signal); injected = live.documentId; }
-                            const reply = await interruptible(deps.api.sendToFrame(tabId, live, { kind: 'cmd', method: 'conditions', params: { ...run.req.params, ...expected, requestId: run.req.id + ':conditions' } }), signal);
+                            const reply = await interruptible(deps.api.sendToFrame(tabId, live, { kind: 'cmd', method: 'conditions', params: { ...run.req.params, ...expected, beforeTextCount:live.documentId === originalDocumentId ? beforeTextCount : 0, requestId: run.req.id + ':conditions' } }), signal);
                             const current = (await interruptible(deps.frames.list(tabId), signal)).find(f => f.frameId === live!.frameId);
                             if (!executed && current?.documentId !== originalDocumentId) throw staleWait();
+                            if (!reply?.ok && reply?.error && current?.documentId === live.documentId)
+                                throw new ProtocolError(reply.error.code,reply.error.message,reply.error.retry,reply.error.details);
                             if (reply?.ok && current?.documentId === live.documentId) {
-                                for (const key of ['text', 'textGone']) if (typeof reply.result?.conditions?.[key] === 'boolean') checks[key] = reply.result.conditions[key];
+                                for (const key of documentKeys) checks[key] = reply.result?.conditions?.[key] === true;
                             }
                         }
                     } catch (error) { aborted(signal); if (error instanceof ProtocolError && ((!executed && error.code === 'STALE_ELEMENT') || !['FRAME_UNAVAILABLE', 'STALE_ELEMENT'].includes(error.code))) throw error; }
+                }
+                // Form state can be reverted by the application after the first
+                // render. Require two matching reads at least 100 ms apart.
+                if (field) {
+                    if (checks[field]) {
+                        firstMatch ??= Date.now();
+                        checks[field] = Date.now() - firstMatch >= 100;
+                    } else firstMatch = undefined;
                 }
                 const met = keys.filter(k => checks[k] === true);
                 if (expected.match === 'all' ? met.length === keys.length : met.length > 0) {
@@ -79,7 +95,7 @@ export async function waitForConditions(
                         if (finalFrame?.documentId !== live.documentId) continue;
                     }
                     return {
-                        ...(action ?? { executed: false }),
+                        ...reported,
                         verified: {
                             ...(action?.verified ?? {}), met: expected.match === 'all' ? 'all' : met[0], conditions: met,
                             ...(executed ? { expectationMet: true, urlChanged: action?.verified?.urlChanged === true || (sourceUrl !== undefined && tab.url !== sourceUrl) || (live !== undefined && live.documentId !== originalDocumentId) } : {}),

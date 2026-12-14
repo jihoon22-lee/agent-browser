@@ -12,7 +12,7 @@ import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
 import { trackCreatedTabs } from './tab-routing';
-import { pageConditions, CONDITION_KEYS, pauseMs } from '../protocol/conditions';
+import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol/conditions';
 import { readSnapshot } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
@@ -278,6 +278,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         const expected = p.waitFor == null ? undefined : pageConditions(p.waitFor);
         if(expected && !['browser.click','browser.press'].includes(req.method))
             throw new ProtocolError('INVALID_PARAMS','waitFor is for click/press.');
+        const extendedWait = req.method === "browser.wait" && ["ref","element","elementGone",...FIELD_KEYS].some(k => p[k] != null);
+        if (extendedWait && p.refGone != null)
+            throw new ProtocolError("INVALID_PARAMS","Wait for refGone separately from field or element checks.");
         if(req.method==='browser.wait'&&p.match==='all'&&p.refGone!==undefined)
             throw new ProtocolError('INVALID_PARAMS','match=all supports text, textGone and urlIncludes. Wait for refGone separately.');
         if(req.method==='browser.downloads'){
@@ -526,9 +529,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 await check(req, signal);
                 return frame;
             };
-            if(req.method==='browser.wait'&&p.match==='all') {
-                const conditions=pageConditions(Object.fromEntries([...CONDITION_KEYS,'match','timeoutMs'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]])));
-                if(conditions.text===undefined && conditions.textGone===undefined){
+            if(req.method==='browser.wait' && (p.match==='all' || extendedWait)) {
+                const conditions=pageConditions(Object.fromEntries([...CONDITION_KEYS,'ref','match','timeoutMs'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]])),true);
+                if(!extendedWait && conditions.text===undefined && conditions.textGone===undefined){
                     const result = await urlWait(tabId,{urlIncludes:conditions.urlIncludes,timeoutMs:conditions.timeoutMs},run,prepare) as ActionResult;
                     return {...result,verified:{...result.verified,met:'all',conditions:['urlIncludes']}};
                 }
