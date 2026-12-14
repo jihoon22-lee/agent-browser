@@ -37,13 +37,13 @@ export async function frameInputTarget(tabId:number,documentId:string,point:{x:n
         };
         window.addEventListener('message',listener);
         // The child can post only after the background observes this ready marker.
-        (globalThis as any)[nonce]=true;
-      }).finally(()=>{delete (globalThis as any)[nonce];});
+        Reflect.set(globalThis,nonce,true);
+      }).finally(()=>{Reflect.deleteProperty(globalThis,nonce);});
     }}).catch(()=>[]);
     // Await listener readiness without allowing a page script to nominate a different frame.
     let ready=false;
     for(let i=0;i<30&&!ready;i++) {
-      const [r]=await chrome.scripting.executeScript({target:{tabId,documentIds:[parent.documentId]},args:[nonce],func:(key:string)=>(globalThis as any)[key]===true});
+      const [r]=await chrome.scripting.executeScript({target:{tabId,documentIds:[parent.documentId]},args:[nonce],func:(key:string)=>Reflect.get(globalThis,key)===true});
       ready=r?.result===true;if(!ready)await new Promise(r=>setTimeout(r,10));
     }
     if(ready&&active()) await chrome.scripting.executeScript({target:{tabId,documentIds:[child.documentId]},args:[nonce],func:(nonce:string)=>{window.parent.postMessage({agentBrowserGeometry:nonce},'*');}});

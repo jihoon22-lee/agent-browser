@@ -2,6 +2,7 @@ import { ProtocolError, type Req } from '../protocol/envelope';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { getTab, requireWeb, aborted, interruptible } from './tabs';
 import { CONDITION_KEYS, type PageConditions } from '../protocol/conditions';
+import type { ActionResult } from './late-navigation';
 
 export type WaitRunContext = {
     req: Req;
@@ -26,9 +27,9 @@ export async function waitForConditions(
     original: FrameInfo,
     expected: PageConditions,
     run: WaitRunContext,
-    action?: any,
+    action?: ActionResult,
     sourceUrl?: string,
-) {
+): Promise<ActionResult> {
     const executed = action !== undefined;
     if (action?.openedTabs?.length) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'The action opened another tab. Inspect its snapshot before waiting there.', 'never', { executed: true });
     const controller = new AbortController(), signal = controller.signal;

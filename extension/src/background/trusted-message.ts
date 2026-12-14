@@ -10,14 +10,17 @@ export type TrustedContext = {
   frameAllowed?(sender:TrustedSender,requestId:string):boolean;
 };
 
-export function acceptTrustedRequest(msg: any, sender: TrustedSender, ctx: TrustedContext): boolean {
+export function acceptTrustedRequest(msg: unknown, sender: TrustedSender, ctx: TrustedContext): boolean {
+  if (!msg || typeof msg !== "object") return false;
+  const m = msg as Record<string, unknown>;
   const tabId = sender.tab?.id;
-  if (msg?.kind !== "trusted-input" || sender.id !== ctx.runtimeId || typeof tabId !== "number" || (sender.frameId !== 0 && !ctx.frameAllowed?.(sender,msg.requestId))) return false;
-  if (!ctx.enabled || !ctx.attached(tabId) || typeof msg.requestId !== "string") return false;
-  if (msg.action === "text") return !!ctx.frameAllowed?.(sender,msg.requestId) && typeof msg.text === "string" && msg.text.length<=100000 && ctx.running(tabId,msg.requestId,"browser.fill");
-  if (msg.action === "click") return Number.isFinite(msg.x) && Number.isFinite(msg.y) && [undefined, "click", "double", "right", "hover"].includes(msg.mode) && ctx.running(tabId, msg.requestId, "browser.click");
-  if (msg.action === "drag") return [msg.x, msg.y, msg.toX, msg.toY].every(Number.isFinite) && ctx.running(tabId, msg.requestId, "browser.click");
-  const modifiersOk = msg.modifiers === undefined || (Array.isArray(msg.modifiers) && msg.modifiers.every((m: unknown) => ["Alt", "Control", "Meta", "Shift"].includes(m as string)));
-  if (msg.action === "key") return typeof msg.key === "string" && modifiersOk && trustedShortcut(msg.key, msg.modifiers ?? []) && ctx.running(tabId, msg.requestId, "browser.press");
+  const requestId = typeof m.requestId === "string" ? m.requestId : "";
+  if (m.kind !== "trusted-input" || sender.id !== ctx.runtimeId || typeof tabId !== "number" || (sender.frameId !== 0 && !ctx.frameAllowed?.(sender, requestId))) return false;
+  if (!ctx.enabled || !ctx.attached(tabId) || !requestId) return false;
+  if (m.action === "text") return !!ctx.frameAllowed?.(sender, requestId) && typeof m.text === "string" && m.text.length <= 100000 && ctx.running(tabId, requestId, "browser.fill");
+  if (m.action === "click") return Number.isFinite(m.x) && Number.isFinite(m.y) && [undefined, "click", "double", "right", "hover"].includes(m.mode as string | undefined) && ctx.running(tabId, requestId, "browser.click");
+  if (m.action === "drag") return [m.x, m.y, m.toX, m.toY].every(Number.isFinite) && ctx.running(tabId, requestId, "browser.click");
+  const modifiersOk = m.modifiers === undefined || (Array.isArray(m.modifiers) && m.modifiers.every((mod: unknown) => ["Alt", "Control", "Meta", "Shift"].includes(mod as string)));
+  if (m.action === "key") return typeof m.key === "string" && modifiersOk && trustedShortcut(m.key, (m.modifiers as string[] | undefined) ?? []) && ctx.running(tabId, requestId, "browser.press");
   return false;
 }

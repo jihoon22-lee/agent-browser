@@ -1,7 +1,7 @@
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
 import { isDebugKind } from './debug-reads';
-import { watchesLateNavigation } from './late-navigation';
+import { watchesLateNavigation, type ActionResult } from './late-navigation';
 import { ProtocolError, type Req, type RpcError } from '../protocol/envelope';
 import type { SessionStore, Outcome } from './dedupe';
 import type { ChromeApi, FrameInfo } from './chrome-api';
@@ -104,7 +104,7 @@ function effective<T extends { verified?: Record<string, unknown> }>(result: T):
     const { noEffect: _none, ...verified } = result.verified;
     return { ...result, verified };
 }
-const withEffect = (result: any) => result?.verified?.noEffect && (result.verified.navigated || result.verified.urlChanged || result.verified.domChanged || result.openedTabs?.length) ? effective(result) : result;
+const withEffect = (result: ActionResult | undefined) => result?.verified?.noEffect && (result.verified.navigated || result.verified.urlChanged || result.verified.domChanged || result.openedTabs?.length) ? effective(result) : result;
 
 /** The user's confirmation covers closing this tab only while it holds exactly the documents the
  * confirmed refusal named: a reloaded page or a new frame is a different question. */
@@ -167,7 +167,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         const tracksTabs = ['browser.click','browser.press'].includes(run.req.method);
         const inputState = async (before: boolean) => {
             try {
-                const value: any = await interruptible(onPage(run, () => api.sendToFrame(tabId,frame,{kind:'input-state'})),run.controller.signal);
+                const value = await interruptible(onPage(run, () => api.sendToFrame(tabId,frame,{kind:'input-state'})),run.controller.signal) as { document?: unknown; epoch?: unknown } | undefined;
                 return typeof value?.document === 'string' && Number.isSafeInteger(value?.epoch)
                     ? `${value.document}:${value.epoch}` : null;
             } catch (error) {
@@ -189,7 +189,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (WRITE.has(run.req.method) && within(run, own + PAGE_REPLY_MS) < FAIR_WAIT_MS) throw spent();
         if (WRITE.has(run.req.method)) { advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true; }
         const tabs = tracksTabs ? trackCreatedTabs(api,tabId,frame.frameId,run.controller.signal) : undefined;
-        let response: any;
+        let response: { ok?: boolean; result?: ActionResult; error?: RpcError } | undefined;
         run.frame=frame;
         try {
             // A page blocked by alert/confirm/prompt never answers. Give up after the request's own wait
@@ -248,7 +248,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     }
     /** A script may navigate a moment after the click's own observation window closed. Only a
      * reply that saw no change at all is checked, and only for this observable tab condition. */
-    async function lateNavigation(tabId: number, startUrl: string | undefined, result: any, signal: AbortSignal) {
+    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal): Promise<ActionResult | undefined> {
         const verified = result?.verified;
         if (startUrl === undefined || !watchesLateNavigation(result)) return result;
         const deadline = Date.now() + LATE_NAVIGATION_MS;
@@ -522,7 +522,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if(req.method==='browser.wait'&&p.match==='all') {
                 const conditions=pageConditions(Object.fromEntries([...CONDITION_KEYS,'match','timeoutMs'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]])));
                 if(conditions.text===undefined && conditions.textGone===undefined){
-                    const result:any=await urlWait(tabId,{urlIncludes:conditions.urlIncludes,timeoutMs:conditions.timeoutMs},run,prepare);
+                    const result = await urlWait(tabId,{urlIncludes:conditions.urlIncludes,timeoutMs:conditions.timeoutMs},run,prepare) as ActionResult;
                     return {...result,verified:{...result.verified,met:'all',conditions:['urlIncludes']}};
                 }
                 const frame=await prepare();
@@ -559,7 +559,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 return waitInOpenedTab(created.id, expected, run, opened);
             }
             const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS } : p, run);
-            if((result as any)?.verified?.dialogPending)return result;
+            if(result?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;
             return expected ? waitForConditions(tabId,frame,expected,run,result,tab.url) : result;
         }
@@ -571,7 +571,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         cancelled, asError,
         sendWait: (id: number, frame: FrameInfo, params: Record<string, unknown>) => send(id, frame, 'wait', params, run),
     });
-    const waitForConditions = (tabId: number, original: FrameInfo, expected: ReturnType<typeof pageConditions>, run: Running, action?: any, sourceUrl?: string) =>
+    const waitForConditions = (tabId: number, original: FrameInfo, expected: ReturnType<typeof pageConditions>, run: Running, action?: ActionResult, sourceUrl?: string) =>
         runWaitForConditions(waitDeps(run), tabId, original, expected, run, action, sourceUrl);
     /** waitFor of a newTab click is about the page the link opened. Whatever the wait finds, the
      * result names the opened tab, so the operation still takes it and the model sees it. */
@@ -586,7 +586,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const top = (await interruptible(frames.list(tabId), signal)).find(f => f.frameId === 0);
             if (!top) throw new ProtocolError('FRAME_UNAVAILABLE', 'The new tab has no readable document yet.');
             // An empty documentId makes the waiter inject the content script into this document first.
-            const waited: any = await waitForConditions(tabId, {...top, documentId: ''}, {...expected, timeoutMs: Math.max(50, deadline - Date.now())}, run, {executed: true});
+            const waited = await waitForConditions(tabId, {...top, documentId: ''}, {...expected, timeoutMs: Math.max(50, deadline - Date.now())}, run, {executed: true});
             return {...opened, verified: {expectationMet: true, met: waited.verified?.met, conditions: waited.verified?.conditions}, elapsedMs: waited.elapsedMs};
         } catch (error) {
             aborted(signal);
@@ -629,7 +629,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             }
             if (run.started && error.code === 'INTERNAL')
                 error = new ProtocolError('EXECUTION_UNKNOWN', 'The action was dispatched but its outcome could not be confirmed. Inspect the page before retrying.', 'unsafe');
-            if (run.started && error.code === 'CANCELLED' && !(error.details as any)?.executed && !(error.details as any)?.deliveryKnown)
+            const errDetails = error.details && typeof error.details === 'object' ? error.details as { executed?: unknown; deliveryKnown?: unknown } : undefined;
+            if (run.started && error.code === 'CANCELLED' && !errDetails?.executed && !errDetails?.deliveryKnown)
                 error = new ProtocolError('EXECUTION_UNKNOWN', 'Stopped after dispatch; the action may have happened. Inspect the page before retrying.', 'unsafe');
             if (claimed) {
                 if (!run.started && error.retry === 'safe') await store.release(req.id);

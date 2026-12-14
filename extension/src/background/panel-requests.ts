@@ -3,10 +3,13 @@ import { isBrowserConfirmation } from '../sidepanel/confirmation-request';
 import { advancedAvailable } from '../agents/opencode-v1/capabilities';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
 import { createAgentClient } from '../agents/factory';
-import type { AgentClient } from '../agents/types';
+import type { AgentClient, Data } from '../agents/types';
 import { completedRequest, leaseOf, leaseStorageValue, requestInstructions, sameLeaseScope, storedLeases, type RequestLease, type RequestTarget } from '../sidepanel/request-target';
 import { uploads } from './uploads';
-type Call=(method:string,params:Record<string,unknown>)=>Promise<any>;
+type Call=(method:string,params:Record<string,unknown>)=>Promise<unknown>;
+type RuntimeStatusInfo = Parameters<typeof createAgentClient>[0] & { state?: string; reason?: string };
+const errorCodeOf = (error: unknown): string | undefined => (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') ? (error as { code: string }).code : undefined;
+const errorRetryOf = (error: unknown): string | undefined => (error && typeof error === 'object' && 'retry' in error && typeof (error as { retry?: unknown }).retry === 'string') ? (error as { retry: string }).retry : undefined;
 const KEY='panelBrowserRequest';
 const ORPHAN_IDLE_GRACE_MS = 30_000;
 const isSelectionInProgress = (error: unknown): boolean => {
@@ -36,7 +39,7 @@ const pinTab=async(requestId:string,tabId:number|undefined)=>{
 export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false) {
   let tail:Promise<unknown>=Promise.resolve();
   const serial=<T>(work:()=>Promise<T>)=>{const next=tail.then(work);tail=next.catch(()=>{});return next;};
-  const probes=new Map<string,Promise<any>>();
+  const probes=new Map<string,Promise<RuntimeStatusInfo|null>>();
   const management=new Map<string,{generation:number;active:number}>();
   const state=(id:string)=>{let value=management.get(id);if(!value){value={generation:0,active:0};management.set(id,value);}return value;};
   const check=(id:string,generation:number)=>{const current=state(id);if(current.active||current.generation!==generation)throw Error('실행 환경 설정이 변경 중이거나 변경됐습니다. 상태를 확인한 뒤 다시 요청하세요.');};
@@ -45,9 +48,9 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     const pending=shared?probes.get(profileId):undefined;
     if(pending)return pending;
     const lookup=call('runtime.status',{profileId,includeConnection:true}).catch(error=>{
-      if(error?.code==='INVALID_PARAMS'&&error?.message==='Unknown runtime profile')return null;
+      if(errorCodeOf(error)==='INVALID_PARAMS'&&(error as {message?:unknown})?.message==='Unknown runtime profile')return null;
       throw error;
-    }).then(value=>{check(profileId,generation);return value;});
+    }).then(value=>{check(profileId,generation);return value as RuntimeStatusInfo|null;});
     if(!shared)return lookup;
     const tracked=lookup.finally(()=>{if(probes.get(profileId)===tracked)probes.delete(profileId);});
     probes.set(profileId,tracked);return tracked;
@@ -69,7 +72,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
   const client=async(lease:RequestLease,shared=true)=>{const found=await discover(lease,shared);return found.kind==='ready'?found.api:null;};
   async function end(lease:RequestLease,clientId:string,abort=false) {
     try { await call('request.end',{requestId:lease.requestId,clientId,...(abort?{abort:true}:{})}); }
-    catch(error) { if((error as any)?.code!=='OPERATION_INVALID')throw error; }
+    catch(error) { if(errorCodeOf(error)!=='OPERATION_INVALID')throw error; }
     uploads.forget(lease.requestId);
     await forgetLease(lease.requestId);
   }
@@ -99,7 +102,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         api.listInbox?api.listInbox(saved.sessionId).catch(()=>null):Promise.resolve([]),
       ]);
       if(questions===null||permissions===null||inbox===null)return unread;
-      const hasPending=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
+      const hasPending=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
       return hasPending(questions)||hasPending(permissions)||(Array.isArray(inbox)&&inbox.length>0);
     };
     // Idle with a reply in this turn: the run ended even if the reply never got a completion time. Ended at
@@ -202,8 +205,8 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         if(state(lease.profileId).generation!==generation||state(lease.profileId).active){await end(lease,clientId,true);throw error;}
         // A lost acknowledgement may have reserved the request. Keep its identity
         // so Stop can release it instead of silently forgetting the owner.
-        const errCode=(error as any)?.code, errRetry=(error as any)?.retry;
-        if(['BROWSER_BUSY','OPERATION_INVALID','INVALID_PARAMS','FORBIDDEN_METHOD'].includes(errCode)||(errCode==='BROWSER_DISCONNECTED'&&errRetry==='safe'))await forgetLease(lease.requestId);
+        const errCode=errorCodeOf(error), errRetry=errorRetryOf(error);
+        if((errCode&&['BROWSER_BUSY','OPERATION_INVALID','INVALID_PARAMS','FORBIDDEN_METHOD'].includes(errCode))||(errCode==='BROWSER_DISCONNECTED'&&errRetry==='safe'))await forgetLease(lease.requestId);
         throw error;
       }
       const attached=uploads.register(lease.requestId,files);
@@ -229,7 +232,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
           if(!(await leases()).some(lease=>lease.requestId===saved.requestId))return;
           if(result){await end(saved,clientId,result.abort);return;}
           try { await call('request.begin',beginParams(saved,clientId,(await pinnedTabs())[saved.requestId]??null)); }
-          catch(error) { if((error as any)?.code==='OPERATION_INVALID'){uploads.forget(saved.requestId);await forgetLease(saved.requestId);} }
+          catch(error) { if(errorCodeOf(error)==='OPERATION_INVALID'){uploads.forget(saved.requestId);await forgetLease(saved.requestId);} }
         }).catch(()=>{});
       }
     },
@@ -244,7 +247,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
               const api=await client(saved).catch(()=>null);
               if(!api)continue;
               const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
-              const mine=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
+              const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
               // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
               if(mine(questions)||(Array.isArray(questions)&&questions.some(isBrowserConfirmation)))return {waiting:true,kind:'question'};
               if(mine(permissions))return {waiting:true,kind:'permission'};

@@ -902,12 +902,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             const attempt=submission.current?.key===draftKey?submission.current:undefined;
             if(attempt)attempt.cancelled=true;
             const failures:string[]=[];
-            let stopped:any;
+            let stopped: { ok?: boolean; result?: boolean | { handled?: boolean; abortSent?: boolean }; error?: { message?: string } } | undefined;
             try {
               stopped=await chrome.runtime.sendMessage({kind:'request-cancel',scope:{profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId,...(attempt?.requestId?{requestId:attempt.requestId}:{})}});
               if(stopped?.ok===false)throw Error(stopped.error?.message);
             } catch(error) { failures.push(error instanceof Error?error.message:String(error)); }
-            const handled=stopped?.ok===true&&(stopped.result===true||stopped.result?.handled===true);
+            const handled=stopped?.ok===true&&(stopped.result===true||(typeof stopped.result==='object'&&stopped.result?.handled===true));
             if(!handled&&(stopped?.result===false||!attempt?.requestId)){
               try { if(operation&&stopsOperation(operation.id))await bridgeRequest('operation.abort',{operationId:operation.id}); }
               catch(error) { failures.push(error instanceof Error?error.message:String(error)); }
@@ -915,7 +915,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             // A successful background abort must not be sent again: another
             // request may start as soon as that cancellation releases its lock.
             // Bridge/cleanup/discovery failures still get a direct API attempt.
-            if(!(stopped?.ok===true&&stopped.result?.abortSent===true)){
+            if(!(stopped?.ok===true&&typeof stopped.result==='object'&&stopped.result?.abortSent===true)){
               try { await api().abortSession(requireSessionId()); }
               catch(error) { failures.push(error instanceof Error?error.message:String(error)); }
             }

@@ -28,10 +28,26 @@ const AX_HOISTED = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'pr
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 const iso = (ms: number) => new Date(ms).toISOString();
-const describe = (arg: any) => {
+type CdpRemoteObject = { value?: unknown; description?: unknown; unserializableValue?: unknown; type?: unknown };
+type AxProperty = { name: string; value?: { value?: unknown } };
+type AxNode = { nodeId: string | number; parentId?: string | number; ignored?: boolean; role?: { value?: unknown }; name?: { value?: unknown }; value?: { value?: unknown }; properties?: AxProperty[]; childIds?: Array<string | number> };
+type CdpDebugEvent = {
+  timestamp?: number;
+  type?: unknown;
+  args?: unknown[];
+  stackTrace?: { callFrames?: Array<{ url?: unknown; lineNumber?: unknown }> };
+  exceptionDetails?: { exception?: { description?: unknown }; text?: unknown; url?: unknown; lineNumber?: unknown };
+  entry?: { timestamp?: number; level?: unknown; text?: unknown; url?: unknown; lineNumber?: unknown };
+  requestId?: string;
+  redirectResponse?: { status?: unknown };
+  request?: { method?: unknown; url?: unknown };
+  response?: { status?: unknown };
+};
+const describe = (arg: unknown) => {
   if (arg === null || typeof arg !== 'object') return String(arg);
-  if ('value' in arg) return typeof arg.value === 'string' ? arg.value : JSON.stringify(arg.value);
-  return String(arg.description ?? arg.unserializableValue ?? `[${arg.type ?? 'value'}]`);
+  const obj = arg as CdpRemoteObject;
+  if ('value' in obj) return typeof obj.value === 'string' ? obj.value : JSON.stringify(obj.value);
+  return String(obj.description ?? obj.unserializableValue ?? `[${obj.type ?? 'value'}]`);
 };
 const location = (url: unknown, line: unknown) => ({ ...(typeof url === 'string' && url ? { url: clipText(url, URL_CHARS) } : {}), ...(typeof line === 'number' ? { line: line + 1 } : {}) });
 
@@ -79,7 +95,8 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     });
   }
   raw.onDetach(tabId => clear(tabId));
-  raw.onEvent((tabId, method, p: any) => {
+  raw.onEvent((tabId, method, params) => {
+    const p = (params ?? {}) as CdpDebugEvent;
     const records = tabs.get(tabId);
     if (!records) return;
     const fresh = (at: unknown) => typeof at !== 'number' || at >= records.since;
@@ -92,11 +109,11 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     } else if (method === 'Runtime.exceptionThrown' && fresh(p?.timestamp)) {
       const d = p.exceptionDetails ?? {};
       add({ level: 'error', text: clipText(String(d.exception?.description ?? d.text ?? 'Uncaught exception'), TEXT), at: iso(p.timestamp ?? now()), ...location(d.url, d.lineNumber) });
-    } else if (method === 'Log.entryAdded' && fresh(p?.entry?.timestamp)) {
+    } else if (method === 'Log.entryAdded' && p.entry && fresh(p.entry.timestamp)) {
       const e = p.entry;
       add({ level: String(e.level ?? 'info'), text: clipText(String(e.text ?? ''), TEXT), at: iso(e.timestamp ?? now()), ...location(e.url, e.lineNumber) });
     } else if (method === 'Network.requestWillBeSent') {
-      const previous = records.requests.get(p.requestId);
+      const previous = p.requestId ? records.requests.get(p.requestId) : undefined;
       if (previous && typeof p.redirectResponse?.status === 'number') previous.status = p.redirectResponse.status;
       const record: NetworkRecord = { method: String(p.request?.method ?? ''), url: clipText(String(p.request?.url ?? ''), URL_CHARS), status: 'pending', type: String(p.type ?? 'Other') };
       const id = String(p.requestId);
@@ -110,10 +127,10 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
         records.owners.delete(evicted);
       }
     } else if (method === 'Network.responseReceived') {
-      const record = records.requests.get(p.requestId);
+      const record = p.requestId ? records.requests.get(p.requestId) : undefined;
       if (record) { if (typeof p.response?.status === 'number') record.status = p.response.status; if (p.type) record.type = String(p.type); }
     } else if (method === 'Network.loadingFailed') {
-      const record = records.requests.get(p.requestId);
+      const record = p.requestId ? records.requests.get(p.requestId) : undefined;
       if (record) record.status = 'failed';
     }
   });
@@ -129,20 +146,20 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     return { records: out, offset, nextOffset: next < list.length ? next : null, total: list.length };
   }
   async function accessibility(tabId: number, offset: number, maxChars: number, signal: AbortSignal) {
-    const { nodes = [] } = await interruptible(raw.send<{ nodes?: any[] }>(tabId, 'Accessibility.getFullAXTree', {}), signal);
+    const { nodes = [] } = await interruptible(raw.send<{ nodes?: AxNode[] }>(tabId, 'Accessibility.getFullAXTree', {}), signal);
     const byId = new Map(nodes.map(node => [String(node.nodeId), node]));
     const root = nodes.find(node => !node.parentId) ?? nodes[0];
     const lines: string[] = [];
     const quote = (value: unknown) => JSON.stringify(clipText(String(value), 100));
-    const visit = (node: any, depth: number, parentName: string, seen: Set<string>) => {
+    const visit = (node: AxNode | undefined, depth: number, parentName: string, seen: Set<string>) => {
       if (!node || seen.has(String(node.nodeId)) || lines.length >= 20_000) return;
       seen.add(String(node.nodeId));
       const role = String(node.role?.value ?? ''), name = String(node.name?.value ?? '').replace(/\s+/g, ' ').trim();
       const skip = node.ignored || (AX_HOISTED.has(role) && !name) || (role === 'StaticText' && (!name || name === parentName));
       if (!skip) {
         const value = node.value?.value;
-        const props = (node.properties ?? []).filter((p: any) => AX_PROPERTIES.has(p.name) && p.value?.value !== false && p.value?.value !== 'false' && p.value?.value !== undefined)
-          .map((p: any) => p.value.value === true || p.value.value === 'true' ? p.name : `${p.name}=${p.value.value}`);
+        const props = (node.properties ?? []).filter(p => AX_PROPERTIES.has(p.name) && p.value?.value !== false && p.value?.value !== 'false' && p.value?.value !== undefined)
+          .map(p => p.value?.value === true || p.value?.value === 'true' ? p.name : `${p.name}=${p.value?.value}`);
         lines.push(`${'  '.repeat(depth)}- ${role}${name ? ` ${quote(name)}` : ''}${value !== undefined && value !== '' ? ` value=${quote(value)}` : ''}${props.length ? ` ${props.join(' ')}` : ''}`);
       }
       for (const id of node.childIds ?? []) visit(byId.get(String(id)), skip ? depth : depth + 1, skip ? parentName : name, seen);

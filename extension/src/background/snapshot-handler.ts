@@ -9,6 +9,18 @@ import { getTab, interruptible } from './tabs';
 const SNAPSHOT_RESPONSE_BYTES = 28_000;
 const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
+type FrameSnapRecord = {
+    frameId?: number;
+    elementsTotal?: number;
+    elements?: unknown[];
+    text?: { totalChars?: number; content?: string };
+    limits?: string[];
+    diff?: unknown;
+    since?: { diff: boolean; reason?: SinceReason };
+    carried?: unknown;
+    [key: string]: unknown;
+};
+
 export type SnapshotDeps = {
     api: ChromeApi;
     store: SessionStore;
@@ -16,7 +28,7 @@ export type SnapshotDeps = {
     check: (req: Req, signal: AbortSignal) => Promise<void>;
     onPage: <T>(work: () => Promise<T>) => Promise<T>;
     hasFrameBudget: () => boolean;
-    sendFrameSnapshot: (tabId: number, frame: FrameInfo, params: Record<string, unknown>) => Promise<any>;
+    sendFrameSnapshot: (tabId: number, frame: FrameInfo, params: Record<string, unknown>) => Promise<FrameSnapRecord | undefined>;
     asError: (e: unknown) => ProtocolError;
     unanswered: (e: unknown) => boolean;
     errorPage: (url: string | undefined, executed: boolean) => ProtocolError;
@@ -37,7 +49,7 @@ export async function readSnapshot(
     if (since !== undefined && typeof p.query === 'string' && p.query.trim())
         throw new ProtocolError('INVALID_PARAMS', 'since reads what changed in the whole page; omit query.');
     // A slow subresource must not prevent reading an already available DOM.
-    const snapshotId = await deps.store.nextSnapshotId(), results: unknown[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
+    const snapshotId = await deps.store.nextSnapshotId(), results: FrameSnapRecord[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
     const allFrames = (await deps.frames.list(tabId)).map(f => ({ ...f })).sort((a, b) => a.frameId - b.frameId);
     /** Why a frame is read in full although `since` was given, or undefined when it can be compared:
      * only the same document of this operation's tab, as the earlier snapshot read it, is. */
@@ -102,11 +114,11 @@ export async function readSnapshot(
     // A query answers for the whole page: a match in any frame clears every frame's "no match".
     const queryMatched = typeof p.query === 'string' && p.query.trim()
         // Totals count every match, not just the page returned (elementOffset/offset).
-        ? results.some((f: any) => (f.elementsTotal ?? f.elements?.length ?? 0) > 0 || (f.text?.totalChars ?? (f.text?.content ? 1 : 0)) > 0) : undefined;
-    if (queryMatched) for (const f of results as any[]) if (Array.isArray(f.limits)) f.limits = f.limits.filter((l: string) => l !== 'query-no-match');
+        ? results.some(f => (f.elementsTotal ?? f.elements?.length ?? 0) > 0 || (f.text?.totalChars ?? (f.text?.content ? 1 : 0)) > 0) : undefined;
+    if (queryMatched) for (const f of results) if (Array.isArray(f.limits)) f.limits = f.limits.filter(l => l !== 'query-no-match');
     // The answer follows the top document (or the first frame of a later page of frames): compared with
     // the earlier snapshot, or read in full and saying why.
-    const lead = (results as any[]).find(f => f.frameId === 0) ?? (results as any[])[0];
+    const lead = results.find(f => f.frameId === 0) ?? results[0];
     const sinceInfo = since === undefined ? undefined : lead?.diff ? { snapshotId: since, diff: true } : { snapshotId: since, diff: false, reason: lead?.since?.reason ?? 'expired' };
     return {
         snapshotId, ...(queryMatched === undefined ? {} : { queryMatched }), ...(sinceInfo ? { since: sinceInfo } : {}), loading: current.status === 'loading',

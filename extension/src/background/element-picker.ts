@@ -179,15 +179,16 @@ export function elementPicker(api: Pick<ChromeApi, 'sendToFrame'>, frames: Frame
 export function servePicker(runtime: {
     id: string;
     onConnect: { addListener(fn: (port: chrome.runtime.Port) => void): void };
-    onMessage?: { addListener(fn: (message: any, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean | void): void };
+    onMessage?: { addListener(fn: (message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean | void): void };
 }, deps: {
     activeTab(windowId: number | undefined): Promise<chrome.tabs.Tab | undefined>;
     pick(tabId: number, windowId: number | undefined, signal: AbortSignal): Promise<PickResult>;
-    message?(message: any, sender: Sender): Promise<boolean>;
+    message?(message: { kind?: unknown; pickId?: unknown; type?: unknown; fx?: unknown; fy?: unknown }, sender: Sender): Promise<boolean>;
 }) {
     runtime.onMessage?.addListener((message, sender, sendResponse) => {
-        if (!deps.message || !['picker-input', 'picker-cancel', 'picker-interrupt'].includes(message?.kind)) return;
-        void deps.message(message, sender).then(handled => sendResponse({ ok: handled }), () => sendResponse({ ok: false }));
+        const msg = (message && typeof message === 'object' ? message : null) as { kind?: unknown; pickId?: unknown; type?: unknown; fx?: unknown; fy?: unknown } | null;
+        if (!deps.message || typeof msg?.kind !== 'string' || !['picker-input', 'picker-cancel', 'picker-interrupt'].includes(msg.kind)) return;
+        void deps.message(msg, sender).then(handled => sendResponse({ ok: handled }), () => sendResponse({ ok: false }));
         return true;
     });
     runtime.onConnect.addListener(port => {

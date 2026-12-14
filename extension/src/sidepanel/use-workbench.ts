@@ -573,8 +573,12 @@ export function useWorkbench() {
       }, controller.signal).catch(value => recover(value));
       const results = await Promise.allSettled([api.getProviderCatalog(), api.getAgents(), api.getCommands(), api.getSkills(), api.getMcpStatus()]);
       if (revision !== epoch.current) return;
-      const setters = [setCatalog, setAgents, setCommands, setSkills, setMcp] as Array<(value: any) => void>;
-      results.forEach((result, index) => { if (result.status === "fulfilled") setters[index]!(result.value); else fail(result.reason); });
+      const [catalogRes, agentsRes, commandsRes, skillsRes, mcpRes] = results;
+      if (catalogRes?.status === "fulfilled") setCatalog(catalogRes.value as Parameters<typeof setCatalog>[0]); else if (catalogRes) fail(catalogRes.reason);
+      if (agentsRes?.status === "fulfilled") setAgents(agentsRes.value as Data[]); else if (agentsRes) fail(agentsRes.reason);
+      if (commandsRes?.status === "fulfilled") setCommands(commandsRes.value as Data[]); else if (commandsRes) fail(commandsRes.reason);
+      if (skillsRes?.status === "fulfilled") setSkills(skillsRes.value as Data[]); else if (skillsRes) fail(skillsRes.reason);
+      if (mcpRes?.status === "fulfilled") setMcp(mcpRes.value as Data); else if (mcpRes) fail(mcpRes.reason);
       await chrome.storage.local.set({ lastProfileId: id, [`recentSession:${id}`]: selected.current });
       if (revision !== epoch.current) return;
       if (!syncedOnOnline) await resync();
