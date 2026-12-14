@@ -606,9 +606,6 @@ impl Manager {
         let profile = self.profile(id)?; // Re-read under the cross-process lock before persisting ownership.
         if profile.kind == Kind::External {
             let url = profile.external_url()?.to_string();
-            // External status is read-only: release profile/file locks before waiting on network I/O.
-            drop(_operation);
-            drop(_guard);
             return Ok(match health(&url, profile.username.as_deref(), profile.password.as_deref(), false, None, &self.verified_docs).await {
                 Ok(found) => json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
                 Err(error) => json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),

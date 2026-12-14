@@ -630,7 +630,7 @@ describe("OpenCodeV2Adapter & normalization", () => {
   });
 
   it("rejects path traversal and absolute paths in readFileContent before fetching", async () => {
-    const fetcher = vi.fn(async () => new Response("ok", { status: 200, headers: { "content-type": "text/plain" } }));
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => new Response("ok", { status: 200, headers: { "content-type": "text/plain" } }));
     const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher);
     for (const bad of ["../../session/123", "../secret", "a/../b", "/etc/passwd", "C:\\Windows\\win.ini", "", "a//b"]) {
       await expect(client.readFileContent(bad)).rejects.toThrow(/상대 경로/);
