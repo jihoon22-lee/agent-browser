@@ -9,7 +9,8 @@ import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
-import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
+import { useTheme } from "../theme/themes";
+import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
 import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
 import { TargetPicker } from './TargetPicker';
@@ -50,10 +51,6 @@ const BUILTIN_COMMANDS: Record<string, string> = {
   commands: "커맨드 목록 열기",
   compact: "현재 대화 컨텍스트 압축",
 };
-function formatCost(cost: number | null): string {
-  if (cost === null) return "";
-  return cost === 0 ? "$0" : cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
-}
 function renderDiffLines(text: string) {
   return text.split("\n").map((line, i) => {
     const cls = line.startsWith("+++") || line.startsWith("---") ? "diff-meta"
@@ -639,7 +636,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   // request is live and its close or dialog call is the one waiting.
   const confirming = requestHeld && awaitsConfirmation(messages);
   const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
-  const tokenLine = (value: Data | null) => value ? `입력 ${value.input.toLocaleString()} · 출력 ${value.output.toLocaleString()} · 추론 ${value.reasoning.toLocaleString()} · 캐시 읽기 ${value.cache.read.toLocaleString()} / 쓰기 ${value.cache.write.toLocaleString()}` : "정보 없음";
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
   sessionHandlers.current = {
     select: session => void perform(() => selectSession(session)),
@@ -935,84 +931,24 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const serverTokens = sessionTokenTotals(currentSession?.tokens);
   const sessionTokens = serverTokens ?? usage.session;
   const liveSessionCost = typeof currentSession?.cost === "number" && Number.isFinite(currentSession.cost) && (serverTokens || usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
-  const usagePanel = <details className="workspace-section"><summary>사용량·컨텍스트</summary><dl className="usage"><dt>최근 호출</dt><dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd><dt>현재 사용자 요청 합계</dt><dd>{tokenLine(usage.request)}{usage.requestCost !== null ? ` · 비용 ${formatCost(usage.requestCost)}` : ""}</dd><dt>세션 누적</dt><dd>{tokenLine(sessionTokens)}{liveSessionCost !== null ? ` · 비용 ${formatCost(liveSessionCost)}` : ""}</dd><dt>현재 컨텍스트</dt><dd>{usage.context.tokens === null ? "정보 없음" : `${usage.context.tokens.toLocaleString()} 토큰 · 최근 호출 기반 추정`}{usage.context.limit !== null ? ` / 모델 한도 ${usage.context.limit.toLocaleString()}` : " / 모델 한도 정보 없음"}{usage.context.modelChanged ? " · 모델 변경 후 새 호출 대기" : ""}</dd><dt>압축</dt><dd>{({ none: "없음", pending: "진행 중", completed: "완료", failed: "실패" } as Data)[usage.compaction]}</dd></dl>
-    {wb.usageLimits && (
-      <div className="usage-limits" aria-label="워크스페이스 사용 한도">
-        <h4>워크스페이스 사용 한도</h4>
-        {wb.usageLimits.go && (
-          <div className="limit-meters">
-            {(["rolling", "weekly", "monthly"] as const).map(windowKey => {
-              const meter = wb.usageLimits!.go?.[windowKey];
-              if (!meter || typeof meter.percent !== "number") return null;
-              const pct = Math.max(0, Math.min(100, Math.round(meter.percent)));
-              const label = windowKey === "rolling" ? "단기 한도" : windowKey === "weekly" ? "주간 한도" : "월간 한도";
-              return (
-                <div key={windowKey} className={`limit-row${meter.limited ? " limited" : ""}`}>
-                  <span className="limit-label">{label}</span>
-                  <span className="limit-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
-                  <span className="limit-value">{pct}%{meter.limited ? " · 제한" : ""}</span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {Array.isArray(wb.usageLimits.budgets) && wb.usageLimits.budgets.length > 0 && (
-          <div className="limit-meters">
-            {wb.usageLimits.budgets.map((budget: Data, idx: number) => {
-              const spent = Number(budget.spent ?? 0);
-              const limit = Number(budget.limit ?? 0);
-              const pct = limit > 0 ? Math.max(0, Math.min(100, Math.round((spent / limit) * 100))) : 0;
-              return (
-                <div key={budget.id ?? idx} className={`limit-row${pct >= 100 ? " limited" : ""}`}>
-                  <span className="limit-label">{budget.coverage === "all" ? "전체 예산" : `예산 #${idx + 1}`}</span>
-                  <span className="limit-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
-                  <span className="limit-value">{formatCost(spent)} / {formatCost(limit)}</span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {wb.usageLimits.cost && typeof wb.usageLimits.cost.limit === "number" && wb.usageLimits.cost.limit > 0 && (
-          <div className="limit-meters">
-            <div className="limit-row">
-              <span className="limit-label">비용 한도</span>
-              <span className="limit-bar" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, Math.round((Number(wb.usageLimits.cost.used ?? 0) / wb.usageLimits.cost.limit) * 100)))}%` }} /></span>
-              <span className="limit-value">{formatCost(Number(wb.usageLimits.cost.used ?? 0))} / {formatCost(wb.usageLimits.cost.limit)}</span>
-            </div>
-          </div>
-        )}
-      </div>
-    )}
-    <button disabled={!model || !wb.sessionId || running} onClick={() => void perform(compact)}>지금 컨텍스트 압축</button></details>;
+  const usagePanel = (
+    <UsagePanel
+      usage={usage}
+      sessionTokens={sessionTokens}
+      liveSessionCost={liveSessionCost}
+      usageLimits={wb.usageLimits}
+      canCompact={Boolean(model && wb.sessionId && !running)}
+      onCompact={() => void perform(compact)}
+    />
+  );
   const savedPermissionsPanel = wb.apiVersion === "v2" && wb.capabilities.savedPermissions ? (
-    <details className="workspace-section">
-      <summary>저장된 권한 규칙 ({wb.savedPermissions.length})</summary>
-      {wb.savedPermissions.length === 0 ? (
-        <p className="muted">항상 허용으로 저장된 권한 규칙이 없습니다.</p>
-      ) : (
-        <ul className="saved-permissions-list">
-          {wb.savedPermissions.map((rule: Data) => (
-            <li key={rule.id} className="saved-permission-item">
-              <div className="saved-permission-info">
-                <strong>{rule.action ?? rule.permission ?? "권한"}</strong>
-                <code title={rule.resource ?? ""}>{rule.resource ?? "*"}</code>
-              </div>
-              <button
-                type="button"
-                className="quiet"
-                aria-label={`권한 규칙 삭제: ${rule.action ?? rule.id}`}
-                onClick={() => void perform(async () => {
-                  await api().deleteSavedPermission?.(rule.id);
-                  await wb.refreshSavedPermissions();
-                })}
-              >
-                삭제
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </details>
+    <SavedPermissionsPanel
+      rules={wb.savedPermissions}
+      onDelete={id => void perform(async () => {
+        await api().deleteSavedPermission?.(id);
+        await wb.refreshSavedPermissions();
+      })}
+    />
   ) : null;
   const tasksPanel = <details className="workspace-section"><summary>작업·하위 작업·파일 변경</summary><ul>{wb.todos.map((todo, index) => <li key={index}>{todo.status} · {todo.content} <small>{todo.priority}</small></li>)}</ul>{wb.children.map(child => <button key={child.id} onClick={() => void perform(() => selectSession(child))}>{child.title} · 하위 세션 열기</button>)}{wb.diff.map((file, index) => {
         const diffText = file.patch ?? (file.before !== undefined ? `--- 이전\n${file.before}\n+++ 이후\n${file.after ?? ""}` : JSON.stringify(file, null, 2));
@@ -1079,7 +1015,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
         <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
-        <div className="theme-panel" hidden={drawer !== "theme"}><p className="muted">화면 밝기와 취향에 맞는 색을 선택하세요.</p><label>테마<select aria-label="테마" value={theme} onChange={event => chooseTheme(event.target.value)}>{(["system", ...THEMES] as const).map(name => <option key={name} value={name}>{themeNames[name]}</option>)}</select></label><div className="theme-grid">{THEMES.map(name => { const colors = themeTokens(name); return <button key={name} className="theme-card" aria-pressed={theme === name} onClick={() => chooseTheme(name)}><span className="theme-preview" style={{ background: colors["--canvas"] }} aria-hidden="true"><span style={{ background: colors["--surface"], borderColor: colors["--control-border"] }}><i style={{ background: colors["--accent"] }} /><i style={{ background: colors["--text"] }} /><i style={{ background: colors["--muted"] }} /></span></span><strong>{themeNames[name].split(" · ")[0]}</strong><small>{themeNames[name].split(" · ")[1]}</small></button>; })}</div><p className="theme-credit">Catppuccin 색상 · MIT License</p></div>
+        <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
       </aside>
     </div>
     <div id="view-sessions" className="sessions-view view-scroll" role="tabpanel" aria-labelledby="tab-sessions" hidden={view !== "sessions"}>{sessionsPanel}</div>
