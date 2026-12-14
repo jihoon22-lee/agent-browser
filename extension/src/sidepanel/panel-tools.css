@@ -113,3 +113,7 @@
 .resume-preview label { margin-top: 5px; }
 .resume-preview textarea { display: block; width: 100%; margin-top: 3px; resize: vertical; }
 .resume-preview .toolbar { flex-wrap: wrap; }
+.save-check { margin: 10px 0; padding: 2px 9px; min-width: 0; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
+.save-check legend { font-weight: 600; }
+.save-check select { width: 100%; min-width: 0; }
+.save-check p { font-size: 11px; line-height: 1.55; margin: 7px 0; }

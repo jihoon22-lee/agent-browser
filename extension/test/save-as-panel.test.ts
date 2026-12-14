@@ -113,6 +113,20 @@ describe("save as command or skill", () => {
     expect(api.writeProjectFile).not.toHaveBeenCalled();
   });
 
+  it("an edit while a name check is in flight cannot bring the old preview back", async () => {
+    const {api} = fakeApi();
+    let finish!: () => void;
+    const held = new Promise<void>(resolve=>{finish=resolve;});
+    api.getCommands.mockImplementationOnce(async()=>{await held;return [];});
+    render(props(api));
+    open(); type("이름","weekly-report");
+    await press("미리 보기");
+    type("내용","새로 입력한 내용");
+    await act(async()=>{finish(); await held;});
+    expect(preview()).toBeNull();
+    expect(api.writeProjectFile).not.toHaveBeenCalled();
+  });
+
   it("drops the preview on any edit and when the connection changes, so nothing confirmed goes elsewhere", async () => {
     const { api } = fakeApi();
     render(props(api));

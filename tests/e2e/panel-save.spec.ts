@@ -207,3 +207,25 @@ test("S03 v1 has no file-write API: the panel shows the path and content to copy
   // Nothing is written and OpenCode is never asked to reload its instance.
   expect(v1.state.requests.filter(request => /dispose|write/.test(request.path))).toEqual([]);
 });
+
+test("S04 completion checks invalidate a preview on edit and are included in the confirmed file", async()=>{
+  await openPanel("v2",320);
+  await openSave();
+  await fill("스킬","verified-check","완료 확인","항목을 선택하고 확인한다.");
+  await section().getByLabel("예상 결과",{exact:true}).fill("상품 상태가 완료로 변경");
+  await section().getByLabel("검증 조건",{exact:true}).selectOption("option");
+  await section().getByLabel("대상 필드 이름").fill("상품 상태");
+  await section().getByLabel("확인할 값").fill("판매 중");
+  await section().getByRole("button",{name:"미리 보기",exact:true}).click();
+  await expect(preview()).toContainText('{"option":"판매 중"}');
+  await section().getByLabel("확인할 값").fill("완료");
+  await expect(preview()).toHaveCount(0);
+  await section().getByRole("button",{name:"미리 보기",exact:true}).click();
+  await expect(preview()).toContainText('{"option":"완료"}');
+  const text = await shown(preview());
+  expect(await fit(320,".save-check, .save-check :is(input, select, label, p)")).toEqual({overflow:0,bad:[]});
+  const before = writes().length;
+  await preview().getByRole("button",{name:"이 내용으로 저장"}).click();
+  await expect.poll(()=>writes().length).toBe(before+1);
+  expect(writes().at(-1)?.body).toBe(text);
+});
