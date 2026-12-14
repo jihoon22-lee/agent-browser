@@ -8,6 +8,7 @@ dist/
 /tests/e2e/.artifacts/
 /test-results/
 /playwright-report/
+coverage/
 *.log
 # Local-only config and secrets
 .env
