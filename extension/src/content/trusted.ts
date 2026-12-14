@@ -1,4 +1,4 @@
-import { cancellationError, checkCancelled, type CommandScope } from './cancellation';
+import { checkCancelled, type CommandScope } from './cancellation';
 import { ProtocolError } from '../protocol/errors';
 import { agentEvents, asAgentInput } from './user-input';
 

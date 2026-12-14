@@ -67,12 +67,15 @@ jobs:
           git diff --check
       - name: Rust unit and integration tests (Linux)
         run: cargo test --offline --locked -p agent-browser-bridge
-      - name: Rust lint (warnings fail the build)
-        run: cargo clippy --offline --locked -p agent-browser-bridge --all-targets -- -D warnings
+      - name: Rust format and lint (warnings fail the build)
+        run: |
+          cargo fmt --manifest-path bridge/Cargo.toml -- --check
+          cargo clippy --offline --locked -p agent-browser-bridge --all-targets -- -D warnings
       - name: Build Linux test Bridge
         run: cargo build --offline --locked -p agent-browser-bridge
-      - name: Extension unit tests
+      - name: Extension lint and unit tests
         run: |
+          pnpm --filter agent-browser-extension lint
           pnpm --filter agent-browser-extension test
           pnpm --filter agent-browser-extension test:stress
       - name: Build extension and check E2E types

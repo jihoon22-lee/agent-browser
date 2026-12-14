@@ -129,9 +129,9 @@ it("Esc in the page cancels through the background and is swallowed; other keys 
   const other = new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true });
   document.body.dispatchEvent(other);
   expect(page).toHaveBeenCalledTimes(1);
-  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-  document.body.dispatchEvent(escape);
-  expect(escape.defaultPrevented).toBe(true);
+  const escEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(escEvent);
+  expect(escEvent.defaultPrevented).toBe(true);
   expect(page).toHaveBeenCalledTimes(1);
   expect(sent).toEqual([{ kind: "picker-cancel", pickId: "p1" }]);
   document.removeEventListener("keydown", page);

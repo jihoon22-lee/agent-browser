@@ -2,7 +2,6 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AGENT_BROWSER_CATALOG_ID, parseA2uiBlock } from "../src/sidepanel/a2ui/parser";
 import { A2uiCard } from "../src/sidepanel/a2ui/A2uiCard";
-import { A2UI_SKILL_MARKDOWN, A2UI_SYSTEM_PROMPT } from "../src/sidepanel/a2ui/skill";
 import { SafeMarkdown } from "../src/sidepanel/SafeMarkdown";
 
 let host: HTMLDivElement, root: Root;

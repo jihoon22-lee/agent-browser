@@ -76,7 +76,6 @@ describe("the composer's element picker", () => {
     return { errors, picked, notices };
   }
   const button = () => container.querySelector("button")!;
-  const click = () => act(() => button().click());
 
   it("asks the background for a pick in the tab the person looks at in the panel's window, and attaches the answer as an observation file", async () => {
     const { picked, notices } = mount();
@@ -104,9 +103,9 @@ describe("the composer's element picker", () => {
     const { picked, notices } = mount();
     await act(async () => { button().click(); });
     expect(ports[0]!.postMessage).toHaveBeenCalledWith({ kind: "start" });
-    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    await act(async () => { document.dispatchEvent(escape); });
-    expect(escape.defaultPrevented).toBe(true);
+    const escEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => { document.dispatchEvent(escEvent); });
+    expect(escEvent.defaultPrevented).toBe(true);
     expect(ports[0]!.disconnect).toHaveBeenCalled();
     expect(notices.at(-1)).toBe("요소 선택을 취소했습니다.");
     expect(button().textContent).toBe("요소 선택");

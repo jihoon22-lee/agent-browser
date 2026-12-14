@@ -21,13 +21,13 @@ function compareCell(a: string, b: string): number {
 }
 
 function toMarkdownTable(columns: string[], rows: string[][]): string {
-  const escape = (cell: string) => cell.replaceAll("|", "\\|").replaceAll("\n", " ");
+  const escapeCell = (cell: string) => cell.replaceAll("|", "\\|").replaceAll("\n", " ");
   const header = columns.length ? columns : rows[0]?.map((_, idx) => `열 ${idx + 1}`) ?? [];
   if (!header.length) return "";
   const lines = [
-    `| ${header.map(escape).join(" | ")} |`,
+    `| ${header.map(escapeCell).join(" | ")} |`,
     `| ${header.map(() => "---").join(" | ")} |`,
-    ...rows.map(row => `| ${header.map((_, idx) => escape(row[idx] ?? "")).join(" | ")} |`),
+    ...rows.map(row => `| ${header.map((_, idx) => escapeCell(row[idx] ?? "")).join(" | ")} |`),
   ];
   return lines.join("\n");
 }

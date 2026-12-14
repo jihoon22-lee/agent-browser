@@ -271,7 +271,7 @@ export class OpenCodeV2Adapter implements AgentClient {
       try {
         const doc = await this.request<{ paths?: Record<string, unknown> }>("GET", "/openapi.json", { timeoutMs: 10_000 });
         const paths = doc?.paths ?? {};
-        this._capabilities = { ...this._capabilities, ...OpenCodeV2Adapter.panelCapabilities(p => Object.prototype.hasOwnProperty.call(paths, p)) };
+        this._capabilities = { ...this._capabilities, ...OpenCodeV2Adapter.panelCapabilities(p => Object.hasOwn(paths, p)) };
       } catch { /* unknown for now: the next call reads again */ }
       finally { this.panelProbe = null; }
       return this._capabilities;
@@ -286,7 +286,7 @@ export class OpenCodeV2Adapter implements AgentClient {
       try {
         const doc = await this.request<{ paths?: Record<string, unknown> }>("GET", "/openapi.json", { timeoutMs: 10_000 });
         const paths = doc?.paths ?? {};
-        const has = (p: string) => Object.prototype.hasOwnProperty.call(paths, p);
+        const has = (p: string) => Object.hasOwn(paths, p);
         this._capabilities = {
           ...this._capabilities,
           ...OpenCodeV2Adapter.panelCapabilities(has),

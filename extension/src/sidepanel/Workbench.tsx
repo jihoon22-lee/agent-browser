@@ -11,7 +11,7 @@ import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { THEMES, themeNames, themeTokens, useTheme } from "../theme/themes";
 import type { Operation } from "./status-store";
-import { completedRequest, finishRequest, leaseOf, resolveRequestTarget, type RequestLease } from './request-target';
+import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
 import { TargetPicker } from './TargetPicker';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
 import type { ConnStatus } from "../background/bridge-connection";
@@ -287,7 +287,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     if (preferred && !selected && models.length) setNotice("이전 모델은 현재 환경에서 사용할 수 없습니다. 다음 메시지에 사용할 모델을 직접 선택하세요.");
     if (selected) setModelKey(`${selected.providerID}/${selected.id}`); else setModelKey("");
     const nextVariant = current?.variant ?? "";
-    setVariant(nextVariant && selected?.variants && Object.prototype.hasOwnProperty.call(selected.variants, nextVariant) ? nextVariant : "");
+    setVariant(nextVariant && selected?.variants && Object.hasOwn(selected.variants, nextVariant) ? nextVariant : "");
     setAgent(currentSession?.agent ?? lastUser?.agent ?? wb.agents.find(item => !item.hidden && ["primary", "all"].includes(item.mode))?.name ?? "");
   }, [wb.sessionId, wb.profileId, currentSession?.id, messages.length, models, wb.agents]);
   useEffect(() => {
