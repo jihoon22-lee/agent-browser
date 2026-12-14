@@ -876,14 +876,16 @@ export class OpenCodeV2Adapter implements AgentClient {
           cache: "no-store",
           credentials: "omit",
         });
-        clearTimeout(connectTimer);
         if (!response.ok) {
           const text = await response.text();
+          clearTimeout(connectTimer);
           let body: unknown = text;
           try { body = text ? JSON.parse(text) : text; } catch { /* plain text */ }
           throw new OpenCodeApiError(response.status, body);
         }
+        clearTimeout(connectTimer);
         if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+          await response.body?.cancel().catch(() => {});
           throw new Error("OpenCode 이벤트 스트림을 열 수 없습니다.");
         }
         onConnection(true);
@@ -896,7 +898,7 @@ export class OpenCodeV2Adapter implements AgentClient {
             seen.add(raw.id);
             if (seen.size > 2048) seen.delete(seen.values().next().value!);
           }
-          onEvent(normalizeV2Event(raw));
+          try { onEvent(normalizeV2Event(raw)); } catch { /* isolate consumer errors from healthy SSE transport */ }
         }
       } catch (error) {
         clearTimeout(connectTimer);
@@ -945,12 +947,14 @@ export class OpenCodeV2Adapter implements AgentClient {
           cache: "no-store",
           credentials: "omit",
         });
-        clearTimeout(connectTimer);
         if (!response.ok) {
           const text = await response.text().catch(() => "");
+          clearTimeout(connectTimer);
           throw new OpenCodeApiError(response.status, text);
         }
+        clearTimeout(connectTimer);
         if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+          await response.body?.cancel().catch(() => {});
           throw new Error("OpenCode 세션 로그 스트림을 열 수 없습니다.");
         }
         retry = 0;
@@ -958,15 +962,16 @@ export class OpenCodeV2Adapter implements AgentClient {
           if (signal.aborted) break;
           if (raw.type === "log.synced") {
             const seq = typeof (raw as Data).seq === "number" ? (raw as Data).seq : typeof raw.data?.seq === "number" ? raw.data.seq : currentAfter;
+            try { onSynced(seq); } catch { /* isolate consumer errors */ }
             if (seq > currentAfter) currentAfter = seq;
-            onSynced(seq);
             continue;
           }
           const ev = normalizeV2Event(raw);
-          if (typeof ev.durable?.seq === "number" && ev.durable.seq > currentAfter) {
+          let handled = true;
+          try { onEvent(ev); } catch { handled = false; }
+          if (handled && typeof ev.durable?.seq === "number" && ev.durable.seq > currentAfter) {
             currentAfter = ev.durable.seq;
           }
-          onEvent(ev);
         }
       } catch (error) {
         clearTimeout(connectTimer);

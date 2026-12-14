@@ -234,20 +234,28 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       }
     },
     /** A saved request whose session waits for the user's answer; only a hint, so it never throws. */
-    attention:async():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
-      try {
-        for(const saved of await leases()){
-          const api=await client(saved).catch(()=>null);
-          if(!api)continue;
-          const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
-          const mine=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
-          // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
-          if(mine(questions)||(Array.isArray(questions)&&questions.some(isBrowserConfirmation)))return {waiting:true,kind:'question'};
-          if(mine(permissions))return {waiting:true,kind:'permission'};
-        }
-        return {waiting:false};
-      } catch { return {waiting:false}; }
-    },
+    attention:(()=>{
+      let inflight:Promise<{waiting:boolean;kind?:'question'|'permission'}>|null=null;
+      return ():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
+        if(inflight)return inflight;
+        const run=(async():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
+          try {
+            for(const saved of await leases()){
+              const api=await client(saved).catch(()=>null);
+              if(!api)continue;
+              const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
+              const mine=(items:any[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
+              // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
+              if(mine(questions)||(Array.isArray(questions)&&questions.some(isBrowserConfirmation)))return {waiting:true,kind:'question'};
+              if(mine(permissions))return {waiting:true,kind:'permission'};
+            }
+            return {waiting:false};
+          } catch { return {waiting:false}; }
+        })().finally(()=>{ if(inflight===run)inflight=null; });
+        inflight=run;
+        return run;
+      };
+    })(),
     reconcile:async()=>{
       // Asked again while a pass runs (the panel closing mid-pass): one more pass follows, so the request is not lost.
       if(polling){again=true;return false;}

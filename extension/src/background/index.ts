@@ -89,6 +89,7 @@ let marked: Set<number> | null = null, marking: Promise<unknown> = Promise.resol
 const markerApi = { executeScript: (tabId: number, func: (...args: any[]) => void, args: [boolean, string]) => chrome.scripting.executeScript({ target: { tabId }, func, args }) };
 /** Frames this browser's operation tabs; serialized so quick status bursts cannot interleave. */
 const refreshMarkers = () => { marking = marking.then(async () => {
+  if (lastStatus.state !== "connected" && !everConnected) return;
   const { clientId } = await chrome.storage.local.get("clientId");
   const mine = ownOperations(clientId);
   const webTabs = async () => (await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })).map(tab => tab.id).filter((id): id is number => Number.isInteger(id));
@@ -137,9 +138,13 @@ const reconcile=()=>{
   void requests.reconcile().catch(()=>{});
   void requests.attention().then(found=>{ if(found.waiting!==waiting){ waiting=found.waiting; refreshBadge(); } });
 };
-// Keep alarms compatible with the existing minimum Chrome 116 and recover if cleared.
-void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
-void chrome.alarms.create('panel-request-reconcile',{periodInMinutes:1});
+// Keep alarms compatible with the existing minimum Chrome 116 and recover only if missing
+// (unconditional create() on every SW wake-up resets the next fire time and can starve alarms).
+const ensureAlarm = (name: string) => void chrome.alarms.get(name).then(existing => {
+  if (!existing) void chrome.alarms.create(name, { periodInMinutes: 1 });
+}).catch(() => {});
+ensureAlarm("bridge-keepalive");
+ensureAlarm('panel-request-reconcile');
 setInterval(reconcile,15_000);
 // Chrome 141+/142+: the same cleanup right when the side panel opens or closes; the polling above stays on.
 watchPanelLifecycle(reconcile);
@@ -151,9 +156,9 @@ chrome.alarms.onAlarm.addListener((a) => {
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.trustedInput || changes.advancedBrowser || changes.clientId)) {
-    if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;advanced.clear();if(!advancedEnabled)debugRecords.reset();}
+    if(changes.advancedBrowser){advancedEnabled=changes.advancedBrowser.newValue===true;if(advancedEnabled)advanced.clear();else{advanced.reset();debugRecords.reset();}}
     if (changes.trustedInput) trustedEnabled = changes.trustedInput.newValue === true;
-    if (typeof changes.clientId?.newValue === "string") ownClientId = changes.clientId.newValue;
+    if (changes.clientId) ownClientId = typeof changes.clientId.newValue === "string" ? changes.clientId.newValue : undefined;
     syncTrusted(); syncGroups(); refreshMarkers(); reportTools();
   }
   if (area === "local" && changes.webmcp) { webmcpEnabled = changes.webmcp.newValue === true; reportTools(); }

@@ -43,19 +43,27 @@ const location = (url: unknown, line: unknown) => ({ ...(typeof url === 'string'
  */
 export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (tabId: number) => Promise<boolean>, now: () => number = Date.now) {
   const tabs = new Map<number, TabRecords>();
+  const starting = new Map<number, Promise<TabRecords>>();
   /** Appends, and returns the oldest item when the ring was full. */
   const ring = <T>(list: T[], item: T): T | undefined => { list.push(item); return list.length > RING ? list.shift() : undefined; };
-  function start(tabId: number) {
-    const existing = tabs.get(tabId);
-    if (existing) return Promise.resolve(existing);
+  function start(tabId: number): Promise<TabRecords> {
+    const existing = starting.get(tabId);
+    if (existing) return existing;
+    const ready = tabs.get(tabId);
+    if (ready) return Promise.resolve(ready);
     const records: TabRecords = { since: now(), console: [], network: [], requests: new Map(), owners: new Map(), droppedConsole: 0, droppedNetwork: 0, releasing: false, again: false };
     tabs.set(tabId, records);
     // We never read bodies: zero buffers (accepted by Chrome 156 and 158) keep none for Network.getResponseBody,
     // and post data is not attached to events.
-    return Promise.all([raw.send(tabId, 'Runtime.enable'), raw.send(tabId, 'Log.enable'), raw.send(tabId, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 })])
-      .then(() => records, error => { if (tabs.get(tabId) === records) tabs.delete(tabId); throw error; });
+    const promise = Promise.all([raw.send(tabId, 'Runtime.enable'), raw.send(tabId, 'Log.enable'), raw.send(tabId, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 })])
+      .then(
+        () => { if (starting.get(tabId) === promise) starting.delete(tabId); return records; },
+        error => { if (starting.get(tabId) === promise) starting.delete(tabId); if (tabs.get(tabId) === records) tabs.delete(tabId); throw error; },
+      );
+    starting.set(tabId, promise);
+    return promise;
   }
-  const clear = (tabId: number) => { tabs.delete(tabId); };
+  const clear = (tabId: number) => { starting.delete(tabId); tabs.delete(tabId); };
   /**
    * Each console event holds its arguments for this debugger session until released, past the 1,000
    * messages Chrome itself keeps: the text is already recorded, so let them go. Only this session's
@@ -157,8 +165,18 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
       attach: async (tabId: number) => { await raw.attach(tabId); if (enabled() && advancedAvailable()) void start(tabId).catch(() => {}); },
       detach: async (tabId: number) => { clear(tabId); return raw.detach(tabId); },
     } satisfies DebuggerApi,
-    /** Advanced features were turned off: nothing recorded so far is kept. */
-    reset: () => tabs.clear(),
+    /** Advanced features were turned off: disable domains and release V8 console handles on still-attached tabs. */
+    reset: () => {
+      const tabIds = new Set<number>([...tabs.keys(), ...starting.keys()]);
+      starting.clear();
+      tabs.clear();
+      for (const tabId of tabIds) {
+        void raw.send(tabId, 'Runtime.releaseObjectGroup', { objectGroup: 'console' }).catch(() => {});
+        void raw.send(tabId, 'Runtime.disable').catch(() => {});
+        void raw.send(tabId, 'Log.disable').catch(() => {});
+        void raw.send(tabId, 'Network.disable').catch(() => {});
+      }
+    },
     async handle(req: Req, signal: AbortSignal) {
       const p = req.params, tabId = Number(p.tabId), kind = String(p.kind);
       if (!advancedAvailable() || !enabled()) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_ADVANCED);
