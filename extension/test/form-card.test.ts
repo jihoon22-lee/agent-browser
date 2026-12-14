@@ -167,4 +167,33 @@ describe("FormCard unified v2 Form renderer", () => {
     await act(async () => submitBtn.click());
     expect(onReplyForm).toHaveBeenCalledWith(request, { mode: "fast" });
   });
+
+  it("ignores unsafe ReDoS field patterns and guards submit/cancel against concurrent double invocation", async () => {
+    let release!: () => void;
+    const onReplyForm = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    const request = {
+      id: "frm_safe",
+      sessionID: "ses_1",
+      title: "안전 검증",
+      fields: [
+        { key: "code", type: "string", title: "코드", required: true, pattern: "(a+)+$" },
+      ],
+    };
+    await act(async () => root.render(createElement(FormCard, { request, onReplyForm })));
+    const input = host.querySelector<HTMLInputElement>("input[type=text]")!;
+    const started = performance.now();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "a".repeat(32) + "!");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(performance.now() - started).toBeLessThan(200);
+    const submitBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "답변 제출")!;
+    // Rapid double click inside one act before React commits disabled state must only invoke once.
+    await act(async () => {
+      submitBtn.click();
+      submitBtn.click();
+    });
+    expect(onReplyForm).toHaveBeenCalledTimes(1);
+    await act(async () => { release(); });
+  });
 });

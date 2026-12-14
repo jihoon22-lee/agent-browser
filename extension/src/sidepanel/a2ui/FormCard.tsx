@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ExternalIcon, SparkleIcon } from "../Icons";
 import { safeLink } from "../SafeMarkdown";
 import type { Data } from "../workbench-state";
@@ -24,6 +24,72 @@ export function evaluateFormWhen(when: unknown, values: Record<string, unknown>)
     if (op === "neq" && equal) return false;
   }
   return true;
+}
+
+const MAX_REGEX_PATTERN_LENGTH = 256;
+const MAX_REGEX_INPUT_LENGTH = 4096;
+
+/** Rejects regex patterns prone to catastrophic backtracking (nested quantifiers, backreferences, overlapping alternations). */
+export function isSafeRegexPattern(pattern: string): boolean {
+  if (!pattern || pattern.length > MAX_REGEX_PATTERN_LENGTH) return false;
+  if (/\\[1-9]/.test(pattern) || /\(\?[<=!]/.test(pattern)) return false;
+  let inClass = false;
+  let escaped = false;
+  const groupHasQuantifier: boolean[] = [false];
+  const groupHasAlt: boolean[] = [false];
+  let prevWasQuantifier = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (escaped) { escaped = false; prevWasQuantifier = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (inClass) {
+      if (ch === "]") { inClass = false; prevWasQuantifier = false; }
+      continue;
+    }
+    if (ch === "[") { inClass = true; prevWasQuantifier = false; continue; }
+    if (ch === "(") {
+      groupHasQuantifier.push(false);
+      groupHasAlt.push(false);
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === "|") {
+      groupHasAlt[groupHasAlt.length - 1] = true;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === ")") {
+      if (groupHasQuantifier.length <= 1) return false;
+      const innerQuant = groupHasQuantifier.pop()!;
+      const innerAlt = groupHasAlt.pop()!;
+      const next = pattern[i + 1];
+      const quantified = next === "+" || next === "*" || next === "{";
+      if (quantified && (innerQuant || innerAlt)) return false;
+      if (innerQuant) groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === "+" || ch === "*" || ch === "{") {
+      if (prevWasQuantifier) return false;
+      groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      prevWasQuantifier = true;
+      if (ch === "{") {
+        const close = pattern.indexOf("}", i + 1);
+        if (close < 0) return false;
+        const body = pattern.slice(i + 1, close);
+        const maxPart = body.includes(",") ? body.split(",")[1] : body;
+        if (maxPart && Number(maxPart) > 100) return false;
+        i = close;
+      }
+      continue;
+    }
+    if (ch === "?") {
+      // Allow lazy modifier immediately after a quantifier (+?, *?, ??), reject chaining after that.
+      continue;
+    }
+    prevWasQuantifier = false;
+  }
+  return !inClass && !escaped && groupHasQuantifier.length === 1;
 }
 
 function validateField(field: Data, value: unknown): string | null {
@@ -73,7 +139,7 @@ function validateField(field: Data, value: unknown): string | null {
   if (field.format === "uri" && !safeLink(text)) {
     return "올바른 HTTP(S) URL을 입력하세요.";
   }
-  if (typeof field.pattern === "string" && field.pattern) {
+  if (typeof field.pattern === "string" && field.pattern && text.length <= MAX_REGEX_INPUT_LENGTH && isSafeRegexPattern(field.pattern)) {
     try {
       if (!new RegExp(field.pattern).test(text)) return "입력 형식이 올바르지 않습니다.";
     } catch { /* ignore invalid server regex */ }
@@ -106,6 +172,7 @@ export function FormCard({
   const [customMulti, setCustomMulti] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   const visibleFields = useMemo(
     () => fields.filter(f => !f.hidden && evaluateFormWhen(f.when, values)),
@@ -133,6 +200,7 @@ export function FormCard({
   );
 
   const submit = async () => {
+    if (busyRef.current) return;
     setTouched(true);
     if (Object.keys(fieldErrors).length > 0) return;
     const answer: Record<string, unknown> = {};
@@ -151,15 +219,18 @@ export function FormCard({
         if (text !== "" || f.required) answer[f.key] = text;
       }
     }
+    busyRef.current = true;
     setBusy(true);
     try { await onReplyForm(request, answer); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const cancel = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try { await onReplyForm(request, null); }
-    finally { setBusy(false); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
   const addCustomMultiItem = (key: string) => {

@@ -625,7 +625,13 @@ impl Manager {
                     record.api_version = Some(found.api_version);
                     record.capabilities = Some(found.capabilities);
                     let _ = self.persist_changed(&record);
-                    if browser_mcp(&profile,&record).await.is_ok() { return Ok(info(&profile,&record,"ready",false,&self.home)); }
+                    // All state mutations are finished; drop both profile and cross-process locks before the
+                    // read-only MCP HTTP probe so Stop/Save/CLI stop-all are never blocked behind a slow /mcp.
+                    drop(_operation);
+                    drop(_guard);
+                    if browser_mcp_with_timeout(&profile, &record, Duration::from_secs(5)).await.is_ok() {
+                        return Ok(info(&profile, &record, "ready", false, &self.home));
+                    }
                     let mut value=info(&profile,&record,"error",false,&self.home);
                     value["httpReady"]=json!(true);
                     value["error"]=json!("OpenCode HTTP is available but browser MCP is not ready");

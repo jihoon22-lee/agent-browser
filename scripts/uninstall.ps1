@@ -68,6 +68,20 @@ try {
     $lockedCheck = Get-OwnedFileCheck $root $state
     if (@($lockedCheck.Modified).Count -ne $modifiedPaths.Count -or $lockedCheck.StartupModified -ne $check.StartupModified) { throw 'Installation changed while uninstall was preparing; try again.' }
     foreach ($file in $lockedCheck.Modified) { if (-not $modifiedPaths.Contains((Join-SafePath $root $file.Path))) { throw 'Installation changed while uninstall was preparing; try again.' } }
+    # Under the lock: verify data ownership and absence of reparse points right before destructive removal.
+    if ($RemoveData -and (Test-Path -LiteralPath $state.DataDir)) {
+        Assert-PlainPath $state.DataDir
+        if ((Get-FullPath $state.DataDir) -ne (Get-FullPath (Join-Path $root 'data'))) { throw 'Data path is outside this installation.' }
+        $owner = (Read-Utf8Text (Join-Path $state.DataDir '.agent-browser-data-owner.json')) | ConvertFrom-Json
+        if ($owner.Product -ne $script:AgentBrowserProduct -or $owner.InstallId -ne $state.InstallId) { throw 'Data ownership could not be verified.' }
+        $pending = New-Object 'System.Collections.Generic.Queue[string]'; $pending.Enqueue($state.DataDir)
+        while ($pending.Count) {
+            foreach ($item in Get-ChildItem -LiteralPath $pending.Dequeue() -Force) {
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Data contains a reparse point; remove that link explicitly before using -RemoveData.' }
+                if ($item.PSIsContainer) { $pending.Enqueue($item.FullName) }
+            }
+        }
+    }
     $transaction = New-FileTransaction $root
     $null = Save-TransactionFile $transaction (Join-Path $state.DataDir '.installer-bridge-process.json')
     if (Test-Path -LiteralPath (Join-Path $state.DataDir 'runtime.json')) {
@@ -101,6 +115,26 @@ try {
     Remove-TransactionFile $transaction (Join-Path $state.DataDir '.installer-bridge-process.json')
     Remove-TransactionFile $transaction (Join-Path $root $script:AgentBrowserStateName)
     $committed = $true
+    # Remove data and empty folders while still holding the installer lock to prevent TOCTOU races.
+    if ($RemoveData -and (Test-Path -LiteralPath $state.DataDir)) {
+        # Re-verify no reparse points were introduced during runtime/bridge stop before deleting recursively.
+        $pending = New-Object 'System.Collections.Generic.Queue[string]'; $pending.Enqueue($state.DataDir)
+        while ($pending.Count) {
+            foreach ($item in Get-ChildItem -LiteralPath $pending.Dequeue() -Force) {
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Data contains a reparse point; remove that link explicitly before using -RemoveData.' }
+                if ($item.PSIsContainer) { $pending.Enqueue($item.FullName) }
+            }
+        }
+        Remove-Item -LiteralPath $state.DataDir -Recurse -Force
+    }
+    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $state.OwnedFiles) {
+        $parent = [IO.Path]::GetDirectoryName((Join-SafePath $root $file.Path))
+        while ($parent -and $parent.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { $null = $parents.Add($parent); $parent = [IO.Path]::GetDirectoryName($parent) }
+    }
+    foreach ($parent in @($parents | Sort-Object Length -Descending)) {
+        if ((Test-Path -LiteralPath $parent) -and @(Get-ChildItem -LiteralPath $parent -Force).Count -eq 0) { Remove-Item -LiteralPath $parent -Force }
+    }
 } catch {
     $failure = $_
     if ($transaction -and -not $committed) {
@@ -130,15 +164,6 @@ if ($committed) {
         $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\AgentBrowser\Installations', $true)
         try { if ($regKey) { $regKey.DeleteSubKey($state.InstallId, $false) } } finally { if ($regKey) { $regKey.Dispose() } }
     } catch { }
-    if ($RemoveData -and (Test-Path -LiteralPath $state.DataDir)) { Remove-Item -LiteralPath $state.DataDir -Recurse -Force }
-    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in $state.OwnedFiles) {
-        $parent = [IO.Path]::GetDirectoryName((Join-SafePath $root $file.Path))
-        while ($parent -and $parent.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { $null = $parents.Add($parent); $parent = [IO.Path]::GetDirectoryName($parent) }
-    }
-    foreach ($parent in @($parents | Sort-Object Length -Descending)) {
-        if ((Test-Path -LiteralPath $parent) -and @(Get-ChildItem -LiteralPath $parent -Force).Count -eq 0) { Remove-Item -LiteralPath $parent -Force }
-    }
     if ((Test-Path -LiteralPath $root) -and @(Get-ChildItem -LiteralPath $root -Force).Count -eq 0) { Remove-Item -LiteralPath $root -Force }
     if (-not $Quiet) {
         Write-Host 'AgentBrowser owned managed runtimes, Bridge, application files, Startup shortcut and browser MCP entry were stopped or removed.'

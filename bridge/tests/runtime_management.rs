@@ -482,3 +482,68 @@ async fn a_guessed_start_is_restarted_at_most_once() {
     assert_eq!(pure_flags(home.path(),"twice"),[true,false],"one restart, never a loop");
     manager.save(fixture_profile(home.path(),"twice",json!({})),false).expect("no ownership record may remain");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn status_releases_profile_locks_before_slow_browser_mcp_probe() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Spin up a fake managed v2 HTTP server whose /api/info + /openapi.json respond immediately
+    // while /api/mcp stalls for 1.2s, mimicking a wedged MCP endpoint.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mcp_hit = std::sync::Arc::new(tokio::sync::Notify::new());
+    let hit = mcp_hit.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { break };
+            let hit = hit.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let path = head.split_whitespace().nth(1).unwrap_or("");
+                let has_auth = head.lines().any(|line| line.to_ascii_lowercase().starts_with("authorization:"));
+                let (status, body) = if !has_auth {
+                    ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
+                } else if path.starts_with("/api/info") {
+                    ("200 OK", r#"{"version":"2.5.1","capabilities":{}}"#)
+                } else if path.starts_with("/openapi.json") {
+                    ("200 OK", r#"{"openapi":"3.1.0","paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}}"#)
+                } else if path.starts_with("/api/mcp") {
+                    hit.notify_one();
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    ("200 OK", r#"{"data":[{"name":"browser","status":{"status":"connected"}}]}"#)
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await;
+            });
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let manager = std::sync::Arc::new(Manager::new(home.path().into(), 54401));
+    let exe = std::env::current_exe().unwrap();
+    manager.record_v2_runtime_for_tests(
+        json!({"id":"managed-slow","name":"Managed Slow","kind":"windows","directory":"/tmp","executable":exe.to_string_lossy()}),
+        "inst-slow",
+        &format!("http://{addr}"),
+    );
+    // Mark the runtime's overlay as current so status() proceeds past overlay_current() into /api/mcp.
+    let runtime_path = home.path().join("runtime.json");
+    let mut stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&runtime_path).unwrap()).unwrap();
+    stored["runtimes"]["managed-slow"]["bridgeExecutable"] = json!(exe.to_string_lossy());
+    std::fs::write(&runtime_path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+    let status_mgr = manager.clone();
+    let status_task = tokio::spawn(async move { status_mgr.status("managed-slow").await });
+    tokio::time::timeout(std::time::Duration::from_secs(3), mcp_hit.notified()).await.expect("status should reach /api/mcp");
+    // While status() waits on /api/mcp, another manager (e.g. CLI runtime stop-all / profile.save)
+    // must not be blocked on the profile/file lock.
+    let other = Manager::new(home.path().into(), 54401);
+    let started = std::time::Instant::now();
+    let err = other.save(serde_json::from_value(json!({"id":"managed-slow","name":"Renamed","kind":"windows","directory":"/tmp","executable":exe.to_string_lossy()})).unwrap(), false).unwrap_err();
+    assert!(err.message.contains("Stop the managed runtime"), "lock should be free so save reaches runtime check, not lock contention: {err:?}");
+    assert!(started.elapsed() < std::time::Duration::from_millis(400), "save waited on /api/mcp: {:?}", started.elapsed());
+    let result = status_task.await.unwrap().unwrap();
+    assert_eq!(result["state"], "ready", "{result}");
+    server.abort();
+}

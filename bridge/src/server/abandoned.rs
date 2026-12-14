@@ -29,6 +29,12 @@ pub fn link_closed(state: &Arc<ServerState>, connection: &str) {
     });
 }
 
+pub fn has_idle_candidates(state: &ServerState, caller: Option<&str>) -> bool {
+    state.ops.outside_requests().into_iter().any(|op| {
+        op.runtime.is_some() && op.session.as_deref().is_some_and(|session| Some(session) != caller)
+    })
+}
+
 /// Ends the operations outside requests whose session, and every session above it, is idle
 /// on its runtime. Operations of `caller`, of v1 and of clients that name no session are kept:
 /// only their link ends them.

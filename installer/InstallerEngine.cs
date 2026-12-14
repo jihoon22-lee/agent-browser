@@ -461,7 +461,7 @@ namespace AgentBrowser.Installer {
                     // Files are committed before starting the new runtime overlay.
                     // A restart failure must not roll back files under a new MCP process.
                     if(p.Next!=null&&p.Options.Start&&stoppedProfiles.Count>0)try{RestartProfiles(p.Next,stoppedProfiles);}
-                    catch(Exception) {warning="\r\n경고: 업데이트는 완료됐지만 일부 OpenCode 프로필을 다시 시작하지 못했습니다. 진단에서 확인하고 프로필을 다시 시작하세요.";progress(warning);}
+                    catch(Exception restartError) {warning="\r\n경고: 업데이트는 완료됐지만 일부 OpenCode 프로필을 다시 시작하지 못했습니다("+String.Join(", ",stoppedProfiles)+"). 진단에서 확인하고 프로필을 다시 시작하세요. ("+restartError.Message+")";progress(warning);}
                     try {transaction.Cleanup();}catch(Exception) {warning+="\r\n경고: 설치 변경은 완료됐지만 임시 복구 파일 정리는 실패했습니다. 보존된 경로: "+transaction.Stage;progress(warning);}
                     try {using(var registry=Registry.CurrentUser.CreateSubKey(@"Software\AgentBrowser\Installations")) {if(p.Next==null) registry.DeleteSubKey(p.Old.InstallId,false);else using(var item=registry.CreateSubKey(p.Next.InstallId)) item.SetValue("Path",root);}} catch(Exception) {string registryWarning="\r\n경고: 파일 변경은 완료됐지만 설치 위치 등록 또는 제거가 실패했습니다. 다음 실행에서 폴더를 직접 선택할 수 있습니다.";warning+=registryWarning;progress(registryWarning);}
                     return (p.Next==null?"제거 완료. 페어링·프로필 데이터와 OpenCode 설정의 다른 항목을 보존했습니다.":"설치 완료: "+p.Next.Version+"\r\nChrome 확장 폴더: "+Path.Combine(root,"extension")+"\r\nChrome에서 확장을 로드 또는 새로고침하고 페어링하세요.")+Report(p,root)+warning;
@@ -469,8 +469,13 @@ namespace AgentBrowser.Installer {
                     if(!complete) p.Kept.Clear();
                     if(p.Next!=null&&!complete) {p.Next.OwnedFiles=originalOwned;if(p.Next.Startup!=null)p.Next.Startup.Sha256=originalStartupSha;}
                     if(transaction!=null&&!complete) {
-                        try {if(newStarted) BridgeControl.Stop(p.Next);transaction.Rollback();if(restartOld) BridgeControl.Start(p.Old);RestartProfiles(p.Old,stoppedProfiles);transaction.Cleanup();}
-                        catch(Exception rollback) {throw new IOException(error.Message+"\r\n일부 복구가 필요합니다. 복구 파일: "+transaction.Stage+"\r\n"+rollback.Message,error);}
+                        var rollbackErrors=new List<string>();
+                        if(newStarted) try {BridgeControl.Stop(p.Next);} catch(Exception e) {rollbackErrors.Add("새 Bridge 중지 실패: "+e.Message);}
+                        try {transaction.Rollback();} catch(Exception e) {rollbackErrors.Add("파일 복구 실패: "+e.Message);}
+                        if(restartOld) try {BridgeControl.Start(p.Old);} catch(Exception e) {rollbackErrors.Add("기존 Bridge 재시작 실패: "+e.Message);}
+                        if(stoppedProfiles.Count>0) try {RestartProfiles(p.Old,stoppedProfiles);} catch(Exception e) {rollbackErrors.Add("관리 프로필 재시작 실패: "+e.Message);}
+                        if(rollbackErrors.Count==0) {try {transaction.Cleanup();} catch(Exception e) {rollbackErrors.Add("임시 복구 폴더 정리 실패: "+e.Message);}}
+                        if(rollbackErrors.Count>0) throw new IOException(error.Message+"\r\n일부 복구가 필요합니다. 복구 파일: "+transaction.Stage+"\r\n"+String.Join("; ",rollbackErrors),error);
                     }
                     throw;
                 }
@@ -700,20 +705,32 @@ namespace AgentBrowser.Installer {
                 if(records.Count==0)return;
                 var profiles=(Dictionary<string,object>)snapshot["profiles"];
                 foreach(var entry in records) {
-                    var profile=(Dictionary<string,object>)profiles[entry.Key];
-                    if((string)profile["kind"]=="external")continue;
+                    object profileObj;
+                    if(!profiles.TryGetValue(entry.Key,out profileObj)||!(profileObj is Dictionary<string,object>))throw new IOException();
+                    var profile=(Dictionary<string,object>)profileObj;
+                    if(String.Equals(profile["kind"] as string,"external",StringComparison.OrdinalIgnoreCase))continue;
                     var record=(Dictionary<string,object>)entry.Value;Uri uri;
                     if(!Uri.TryCreate((string)record["baseUrl"],UriKind.Absolute,out uri)||uri.Scheme!="http"||!uri.IsLoopback||uri.AbsolutePath!="/"||!String.IsNullOrEmpty(uri.UserInfo)||!String.IsNullOrEmpty(uri.Query)||!String.IsNullOrEmpty(uri.Fragment))throw new IOException();
                     string username=(string)record["username"],password=(string)record["password"];
                     if(String.IsNullOrEmpty(username)||String.IsNullOrEmpty(password))throw new IOException();
-                    var request=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(new Uri(uri,"/session/status"));
+                    object apiVerObj;
+                    bool isV2=record.TryGetValue("apiVersion",out apiVerObj)&&String.Equals(apiVerObj as string,"v2",StringComparison.OrdinalIgnoreCase);
+                    var request=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(new Uri(uri,isV2?"/api/session/active":"/session/status"));
                     request.Proxy=null;request.AllowAutoRedirect=false;request.Timeout=5000;request.ReadWriteTimeout=5000;
                     request.Headers["Authorization"]="Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(username+":"+password));
                     using(var response=(System.Net.HttpWebResponse)request.GetResponse())
                     using(var reader=new StreamReader(response.GetResponseStream())) {
                         if(response.StatusCode!=System.Net.HttpStatusCode.OK)throw new IOException();
-                        var statuses=NativeIO.Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string,object>;
-                        if(statuses==null)throw new IOException();
+                        var root=NativeIO.Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string,object>;
+                        if(root==null)throw new IOException();
+                        Dictionary<string,object> statuses;
+                        if(isV2) {
+                            object dataObj;
+                            if(!root.TryGetValue("data",out dataObj)||!(dataObj is Dictionary<string,object>))throw new IOException();
+                            statuses=(Dictionary<string,object>)dataObj;
+                        } else {
+                            statuses=root;
+                        }
                         foreach(var status in statuses.Values) {
                             var value=status as Dictionary<string,object>;object type;
                             if(value==null||!value.TryGetValue("type",out type)||!(type is string)||(string)type!="idle")throw new IOException();

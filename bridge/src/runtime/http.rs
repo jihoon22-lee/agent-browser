@@ -293,6 +293,14 @@ async fn health_v1(
 }
 
 pub(super) async fn browser_mcp(profile: &Profile, record: &RuntimeRecord) -> Result<(), RpcError> {
+    browser_mcp_with_timeout(profile, record, Duration::from_secs(35)).await
+}
+
+pub(super) async fn browser_mcp_with_timeout(
+    profile: &Profile,
+    record: &RuntimeRecord,
+    timeout: Duration,
+) -> Result<(), RpcError> {
     let is_v2 = record.api_version == Some(ApiVersion::V2);
     let mut url = reqwest::Url::parse(&format!(
         "{}/{}",
@@ -308,7 +316,7 @@ pub(super) async fn browser_mcp(profile: &Profile, record: &RuntimeRecord) -> Re
     let response = http_client(&record.base_url)?
         .get(url)
         .basic_auth(&record.username, Some(&record.password))
-        .timeout(Duration::from_secs(35))
+        .timeout(timeout)
         .send()
         .await
         .map_err(|_| failure(MCP_UNFINISHED))?;

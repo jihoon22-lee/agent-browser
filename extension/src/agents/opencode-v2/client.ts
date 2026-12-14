@@ -638,8 +638,12 @@ export class OpenCodeV2Adapter implements AgentClient {
   }
 
   async readFileContent(path: string): Promise<FileReadResult> {
-    const encodedPath = path.replaceAll("\\", "/").replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
+    const safePath = relativePath(path);
+    const encodedPath = safePath.split("/").map(encodeURIComponent).join("/");
     const url = this.buildUrl(`/api/fs/read/${encodedPath}`, {}, true);
+    if (!new URL(url).pathname.startsWith("/api/fs/read/")) {
+      throw new Error("작업 폴더 안의 상대 경로만 쓸 수 있습니다.");
+    }
     const timeout = AbortSignal.timeout(60_000);
     const response = await this.fetcher(url, {
       method: "GET",
