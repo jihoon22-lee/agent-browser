@@ -60,10 +60,10 @@ export function topAt({ clientX: x, clientY: y }: Point): Element | null {
 export function reaches(top: Element | null, el: Element): boolean {
   let hit: Element | null = top;
   while (hit && hit !== el) hit = composedParent(hit);
-  if (hit) return true;
+  if (hit) return ownHit(top, el);
   // A visually hidden native control is commonly covered by its own styled label.
   const label = top?.closest("label");
-  return !!label && "labels" in el && [...((el as HTMLInputElement).labels ?? [])].includes(label);
+  return !!label && ownHit(top, label) && "labels" in el && [...((el as HTMLInputElement).labels ?? [])].includes(label);
 }
 
 /** Whether a hit inside `el` lands on `el` itself rather than on a separate control nested in it (a
@@ -77,15 +77,23 @@ const inViewport = (point: Point) => point.clientX >= 0 && point.clientY >= 0 &&
 /** A reachable point of the element in viewport coordinates, scrolling it into view when needed.
  * With `allowScroll` false the page is left where it is: the caller holds coordinates of another
  * element that a scroll would invalidate. */
-function assertInteractable(el: Element, allowScroll = true): Point | undefined {
+function assertInteractable(el: Element, allowScroll = true, nativePointer = false): Point | undefined {
   if (!isRendered(el, { checkLayout: hasLayout() }) || isDisabled(el)) {
     throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el) || el.tagName} is hidden or disabled.`);
   }
   if (!hasLayout()) return undefined;
   // Preserve an already usable position instead of recentering every field/button.
   const pick = (points: Point[], visible: (point: Point) => boolean) => {
-    const reachable = points.filter(point => visible(point) && reaches(topAt(point), el));
-    return reachable.find(point => ownHit(topAt(point), el)) ?? reachable[0];
+    let synthetic: Point | undefined;
+    for (const point of points) {
+      if (!visible(point)) continue;
+      const hit = topAt(point);
+      if (reaches(hit, el)) return point;
+      // DOM dispatch can target the named parent directly. A native pointer
+      // cannot: the independent child under these coordinates would be hit.
+      if (!nativePointer && hit && composedContains(el, hit)) synthetic ??= point;
+    }
+    return synthetic;
   };
   const usable = pick(candidatePoints(el), inViewport);
   if (usable) return usable;
@@ -396,16 +404,15 @@ export async function runAction(method: string, p: P, signal?: AbortSignal): Pro
 /** Drag ref onto toRef: trusted mouse input when allowed and the source is not an HTML5 drag source,
  * otherwise pointer events followed, for HTML5 sources, by a drag sequence sharing one DataTransfer. */
 async function dragOnto(el: Element, target: Element, p: P, signal: AbortSignal): Promise<Record<string, unknown>> {
-  assertInteractable(el);
-  const to = assertInteractable(target) ?? clickPoint(target);
-  // Bringing the target into view may have moved the source: read its position again, without
-  // scrolling. Two ends that cannot be on screen together fail here, before any input.
-  const from = assertInteractable(el, false) ?? clickPoint(el);
-  // The browser drags the nearest draggable ancestor (a card holding the link the ref names).
   const source = el.closest('[draggable=true], a[href]:not([draggable=false]), img:not([draggable=false])');
   const html5 = source !== null;
-  const unmark = highlight(el);
   const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true) && !html5;
+  assertInteractable(el, true, viaDebugger);
+  const to = assertInteractable(target, true, viaDebugger) ?? clickPoint(target);
+  // Bringing the target into view may have moved the source: read its position again, without
+  // scrolling. Two ends that cannot be on screen together fail here, before any input.
+  const from = assertInteractable(el, false, viaDebugger) ?? clickPoint(el);
+  const unmark = highlight(el);
   const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger);
   void changes.then(unmark, unmark);
   void changes.catch(() => {});
@@ -492,9 +499,9 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       if (mode === "drag") return dragOnto(el, resolveRef(String(p.toRef)), p, signal);
       if (!["click", "double", "right", "hover"].includes(mode)) throw new ProtocolError("INVALID_PARAMS", `Unsupported click mode ${mode}.`);
       const modeNote = mode === "click" ? {} : { mode };
-      const point = assertInteractable(el) ?? clickPoint(el);
-      const unmark = highlight(el);
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
+      const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
+      const unmark = highlight(el);
       const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger);
       void changes.then(unmark, unmark);
       let trustedReason: string | undefined;
@@ -649,6 +656,10 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const el = resolveRef(String(p.ref));
       assertInteractable(el);
       commitTypedUnless(el);
+      // A deferred change runs arbitrary page handlers synchronously.
+      checkCancelled(p, signal);
+      resolveRef(String(p.ref), false, "dispatch");
+      assertInteractable(el);
       if (el instanceof HTMLSelectElement) {
         // Without this, a call that forgot `option` selected the empty placeholder and reported a match.
         if (p.option === undefined || p.option === null) throw new ProtocolError("INVALID_PARAMS", "browser_select on a <select> needs option (its value or visible label).");

@@ -26,6 +26,8 @@ export class RefTable {
       // Native fill changes value, not authored default text. A changed default
       // signals that a reused textarea now belongs to another record.
       el instanceof HTMLTextAreaElement ? el.defaultValue : null,
+      // Toggling a choice changes checked. Its submitted value identifies the choice itself.
+      el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio") ? el.value : null,
       el instanceof HTMLAnchorElement ? el.href : el.getAttribute('href'),
       el.getAttribute('target'), el.getAttribute('type'), el.getAttribute('formaction'),
       el.getAttribute('data-id'), el.getAttribute('data-key'), el.getAttribute('name'),
