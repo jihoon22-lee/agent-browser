@@ -1,4 +1,4 @@
-import { AGENT_BROWSER_CATALOG_ID } from "./parser";
+import { AGENT_BROWSER_CATALOG_ID } from "./action";
 
 /**
  * Compact system prompt appended ONLY to side panel requests when the user enables

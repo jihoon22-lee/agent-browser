@@ -349,7 +349,11 @@ export function normalizeProviderCatalog(
       cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
       options: {},
       headers: {},
-      release_date: m.time?.released ? new Date(m.time.released).toISOString().slice(0, 10) : "",
+      release_date: (() => {
+        if (!m.time?.released) return "";
+        const d = new Date(m.time.released);
+        return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : "";
+      })(),
     };
   }
   const all = [...byProvider.values()].filter(p => Object.keys(p.models).length > 0);

@@ -173,7 +173,7 @@ export class BridgeConnection {
     let settled = false;
     const finish = () => {
       if (settled) return;
-      settled = true; this.pairingSocket = undefined; this.cancelTimer(deadline);
+      settled = true; if (this.pairingSocket === ws) this.pairingSocket = undefined; this.cancelTimer(deadline);
       if (lifecycle === this.lifecycle && !this.stopped) {
         const wait = this.pairingBackoff;
         this.pairingBackoff = Math.min(this.pairingBackoff * 2, MAX_BACKOFF_MS);

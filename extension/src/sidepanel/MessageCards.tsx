@@ -5,7 +5,7 @@ import { nestedToolCalls, targetText, toolLabel } from "./tool-names";
 import { CopyButton } from "./CopyButton";
 import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
-import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/A2uiCard";
+import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/action";
 import { FormCard } from "./a2ui/FormCard";
 import { ConfirmationCard, isBrowserConfirmation } from "./BrowserConfirmation";
 

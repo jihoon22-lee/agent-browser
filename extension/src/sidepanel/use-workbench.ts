@@ -198,7 +198,7 @@ export function useWorkbench() {
     setChildren(previous => previous.filter(child => child.id !== id));
     dispatch({ type: "forget", sessionID: id });
     if (clearSelection) {
-      selectionRevision.current++; selected.current = ""; setSessionId(""); setTodos([]); setChildren([]); setDiff([]);
+      selectionRevision.current++; selected.current = ""; setSessionId(""); setTodos([]); setChildren([]); setDiff([]); setArtifacts([]);
       void chrome.storage.local.set({ [`recentSession:${currentProfile.current}`]: "" }).catch(() => {});
     }
   }, []);
@@ -270,17 +270,17 @@ export function useWorkbench() {
             const caps = capabilitiesRef.current;
             if (caps.inbox && api.listInbox) {
               void api.listInbox(id).then(items => {
-                if (revision === epoch.current && id === selected.current) dispatch({ type: "inbox", sessionID: id, items });
+                if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) dispatch({ type: "inbox", sessionID: id, items });
               }).catch(() => {});
             }
             if (caps.jobs && api.listJobs) {
               void api.listJobs(id).then(jobs => {
-                if (revision === epoch.current && id === selected.current) dispatch({ type: "jobs", sessionID: id, jobs });
+                if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) dispatch({ type: "jobs", sessionID: id, jobs });
               }).catch(() => {});
             }
             if (api.capabilities.artifacts && api.listArtifacts) {
               void api.listArtifacts(id).then(list => {
-                if (revision === epoch.current && id === selected.current) setArtifacts(list);
+                if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) setArtifacts(list);
               }).catch(() => {});
             }
           }
@@ -585,7 +585,7 @@ export function useWorkbench() {
   const selectSession = useCallback(async (session: Data) => {
     const rev = ++selectionRevision.current, ep = epoch.current;
     if (session.directory && session.directory !== client.current?.directory) { await connect(currentProfile.current, session.directory, session.id); return; }
-    mergeSessions([session]); selected.current = session.id; setSessionId(session.id); setTodos([]); setChildren([]); setDiff([]); setError("");
+    mergeSessions([session]); selected.current = session.id; setSessionId(session.id); setTodos([]); setChildren([]); setDiff([]); setArtifacts([]); setError("");
     // v1 sends no branch event, so its badge is read again with each session switch.
     if (client.current?.apiVersion === "v1") void readVcs();
     if (rev !== selectionRevision.current || ep !== epoch.current) return;

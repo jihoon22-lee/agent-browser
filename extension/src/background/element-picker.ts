@@ -48,7 +48,8 @@ export function elementPicker(api: Pick<ChromeApi, 'sendToFrame'>, frames: Frame
                 if (session === mine) session = undefined;
                 // Every frame stops, whichever one answered; a frame that never got the picker ignores it.
                 const stops = [...started.values()].map(frame => api.sendToFrame(tabId, frame, { kind: 'picker-stop', pickId }).catch(() => {}));
-                stopping.set(tabId, Promise.all(stops).then(() => {}));
+                const doneStopping = Promise.all(stops).then(() => {}).finally(() => { if (stopping.get(tabId) === doneStopping) stopping.delete(tabId); });
+                stopping.set(tabId, doneStopping);
                 resolve(result);
             };
             const mine: Session = { tabId, pickId, ready, finish };

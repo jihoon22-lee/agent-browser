@@ -8,6 +8,7 @@
 //! MCP proxy asks the user and the client calls again with the handle and the answer. Only an
 //! accepted answer for the same call on the same page runs it again, with just that check lifted
 //! (`userConfirmed`). Any other answer gets the stored refusal and runs nothing.
+use crate::MutexExt;
 use super::router::ToolOutcome;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -54,7 +55,7 @@ impl Confirmations {
 
     fn mint_at(&self, pending: Pending, now: Instant) -> String {
         let handle = format!("cfm_{}", uuid::Uuid::new_v4().simple());
-        let mut all = self.0.lock().unwrap();
+        let mut all = self.0.lock_or_recover();
         all.retain(|_, (_, minted)| now.saturating_duration_since(*minted) < TTL);
         while all.len() >= MAX_PENDING {
             let Some(oldest) = all.iter().min_by_key(|(_, (_, minted))| *minted).map(|(handle, _)| handle.clone()) else { break };
@@ -68,7 +69,7 @@ impl Confirmations {
     pub fn redeem(&self, handle: &str) -> Option<Pending> { self.redeem_at(handle, Instant::now()) }
 
     fn redeem_at(&self, handle: &str, now: Instant) -> Option<Pending> {
-        let (pending, minted) = self.0.lock().unwrap().remove(handle)?;
+        let (pending, minted) = self.0.lock_or_recover().remove(handle)?;
         (now.saturating_duration_since(minted) < TTL).then_some(pending)
     }
 }

@@ -63,11 +63,35 @@ export const DELTA_EVENT_TYPES = new Set([
   "session.compaction.delta",
 ]);
 
+function deepEqual(a: unknown, b: unknown, skipKey?: string): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const oa = a as Record<string, unknown>, ob = b as Record<string, unknown>;
+  const keysA = Object.keys(oa), keysB = Object.keys(ob);
+  let countA = 0, countB = 0;
+  for (const k of keysA) {
+    if (k === skipKey || oa[k] === undefined) continue;
+    countA++;
+    if (!deepEqual(oa[k], ob[k])) return false;
+  }
+  for (const k of keysB) {
+    if (k === skipKey || ob[k] === undefined) continue;
+    countB++;
+  }
+  return countA === countB;
+}
+
 /** Whether a message fetched from the server is exactly what the view already holds. */
 export function sameMessage(held: UiMessage | undefined, fetched: UiMessage, opts?: { ignoreParentID?: boolean }): boolean {
   if (!held) return false;
   const fetchedParts = byId(fetched.parts ?? []);
-  // Fast-path structural checks avoid serializing multi-MB base64 attachments when messages obviously differ.
+  // Fast-path structural checks avoid traversing deep payloads when messages obviously differ.
   if (held.info?.id !== fetched.info?.id) return false;
   if (held.info?.time?.completed !== fetched.info?.time?.completed) return false;
   if (held.info?.finish !== fetched.info?.finish) return false;
@@ -82,12 +106,8 @@ export function sameMessage(held: UiMessage | undefined, fetched: UiMessage, opt
     if (a.state?.status !== b.state?.status) return false;
     if (typeof a.state?.output === "string" && typeof b.state?.output === "string" && a.state.output.length !== b.state.output.length) return false;
   }
-  if (opts?.ignoreParentID) {
-    const heldNorm = { ...held, info: { ...held.info, parentID: "" } };
-    const fetchedNorm = { ...fetched, info: { ...fetched.info, parentID: "" }, parts: fetchedParts };
-    return JSON.stringify(heldNorm) === JSON.stringify(fetchedNorm);
-  }
-  return JSON.stringify(held) === JSON.stringify({ ...fetched, parts: fetchedParts });
+  if (!deepEqual(held.info, fetched.info, opts?.ignoreParentID ? "parentID" : undefined)) return false;
+  return deepEqual(held.parts, fetchedParts);
 }
 
 function upsertAssistant(state: WorkbenchState, sessionID: string, messageID: string, mutate: (message: UiMessage) => void): WorkbenchState {
@@ -128,7 +148,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     // Snapshots are refetched while a response runs; keep unchanged messages identical so memoized cards skip rendering.
     const previous = new Map((state.messages[action.sessionID] ?? []).map(message => [message.info.id, message]));
     const next = action.messages.map((m: UiMessage) => {
-      const message = { ...m, parts: byId(m.parts) }, old = previous.get(m.info?.id);
+      const message = { ...m, parts: byId(m.parts ?? []) }, old = previous.get(m.info?.id);
       return old && sameMessage(old, message) ? old : message;
     });
     // A paged session's snapshot is only its newest page. Older pages the user loaded stay in front of it
@@ -145,7 +165,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     // A page asked for from a cursor the newest snapshot has since replaced belongs to a history no longer shown.
     if (typeof action.from === "string" && state.history[action.sessionID]?.cursor !== action.from) return state;
     const held = state.messages[action.sessionID] ?? [], have = new Set(held.map(message => message.info.id));
-    const older = (action.messages as UiMessage[]).filter(message => !have.has(message.info.id)).map(message => ({ ...message, parts: byId(message.parts) }));
+    const older = (action.messages as UiMessage[]).filter(message => !have.has(message.info.id)).map(message => ({ ...message, parts: byId(message.parts ?? []) }));
     const cursor = typeof action.cursor === "string" && action.cursor ? action.cursor : null;
     return {
       ...state,
@@ -208,11 +228,14 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   const next = state;
 
   // --- Shared / v1 status, error, question, permission events ---
-  if (event.type === "session.status") {
+  if (event.type === "session.status" && typeof p.sessionID === "string" && p.status) {
     const errors = { ...state.errors }; if (p.status?.type === "busy") delete errors[p.sessionID];
-    return { ...next, errors, statuses: { ...state.statuses, [p.sessionID]: p.status } };
+    const compactions = p.status?.type === "idle" && state.compactions[p.sessionID]?.status === "running"
+      ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
+      : state.compactions;
+    return { ...next, errors, compactions, statuses: { ...state.statuses, [p.sessionID]: p.status } };
   }
-  if (event.type === "session.idle") {
+  if (event.type === "session.idle" && typeof p.sessionID === "string") {
     const compactions = state.compactions[p.sessionID]?.status === "running"
       ? (() => { const copy = { ...state.compactions }; delete copy[p.sessionID]; return copy; })()
       : state.compactions;
@@ -226,7 +249,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
       : state.statuses;
     return { ...next, statuses, errors: { ...state.errors, [sid]: String(p.error?.data?.message ?? p.error?.message ?? p.error?.name ?? "OpenCode 작업에 실패했습니다.").slice(0, 1000) } };
   }
-  if (event.type === "question.asked") return { ...next, questions: byId([...state.questions, p]) };
+  if (event.type === "question.asked" && typeof p.id === "string") return { ...next, questions: byId([...state.questions, p]) };
   if (event.type === "permission.asked") return { ...next, permissions: byId([...state.permissions, normalizePermission(p)]) };
   if (["question.replied", "question.rejected"].includes(event.type)) return { ...next, questions: state.questions.filter(q => q.id !== p.requestID) };
   if (event.type === "permission.replied") return { ...next, permissions: state.permissions.filter(q => q.id !== p.requestID) };

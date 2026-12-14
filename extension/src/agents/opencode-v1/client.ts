@@ -152,21 +152,25 @@ export class OpenCodeV1Client {
       const connectTimer = setTimeout(() => connectController.abort(new Error("OpenCode 이벤트 스트림 연결 시간이 초과되었습니다.")), connectTimeoutMs);
       try {
         const response = await this.fetcher(this.url("/event"), { headers: this.headers(true), signal: connectController.signal, redirect: "error", cache: "no-store", credentials: "omit" });
-        clearTimeout(connectTimer);
         if (!response.ok) {
           const text = await response.text();
+          clearTimeout(connectTimer);
           let body: unknown = text;
           try { body = text ? JSON.parse(text) : text; } catch { /* plain text */ }
           throw new OpenCodeApiError(response.status, body);
         }
-        if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("OpenCode 이벤트 스트림을 열 수 없습니다.");
+        clearTimeout(connectTimer);
+        if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+          await response.body?.cancel().catch(() => {});
+          throw new Error("OpenCode 이벤트 스트림을 열 수 없습니다.");
+        }
         onConnection(true); retry = 0;
         for await (const event of parseSse(response.body, signal, this.options.readTimeoutMs ?? 65_000)) {
           if (signal.aborted) break;
           if (event.type === "server.connected") seen.clear();
           if (event.id && seen.has(event.id)) continue;
           if (event.id) { seen.add(event.id); if (seen.size > 2048) seen.delete(seen.values().next().value!); }
-          onEvent(event);
+          try { onEvent(event); } catch { /* isolate consumer errors from healthy SSE transport */ }
         }
       } catch (error) {
         clearTimeout(connectTimer);

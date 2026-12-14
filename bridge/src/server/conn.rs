@@ -1,3 +1,4 @@
+use crate::MutexExt;
 use super::{now_ms, operation::OperationGate, registry::{ConnId, Registry}, router, timeline::Timeline};
 use crate::config::{self, Config};
 use crate::auth;
@@ -117,14 +118,14 @@ impl ServerState {
         let Some(report) = report.as_object() else { return };
         let known = report.iter().filter(|(name, runs)| crate::mcp::tools::find(name).is_some() && runs.is_boolean())
             .map(|(name, runs)| (name.clone(), runs.clone())).collect();
-        self.tool_reports.lock().unwrap().insert(client_id.to_string(), known);
+        self.tool_reports.lock_or_recover().insert(client_id.to_string(), known);
         self.publish_tools();
     }
 
     /// Offers MCP clients the tools of the selected browser's last report. Without one, the list stays as it was.
     pub fn publish_tools(&self) {
         let Some(selected) = self.registry.selected_client() else { return };
-        let Some(hidden) = self.tool_reports.lock().unwrap().get(&selected).map(crate::mcp::tools::hidden_by) else { return };
+        let Some(hidden) = self.tool_reports.lock_or_recover().get(&selected).map(crate::mcp::tools::hidden_by) else { return };
         self.hidden_tools.send_if_modified(|current| if *current == hidden { false } else { *current = hidden; true });
     }
 
@@ -234,7 +235,7 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
                 }
                 _ => return Err(reject(StatusCode::NOT_FOUND, "unknown path")),
             };
-            *slot.lock().unwrap() = Some(accepted);
+            *slot.lock_or_recover() = Some(accepted);
             Ok(resp)
         }
     };
@@ -255,7 +256,7 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
             return;
         }
     };
-    let Some((role, extension_id)) = slot.lock().unwrap().take() else { return };
+    let Some((role, extension_id)) = slot.lock_or_recover().take() else { return };
     let connection_id = format!("conn-{}", uuid::Uuid::new_v4());
     let Some((hello_id, hello)) = authenticate(&mut ws, role, extension_id, &state).await else { return };
     tracing::debug!(role = role.name(), %connection_id, "connection authenticated");
@@ -305,14 +306,14 @@ async fn handle_pair_request(ws: &mut Ws, role: Role, extension_id: Option<&str>
         send_err_and_close(ws, id, ErrorCode::AuthRequired, "pair.request is only for the extension").await;
         return;
     };
-    *state.pair_seen.lock().unwrap() = Some((extension_id.to_string(), std::time::Instant::now()));
+    *state.pair_seen.lock_or_recover() = Some((extension_id.to_string(), std::time::Instant::now()));
     // A request without a code only announces that the extension is loaded; it never receives the token.
     let Some(code) = params["code"].as_str() else {
         send_err_and_close(ws, id, ErrorCode::AuthRequired, "Enter the pairing code shown by AgentBrowser setup.").await;
         return;
     };
     let granted = {
-        let mut guard = state.pairing.lock().unwrap();
+        let mut guard = state.pairing.lock_or_recover();
         match guard.as_mut() {
             Some(window) if window.until > std::time::Instant::now() && window.extension_id == extension_id => {
                 if crate::config::tokens_equal(&window.code, code) { *guard = None; Some(true) }
@@ -339,7 +340,7 @@ fn open_pairing(state: &ServerState, params: &Value) -> Result<Value, RpcError> 
     // Six digits from the OS CSPRNG; at most PAIRING_MAX_FAILURES guesses per window.
     let random = u32::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..4].try_into().expect("four bytes"));
     let code = format!("{:06}", random % 1_000_000);
-    *state.pairing.lock().unwrap() = Some(PairingWindow { extension_id: extension_id.into(), until: std::time::Instant::now() + Duration::from_secs(seconds), code: code.clone(), failures: 0 });
+    *state.pairing.lock_or_recover() = Some(PairingWindow { extension_id: extension_id.into(), until: std::time::Instant::now() + Duration::from_secs(seconds), code: code.clone(), failures: 0 });
     Ok(json!({ "open": true, "seconds": seconds, "code": code }))
 }
 
@@ -551,7 +552,7 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                 }
                 if method == "status.get" {
                     let paired = state.cfg.lock().await.paired_extension_id.clone();
-                    let seen = state.pair_seen.lock().unwrap().as_ref()
+                    let seen = state.pair_seen.lock_or_recover().as_ref()
                         .filter(|(_, at)| at.elapsed() < Duration::from_secs(15)).map(|(id, _)| id.clone());
                     let reply = Envelope::ok(id, json!({"pairedExtensionId": paired, "extensionSeen": seen,
                         "browsers": state.registry.snapshot(), "serverVersion": env!("CARGO_PKG_VERSION")}));

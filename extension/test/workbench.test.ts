@@ -253,6 +253,8 @@ it("keeps the user's draft when an A2UI action is queued into the composer durin
   const card = JSON.stringify({ version: "1.0", createSurface: { surfaceId: "pick", components: [{ id: "root", component: "Button", label: "이대로 적용", action: { event: { name: "apply_plan" } } }] } });
   messages.push({ info: { ...info, id: "msg-card", role: "assistant", time: { created: 2, completed: 3 } }, parts: [{ id: "prt-card", type: "text", text: `선택하세요.\n\n\`\`\`a2ui\n${card}\n\`\`\`` }] });
   await render(); await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: "busy" } } }));
+  const { preloadA2uiCard } = await import("../src/sidepanel/SafeMarkdown");
+  await act(async () => { await preloadA2uiCard(); await new Promise(resolve => setTimeout(resolve, 20)); });
   const action = () => [...host.querySelectorAll<HTMLButtonElement>(".a2ui-shell button")].find(element => element.textContent?.includes("이대로 적용"))!;
   await draftValue("내가 쓰던 메모");
   await act(async () => action().click());

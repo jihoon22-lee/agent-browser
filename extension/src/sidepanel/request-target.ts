@@ -85,6 +85,16 @@ export function completedRequest(
   } else {
     // Fallback for fixtures/v1 slices that omit the user message and only include assistant steps.
     turnMessages = sessionMessages.filter(({ info }) => info.parentID === lease.messageId);
+    // Long v2 turns (>200 raw messages) push the initial user message out of the newest slice,
+    // leaving assistant steps with parentID "". When the session is idle and the slice ends with
+    // an authoritative turnIdle marker created after lease.createdAt, treat the turn as completed.
+    if (!turnMessages.length && opts?.idle && typeof lease.createdAt === 'number') {
+      const sliceTail = sessionMessages.at(-1)?.info;
+      const idleAt = typeof sliceTail?.turnIdle?.at === 'number' ? sliceTail.turnIdle.at : sliceTail?.time?.completed ?? sliceTail?.time?.created;
+      if (sliceTail?.turnIdle && typeof sliceTail.turnIdle.outcome === 'string' && typeof idleAt === 'number' && idleAt >= lease.createdAt - 5_000) {
+        return true;
+      }
+    }
   }
 
   if (!turnMessages.length) return false;

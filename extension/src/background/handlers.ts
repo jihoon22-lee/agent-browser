@@ -63,11 +63,20 @@ const undelivered = (e: unknown) => /Receiving end does not exist/i.test(e insta
 const unanswered = (e: unknown) => ['page-unresponsive', 'deadline'].includes(String((asError(e).details as { reason?: unknown } | undefined)?.reason));
 /** Rejects when the content script has not replied within `ms`. The reply itself may still arrive later.
  * When `extend` returns true (e.g. a modal dialog is open), the deadline pauses until it clears. */
-function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () => boolean): Promise<T> {
+function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () => boolean, signal?: AbortSignal): Promise<T> {
     const fair = ms >= FAIR_WAIT_MS, reason = fair ? 'page-unresponsive' : 'deadline';
     return new Promise<T>((resolve, reject) => {
         let done = false;
         let timer: ReturnType<typeof setTimeout>;
+        const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+        const onAbort = () => {
+            if (done) return;
+            done = true;
+            cleanup();
+            reject(cancelled());
+        };
+        if (signal?.aborted) { done = true; reject(cancelled()); return; }
+        signal?.addEventListener('abort', onAbort, { once: true });
         const onExpire = () => {
             if (done) return;
             if (extend?.()) {
@@ -75,13 +84,14 @@ function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () =
                 return;
             }
             done = true;
+            cleanup();
             reject(write
                 ? new ProtocolError('EXECUTION_UNKNOWN', fair ? UNRESPONSIVE : OUT_OF_TIME_WRITE, 'unsafe', { reason })
                 : new ProtocolError('TIMEOUT', fair ? UNRESPONSIVE : OUT_OF_TIME, 'safe', { reason }));
         };
         timer = setTimeout(onExpire, Math.max(0, ms));
-        work.then(value => { if (!done) { done = true; clearTimeout(timer); resolve(value); } },
-            error => { if (!done) { done = true; clearTimeout(timer); reject(error); } });
+        work.then(value => { if (!done) { done = true; cleanup(); resolve(value); } },
+            error => { if (!done) { done = true; cleanup(); reject(error); } });
     });
 }
 /** Up to `ms`, cut to what is left before the Bridge stops waiting for this request. */
@@ -111,7 +121,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
      * not even the injection or probe before a command. Once the time is spent it is not started. */
     const onPage = <T>(run: Running, work: () => Promise<T>, write = false, ms = PAGE_REPLY_MS, extend?: () => boolean): Promise<T> => {
         const left = within(run, ms);
-        return left <= 0 ? Promise.reject(spent()) : answered(work(), left, write, extend);
+        return left <= 0 ? Promise.reject(spent()) : answered(work(), left, write, extend, run.controller.signal);
     };
     const writes=new Map<number,Promise<unknown>>();
     /** A link click may still be committing the next document; read the page it produced. Wait for

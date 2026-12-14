@@ -1,3 +1,4 @@
+use crate::MutexExt;
 pub mod client;
 pub mod tools;
 
@@ -239,7 +240,7 @@ impl ToolView {
     /// Lists the tools and remembers that the client now has this list.
     fn list(&self) -> Vec<&'static tools::ToolDef> {
         let visible = self.visible();
-        *self.listed.lock().unwrap() = Some(visible.iter().map(|tool| tool.name).collect());
+        *self.listed.lock_or_recover() = Some(visible.iter().map(|tool| tool.name).collect());
         visible
     }
 
@@ -247,7 +248,7 @@ impl ToolView {
     /// as announced, so one change is announced once even if the client never lists again.
     fn stale(&self) -> bool {
         let now = self.names();
-        let mut listed = self.listed.lock().unwrap();
+        let mut listed = self.listed.lock_or_recover();
         match listed.as_ref() {
             Some(before) if *before != now => { *listed = Some(now); true }
             _ => false,

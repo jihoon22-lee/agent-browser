@@ -2,6 +2,7 @@
 //! A caller that names its OpenCode session (v2) is bound to that session's request. Without a
 //! session it binds only when the caller is the current launch's MCP proxy for the request's
 //! OpenCode directory and no other session of that directory is working.
+use crate::MutexExt;
 use super::conn::ServerState;
 use super::operation::BoundRequest;
 use super::router::Caller;
@@ -71,12 +72,12 @@ impl SessionParents {
         let mut current = session.to_string();
         while chain.len() < ANCESTOR_LIMIT {
             let key = (profile.to_string(), current.clone());
-            let known = self.0.lock().unwrap().get(&key).cloned();
+            let known = self.0.lock_or_recover().get(&key).cloned();
             let parent = match known {
                 Some(parent) => parent,
                 None => {
                     let parent = state.runtime.session_parent(profile, &current).await?;
-                    let mut cache = self.0.lock().unwrap();
+                    let mut cache = self.0.lock_or_recover();
                     if cache.len() >= KNOWN_PARENTS { cache.clear(); }
                     cache.insert(key, parent.clone());
                     parent

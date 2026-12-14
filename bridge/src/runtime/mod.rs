@@ -1,3 +1,4 @@
+use crate::MutexExt;
 mod diagnostics;
 mod http;
 pub mod profile;
@@ -80,14 +81,14 @@ pub struct Links(std::sync::Mutex<BTreeMap<String, usize>>);
 pub struct Linked { links: Arc<Links>, instance: String }
 impl Links {
     pub fn enter(self: &Arc<Self>, instance: &str) -> Linked {
-        *self.0.lock().unwrap().entry(instance.into()).or_default() += 1;
+        *self.0.lock_or_recover().entry(instance.into()).or_default() += 1;
         Linked { links: self.clone(), instance: instance.into() }
     }
-    pub fn has(&self, instance: &str) -> bool { self.0.lock().unwrap().contains_key(instance) }
+    pub fn has(&self, instance: &str) -> bool { self.0.lock_or_recover().contains_key(instance) }
 }
 impl Drop for Linked {
     fn drop(&mut self) {
-        let mut links = self.links.0.lock().unwrap();
+        let mut links = self.links.0.lock_or_recover();
         if let Some(count) = links.get_mut(&self.instance) { *count -= 1; if *count == 0 { links.remove(&self.instance); } }
     }
 }
@@ -109,7 +110,7 @@ impl Manager {
     pub fn new(home: PathBuf, port: u16) -> Self { let home = crate::config::absolute_home(home); Self { store: Store::new(home.clone()), home, port, links: None, locks: Default::default(), verified_docs: Default::default(), busy_wait: Duration::ZERO } }
     pub fn with_links(mut self, links: Arc<Links>) -> Self { self.links = Some(links); self }
     pub fn waiting_for_busy_profiles(mut self, wait: Duration) -> Self { self.busy_wait = wait; self }
-    fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> { self.locks.lock().unwrap().entry(id.into()).or_default().clone() }
+    fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> { self.locks.lock_or_recover().entry(id.into()).or_default().clone() }
     fn reserve_port(&self, profile: &str, requested: Option<u16>) -> Result<ReservedPort<'_>,RpcError> {
         let controller = process::identity(std::process::id()).ok_or_else(|| failure("Cannot verify the Bridge process identity"))?;
         let port = self.store.update(|config| {

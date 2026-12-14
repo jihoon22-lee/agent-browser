@@ -1,4 +1,5 @@
 //! HTTP health, OpenAPI discovery, MCP readiness, and session-status queries for OpenCode v1 and v2.
+use crate::MutexExt;
 use super::{profile::{self, invalid, Profile}, storage::failure, RuntimeRecord};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
@@ -217,7 +218,7 @@ async fn finish_v2(
     verified: &DocCache,
 ) -> Result<HealthInfo, RpcError> {
     let key = format!("{}#v2#{version}", base.trim_end_matches('/'));
-    if let Some(cached) = verified.lock().unwrap().get(&key).cloned() {
+    if let Some(cached) = verified.lock_or_recover().get(&key).cloned() {
         return Ok(cached);
     }
     let doc_response = authed("openapi.json").timeout(Duration::from_secs(10)).send().await
@@ -237,7 +238,7 @@ async fn finish_v2(
         api_version: ApiVersion::V2,
         capabilities: capabilities_from_v2(info, &doc),
     };
-    verified.lock().unwrap().insert(key, result.clone());
+    verified.lock_or_recover().insert(key, result.clone());
     Ok(result)
 }
 
@@ -268,7 +269,7 @@ async fn health_v1(
     }
     // The ~825 KB API document only changes with the server version; status polls run every 15 s.
     let key = format!("{}#v1#{version}", base.trim_end_matches('/'));
-    if let Some(cached) = verified.lock().unwrap().get(&key).cloned() {
+    if let Some(cached) = verified.lock_or_recover().get(&key).cloned() {
         return Ok(cached);
     }
     let doc_response = authed("doc").timeout(Duration::from_secs(10)).send().await
@@ -288,7 +289,7 @@ async fn health_v1(
         api_version: ApiVersion::V1,
         capabilities: RuntimeCapabilities::default(),
     };
-    verified.lock().unwrap().insert(key, result.clone());
+    verified.lock_or_recover().insert(key, result.clone());
     Ok(result)
 }
 

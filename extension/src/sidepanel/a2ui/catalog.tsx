@@ -26,14 +26,13 @@ import {
 import { basicCatalog as v09BasicCatalog } from "@a2ui/web_core/v0_9/basic_catalog";
 import { ImagePreview, InteractiveTable } from "../RichResultViewers";
 import { AlertIcon, CheckIcon, ExternalIcon, TabIcon } from "../Icons";
-import { safeLink } from "../SafeMarkdown";
+import { safeLink } from "../safe-link";
+import { ArtifactCard } from "../ArtifactCard";
+import { isSafeRasterDataUrl } from "./action";
 import { AGENT_BROWSER_CATALOG_ID } from "./parser";
+export { ArtifactCard };
 
 const ToneSchema = z.enum(["neutral", "accent", "ai", "success", "warning", "danger"]).optional();
-
-function isSafeRasterDataUrl(url: string): boolean {
-  return /^data:image\/(png|jpeg|webp|gif);base64,/i.test(url.trim());
-}
 
 /**
  * Hardened Image replacement:
@@ -134,60 +133,66 @@ type ModalElementBase = new () => HTMLElement & {
 const TRIGGER_FOCUSABLE = "a2ui-basic-button, button, a[href], input, select, textarea";
 
 /**
- * The basic-catalog Modal (a native `<dialog>` opened with `showModal()` since 0.17.0) with the panel's fixes:
+ * Builds a hardened Modal component (native `<dialog>` opened with `showModal()`) with the panel's fixes:
  * - The trigger only opens the modal. A Button used as the trigger must carry an action in v1.0; sending it would
  *   start an agent turn every time the user opens the modal.
  * - Closing with × or the backdrop goes through `dialog.close()`, as Escape does, so focus returns to the trigger
  *   instead of falling to `<body>` when the library removes the open dialog.
  * - A trigger without a focusable element of its own (a Text) becomes a keyboard-reachable button.
- * A separate tag keeps it apart from the library's `a2ui-modal`, which the v0.9 catalog still registers.
+ * Distinct tag names keep v1.0 and v0.9 custom elements apart from the library's `a2ui-modal`.
  */
-class PanelModalElement extends (A2uiModal.element as unknown as ModalElementBase) {
-  static readonly tagName = "agent-browser-a2ui-modal";
+function buildPanelModalComponent<T extends { element: unknown; tagName: string }>(
+  baseModal: T,
+  tagName: string,
+): T {
+  class HardenedModalElement extends (baseModal.element as unknown as ModalElementBase) {
+    static readonly tagName = tagName;
 
-  private ownPart<T extends Element>(selector: string): T | null {
-    return this.querySelector<T>(`:scope > .a2ui-modal-wrapper > ${selector}`);
-  }
+    private ownPart<E extends Element>(selector: string): E | null {
+      return this.querySelector<E>(`:scope > .a2ui-modal-wrapper > ${selector}`);
+    }
 
-  override closeModal(): void {
-    const dialog = this.ownPart<HTMLDialogElement>("dialog");
-    // `close()` fires `close`, whose handler calls back here once the dialog is no longer open.
-    if (dialog?.open && typeof dialog.close === "function") {
-      dialog.close();
-      return;
+    override closeModal(): void {
+      const dialog = this.ownPart<HTMLDialogElement>("dialog");
+      // `close()` fires `close`, whose handler calls back here once the dialog is no longer open.
+      if (dialog?.open && typeof dialog.close === "function") {
+        dialog.close();
+        return;
+      }
+      super.closeModal();
     }
-    super.closeModal();
-  }
 
-  override updated(changed: Map<PropertyKey, unknown>): void {
-    super.updated(changed);
-    const trigger = this.ownPart<HTMLElement>(".a2ui-modal-trigger");
-    if (!trigger) return;
-    if (!trigger.dataset.panelTrigger) {
-      trigger.dataset.panelTrigger = "1";
-      trigger.addEventListener("click", event => {
-        event.stopPropagation();
-        this.openModal();
-      }, { capture: true });
-      trigger.addEventListener("keydown", event => {
-        if (event.target !== trigger || (event.key !== "Enter" && event.key !== " ")) return;
-        event.preventDefault();
-        this.openModal();
-      });
-    }
-    if (trigger.querySelector(TRIGGER_FOCUSABLE)) {
-      trigger.removeAttribute("tabindex");
-      trigger.removeAttribute("role");
-      trigger.removeAttribute("aria-haspopup");
-    } else {
-      trigger.tabIndex = 0;
-      trigger.setAttribute("role", "button");
-      trigger.setAttribute("aria-haspopup", "dialog");
+    override updated(changed: Map<PropertyKey, unknown>): void {
+      super.updated(changed);
+      const trigger = this.ownPart<HTMLElement>(".a2ui-modal-trigger");
+      if (!trigger) return;
+      if (!trigger.dataset.panelTrigger) {
+        trigger.dataset.panelTrigger = "1";
+        trigger.addEventListener("click", event => {
+          event.stopPropagation();
+          this.openModal();
+        }, { capture: true });
+        trigger.addEventListener("keydown", event => {
+          if (event.target !== trigger || (event.key !== "Enter" && event.key !== " ")) return;
+          event.preventDefault();
+          this.openModal();
+        });
+      }
+      if (trigger.querySelector(TRIGGER_FOCUSABLE)) {
+        trigger.removeAttribute("tabindex");
+        trigger.removeAttribute("role");
+        trigger.removeAttribute("aria-haspopup");
+      } else {
+        trigger.tabIndex = 0;
+        trigger.setAttribute("role", "button");
+        trigger.setAttribute("aria-haspopup", "dialog");
+      }
     }
   }
+  return { ...baseModal, tagName: HardenedModalElement.tagName, element: HardenedModalElement };
 }
 
-export const PanelModal = { ...A2uiModal, tagName: PanelModalElement.tagName, element: PanelModalElement } as typeof A2uiModal;
+export const PanelModal = buildPanelModalComponent(A2uiModal, "agent-browser-a2ui-modal");
 
 export const SafeImageComponent = buildSafeImageComponent(ImageApi);
 export const SafeTextFieldComponent = buildSafeTextFieldComponent(TextFieldApi);
@@ -492,49 +497,6 @@ export const ArtifactEmbedApi = {
   }),
 };
 
-export function ArtifactCard({
-  title,
-  kind,
-  url,
-  text,
-  filename,
-  caption,
-}: {
-  title?: string;
-  kind?: string;
-  url?: string;
-  text?: string;
-  filename?: string;
-  caption?: string;
-}) {
-  const rawUrl = typeof url === "string" ? url.trim() : "";
-  const safeHref = rawUrl ? safeLink(rawUrl) : undefined;
-  const isInlineImg = rawUrl ? isSafeRasterDataUrl(rawUrl) : false;
-  const label = title || filename || "아티팩트";
-  return (
-    <div className="a2ui-artifact-card">
-      <div className="a2ui-artifact-head">
-        <strong title={label}>{label}</strong>
-        {kind && <span className="a2ui-badge">{kind}</span>}
-      </div>
-      {caption && <small className="muted">{caption}</small>}
-      {isInlineImg && <ImagePreview src={rawUrl} alt={label} downloadName={filename || "artifact.png"} />}
-      {typeof text === "string" && text && (
-        <pre className="a2ui-artifact-text">{text.slice(0, 16_000)}{text.length > 16_000 ? "\n…" : ""}</pre>
-      )}
-      {!isInlineImg && safeHref && (
-        <a className="a2ui-tab-link" href={safeHref} target="_blank" rel="noopener noreferrer">
-          <ExternalIcon size={14} />
-          <span className="a2ui-tab-link-text">
-            <strong>{filename || "아티팩트 열기"}</strong>
-            <small>{safeHref}</small>
-          </span>
-        </a>
-      )}
-    </div>
-  );
-}
-
 export const ArtifactEmbedComponent = createComponentImplementation(ArtifactEmbedApi, ({ props }) => (
   <ArtifactCard
     title={props.title}
@@ -615,16 +577,20 @@ const CUSTOM_COMPONENTS: ReactCatalogComponent[] = [
   StepListComponent,
 ];
 
-/** Hardened v0.9 catalog: drops Video/AudioPlayer and replaces Image & TextField with safe React implementations. */
-const BLOCKED_V09_COMPONENTS = new Set(["Image", "Video", "AudioPlayer", "TextField"]);
+/** Hardened v0.9 catalog: drops Video/AudioPlayer and replaces Image, TextField, and Modal with safe implementations. */
+const BLOCKED_V09_COMPONENTS = new Set(["Image", "Video", "AudioPlayer", "TextField", "Modal"]);
 const v09ImageApi = v09BasicCatalog.components.get("Image");
 const v09TextFieldApi = v09BasicCatalog.components.get("TextField");
+const v09ModalApi = v09BasicCatalog.components.get("Modal") as unknown as { element: unknown; tagName: string } | undefined;
 const safeV09Components: ReactCatalogComponent[] = [
   ...Array.from(v09BasicCatalog.components.entries())
     .filter(([name]) => !BLOCKED_V09_COMPONENTS.has(name))
     .map(([, comp]) => comp as unknown as ReactCatalogComponent),
   ...(v09ImageApi ? [buildSafeImageComponent(v09ImageApi)] : []),
   ...(v09TextFieldApi ? [buildSafeTextFieldComponent(v09TextFieldApi)] : []),
+  ...(v09ModalApi && typeof v09ModalApi.element === "function"
+    ? [buildPanelModalComponent(v09ModalApi, "agent-browser-a2ui-modal-v09") as unknown as ReactCatalogComponent]
+    : []),
 ];
 export const safeV09Catalog = new Catalog<ReactCatalogComponent>(
   v09BasicCatalog.id,

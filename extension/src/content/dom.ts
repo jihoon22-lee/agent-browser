@@ -44,23 +44,27 @@ function styleOf(el: Element, cache?: StyleCache): CSSStyleDeclaration {
   if (!cs) { cs = getComputedStyle(el); cache.style.set(el, cs); }
   return cs;
 }
-function isStyleRendered(el: Element, cache?: StyleCache): boolean {
+function isDisplayRendered(el: Element, cache?: StyleCache): boolean {
   if (cache) {
     const cached = cache.rendered.get(el);
     if (cached !== undefined) return cached;
   }
   let ok = true;
   if ((el as HTMLElement).hidden) ok = false;
+  else if (styleOf(el, cache).display === "none") ok = false;
   else {
-    const cs = styleOf(el, cache);
-    if (cs.display === "none" || cs.visibility === "hidden") ok = false;
-    else {
-      const parent = composedParent(el);
-      if (parent) ok = isStyleRendered(parent, cache);
-    }
+    const parent = composedParent(el);
+    if (parent) ok = isDisplayRendered(parent, cache);
   }
   cache?.rendered.set(el, ok);
   return ok;
+}
+function isStyleRendered(el: Element, cache?: StyleCache): boolean {
+  if (!isDisplayRendered(el, cache)) return false;
+  // CSS `visibility` is inherited and overridable by descendants (`visibility: visible` inside a
+  // `visibility: hidden` wrapper): only the element's own computed visibility decides.
+  const visibility = styleOf(el, cache).visibility;
+  return visibility !== "hidden" && visibility !== "collapse";
 }
 
 /** Frameworks attach click handlers at the root, so a pointer cursor is often the only DOM
@@ -162,7 +166,7 @@ function nameOf(el: Element, excludeEditableValue: boolean, visiting: Set<Elemen
   }
   const ph = clean(el.getAttribute("placeholder"));
   if (ph) return ph;
-  const editable = el instanceof HTMLInputElement || (el as HTMLElement).isContentEditable;
+  const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable;
   const text = excludeEditableValue && editable ? '' : clean((el as HTMLElement).innerText ?? el.textContent);
   if (text) return text;
   // A web component's button shows its label through a slot; that text is the host's, so innerText does not hold it.
