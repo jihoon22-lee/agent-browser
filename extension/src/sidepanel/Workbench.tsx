@@ -232,8 +232,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   useEffect(() => {
     const target = autoSend.current;
     if (!target || !wb.sessionId || creating.current) return;
+    if (wb.sessionId !== target) { autoSend.current = undefined; return; }
+    // Wait until the draftCache restore effect commits the carried draft/attachments for the new session.
+    if (!draft.trim() && !attachments.length) return;
     autoSend.current = undefined;
-    if (wb.sessionId === target && (draft.trim() || attachments.length)) void send();
+    void send();
   }, [wb.sessionId, draft, attachments, autoTick]);
   useEffect(() => {
     if (view === "chat" && drawer === null && followMessages.current && messageViewport.current) {
@@ -814,8 +817,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
-      {waiting && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
-      {!turns.length && !waiting && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
+      {sending && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
+      {!turns.length && !waiting && !sending && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
         {stage === "ready" && <><div className="example-prompts" aria-label="요청 예시">{EXAMPLES.map(text => <button key={text} type="button" onClick={() => { setDraft(text); composer.current?.focus(); }}>{text}</button>)}</div>{!wb.sessionId && <button className="primary" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 대화 시작</button>}</>}</div>}
       {questions.map(request => <QuestionCard key={request.id} request={request} onReply={replyQuestion} onReplyForm={replyForm} />)}{permissions.map(request => <PermissionCard key={request.id} request={request} onReply={replyPermission} origin={permissionOrigin(request, messages)} />)}
@@ -969,11 +972,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             })}
           </div>
         )}
-        {wb.usageLimits.cost && typeof wb.usageLimits.cost.limit === "number" && (
+        {wb.usageLimits.cost && typeof wb.usageLimits.cost.limit === "number" && wb.usageLimits.cost.limit > 0 && (
           <div className="limit-meters">
             <div className="limit-row">
               <span className="limit-label">비용 한도</span>
-              <span className="limit-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.round((Number(wb.usageLimits.cost.used ?? 0) / wb.usageLimits.cost.limit) * 100))}%` }} /></span>
+              <span className="limit-bar" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, Math.round((Number(wb.usageLimits.cost.used ?? 0) / wb.usageLimits.cost.limit) * 100)))}%` }} /></span>
               <span className="limit-value">{formatCost(Number(wb.usageLimits.cost.used ?? 0))} / {formatCost(wb.usageLimits.cost.limit)}</span>
             </div>
           </div>

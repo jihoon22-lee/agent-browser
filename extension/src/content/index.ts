@@ -38,7 +38,7 @@ if (!window.__agentBrowserContent) {
         const focused = deepActiveElement(document);
         const hit = msg.point ? topAt({ clientX: msg.point.x, clientY: msg.point.y }) : null;
         const within = hit ? reaches(hit, el) : false;
-        sendResponse({ ok: (!msg.focus || composedContains(el, focused)) && (!msg.point || within) });
+        sendResponse({ ok: (!msg.focus || Boolean(focused && composedContains(el, focused))) && (!msg.point || within) });
       } catch { sendResponse({ ok: false }); }
       return;
     }

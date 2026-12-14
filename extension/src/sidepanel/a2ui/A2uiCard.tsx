@@ -7,52 +7,120 @@ import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, type ParsedA2uiPayload } from "
 import { CopyButton } from "../CopyButton";
 import { SparkleIcon } from "../Icons";
 
+function pruneDroppedReferences(comps: Record<string, unknown>[], droppedIds: Set<string>): Record<string, unknown>[] {
+  if (droppedIds.size === 0) return comps;
+  return comps.map(raw => {
+    const comp = { ...raw };
+    if (Array.isArray(comp.children)) {
+      comp.children = comp.children.filter(id => typeof id !== "string" || !droppedIds.has(id));
+    } else if (comp.children && typeof comp.children === "object") {
+      const ch = comp.children as Record<string, unknown>;
+      if (Array.isArray(ch.explicitList)) {
+        comp.children = { ...ch, explicitList: ch.explicitList.filter(id => typeof id !== "string" || !droppedIds.has(id)) };
+      }
+    }
+    for (const slot of ["child", "trigger", "content"] as const) {
+      if (typeof comp[slot] === "string" && droppedIds.has(comp[slot])) {
+        delete comp[slot];
+      }
+    }
+    if (Array.isArray(comp.tabs)) {
+      comp.tabs = comp.tabs.filter(tab => {
+        if (!tab || typeof tab !== "object") return false;
+        const c = (tab as Record<string, unknown>).child;
+        return typeof c !== "string" || !droppedIds.has(c);
+      });
+    }
+    return comp;
+  });
+}
+
+function probeComponentList(
+  comps: unknown[],
+  version: unknown,
+  catalogId: unknown,
+): { valid: Record<string, unknown>[]; droppedIds: Set<string>; changed: boolean } {
+  const valid: Record<string, unknown>[] = [];
+  const droppedIds = new Set<string>();
+  let changed = false;
+  const procVersion = version === "v0.9" ? "v0.9" : "v1.0";
+  for (const comp of comps) {
+    if (!comp || typeof comp !== "object") {
+      changed = true;
+      continue;
+    }
+    const compRec = comp as Record<string, unknown>;
+    const probe = new MessageProcessor(A2UI_CATALOGS, undefined, { version: procVersion, reportErrorsOnly: true });
+    try {
+      const probeErrs = probe.processMessagesWithErrors([
+        {
+          version: version ?? "1.0",
+          createSurface: {
+            surfaceId: "_probe",
+            catalogId,
+            components: [compRec],
+          },
+        } as unknown as ProcessableMessage,
+      ]);
+      if (probeErrs.length === 0) {
+        valid.push(compRec);
+      } else {
+        changed = true;
+        if (typeof compRec.id === "string") droppedIds.add(compRec.id);
+      }
+    } finally {
+      probe.dispose();
+    }
+  }
+  return { valid: pruneDroppedReferences(valid, droppedIds), droppedIds, changed };
+}
+
 /**
- * If an atomic createSurface failed because a single component still failed strict schema validation,
- * isolate and omit only the invalid component(s) so the rest of the card renders cleanly.
+ * If an atomic createSurface or updateComponents failed because a single component still failed strict
+ * schema validation, isolate and omit only the invalid component(s) and prune dangling references to them.
  */
 function isolateValidComponents(messages: ProcessableMessage[]): ProcessableMessage[] | null {
   let changed = false;
   const recovered: ProcessableMessage[] = [];
+  const catalogBySurface = new Map<string, unknown>();
   for (const msg of messages) {
     const rec = msg as Record<string, unknown>;
     const cs = rec.createSurface as Record<string, unknown> | undefined;
-    if (!cs || !Array.isArray(cs.components) || cs.components.length === 0) {
-      recovered.push(msg);
+    if (cs) {
+      if (typeof cs.surfaceId === "string") catalogBySurface.set(cs.surfaceId, cs.catalogId);
+      if (!Array.isArray(cs.components) || cs.components.length === 0) {
+        recovered.push(msg);
+        continue;
+      }
+      const { valid, changed: csChanged } = probeComponentList(cs.components, rec.version, cs.catalogId);
+      if (csChanged) changed = true;
+      if (valid.length > 0 && valid.some(c => c.id === "root")) {
+        recovered.push({
+          ...rec,
+          createSurface: { ...cs, components: valid },
+        } as unknown as ProcessableMessage);
+      } else {
+        return null;
+      }
       continue;
     }
-    const validComps: Record<string, unknown>[] = [];
-    for (const comp of cs.components) {
-      if (!comp || typeof comp !== "object") continue;
-      const probe = new MessageProcessor(A2UI_CATALOGS, undefined, { version: "v1.0", reportErrorsOnly: true });
-      try {
-        const probeErrs = probe.processMessagesWithErrors([
-          {
-            version: rec.version ?? "1.0",
-            createSurface: {
-              surfaceId: "_probe",
-              catalogId: cs.catalogId,
-              components: [comp],
-            },
-          } as unknown as ProcessableMessage,
-        ]);
-        if (probeErrs.length === 0) {
-          validComps.push(comp as Record<string, unknown>);
-        } else {
-          changed = true;
-        }
-      } finally {
-        probe.dispose();
+    const uc = rec.updateComponents as Record<string, unknown> | undefined;
+    if (uc && Array.isArray(uc.components) && uc.components.length > 0) {
+      const sid = typeof uc.surfaceId === "string" ? uc.surfaceId : "surface_0";
+      const catalogId = catalogBySurface.get(sid) ?? A2UI_CATALOGS[0]?.id;
+      const { valid, changed: ucChanged } = probeComponentList(uc.components, rec.version, catalogId);
+      if (ucChanged) changed = true;
+      if (valid.length > 0) {
+        recovered.push({
+          ...rec,
+          updateComponents: { ...uc, components: valid },
+        } as unknown as ProcessableMessage);
+      } else {
+        return null;
       }
+      continue;
     }
-    if (validComps.length > 0 && validComps.some(c => c.id === "root")) {
-      recovered.push({
-        ...rec,
-        createSurface: { ...cs, components: validComps },
-      } as unknown as ProcessableMessage);
-    } else {
-      return null;
-    }
+    recovered.push(msg);
   }
   return changed ? recovered : null;
 }

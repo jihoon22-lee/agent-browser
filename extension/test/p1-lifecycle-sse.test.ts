@@ -26,10 +26,10 @@ it("serializes debugReads start() enable calls and disables domains on reset()",
     send: vi.fn(async (tabId: number, method: string) => {
       sent.push({ tabId, method });
       if (method === "Runtime.enable") await enableGate;
-      return {};
-    }),
-    onDetach: () => {},
-    onEvent: () => {},
+      return {} as any;
+    }) as DebuggerApi["send"],
+    onDetach: () => () => {},
+    onEvent: () => () => {},
     attachedTabs: async () => [],
   };
   const reads = debugReads(raw, () => true, async () => true);

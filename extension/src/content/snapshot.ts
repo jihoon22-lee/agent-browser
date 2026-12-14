@@ -389,9 +389,16 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       if (first.href && first.href.length > 160) first.href = clip(first.href, 160);
       if (first.value && first.value.length > 120) first.value = clip(first.value, 120);
       if (first.name.length > 120) first.name = clip(first.name, 120);
-      if (utf8Bytes(JSON.stringify({ ...result, elements: [first] })) > MAX_SNAPSHOT_BYTES - 512 && result.text.length > 256) {
-        result.text = clip(result.text, Math.max(256, Math.floor(result.text.length / 2)));
-        result.textTruncated = true;
+      if (utf8Bytes(JSON.stringify({ ...result, elements: [first] })) > MAX_SNAPSHOT_BYTES - 512 && result.text.content.length > 256) {
+        const nextLen = Math.max(256, Math.floor(result.text.content.length / 2));
+        const clipped = clip(result.text.content, nextLen);
+        result.text = {
+          ...result.text,
+          content: clipped,
+          returnedChars: clipped.length,
+          truncated: true,
+          nextOffset: result.text.offset + clipped.length < result.text.totalChars ? result.text.offset + clipped.length : null,
+        };
       }
       lo = 1;
     }

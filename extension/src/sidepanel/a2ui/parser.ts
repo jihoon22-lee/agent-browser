@@ -1617,10 +1617,12 @@ function normalizeMessage(
 
   if (isRecord(msg.updateComponents)) {
     const rawUc = msg.updateComponents;
-    const sanitized = Array.isArray(rawUc.components) ? sanitizeComponents(rawUc.components, warnings, false, idReg) : [];
+    // Defer sanitizeComponents until parseA2uiBlock resolves the target surface so each batch
+    // is sanitized once (preserving ID registry entries and _preferredRoot assignment).
+    const rawComps = Array.isArray(rawUc.components) ? rawUc.components : [];
     const uc: Record<string, unknown> = {
       surfaceId: typeof rawUc.surfaceId === "string" && rawUc.surfaceId.trim() ? rawUc.surfaceId.trim() : defaultSurfaceId ?? "surface_0",
-      components: sanitized,
+      components: rawComps,
     };
     return { version, updateComponents: uc } as unknown as ProcessableMessage;
   }
@@ -1896,7 +1898,13 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
           existing.components = cs.components;
         }
         if (isRecord(cs.dataModel)) {
-          existing.dataModel = { ...(isRecord(existing.dataModel) ? existing.dataModel : {}), ...cs.dataModel };
+          if (msg.version === "v0.9") {
+            const merged = { ...(v09Models.get(sid) ?? {}), ...cs.dataModel };
+            v09Models.set(sid, merged);
+            messages.push(v09ModelMessage(sid, merged));
+          } else {
+            existing.dataModel = { ...(isRecord(existing.dataModel) ? existing.dataModel : {}), ...cs.dataModel };
+          }
         }
         continue;
       }
@@ -1953,7 +1961,11 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
         }
         continue;
       }
-      messages.push(msg as unknown as ProcessableMessage);
+      const sanitized = sanitizeComponents(comps, warnings, false, idReg);
+      if (sanitized.length > 0) {
+        uc.components = sanitized;
+        messages.push(msg as unknown as ProcessableMessage);
+      }
       continue;
     }
 
