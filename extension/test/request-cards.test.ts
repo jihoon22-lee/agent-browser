@@ -67,3 +67,16 @@ it.each(["error", "completed"])("shows structured browser errors from a %s tool 
   expect(card.textContent).toContain("일반 HTTP/HTTPS 페이지를 열고");
   expect(card.querySelector(".tool-error-details pre")?.textContent).not.toContain('\\"');
 });
+
+it("transitions QuestionCard between form and choice payloads without violating React Rules of Hooks", async () => {
+  const onReply = vi.fn(async () => {});
+  const onReplyForm = vi.fn(async () => {});
+  const formReq = { id: "same-id", kind: "form", title: "폼", fields: [{ key: "k", type: "string", title: "입력" }] };
+  const choiceReq = { id: "same-id", questions: [{ header: "질문", question: "선택하세요", options: [{ label: "예" }], custom: false }] };
+  await act(async () => root.render(createElement(QuestionCard, { request: formReq, onReply, onReplyForm })));
+  expect(host.textContent).toContain("폼");
+  await act(async () => root.render(createElement(QuestionCard, { request: choiceReq, onReply, onReplyForm })));
+  expect(host.textContent).toContain("선택하세요");
+  await act(async () => root.render(createElement(QuestionCard, { request: formReq, onReply, onReplyForm })));
+  expect(host.textContent).toContain("폼");
+});

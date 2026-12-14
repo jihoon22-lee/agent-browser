@@ -628,4 +628,15 @@ describe("OpenCodeV2Adapter & normalization", () => {
     const part = stored!.parts.find(p => p.type === "tool");
     expect(nestedToolCalls(part?.state).map(c => `${c.tool}:${c.status}`)).toEqual(["agentbrowser.browser_tabs:completed", "agentbrowser.browser_click:completed"]);
   });
+
+  it("rejects path traversal and absolute paths in readFileContent before fetching", async () => {
+    const fetcher = vi.fn(async () => new Response("ok", { status: 200, headers: { "content-type": "text/plain" } }));
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher);
+    for (const bad of ["../../session/123", "../secret", "a/../b", "/etc/passwd", "C:\\Windows\\win.ini", "", "a//b"]) {
+      await expect(client.readFileContent(bad)).rejects.toThrow(/상대 경로/);
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(client.readFileContent("src/app.ts")).resolves.toMatchObject({ content: "ok", mimeType: "text/plain" });
+    expect(String(fetcher.mock.calls[0]?.[0])).toContain("/api/fs/read/src/app.ts");
+  });
 });

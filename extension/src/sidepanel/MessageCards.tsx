@@ -9,11 +9,7 @@ import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/A2uiCard";
 import { FormCard } from "./a2ui/FormCard";
 import { ConfirmationCard, isBrowserConfirmation } from "./BrowserConfirmation";
 
-export function QuestionCard({ request, onReply, onReplyForm }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void>; onReplyForm?: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {
-  if (request.kind === "form" && Array.isArray(request.fields)) {
-    const reply = (req: Data, answer: Record<string, unknown> | null) => (onReplyForm ? onReplyForm(req, answer) : onReply(req, answer === null ? undefined : []));
-    return isBrowserConfirmation(request) ? <ConfirmationCard request={request} onReplyForm={reply} /> : <FormCard request={request} onReplyForm={reply} />;
-  }
+function ChoiceQuestionCard({ request, onReply }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void> }) {
   const [answers, setAnswers] = useState<string[][]>(() => (request.questions ?? []).map(() => []));
   const [custom, setCustom] = useState<string[]>(() => (request.questions ?? []).map(() => "")), [busy, setBusy] = useState(false);
   const submit = async (reject = false) => { if (busy) return; setBusy(true); try { await onReply(request, reject ? undefined : answers.map((answer, i) => custom[i]?.trim() ? [...answer, custom[i]!.trim()] : answer)); } finally { setBusy(false); } };
@@ -21,6 +17,13 @@ export function QuestionCard({ request, onReply, onReplyForm }: { request: Data;
     {(question.options ?? []).map((option: Data) => <label className="choice" key={option.label}><input type={question.multiple ? "checkbox" : "radio"} name={`${request.id}-${index}`} checked={answers[index]?.includes(option.label) ?? false} onChange={event => { setAnswers(previous => previous.map((value, i) => i !== index ? value : question.multiple ? event.target.checked ? [...value, option.label] : value.filter(item => item !== option.label) : [option.label])); if (!question.multiple) setCustom(previous => previous.map((value, i) => i === index ? "" : value)); }} /><span>{option.label}{option.description && <small>{option.description}</small>}</span></label>)}
     {question.custom !== false && <label>직접 답변<input value={custom[index] ?? ""} onChange={event => { setCustom(previous => previous.map((value, i) => i === index ? event.target.value : value)); if (!question.multiple) setAnswers(previous => previous.map((value, i) => i === index ? [] : value)); }} /></label>}
   </fieldset>)}<div className="toolbar"><button className="primary" disabled={busy || answers.some((answer, i) => !answer.length && !custom[i]?.trim())} onClick={() => void submit()}>답변 제출</button><button disabled={busy} onClick={() => void submit(true)}>질문 취소</button></div></article>;
+}
+export function QuestionCard({ request, onReply, onReplyForm }: { request: Data; onReply: (request: Data, answers?: string[][]) => Promise<void>; onReplyForm?: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {
+  if (request.kind === "form" && Array.isArray(request.fields)) {
+    const reply = (req: Data, answer: Record<string, unknown> | null) => (onReplyForm ? onReplyForm(req, answer) : onReply(req, answer === null ? undefined : []));
+    return isBrowserConfirmation(request) ? <ConfirmationCard request={request} onReplyForm={reply} /> : <FormCard request={request} onReplyForm={reply} />;
+  }
+  return <ChoiceQuestionCard request={request} onReply={onReply} />;
 }
 export type PermissionOrigin = { tool?: string; detail?: string; callID?: string };
 /**
