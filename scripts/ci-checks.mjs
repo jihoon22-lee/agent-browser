@@ -94,8 +94,13 @@ export async function checkPackagedLinks(root, packaged) {
   for (const file of packaged.filter(name => name.endsWith('.md'))) {
     const markdown = await readFile(resolve(root, file), 'utf8');
     for (const target of localLinks(markdown)) {
-      const path = decodeURIComponent(target.split(/[?#]/, 1)[0]);
-      if (!shipped.has(resolve(root, file, '..', path))) failures.push(`${file}: ${target}: target is not in the package`);
+      try {
+        const path = decodeURIComponent(target.split(/[?#]/, 1)[0]);
+        const resolved = path.startsWith('/') ? resolve(root, '.' + path) : resolve(root, file, '..', path);
+        if (!shipped.has(resolved)) failures.push(`${file}: ${target}: target is not in the package`);
+      } catch (error) {
+        failures.push(`${file}: ${target}: ${error.message}`);
+      }
     }
   }
   return failures;

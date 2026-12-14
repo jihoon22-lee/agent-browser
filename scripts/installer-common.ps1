@@ -312,7 +312,8 @@ function Read-VerifiedPackage([string]$Root) {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $manifest.Files) {
         if (-not $seen.Add($entry.Path) -or $entry.Sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid or duplicate package file entry.' }
-        if (Test-KeptName $entry.Path) { throw "Reserved install path in package: $($entry.Path)" }
+        $relNorm = ([string]$entry.Path).Replace('\','/')
+        if ($relNorm.StartsWith('data/', [StringComparison]::OrdinalIgnoreCase) -or $relNorm.StartsWith('.', [StringComparison]::Ordinal) -or $relNorm.Equals($script:AgentBrowserStateName, [StringComparison]::OrdinalIgnoreCase) -or $relNorm.StartsWith('app/', [StringComparison]::OrdinalIgnoreCase) -or (Test-KeptName $entry.Path)) { throw "Reserved install path in package: $($entry.Path)" }
         $path = Join-SafePath $Root $entry.Path
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Package file missing: $($entry.Path)" }
         if ((Get-FileSha256 $path) -ne $entry.Sha256.ToLowerInvariant()) { throw "Package checksum mismatch: $($entry.Path)" }

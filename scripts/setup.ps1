@@ -11,6 +11,7 @@ param(
     [switch]$NoStart,
     [switch]$NoStartup,
     [switch]$RegisterMissing,
+    [switch]$V2,
     [switch]$Quiet
 )
 $ErrorActionPreference = 'Stop'
@@ -80,15 +81,17 @@ if ($old -and $old.Startup -and $check.StartupModified) {
     if ($startupPath -and $old.Startup.Path -eq $startupPath) { $leaveStartup = $true; $skipped.Add([pscustomobject]@{ Item=$startupPath; Reason='The Startup shortcut was modified; it was left unchanged.' }) }
     else { $keepPlan.Add([pscustomobject]@{ Path=$old.Startup.Path; Sha256=(Get-FileSha256 $old.Startup.Path); Directory=$root }) }
 }
+$useV2 = [bool]$V2
 if ($old -and $old.Mcp) {
     if ($OpenCodeConfig -and (Get-FullPath $OpenCodeConfig) -ne (Get-FullPath $old.Mcp.Path)) { throw 'A different OpenCode config is already registered. Uninstall its owned registration before changing targets.' }
     $OpenCodeConfig = $old.Mcp.Path; $OpenCodeKind = $old.Mcp.Kind; $Distribution = $old.Mcp.Distribution
+    if ($old.Mcp.PSObject.Properties['Schema'] -and $old.Mcp.Schema -eq 'v2') { $useV2 = $true }
 }
-$nativeEntry = New-BrowserMcpEntry $state 'windows'
+$nativeEntry = New-BrowserMcpEntry $state 'windows' -V2:$useV2
 $fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json @{ mcp=@{ browser=$nativeEntry } } -Depth 30) }
 $selectedEntry = $nativeEntry
 if ($OpenCodeKind -eq 'wsl') {
-    $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution
+    $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution -V2:$useV2
     $fragments['examples/mcp-wsl.json'] = ConvertTo-Json @{ mcp=@{ browser=$selectedEntry } } -Depth 30
 }
 foreach ($relative in $fragments.Keys) {
@@ -131,9 +134,12 @@ if ($OpenCodeConfig) {
     if ($edit) {
         $backups = @(); if ($old -and $old.Mcp) { $backups = @($old.Mcp.Backups) }
         $backupPath = $null
-        if ($edit.Changed -and $existed) { $backupPath = $settingsPath + '.agent-browser-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.bak'; $backups += $backupPath }
+        if ($edit.Changed -and $existed) {
+            $backupPath = Join-Path (Join-Path $dataDir 'settings-backups') ([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.bak')
+            $backups += $backupPath
+        }
         $retainCreation = ($old -and $old.Mcp -and -not $edit.ReRegistered)
-        $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
+        $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; Schema=$(if ($useV2) { 'v2' } else { $null }); EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
         $mcpPlan = [pscustomobject]@{ Path=$settingsPath; Existed=$existed; OriginalHash=$originalHash; Edit=$edit; Backup=$backupPath }
     }
 }
@@ -215,7 +221,11 @@ try {
     }
     if ($mcpPlan -and $mcpPlan.Edit.Changed) {
         if ((Test-Path -LiteralPath $mcpPlan.Path) -ne $mcpPlan.Existed -or ($mcpPlan.Existed -and (Get-FileSha256 $mcpPlan.Path) -ne $mcpPlan.OriginalHash)) { throw 'OpenCode settings changed while setup was preparing; no settings were overwritten.' }
-        if ($mcpPlan.Backup) { [IO.File]::Copy($mcpPlan.Path, $mcpPlan.Backup, $false) }
+        if ($mcpPlan.Backup) {
+            $backupParent = [IO.Path]::GetDirectoryName($mcpPlan.Backup)
+            if (-not (Test-Path -LiteralPath $backupParent)) { $null = New-Item -ItemType Directory -Path $backupParent -Force }
+            [IO.File]::Copy($mcpPlan.Path, $mcpPlan.Backup, $false)
+        }
         Set-TransactionText $transaction $mcpPlan.Path $mcpPlan.Edit.Text $(if ($mcpPlan.Existed) { $mcpPlan.OriginalHash } else { 'missing' })
     }
     $prunedFiles = New-Object 'System.Collections.Generic.List[string]'

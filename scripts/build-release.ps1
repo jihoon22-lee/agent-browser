@@ -54,7 +54,7 @@ try {
     $guiCache=Join-Path $repo 'target\installer'; $null=New-Item -ItemType Directory -Path $guiCache -Force
     $guiExe=Join-Path $guiCache 'AgentBrowser-Setup.exe'; $guiStamp=Join-Path $guiCache 'build-powershell.json'
     $sourceHash=Get-TextHash ((@((Get-FileSha256 $compiler)) + @($sources | ForEach-Object { Get-FileSha256 $_ })) -join [Environment]::NewLine)
-    $previous=$null; if (Test-Path -LiteralPath $guiStamp) { $previous=(Read-Utf8Text $guiStamp) | ConvertFrom-Json }
+    $previous=$null; if (Test-Path -LiteralPath $guiStamp) { try { $previous=(Read-Utf8Text $guiStamp) | ConvertFrom-Json } catch { $previous=$null } }
     if (-not (Test-Path -LiteralPath $guiExe) -or -not $previous -or $previous.Source -ne $sourceHash -or $previous.Binary -ne (Get-FileSha256 $guiExe)) {
         & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ ('/out:' + $guiExe) /r:System.Web.Extensions.dll /r:System.Core.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sources
         if ($LASTEXITCODE -ne 0) { throw 'Native GUI installer build failed.' }
