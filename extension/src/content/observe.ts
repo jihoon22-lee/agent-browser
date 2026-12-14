@@ -1,5 +1,5 @@
 /** MutationObserver does not cross shadow boundaries. Watch each open root too. */
-export function observePage(onChange: () => void) {
+export function observePage(onChange: (records: MutationRecord[]) => void) {
   const roots = new WeakSet<ShadowRoot>();
   const options = { subtree: true, childList: true, attributes: true, characterData: true };
   let closed = false;
@@ -19,7 +19,7 @@ export function observePage(onChange: () => void) {
     if (closed) return;
     for (const record of records) for (const node of record.addedNodes)
       if (node instanceof Element) scan(node);
-    onChange();
+    onChange(records);
   });
   function refresh(): boolean {
     if (closed) return false;

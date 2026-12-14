@@ -682,3 +682,24 @@ it.each([true, false])("a detached option cannot verify a multi-select change to
   await expect(runAction("select",{ref:refOf("Town"),option:"B",checked}))
     .rejects.toMatchObject({code:"EXECUTION_UNKNOWN",retry:"unsafe"});
 });
+
+it("acknowledges an immediate text result early but keeps the full window for attribute-only feedback", async () => {
+  vi.useFakeTimers();
+  try {
+    document.body.innerHTML = '<button aria-label="Run">Run</button><div id="result"></div>';
+    const btn = document.querySelector("button")!, target = document.querySelector("#result")!;
+    btn.onclick = () => { target.textContent = "Saved"; };
+    let done = false;
+    const action = runAction("click",{ref:refOf("Run")}).then(r => { done = true; return r; });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toBe(true);
+    expect((await action).verified).toMatchObject({domChanged:true});
+    done=false;
+    btn.onclick = () => { target.setAttribute("aria-busy","true"); };
+    const pending = runAction("click",{ref:refOf("Run")}).then(r => { done = true; return r; });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await pending).verified).toMatchObject({domChanged:true});
+  } finally { vi.useRealTimers(); }
+});

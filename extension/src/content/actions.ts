@@ -212,17 +212,37 @@ type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { deliver
 /** Watches the page from now until `ms` after the input was delivered. DOM input is delivered at
  * once. Trusted input makes a round trip through the debugger first: with `inTransit` the window
  * is counted from `delivered()`, so a slow round trip cannot use it up before the page reacts. */
-function observeChanges(ms: number, signal: AbortSignal, inTransit = false): Changes {
+function observeChanges(ms: number, signal: AbortSignal, inTransit = false, earlyText = false): Changes {
   const startUrl = location.href;
   let mutated = false, delivered = () => {};
   const changes = new Promise<{ urlChanged: boolean; domChanged: boolean }>((resolve, reject) => {
-    const mo = observePage(() => { mutated = true; mo.disconnect(); });
-    let timer: ReturnType<typeof setTimeout> | undefined, finished = false;
-    const done = () => { finished = true; mo.disconnect(); clearTimeout(timer); signal.removeEventListener("abort", abort); };
+    let timer: ReturnType<typeof setTimeout> | undefined, early: ReturnType<typeof setTimeout> | undefined, finished = false;
+    const mo = observePage(records => {
+      mutated = true;
+      mo.disconnect();
+      // Attribute changes alone (focus styles, aria-busy) often precede a result.
+      // Shorten only the first window after visible text is delivered, never
+      // while native input is still in flight or an explicit condition is set.
+      if (!ms || !earlyText || timer === undefined || document.querySelector('[aria-busy="true"]')) return;
+      const hasText = (node: Node) => {
+        const owner = node instanceof Element ? node : node.parentElement;
+        return owner && node.isConnected && !owner.closest("style,script,template,noscript") &&
+          isRendered(owner, {checkLayout:false}) && !!node.textContent?.trim();
+      };
+      if (records.some(record => record.type === "characterData" ? hasText(record.target)
+        : record.type === "childList" && Array.from(record.addedNodes).some(hasText))) early = setTimeout(finish, 125);
+    });
+    const done = () => { finished = true; mo.disconnect(); clearTimeout(timer); clearTimeout(early); signal.removeEventListener("abort", abort); };
+    const finish = () => {
+      if (finished) return;
+      if (!mutated) mutated = mo.refresh();
+      done();
+      resolve({ urlChanged: location.href !== startUrl, domChanged: mutated });
+    };
     const abort = () => { done(); reject(cancellationError(true)); };
     delivered = () => {
       if (finished || timer !== undefined) return;
-      timer = setTimeout(() => { if (!mutated) mutated = mo.refresh(); done(); resolve({ urlChanged: location.href !== startUrl, domChanged: mutated }); }, ms);
+      timer = setTimeout(finish, ms);
     };
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort(); else if (!inTransit) delivered();
@@ -477,7 +497,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
       const unmark = highlight(el);
-      const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger);
+      const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger, mode === "click");
       void changes.then(unmark, unmark);
       let trustedReason: string | undefined;
       if (viaDebugger) {

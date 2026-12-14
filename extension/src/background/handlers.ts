@@ -188,6 +188,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         // A write sent without the time to hear back would run unseen; keep it unsent instead.
         if (WRITE.has(run.req.method) && within(run, own + PAGE_REPLY_MS) < FAIR_WAIT_MS) throw spent();
         if (WRITE.has(run.req.method)) { advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true; }
+        const dispatchTime = Date.now();
         const tabs = tracksTabs ? trackCreatedTabs(api,tabId,frame.frameId,run.controller.signal) : undefined;
         let response: { ok?: boolean; result?: ActionResult; error?: RpcError } | undefined;
         run.frame=frame;
@@ -242,22 +243,28 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             }
             const confirmed = children.openedTabs?.length ? {...effective(result),...children} : {...result,...children};
             if (tracksTabs) run.confirmed = confirmed;
-            return run.req.params.waitFor ? confirmed : lateNavigation(tabId, startUrl, confirmed, run.controller.signal).then(withEffect);
+            return run.req.params.waitFor ? confirmed : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined).then(withEffect);
         }
         return run.req.params.waitFor ? response.result : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(withEffect);
     }
     /** A script may navigate a moment after the click's own observation window closed. Only a
      * reply that saw no change at all is checked, and only for this observable tab condition. */
-    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal): Promise<ActionResult | undefined> {
+    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal, dispatchedAt?: number): Promise<ActionResult | undefined> {
         const verified = result?.verified;
         if (startUrl === undefined || !watchesLateNavigation(result)) return result;
-        const deadline = Date.now() + LATE_NAVIGATION_MS;
-        while (Date.now() < deadline && !signal.aborted) {
+        // Include the DOM observation and new-tab grace in the click window. Do
+        // not deduct debugger transit, or time spent waiting on a page dialog.
+        const overlap = dispatchedAt !== undefined && !verified?.trusted
+            ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0;
+        const deadline = Date.now() + LATE_NAVIGATION_MS - overlap;
+        while (!signal.aborted) {
             const tab = await api.tabsGet(tabId).catch(() => undefined);
             if (!tab) return result;
             if (tab.pendingUrl || tab.url !== startUrl) return { ...result, verified: { ...verified, urlChanged: true, navigated: true, lateNavigation: true } };
             // The action already ran: a cancel during this watch ends the watch, not the result.
-            try { await interruptible(new Promise(r => setTimeout(r, 100)), signal); } catch { return result; }
+            const left = deadline - Date.now();
+            if (left <= 0) break;
+            try { await interruptible(new Promise(r => setTimeout(r, Math.min(left, 100))), signal); } catch { return result; }
         }
         return result;
     }
