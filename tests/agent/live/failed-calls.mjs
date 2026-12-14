@@ -95,6 +95,17 @@ async function readCalls(file) {
   return calls;
 }
 
+// An id may be the prefix of a different ref, appear in a quote, or occur only in the
+// skipped tail of a batch. Count a candidate only when used as a target.
+function usesControl(call, controls) {
+  const input = call?.input;
+  if (!input) return false;
+  const targets = Array.isArray(input.steps) ? input.steps.slice(0,
+    call.envelope?.verified?.completed ?? call.envelope?.data?.steps?.length ?? (isFailed(call) ? 0 : input.steps.length)) : [input];
+  return controls.some(control => typeof control?.ref === 'string' && control.ref &&
+    targets.some(target => target?.ref === control.ref || target?.toRef === control.ref));
+}
+
 // ---- per-arm summary ----
 
 /** Failure measures for one arm folder; `root` is the folder each result's evidenceDir is relative to. */
@@ -125,9 +136,7 @@ export async function summarizeArm(dir, { root = REPO_ROOT } = {}) {
         const controls = call.envelope?.error?.details?.coveredBy?.controls;
         if (category === 'covered' && Array.isArray(controls) && controls.length) {
           arm.coveredWithControls++;
-          const next = calls[index + 1];
-          const nextInput = next ? JSON.stringify(next.input) : '';
-          if (controls.some(control => typeof control?.ref === 'string' && nextInput.includes(control.ref))) arm.coveredNextUsesControl++;
+          if (usesControl(calls[index + 1],controls)) arm.coveredNextUsesControl++;
         }
       } else {
         if (unmetButOk(call)) { arm.unmetButOk++; bad++; }

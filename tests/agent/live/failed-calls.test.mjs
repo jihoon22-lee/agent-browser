@@ -120,3 +120,18 @@ test('renderComparison shows a change column and no messages or task ids', async
   assert.doesNotMatch(one, /change/);
   assert.doesNotMatch(one, /SYNTH|synth-|task-/);
 });
+
+test('cover recovery requires an exact ref in a target argument, not a prefix, old skipped tail or text', async t=>{
+  const {root,first}=await fixture(t);
+  const cover = fail('browser_browser_click','ELEMENT_NOT_INTERACTABLE','covered by another element',{coveredBy:{controls:[{ref:'s9f0e1'}]}});
+  const next = [
+    good('browser_browser_click',{ref:'s9f0e10'}),
+    good('browser_browser_fill',{text:'s9f0e1'}),
+    good('browser_browser_batch',{steps:[{tool:'snapshot'},{tool:'click',ref:'s9f0e1'}]},okEnvelope({completed:1})),
+    good('browser_browser_batch',{steps:[{tool:'click',ref:'s9f0e1'}]},okEnvelope({completed:1})),
+  ];
+  await writeFile(join(root,'ev-a','run-1.jsonl'),next.flatMap(call=>[cover,call]).join('\n'));
+  const arm=await summarizeArm(first,{root});
+  assert.equal(arm.coveredWithControls,4);
+  assert.equal(arm.coveredNextUsesControl,1);
+});
