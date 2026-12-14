@@ -8,7 +8,16 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 - **배포 ZIP:** **4,988,691 bytes / 40 files**, SHA256 **`c1e903f00f41bf628c25b46a0315dccb8dff552b3cff16c0270dab68e90d8b30`**. ZIP은 [병합 커밋 main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/49175136124)의 Windows 작업이 만든 아티팩트다. main CI는 Linux 16m49s·Windows 25m18s, PR #89 CI는 Linux 16m41s·Windows 26m6s, PR #88 CI는 Linux 16m39s·Windows 28m33s로 통과했다.
 - **게시본 검증:** CI 아티팩트에서 `SHA256SUMS`, `package-manifest.json`(39개 파일 SHA-256 일치, `Version: "0.9.2"`), `extension/manifest.json`(`0.9.2`), 실제 Windows `browser-bridge.exe --version`(`browser-bridge 0.9.2`)을 확인했다. 게시 후 GitHub Release에서 ZIP과 `SHA256SUMS`를 다시 내려받아 CI 아티팩트와 바이트가 같고 `sha256sum -c`가 통과함을 확인했다. ZIP 내용에서 허용 모델 공급자 설정의 값을 찾았을 때 공급자 ID·주소·키·모델 이름은 0건이었다. 일치한 1건은 그 설정에 적힌 일반 API 필드 이름(`max_tokens`)이 exe의 라이브러리 문자열과 겹친 것이었다(건수만 확인).
-- **실행하지 않은 것:** 게시본 `AgentBrowser-Setup.exe`의 화면 조작과 설치 GUI 회귀(설치 프로그램은 이번 버전에서 바꾸지 않음), 실제 Windows Chrome의 headed 확인, 이 PC 운영 설치의 업데이트(요청 시 진행).
+- **실행하지 않은 것:** 게시본 `AgentBrowser-Setup.exe`의 화면 조작과 설치 GUI 회귀(설치 프로그램은 이번 버전에서 바꾸지 않음), 실제 Windows Chrome의 headed 확인.
+
+### 이 PC 설치 업데이트 (운영배포, 2026-12-14)
+
+이 PC의 운영 설치(`%LOCALAPPDATA%\AgentBrowser`, 0.9.1)를 게시본으로 올렸다.
+
+- **사전 확인:** 운영 Bridge(0.9.1, 포트 4317)에 확장이 연결돼 있지 않았고 관리 런타임 기록(`runtimes: {}`)이 없어 `runtime stop-all`은 필요 없었다. 설치 기록의 OpenCode MCP 등록은 없다(`Mcp: null`). 게시본 ZIP은 Release에서 내려받아 `SHA256SUMS`로 확인했다.
+- **리허설:** 운영 설치를 임시 폴더에 복사해 설치 ID·포트(4391)를 바꾸고 Startup 기록을 지운 뒤, 게시본 `setup.ps1 -Port 4391 -NoStartup`을 실행했다. `Version 0.9.2`, `Kept`·`Skipped` 없음, 토큰(해시 비교)·페어링된 확장 ID 보존, `runtime.json` 바이트 동일, `status`의 `serverVersion: 0.9.2`, `doctor` `ok: true`를 확인하고 복사본의 `uninstall.ps1 -RemoveData`로 제거했다. 설치 기록이 소유하지 않는 옛 최상위 `config.json` 하나가 복사본 폴더에 남아 그 폴더째 지웠다. 리허설 전후로 운영 설치의 상태 파일·설정·`runtime.json`·데이터 소유 표시는 해시가 같았고, 4317의 Bridge는 그대로 0.9.1이었다. CLI는 `WSLENV`의 `/p`로 불러 `C:\mnt` 아래에 새로 생긴 것은 없었다.
+- **운영 설치:** `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <운영 폴더>` 결과: `Version 0.9.2`, 포트 4317, Startup 바로 가기 유지, `Kept`·`Skipped` 없음. 토큰(해시 비교)·페어링된 확장 ID가 그대로이고 `runtime.json`은 바이트가 같다. 새 Bridge(`app\0.9.2-afb80313732a`)가 4317에서 듣는다. `status`는 `serverVersion: 0.9.2`, `doctor`는 `ok: true`(Bridge 인증, WSL 사전 조건 통과, OpenCode 2.5.1, 확장 미연결·런타임 중지는 경고)다. 설치된 확장 폴더의 manifest는 0.9.2다. 이전 버전 폴더는 `app\0.9.1-…`만 남았다. OpenCode 런타임은 시작하지 않았다.
+- **확장 반영:** 확장은 자기보다 높은 버전의 Bridge에 처음 연결할 때 스스로 한 번 다시 읽는다(`reloadIfOutdated`). 확인 시점에 확장이 Bridge에 연결돼 있지 않아 이 전환은 직접 보지 못했다. `chrome://extensions`에 0.9.1로 남아 있으면 새로고침을 한 번 누르면 된다.
 
 ## 글자 단위 입력 — v0.9.2에 포함, 관찰 개선 2가지는 측정 후 뺌 (2026-12-14)
 
