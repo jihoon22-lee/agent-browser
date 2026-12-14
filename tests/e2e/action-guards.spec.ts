@@ -93,3 +93,48 @@ test("G01b a child appearing on pointer movement blocks the native press even wi
   expect(await page.getAttribute("body", "data-hit")).toBeNull();
   expect(result).toMatchObject({ok:false, executed:"no", error:{code:"STALE_ELEMENT"}});
 });
+
+test("G06 a multiple option removed by the page cannot verify success", async () => {
+  for (let i=0; i<repeats; i++) {
+    const [field] = await show(`<select multiple aria-label="Tag" onchange="this.replaceChildren(new Option('New','X'))">
+      <option value="A">Alpha</option><option value="B">Beta</option></select>`);
+    const result = await call("select",{ref:field.ref,option:"B"});
+    expect(await page.locator("option:checked").count()).toBe(0);
+    expect(result).toMatchObject({ok:false,executed:"unknown",error:{code:"EXECUTION_UNKNOWN",retry:"unsafe"}});
+  }
+});
+
+test("G07 use option label attributes for reading and selecting", async () => {
+  for (let i=0; i<repeats; i++) {
+    const [field] = await show('<select aria-label="Region"><option value="n" label="North">A</option><option value="s" label="South">B</option></select>');
+    expect(field.options).toEqual(["North","South"]);
+    const result = await call("select",{ref:field.ref,option:"South"});
+    expect(await page.locator("select").inputValue()).toBe("s");
+    expect(result.verified).toMatchObject({matches:true,label:"South"});
+  }
+});
+
+test("G08 equal option labels leave the selection untouched", async () => {
+  for (let i=0; i<repeats; i++) {
+    const [field] = await show('<select aria-label="City"><option>Pick</option><option value="1">City</option><option value="2">City</option></select>');
+    const result = await call("select",{ref:field.ref,option:"City"});
+    expect(await page.locator("select").inputValue()).toBe("Pick");
+    expect(result).toMatchObject({ok:false,executed:"no",error:{code:"ELEMENT_NOT_FOUND"}});
+  }
+});
+
+test("G09 the diff shows a slider's new range", async () => {
+  for (let i=0; i<repeats; i++) {
+    await show('<input type="range" min="1" max="100" value="20" aria-label="Level">');
+    const first = await call("snapshot");
+    await page.locator("input").evaluate(el => { (el as HTMLInputElement).max="300"; });
+    const diff = await call("snapshot",{since:first.data.snapshotId});
+    expect(diff.data.frames[0].elements).toMatchObject([{change:"changed",max:"300"}]);
+  }
+});
+
+test("G10 four emoji headers at the minimum budget still return a complete data row", async () => {
+  await show('<table><tr>' + '<th>🔵</th>'.repeat(4) + '</tr><tr><td>item</td></tr></table>');
+  const result = await call("extract",{kind:"table",maxChars:200});
+  expect(result.data).toMatchObject({rowsReturned:1, rows:[["item","","",""]], nextOffset:null, limits:["table-cells-truncated"]});
+});

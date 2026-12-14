@@ -53,3 +53,20 @@ it("treats thead td cells as headers and extracts ARIA role=grid tables inside s
   const ariaTable = await runAction("extract", { kind: "table", maxChars: 8000, offset: 0, generation: 1 });
   expect(ariaTable).toMatchObject({ header: ["Name", "Score"], rows: [["Alice", "95"]], rowCount: 1, colCount: 2 });
 });
+
+it("terminates when a complete emoji is the smallest possible table cell", async () => {
+  const text = await import("../src/content/text");
+  const clip = text.clipText;
+  let count = 0;
+  // A synchronous infinite loop would block Vitest's own timeout.
+  const spy = vi.spyOn(text, "clipText").mockImplementation((v, n) => {
+    if (++count > 100) throw Error("No progress shortening a table cell");
+    return clip(v, n);
+  });
+  try {
+    document.body.innerHTML = '<table><tr>' + '<th>🔵</th>'.repeat(4) + '</tr><tr><td>A</td></tr></table>';
+    const r = await runAction("extract", {kind:"table", maxChars:200});
+    expect(r).toMatchObject({rowsReturned:1, nextOffset:null, limits:["table-cells-truncated"]});
+    expect(JSON.stringify(r)).not.toContain("\\ud83d");
+  } finally { spy.mockRestore(); }
+});

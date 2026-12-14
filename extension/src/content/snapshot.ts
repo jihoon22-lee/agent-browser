@@ -1,3 +1,4 @@
+import { optionLabel } from "./choices";
 import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
@@ -54,7 +55,7 @@ function mixLeadingText(h: number, el: Element, limit: number): number {
   return h;
 }
 const PRINTED_ATTRIBUTES = new Set(["role", "aria-label", "aria-labelledby", "title", "placeholder", "alt", "href", "target", "type", "aria-expanded", "aria-selected",
-  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required"]);
+  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required", "min", "max", "step"]);
 /** What a snapshot would show of an element, cheaply: its own label, value, checked and states. A
  * label elsewhere (aria-labelledby, <label for>) is not read; a ref bound to it goes stale instead.
  * Only the attributes the element has are read; their order does not matter. */
@@ -63,7 +64,12 @@ function fingerprint(el: Element, pointer: boolean, focused: Element | null, dis
   let h = mixCode(FNV_SEED, (pointer ? 1 : 0) | (el === focused ? 2 : 0) | (disabled ? 4 : 0));
   if (el instanceof HTMLInputElement) h = mix(h, el.type === "password" ? "" : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value);
   else if (el instanceof HTMLTextAreaElement) h = mix(h, el.value);
-  else if (el instanceof HTMLSelectElement) { for (const option of el.selectedOptions) h = mix(h, option.value); h = mixCode(h, el.options.length); }
+  else if (el instanceof HTMLSelectElement) {
+    for (const option of el.selectedOptions) h = mix(mix(h, option.value), optionLabel(option));
+    h = mixCode(h, el.options.length);
+    // A change to an unselected label is visible in the displayed list too.
+    for (let i = 0; i < Math.min(20, el.options.length); i++) h = mix(h, optionLabel(el.options[i]!));
+  }
   let attributes = 0;
   if (el.hasAttributes()) {
     const list = el.attributes;
@@ -298,7 +304,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
       name = accessibleName(el,false,80,names);
       const shownValue = el instanceof HTMLInputElement && el.type === "password" ? ""
-        : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(op => op.text).join(" ") || el.value
+        : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(optionLabel).join(" ") || el.value
         : (el as HTMLInputElement).value;
       if (!(matches(name) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, query, inShadow)))) return;
     }
@@ -313,9 +319,9 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     }
     if (el instanceof HTMLTextAreaElement) e.value = clip(el.value, 512);
     if (el instanceof HTMLSelectElement) {
-      e.value = clip(el.multiple ? [...el.selectedOptions].map(op => op.text).join(", ") : (el.selectedOptions[0]?.text ?? ""), 512);
+      e.value = clip(el.multiple ? [...el.selectedOptions].map(optionLabel).join(", ") : (el.selectedOptions[0] ? optionLabel(el.selectedOptions[0]) : ""), 512);
       if (el.options.length > 20) limits.add("element-fields-truncated");
-      e.options = [...el.options].slice(0, 20).map(op => clip(op.text, 128));
+      e.options = Array.from({length:Math.min(20, el.options.length)}, (_, i) => clip(optionLabel(el.options[i]!), 128));
       while (JSON.stringify(e.options).length > 2048) { e.options.pop(); limits.add("element-fields-truncated"); }
     }
     const ariaChecked = el.getAttribute("aria-checked");

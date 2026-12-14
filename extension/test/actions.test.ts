@@ -662,3 +662,23 @@ it("select that finds no option offers the closest ones of a long list, not its 
   expect(error.details).toMatchObject({ optionsTotal: 122, optionsTruncated: true });
   expect(error.details.options.length).toBeLessThanOrEqual(20);
 });
+
+it.each(["same-label","same-value"])("does not choose the first ambiguous %s", async kind => {
+  document.body.innerHTML = '<select aria-label="Town"><option>Pick</option><option value="a">Springfield</option><option value="b">Springfield</option></select>';
+  const el = document.querySelector("select")!;
+  if (kind === "same-value") el.options[2]!.value = "a";
+  const listener = vi.fn(); el.addEventListener("change",listener);
+  await expect(runAction("select",{ref:refOf("Town"),option:kind === "same-value" ? "a" : "Springfield"}))
+    .rejects.toMatchObject({code:"ELEMENT_NOT_FOUND", details:{ambiguous:true}});
+  expect(listener).not.toHaveBeenCalled();
+  expect(el.selectedIndex).toBe(0);
+});
+
+it.each([true, false])("a detached option cannot verify a multi-select change to %s", async checked => {
+  document.body.innerHTML = '<select multiple aria-label="Town"><option value="a">A</option><option value="b">B</option></select>';
+  const el = document.querySelector("select")!;
+  el.options[1]!.selected = !checked;
+  el.addEventListener("change",()=>el.replaceChildren(new Option("C","c")));
+  await expect(runAction("select",{ref:refOf("Town"),option:"B",checked}))
+    .rejects.toMatchObject({code:"EXECUTION_UNKNOWN",retry:"unsafe"});
+});
