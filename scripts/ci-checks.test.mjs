@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { checkMarkdownLinks, checkPackagedLinks, packagedFiles } from './ci-checks.mjs';
@@ -69,4 +69,12 @@ test('the packaged file list is every staged list in the release build script, a
   assert.deepEqual(packagedFiles(script), ['setup.ps1', 'diagnose.cmd', 'README-install.md', 'LICENSE', 'docs/user-guide.md', 'examples/profile-wsl.json.template']);
   assert.throws(() => packagedFiles('nothing here'), /packaged file list/);
   assert.throws(() => packagedFiles("foreach ($name in @('setup.ps1')) { }"), /packaged file list/);
+});
+
+test('the installer checksum example uses the archive for the current release', async () => {
+  const {version} = JSON.parse(await readFile(new URL('../extension/public/manifest.json', import.meta.url), 'utf8'));
+  const guide = await readFile(new URL('../README-install.md', import.meta.url), 'utf8');
+  const examples = [...guide.matchAll(/^Get-FileHash\b.*?\b(agent-browser-[\d.]+-windows-x64\.zip)\b/gim)];
+  assert.ok(examples.length > 0);
+  for (const [, archive] of examples) assert.equal(archive, `agent-browser-${version}-windows-x64.zip`);
 });
