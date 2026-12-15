@@ -3,7 +3,7 @@
 import { chromium } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
+import { listenLocal } from '../fixtures/loopback.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -33,8 +33,7 @@ async function loopback() {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(`<input aria-label="Name"><button onclick="document.querySelector('output').textContent+=' Ready';this.remove()">Complete</button><output>Ready</output>`);
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  await listenLocal(server);
   return server;
 }
 

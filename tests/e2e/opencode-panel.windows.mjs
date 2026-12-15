@@ -1,5 +1,6 @@
 // Actual Windows Chrome side panel -> installed OpenCode v1 -> MCP -> Bridge -> page.
 // Default: deterministic localhost provider; --model opencode/<free-model>: verified Zen free tier.
+import { listenLocal } from '../fixtures/loopback.mjs';
 import { createRequire } from 'node:module';
 import { spawn, execFile } from 'node:child_process';
 import { promisify, parseArgs } from 'node:util';
@@ -46,7 +47,7 @@ if(values.wsl) {
   start(join(process.env.SystemRoot,'System32/wsl.exe'),['--distribution','Ubuntu','--exec','/usr/bin/node',linuxPath(join(root,'tests/fixtures/panel-provider.mjs')),String(providerPort)],process.env);
   await until(async()=>{try{return (await fetch(providerUrl+'/test/report')).ok;}catch{return false;}},'WSL synthetic provider ready');
 } else {provider=(await startPanelProvider()).server;providerUrl=`http://127.0.0.1:${provider.address().port}`;}
-await new Promise(r => site.listen(0,'127.0.0.1',r));
+await listenLocal(site);
   const bridgePort = await port(), apiPort = await port(), configPath = join(temp,'opencode.json');
   const model = values.model ?? 'fixture/fixture';
   const config = buildConfig({model:values.model ?? 'opencode/big-pickle',exe,bridgeHome:home,bridgePort});

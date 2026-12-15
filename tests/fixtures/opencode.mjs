@@ -1,4 +1,5 @@
 /** Synthetic v1 HTTP/SSE fixture for UI verification. No model or OpenCode process is called. */
+import { listenLocal } from './loopback.mjs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -144,6 +145,6 @@ export async function startOpenCodeFixture({ responseDelayMs = 30 } = {}) {
       return send({ message: 'Unsupported fixture action' }, 404);
     } catch (error) { if (!res.headersSent) send({ message: error.message }, 500); else res.end(); }
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  await listenLocal(server);
   return { origin: 'http://127.0.0.1:' + server.address().port, username, password, directory, state, emit, addQuestion, addPermission, saveMessage, session, disconnectEvents() { for (const stream of streams) stream.end(); streams.clear(); }, async close() { for (const timer of timers) clearTimeout(timer); for (const stream of streams) stream.end(); streams.clear(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } };
 }

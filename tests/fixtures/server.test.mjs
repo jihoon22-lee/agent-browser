@@ -96,3 +96,24 @@ test("bench: order draft, one order with a seed-derived number, cart, settings a
   l = await log();
   assert.deepEqual([l.events, l.cart, l.settings], [[], {}, s.initial]);
 });
+
+test("allocates a fresh loopback listener when Windows assigns a browser-restricted port", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { listenLocal, browserPort } = await import("./loopback.mjs");
+  const ports = [6667, 6668, 49220];
+  const fake = new EventEmitter();
+  let current, closed = 0;
+  fake.listen = (port,host) => {
+    assert.equal(host,"127.0.0.1");
+    current = port || ports.shift();
+    queueMicrotask(()=>fake.emit("listening"));
+  };
+  fake.address = ()=>({port:current});
+  fake.close = callback=>{ closed++; callback(); };
+  assert.equal(await listenLocal(fake),49220);
+  assert.equal(closed,2);
+  assert.equal(await listenLocal(fake,8790),8790);
+  assert.equal(browserPort(6667),false);
+  assert.equal(browserPort(49152),true);
+  await assert.rejects(listenLocal(fake,6667),/restricted/i);
+});

@@ -1,4 +1,5 @@
 /** Synthetic OpenCode v2.4.5 HTTP/SSE fixture for UI and E2E verification. No model or OpenCode process is called. */
+import { listenLocal } from './loopback.mjs';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -960,7 +961,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     }
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenLocal(server);
   return {
     origin: 'http://127.0.0.1:' + server.address().port,
     username,
