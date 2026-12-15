@@ -11,10 +11,16 @@ function foldLabel(text: string): string {
 }
 /** Whether `label` holds `wanted` as whole words: not cut out of a longer word or number. */
 function containsWords(label: string, wanted: string): boolean {
-  const inWord = (char: string | undefined) => !!char && /[\p{L}\p{N}]/u.test(char);
+  if (!wanted) return false;
+  const startsWord = /^[\p{L}\p{N}]/u, endsWord = /[\p{L}\p{N}]$/u;
+  const left = startsWord.test(wanted), right = endsWord.test(wanted);
   for (let at = label.indexOf(wanted); at >= 0; at = label.indexOf(wanted, at + 1)) {
-    const before = [...label.slice(0, at)].pop(), after = [...label.slice(at + wanted.length)][0];
-    if (!(inWord(before) && inWord(wanted[0])) && !(inWord(after) && inWord([...wanted].pop()))) return true;
+    // Each adjacent code point takes at most two UTF-16 units. Don't copy the
+    // whole label for every substring, or split a non-BMP letter or digit.
+    if (left && endsWord.test(label.slice(Math.max(0, at - 2), at))) continue;
+    const end = at + wanted.length;
+    if (right && startsWord.test(label.slice(end, end + 2))) continue;
+    return true;
   }
   return false;
 }

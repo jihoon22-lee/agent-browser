@@ -6,7 +6,7 @@ if (!Number.isInteger(repeats) || repeats < 1 || repeats > 100) throw Error("AB_
 /** Report the empirical failure count on older builds too. Every failed trial still fails the test. */
 async function trials(check: (index: number) => Promise<void>) {
   const scenario = test.info().title.split(" ")[0];
-  const blocked = /^G0[1-5]b?$/.test(scenario);
+  const blocked = /^G0[1-5]b?$/.test(scenario) || scenario === "G11";
   let failed = 0, unintended = 0, first: unknown;
   for (let i=0; i<repeats; i++) {
     try { await check(i); }
@@ -140,6 +140,19 @@ test("G08 equal option labels leave the selection untouched", async () => {
     expect(await page.locator("select").inputValue()).toBe("Pick");
     expect(result).toMatchObject({ok:false,executed:"no",error:{code:"ELEMENT_NOT_FOUND"}});
   });
+});
+
+test("G11 a digit outside the BMP cannot select an option with a longer number", async () => {
+  await trials(async () => {
+    const [field] = await show('<select aria-label="Code" onchange="document.body.dataset.hit=this.value"><option>Pick</option><option value="x">2𝟭</option></select>');
+    const result = await call("select", {ref:field.ref,option:"𝟭"});
+    expect(await page.getAttribute("body", "data-hit")).toBeNull();
+    expect(await page.locator("select").inputValue()).toBe("Pick");
+    expect(result).toMatchObject({ok:false,executed:"no",error:{code:"ELEMENT_NOT_FOUND"}});
+  });
+  const [field] = await show('<select aria-label="Code"><option>Pick</option><option value="x">Code 𝟭</option></select>');
+  expect((await call("select", {ref:field.ref,option:"𝟭"})).verified?.matches).toBe(true);
+  expect(await page.locator("select").inputValue()).toBe("x");
 });
 
 test("G09 the diff shows a slider's new range", async () => {

@@ -663,6 +663,19 @@ it("select that finds no option offers the closest ones of a long list, not its 
   expect(error.details.options.length).toBeLessThanOrEqual(20);
 });
 
+it.each([["2𝟭", "𝟭"], ["A𐐀", "𐐀"], ["A𐐀", "A"], ["𐐀xyz", "𐐀"]])(
+  "never treats part of the Unicode word %s as the whole option %s",
+  async (label, option) => {
+    document.body.innerHTML = `<select aria-label="Code"><option>Pick</option><option value="x">${label}</option></select>`;
+    const el = document.querySelector("select")!;
+    const changed = vi.fn();
+    el.addEventListener("change", changed);
+    await expect(runAction("select", { ref: refOf("Code"), option })).rejects.toMatchObject({ code: "ELEMENT_NOT_FOUND" });
+    expect(el.selectedIndex).toBe(0);
+    expect(changed).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["same-label","same-value"])("does not choose the first ambiguous %s", async kind => {
   document.body.innerHTML = '<select aria-label="Town"><option>Pick</option><option value="a">Springfield</option><option value="b">Springfield</option></select>';
   const el = document.querySelector("select")!;
