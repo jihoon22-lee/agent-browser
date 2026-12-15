@@ -722,6 +722,15 @@ mod persistence_tests {
         let manager = Manager::new(home.path().into(), 4317);
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let instance = uuid::Uuid::new_v4().simple().to_string();
+        // WSL_LAUNCH fills keeper.tmp before renaming it. Keep a test-only
+        // link to that identity so cleanup can remove every real marker and
+        // we can still check the exact Linux process group independently.
+        let runtime = home.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let temporary = runtime.join(format!("{instance}.keeper.tmp"));
+        let captured = home.path().join("captured-keeper");
+        std::fs::write(&temporary, []).unwrap();
+        std::fs::hard_link(&temporary, &captured).unwrap();
         let profile:Profile=serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"wsl","distribution":"Ubuntu","directory":"/tmp","executable":"/bin/true"})).unwrap();
         let env = BTreeMap::from([
             ("AGENT_BROWSER_RUNTIME_ID".into(), instance.clone()),
@@ -743,18 +752,17 @@ mod persistence_tests {
             "Fixture must reach persistence, not fail its preflight: {}",
             error.message
         );
-        let owner = home
-            .path()
-            .join("runtime")
-            .join(format!("{instance}.keeper"));
-        assert!(
-            !home
-                .path()
-                .join("runtime")
-                .join(format!("{instance}.keeper.ready"))
-                .exists()
-        );
-        let record:RuntimeRecord=serde_json::from_value(json!({"profileId":"fixture","instance":instance,"baseUrl":"http://127.0.0.1:65531","username":"opencode","password":"fixture","launcher":{"pid":0,"created":0,"image":"absent"},"server":null,"wslOwnerFile":process::windows_to_wsl(&owner.to_string_lossy()),"version":null})).unwrap();
+        for suffix in ["", ".tmp", ".start", ".ready", ".ready.tmp"] {
+            assert!(!runtime.join(format!("{instance}.keeper{suffix}")).exists());
+        }
+        let record: RuntimeRecord = serde_json::from_value(json!({
+            "profileId": "fixture", "instance": instance, "baseUrl": "http://127.0.0.1:65531",
+            "username": "opencode", "password": "fixture",
+            "launcher": {"pid":0, "created":0, "image":"absent"},
+            "server": null, "wslOwnerFile": process::windows_to_wsl(&captured.to_string_lossy()),
+            "version": null
+        }))
+        .unwrap();
         assert_eq!(
             wsl_control_status(&profile, &record, "state").await,
             Some(11),
