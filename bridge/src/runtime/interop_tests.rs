@@ -17,7 +17,7 @@ fn preflight_fixture() -> (
     )
     .unwrap();
     std::fs::set_permissions(&canary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let script = interop::WSL_PREFLIGHT.replace(
+    let script = interop::wsl_preflight_script().replace(
         "/proc/sys/fs/binfmt_misc",
         home.path().join("absent-registry").to_str().unwrap(),
     );
@@ -58,6 +58,47 @@ fn wsl_preflight_rejects_inaccessible_inputs_before_launch() {
     );
     std::fs::remove_file(&owner).unwrap();
     assert_eq!(probe(home.path().to_str().unwrap(), "/bin/true"), Some(33));
+}
+
+#[test]
+fn wsl_preflight_retries_only_the_version_probe_once() {
+    let (home, owner, canary, script) = preflight_fixture();
+    let attempts = home.path().join("count");
+    let run = |succeed_on_second: bool| {
+        std::fs::write(&attempts, "").unwrap();
+        std::fs::write(
+            &canary,
+            r#"#!/bin/sh
+[ "$1" = --version ] && [ "$#" -eq 1 ] || exit 2
+printf x >> "$COUNT"
+[ "$RECOVER" = true ] && [ "$(cat "$COUNT")" = xx ] || exit 1
+printf 'browser-bridge 0.0.0\n'
+"#,
+        )
+        .unwrap();
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script,
+                "fixture",
+                home.path().to_str().unwrap(),
+                owner.to_str().unwrap(),
+                "fixture",
+                "/bin/true",
+                "launch",
+                canary.to_str().unwrap(),
+            ])
+            .env("COUNT", &attempts)
+            .env("RECOVER", succeed_on_second.to_string())
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(run(true), Some(0));
+    assert_eq!(std::fs::read_to_string(&attempts).unwrap(), "xx");
+    assert_eq!(run(false), Some(36));
+    assert_eq!(std::fs::read_to_string(&attempts).unwrap(), "xx");
+    assert_eq!(std::fs::read_to_string(owner).unwrap(), "pending fixture\n");
 }
 
 #[test]

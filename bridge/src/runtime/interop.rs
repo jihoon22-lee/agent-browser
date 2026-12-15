@@ -9,7 +9,8 @@ pub struct Keeper {
     pub socket: String,
 }
 
-pub(super) const WSL_PREFLIGHT: &str = r#"set -eu
+pub(super) fn wsl_preflight_script() -> String {
+    const CHECKS: &str = r#"set -eu
 [ -d "$1" ] && [ -x "$1" ] || exit 31
 [ -f "$4" ] && [ -x "$4" ] || exit 32
 [ "${5:-}" = diagnose ] || { [ -r "$2" ] && [ -w "$2" ] && [ "$(cat "$2")" = "pending $3" ] || exit 33; }
@@ -19,11 +20,12 @@ for tool in awk cat grep tr readlink mv sleep; do command -v "$tool" >/dev/null 
 [ -r /proc/$$/environ ] && [ -r /proc/$$/stat ] && [ -r /proc/sys/kernel/random/boot_id ] || exit 35
 # Registration metadata can be unavailable even when interop works. Exercise
 # this exact Windows Bridge, without starting its server or changing WSL policy.
-version=$(/usr/bin/timeout -k 1 5 "$6" --version 2>/dev/null) || exit 36
-case "$version" in 'browser-bridge '*) ;; *) exit 36;; esac
+probe_windows "$6" || exit 36
 "#;
+    format!("{CANARY_FUNCTION}\n{CHECKS}")
+}
 
-/// Covers a cold WSL boot plus the Windows canary (five seconds inside the script).
+/// Bound a cold WSL boot plus at most two read-only version probes.
 const WSL_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) async fn preflight_code(
@@ -49,7 +51,7 @@ pub(super) async fn preflight_code(
         "--exec".into(),
         "/bin/sh".into(),
         "-c".into(),
-        WSL_PREFLIGHT.into(),
+        wsl_preflight_script(),
         "agent-browser-preflight".into(),
         profile.directory.clone(),
         owner.into(),
@@ -346,9 +348,8 @@ fn ready_socket(value: &str, instance: &str) -> Option<String> {
     (pid > 2).then(|| fields[1].to_owned())
 }
 
-// WSL_LAUNCH has already recorded and durably authorized this process group.
-// Select only a socket belonging to our ancestry, excluding init's shared fallback.
-// A live socket is insufficient: execute the actual native Bridge with a deadline.
+// A live socket is insufficient: execute the native Bridge with a deadline. Both the
+// preflight and the keeper can encounter a transient failure at WSL interop startup.
 pub(super) const CANARY_FUNCTION: &str = r#"probe_windows() {
   attempt=0
   while :; do
@@ -361,6 +362,8 @@ pub(super) const CANARY_FUNCTION: &str = r#"probe_windows() {
   done
 }"#;
 
+// WSL_LAUNCH has already recorded and durably authorized this process group.
+// Select only a socket belonging to our ancestry, excluding init's shared fallback.
 pub(super) const KEEPER_SCRIPT: &str = r#"set -eu
 owner=$1; instance=$2; bridge=$3
 ancestor=$$
