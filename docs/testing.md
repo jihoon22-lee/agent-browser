@@ -338,7 +338,9 @@ node tests/agent/live/paired.mjs \
 
 ### 조작 안전성과 패널 회귀
 
-`action-guards.spec.ts`는 실제 DOM에서 잘못된 하위 버튼 클릭, 원복 후 제출, 동명 항목, 조작 중 바뀐 필드와 슬라이더, 선택 옵션·완료 조건을 확인한다. `AB_GUARD_SAMPLES=100`을 Windows Node에 전달하면 반복 검사가 있는 사례별로 100회 실행한다. `panel-tools.spec.ts`는 문서를 다시 불러오면 전송을 중단하고 사용자가 새로 확인한 뒤에만 남은 지시를 보내는지 검사한다. `panel-save.spec.ts`는 검증 조건 편집과 저장 바이트를 확인한다. 장시간 호출과 재시작은 [브라우저 품질 측정](./browser-quality-metrics.md) 절차로 분리한다.
+`action-guards.spec.ts`는 실제 DOM에서 잘못된 하위 버튼 클릭, 원복 후 제출, 동명 항목, 조작 중 바뀐 필드와 슬라이더, 유니코드 숫자의 부분 일치, 선택 옵션·완료 조건을 확인한다. `AB_GUARD_SAMPLES=100`을 Windows Node에 전달하면 반복 검사가 있는 사례별로 100회 실행한다. `panel-tools.spec.ts`는 문서를 다시 불러오면 전송을 중단하고 사용자가 새로 확인한 뒤에만 남은 지시를 보내는지 검사한다. `panel-save.spec.ts`는 검증 조건 편집과 저장 바이트를 확인한다. 장시간 호출과 재시작은 [브라우저 품질 측정](./browser-quality-metrics.md) 절차로 분리한다.
+
+Windows Chrome 155에서 `tabs.discard` 직후 테스트 연결이 닫히는 문제가 있었다. 이 버전에 한해 D17과 L03을 제외한다. 158에서는 둘 다 독립된 프로필에서 실행한다. 뒤로 가기와 앞으로 가기 캐시까지 확인하려면 `AB_TEST_BFCACHE=1`을 지정한다. 다운로드와 북마크는 별도 권한을 허용한 묶음에서 각각 확인한다.
 
 ### 이전 배포본에서 새 버전으로 전환
 
@@ -571,7 +573,7 @@ fixture를 Windows 드라이브에 복사하거나 해당 배포판의 WSL UNC �
 
 ### 실제 OpenCode v2의 WSL 프로필 확인 (수동)
 
-`windows-runtime.mjs`의 WSL 시나리오는 합성 v1 서버를 쓰므로 v2 overlay 위치는 확인하지 못한다. 실제 v2는 다음처럼 확인한다(모델 호출 없음).
+`windows-runtime.mjs`의 `vsock-v1`과 `vsock-v2`는 합성 서버에서 각 버전의 재연결 경로를 검사한다. 실제 설치된 v2의 설정과 연결은 다음처럼 확인한다(모델 호출 없음).
 
 1. Windows용 exe를 작업 전용 Windows 폴더에 복사하고, 그 안의 새 폴더를 `--home`으로 `pair`를 실행한다. 이 격리 `config.json`에만 `pairedExtensionId`(고정 확장 ID)와 사용하지 않는 `port`를 적는다.
 2. `kind: wsl` 프로필의 `env`에 `HOME`·`XDG_CONFIG_HOME`·`XDG_DATA_HOME`·`XDG_STATE_HOME`·`XDG_CACHE_HOME`을 임시 폴더로 지정하고 사용하지 않는 `port`를 적어(없으면 Bridge가 OpenCode를 기본 포트 4096부터 시도해 띄운다) `profile save` 후 `runtime start --profile <id>`를 실행한다. 결과가 `state: ready`, `apiVersion: v2`여야 한다.
