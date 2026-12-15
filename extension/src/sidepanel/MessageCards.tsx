@@ -76,7 +76,8 @@ function BatchStepsPreview({ steps, outcome }: { steps: Data[]; outcome: Data | 
   return (
     <ol className="batch-steps" aria-label="묶음 실행 단계">
       {steps.map((step, index) => {
-        const name = toolLabel(`browser_${step.tool}`) ?? String(step.tool ?? "단계");
+        const tool = typeof step?.tool === "string" ? step.tool : "단계";
+        const name = toolLabel(tool) ?? toolLabel("browser_" + tool) ?? tool;
         const hint = toolHint(step);
         const status = states[index]!;
         return (
@@ -94,7 +95,7 @@ function BatchStepsPreview({ steps, outcome }: { steps: Data[]; outcome: Data | 
 function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; autoExpandError?: boolean; onOpenFile?: (part: Data) => void }) {
   const state = part.state ?? {}, raw = state.status === "error" ? state.error ?? state.output : state.output ?? state.error, outcome = reportedOutcome(state);
   const issue = problem(outcome);
-  const status = issue ? "error" : state.status;
+  const status = issue ? "error" : outcome?.verified?.noEffect === true ? "unconfirmed" : state.status;
   const [open, setOpen] = useState(status === "error" && autoExpandError);
   // Auto-open a newly failed call ONLY when it isn't already superseded by a later completed step.
   useEffect(() => { if (status === "error" && autoExpandError) setOpen(true); }, [status, autoExpandError]);
@@ -107,7 +108,8 @@ function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; au
       ? <AlertIcon size={12} className="tool-state-icon status-error" />
       : <span className={`tool-state-dot status-${status ?? "pending"}`} aria-hidden="true" />;
   const statusText = issue === "검증 불일치" || issue === "일부 중단" ? issue
-    : issue === "EXECUTION_UNKNOWN" ? "실행 불확실"
+    : issue === "EXECUTION_UNKNOWN" || issue === "실행 불확실" ? "실행 불확실"
+    : status === "unconfirmed" ? "변화 미감지"
     : state.streaming && status === "pending"
     ? "인자 준비 중"
     : pct !== undefined && status === "running"

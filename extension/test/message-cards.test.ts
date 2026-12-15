@@ -149,3 +149,15 @@ it("does not mark a mismatched field value as completed", async () => {
   await act(async () => root.render(createElement(MessageCard,{message:{info:{id:"a",role:"assistant"},parts:[{id:"b",type:"tool",tool:"browser_fill",state}]},onFork:vi.fn(),onRevert:vi.fn()})));
   expect(host.querySelector(".tool-card summary")?.textContent).toContain("검증 불일치");
 });
+
+it("distinguishes a click without observable feedback from a confirmed outcome",async()=>{
+  const state={status:"completed",output:{ok:true,tool:"browser_click",executed:"yes",verified:{noEffect:true}}};
+  await act(async()=>root.render(createElement(MessageCard,{message:{info:{id:"a",role:"assistant"},parts:[{id:"c",type:"tool",tool:"browser_click",state}]},onFork:vi.fn(),onRevert:vi.fn()})));
+  expect(host.querySelector(".tool-card summary")?.textContent).toContain("변화 미감지");
+});
+
+it("renders a rejected batch with malformed step arguments",async()=>{
+  const state={status:"completed",input:{steps:[null,{tool:"fill"}]},output:{ok:false,tool:"browser_batch",error:{code:"INVALID_PARAMS",message:"invalid step"}}};
+  await act(async()=>root.render(createElement(MessageCard,{message:{info:{id:"a",role:"assistant"},parts:[{id:"b",type:"tool",tool:"browser_batch",state}]},onFork:vi.fn(),onRevert:vi.fn()})));
+  expect(host.querySelectorAll(".batch-steps li.skipped")).toHaveLength(2);
+});

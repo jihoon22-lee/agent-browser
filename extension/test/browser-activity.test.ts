@@ -75,3 +75,19 @@ it("does not claim a later verified action resolved an unknown write, or report 
   expect(activity.measuredWaits).toBe(0);
   expect(activity.issue?.unknown).toBe(true);
 });
+
+it("allows a manual review after the assistant fails, without counting a browser failure or losing evidence",()=>{
+  const done = turn("d",[part("a","fill",{verified:{matches:true}})]);
+  const stopped = {...turn("after",[]),info:{...turn("after",[]).info,turnIdle:{outcome:"failed"}}};
+  const result = sessionActivity([user,done,stopped],"s");
+  expect(result).toMatchObject({failed:0,verified:1,issue:{code:"응답 중단",last:{label:"텍스트 입력"}}});
+  expect(sessionActivity([done,user,stopped],"s").issue).toBeUndefined();
+  expect(sessionActivity([user,stopped],"s").issue).toBeUndefined();
+  expect(sessionActivity([user,done,{...stopped,info:{...stopped.info,turnIdle:undefined,error:{name:"Timeout"}}}],"s").issue).toBeDefined();
+});
+
+it("treats an interrupted gesture as uncertain even when a dialog was answered",()=>{
+  const run = turn("r",[part("d","dialog",{verified:{dialogAnswered:true,inputRecoveryRequired:true}})]);
+  expect(sessionActivity([user,run],"s")).toMatchObject({failed:1,unknown:1,issue:{unknown:true,manualReload:true}});
+  expect(batchSteps({data:{steps:[{ok:true,verified:{incomplete:true}}]}},1)).toEqual(["unknown"]);
+});
