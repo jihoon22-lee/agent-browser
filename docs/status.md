@@ -2,7 +2,25 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.9.4 — 단일 릴리스 검증 (2026-12-15)
+## v0.9.4 — 게시 및 이 PC 운영 배포 완료 (2026-12-15)
+
+[**v0.9.4**](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.4)를 **2026-12-15 14:54:18 UTC / 2026-12-15 23:54:18 KST**에 정식 최신 릴리스로 한 번 게시했다. 중간 릴리스는 없다. [PR #97](https://github.com/jihoon22-lee/agent-browser/pull/97)의 [main 병합 커밋](https://github.com/jihoon22-lee/agent-browser/commit/f266b019ce7ffb9228c94862ba57fa6b1e0230ef) `f266b019ce7ffb9228c94862ba57fa6b1e0230ef`에 주석 태그를 붙였다.
+
+- [최종 PR 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/49555452100) 통과. Linux 17분 39초 · Windows 29분 34초.
+- [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/49561653127) 통과. Linux 15분 8초 · Windows 31분 57초. 이 실행의 Windows 패키지를 게시했다.
+- `agent-browser-0.9.4-windows-x64.zip`은 파일 42개를 담고 있으며 크기는 4,303,629바이트다(v0.9.3 대비 +0.54%). `browser-bridge.exe`는 9,664,000바이트 (v0.9.3 대비 +0.35%), `AgentBrowser-Setup.exe`는 192,000바이트다. 두 실행 파일에 Authenticode 서명은 없다.
+- ZIP SHA-256 `3c51a7da3b4c6d2c8cb8b309bebd16b3b379d55766d8d9fcf02ecd7e2e1e61bc`. 게시 후 ZIP과 `SHA256SUMS`를 모두 다시 받아 GitHub의 자산 해시와 대조했다. 두 파일은 main CI 원본과 바이트까지 같았다. 게시 본문과 링크, 매니페스트의 파일 41개 해시, 고지와 잠금 파일 해시, 확장 파일 18개, Windows 실행 파일의 버전 출력을 확인했다. 검사한 비공개 설정값과 키 패턴은 검출되지 않았다.
+
+### 운영 배포와 확인
+
+- 게시하기 전 main CI 패키지로 격리된 Windows 설치를 v0.9.3에서 v0.9.4로 업데이트했다. 게시한 뒤에는 다시 내려받은 ZIP으로 화면을 띄운 Windows Chrome 158.0.8127.108의 임시 프로필에서 재검증했다. 개발자 모드를 켠 확장의 자동 새로고침·재연결, 기존 탭의 입력값, 설치 ID·설정·바로 가기·사용자 파일 보존과 진단을 확인했다.
+- 게시본 사이드 패널을 실제 WSL OpenCode 2.5.1에 연결했다. 로컬 합성 응답과 실제 도구로 한글 입력, 화면 확인과 클릭을 실행했다. 패널은 호출 5회, 검증 3건, 실패·실행 불확실 각 0회로 표시했다. 임시 프로젝트에 저장한 커맨드와 스킬이 미리 보기와 바이트까지 같았다. 이 리허설에서 외부 모델을 호출하지 않았다.
+- 운영 설치는 **2026-12-15 14:55:55 UTC / 2026-12-15 23:55:55 KST**에 업데이트했다. 사전에 v0.9.3 프로세스와 수신 포트가 설치 기록과 같았고 연결된 확장·관리 런타임·예약은 각각 0개였다. 검증한 게시본을 별도 폴더에 풀고 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir "$env:LOCALAPPDATA\AgentBrowser" -Quiet`로 기존 설치를 업데이트했다.
+- 설치 기록, 확장 매니페스트, 실행 중인 서버의 버전이 모두 0.9.4다. 설치 파일 41개 모두 게시본과 해시가 일치했다. 보류하거나 건너뛴 파일이 없고 포트, 설치 ID, 페어링, 프로필과 런타임 설정, 데이터 소유 기록, 별도 설정 파일, 로그인 자동 시작 바로 가기가 유지됐다. 새 프로세스와 리스너가 일치했다.
+- 인증된 Bridge 상태, WSL 준비와 실행 파일 확인이 정상이다. `doctor`의 오류는 0건, 경고 4건은 배포 전후가 같다. 사용자 Chrome이 연결되지 않았고 OpenCode가 멈춰 있어 이 프로필의 확장 연결, OpenCode 준비, MCP 연결과 모델 추론을 직접 확인할 수 없었다. 실제 프로필에서 확장이 이전 버전으로 남아 있다면 `chrome://extensions`에서 한 번 새로고침하면 된다.
+- 구현 브랜치와 릴리스 전용 Windows 임시 설치·시험 폴더를 정리했다. 공개 과제 원문과 실행 기록·화면은 로컬의 Git 제외 결과 폴더에만 유지했다.
+
+### 검토 및 측정 범위
 
 [개선 계획](./plans/094.md)과 [코드 리뷰](./review-0.9.4.md)에 따라 브라우저 입력 안전성, 데이터 정확도, 응답 속도, 결과 확인·복구 기능과 패널 변경을 한 버전으로 묶었다. 기준은 v0.9.3 제품 코드가 있는 `eeb69d7`이다. 이 문서에는 원시 과제나 화면 내용을 넣지 않았다.
 
