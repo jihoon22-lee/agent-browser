@@ -163,6 +163,7 @@ impl Manager {
                 diagnostics::wsl_probe_reason(code)
             )));
         }
+        let mut env = env.clone();
         let mut args = wsl_args(profile);
         args.extend([
             "--exec".into(),
@@ -170,15 +171,13 @@ impl Manager {
             "--wait".into(),
             "/bin/sh".into(),
             "-c".into(),
-            WSL_LAUNCH.into(),
+            wsl_profile_script(WSL_LAUNCH, &mut env),
             "agent-browser".into(),
             profile.directory.clone(),
             mapped.clone(),
             instance.into(),
         ]);
         args.extend(command);
-        let mut env = env.clone();
-        forward_wsl_env(&mut env);
         let launcher = process::spawn(&process::wsl_executable(), &args, None, &env)
             .map_err(os_failure("Cannot launch the owned WSL runtime"))?;
         Ok((launcher, mapped))

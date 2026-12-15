@@ -16,6 +16,35 @@ fn control(owner: &std::path::Path, instance: &str, mode: &str) -> Option<i32> {
         .code()
 }
 #[test]
+fn wsl_profile_home_survives_distribution_startup_without_script_interpolation() {
+    let home = "/tmp/한글 경로/\"$profile\" '$(false)'";
+    for requested in [Some(home), None] {
+        let mut env = BTreeMap::from([("AGENT_BROWSER_WSL_HOME".into(), "existing".into())]);
+        if let Some(value) = requested {
+            env.insert("HOME".into(), value.into());
+        }
+        let script = wsl_profile_script(
+            r#"printf '%s\n' "$HOME" "$AGENT_BROWSER_WSL_HOME""#,
+            &mut env,
+        );
+        assert!(!script.contains(home));
+        let result = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env_clear()
+            .envs(env)
+            // wsl.exe assigns the distribution user's HOME even when HOME/u is in WSLENV.
+            .env("HOME", "/default")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("{}\nexisting\n", requested.unwrap_or("/default"))
+        );
+    }
+}
+
+#[test]
 fn r04_launch_records_identity_before_cd_can_fail() {
     let home = tempfile::tempdir().unwrap();
     let owner = home.path().join("owner");

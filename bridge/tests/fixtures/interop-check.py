@@ -79,6 +79,7 @@ elif mode == 'profile-env':
     pid=own_identity(record['wslOwnerFile'])
     variables=pathlib.Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
     assert b'AB_PROFILE_SENTINEL=kept Korean value' in variables
+    assert ('HOME=' + profile['env']['HOME']).encode() in variables
     assert pathlib.Path(f'/proc/{pid}/cwd').resolve() == pathlib.Path(profile['directory']).resolve()
     print(json.dumps({'stage':'profile-environment-and-working-directory-preserved','ok':True}))
 elif mode == 'faults':

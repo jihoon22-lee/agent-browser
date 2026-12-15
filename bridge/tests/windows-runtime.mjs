@@ -195,6 +195,7 @@ async function regression() {
     const file = join(home,'healthy-fixture.cjs');
     writeFileSync(file, readFileSync(new URL('./fixtures/opencode-server.cjs',import.meta.url),'utf8') + '\nsetTimeout(()=>process.exit(0),90000).unref();\n');
     if(kind === 'wsl') {
+      if (scenario === 'healthy-fixture') profile.env.AB_PROFILE_SENTINEL='kept Korean value';
       const launcher = join(home,'healthy-fixture.sh');
       const start=`"${process.env.AGENT_BROWSER_TEST_WSL_NODE}" "${windowsToWsl(file)}" "$@"`;
       writeFileSync(launcher, `#!/bin/sh\n${scenario==='startup-crash'?'/bin/sleep 4\n':''}${scenario==='orphan-leader'?start+' &\nwait\n':'exec '+start+'\n'}`);
@@ -262,6 +263,7 @@ async function regression() {
       await call('profile.delete',{profileId:profile.id}); outcome.checks.push('http-ready-mcp-failed-startup-cleanup'); return;
     }
     assert.equal(ready.state,'ready',ready.error);
+    if (scenario === 'healthy-fixture' && kind === 'wsl') await interopCheck('profile-env');
     if(scenario==='previous-boot') assert.notEqual(JSON.parse(readFileSync(join(home,'runtime.json'))).runtimes[profile.id].instance,'previous-boot');
     if(scenario==='orphan-leader') {
       await interopCheck('kill-server-leader'); await sleep(300);
