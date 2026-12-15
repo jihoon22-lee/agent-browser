@@ -55,12 +55,12 @@ bash scripts/build-release-wsl.sh
 Windows 개발 환경에서는 다음을 실행할 수 있다.
 
 ```powershell
-.\scripts\build-release.ps1
-# 이미 빌드와 제3자 고지를 생성한 경우
-.\scripts\build-release.ps1 -SkipBuild
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
+# 빌드와 제3자 고지를 이미 생성했고 별도 폴더에서 검토하는 경우
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -SkipBuild -OutDir ".\release\검토 자료"
 ```
 
-GitHub Actions 없이 실행 가능하다. `release/agent-browser-<version>-windows-x64.zip`, `release/SHA256SUMS`를 생성하며 publish는 하지 않는다. 0.1.1부터 zip에는 Windows exe, 확장 빌드, 설치·제거·시작 스크립트, 설치 안내·사용법·문제 해결·CHANGELOG·LICENSE·보안 안내, 공개 예제, 제3자 고지와 해시 manifest를 포함한다. 모델 테스트 결과·실제 대화·로그·전역 설정·환경변수·node_modules는 포함하지 않는다.
+GitHub Actions 없이 실행할 수 있다. 기본 출력은 `release/agent-browser-<version>-windows-x64.zip`과 `release/SHA256SUMS`다. `-BridgeExe`, `-ExtensionDir`, `-NoticesDir`, `-OutDir`의 상대 경로는 스크립트를 호출한 PowerShell 위치를 기준으로 해석한다. 패키지 생성과 릴리스 게시는 별개다. 0.1.1부터 zip에는 Windows exe, 확장 빌드, 설치·제거·시작 스크립트, 설치 안내·사용법·문제 해결·CHANGELOG·LICENSE·보안 안내, 공개 예제, 제3자 고지와 해시 manifest를 포함한다. 모델 테스트 결과·실제 대화·로그·전역 설정·환경변수·node_modules는 포함하지 않는다.
 
 패키징은 exe의 버전, lockfile과 제3자 inventory의 해시, 확장 산출물 경로를 확인한다. manifest에는 포함 파일별 SHA-256을 기록하고, zip 엔트리 순서와 시각을 고정해 같은 입력에서 동일한 zip을 만든다. 설치도 manifest 해시를 검증한 뒤 파일을 변경한다.
 

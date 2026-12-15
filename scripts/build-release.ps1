@@ -21,6 +21,13 @@ if (-not $BridgeExe) { $BridgeExe=Join-Path $repo 'target\x86_64-pc-windows-msvc
 if (-not $ExtensionDir) { $ExtensionDir=Join-Path $repo 'extension\dist' }
 if (-not $NoticesDir) { $NoticesDir=Join-Path $repo 'release\notices' }
 if (-not $OutDir) { $OutDir=Join-Path $repo 'release' }
+# Native processes, .NET file APIs and PowerShell can have different working
+# directories. Resolve the caller's paths before the build changes location.
+$paths = $ExecutionContext.SessionState.Path
+$BridgeExe = $paths.GetUnresolvedProviderPathFromPSPath($BridgeExe)
+$ExtensionDir = $paths.GetUnresolvedProviderPathFromPSPath($ExtensionDir)
+$NoticesDir = $paths.GetUnresolvedProviderPathFromPSPath($NoticesDir)
+$OutDir = $paths.GetUnresolvedProviderPathFromPSPath($OutDir)
 if (-not $SkipBuild) {
     Push-Location $repo
     try {
