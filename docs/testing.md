@@ -340,6 +340,16 @@ node tests/agent/live/paired.mjs \
 
 `action-guards.spec.ts`는 실제 DOM에서 잘못된 하위 버튼 클릭, 원복 후 제출, 동명 항목, 조작 중 바뀐 필드와 슬라이더, 선택 옵션·완료 조건을 확인한다. `AB_GUARD_SAMPLES=100`을 Windows Node에 전달하면 반복 검사가 있는 사례별로 100회 실행한다. `panel-tools.spec.ts`는 문서를 다시 불러오면 전송을 중단하고 사용자가 새로 확인한 뒤에만 남은 지시를 보내는지 검사한다. `panel-save.spec.ts`는 검증 조건 편집과 저장 바이트를 확인한다. 장시간 호출과 재시작은 [브라우저 품질 측정](./browser-quality-metrics.md) 절차로 분리한다.
 
+### 이전 배포본에서 새 버전으로 전환
+
+두 ZIP의 출처와 체크섬을 확인하고 각각 다른 디렉터리에 푼다. Windows용 고정 테스트 의존성과 설치된 Chrome으로 다음 검사를 실행한다. 첫 인수는 직전 버전, 두 번째는 0.9.4 이상 상위 버전의 패키지 폴더다.
+
+```powershell
+node tests/e2e/release-upgrade.windows.mjs "C:\temp\previous" "C:\temp\candidate"
+```
+
+새 임시 폴더 안에 설치·데이터·시작 프로그램 바로 가기·합성 프로필·Chrome 프로필을 만들고, 그 Chrome에서만 개발자 모드를 켜고 설치된 확장을 로드한다. 구 버전에서 입력한 탭을 열어 둔 채 업데이트한다. 새 Bridge에 연결하고 Worker의 manifest 버전이 저절로 바뀌는지, 설치 ID·포트·페어링·프로필·바로 가기·보존 파일이 같은지 확인한다. 같은 탭에서 새 완료 조건을 사용해 이전 입력과 클릭 결과를 확인한 뒤 임시 설치와 프로필을 지운다. 이 검사는 사용자의 Chrome 프로필이나 전역 OpenCode 설정을 변경하지 않는다.
+
 ## WSL interop와 Windows 프로세스 수명
 
 ```bash
