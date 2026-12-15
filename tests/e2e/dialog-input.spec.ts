@@ -118,8 +118,9 @@ test('D16 a final modifier-up dialog keeps an acknowledged key gesture complete'
 test('D17 the operation follows the tab Chrome replaced when unloading it, and a navigation loads only that tab',async()=>{
  // Native Windows Chrome 155 closes the Playwright context after raw tabs.discard,
  // including with the unmodified v0.3.0 ZIP and no operation/input (status.md).
- test.skip(process.platform==='win32','Windows raw-discard transport limitation; Linux verifies the replacement');
- const {page,operationId}=await fixture(false,true,'key','none');const original=await world.tabId(page);
+ const {page,operationId}=await fixture(false,true,'key','none');
+ test.skip(process.platform==='win32' && world.runtime.browserVersion.startsWith('155.'),'Chrome 155 closes the Windows test transport during raw discard');
+ const original=await world.tabId(page);
  await world.adminPage.bringToFront();const discarded=await world.adminPage.evaluate(tabId=>chrome.tabs.discard(tabId),original);
  expect(discarded.id).not.toBe(original);
  const others=await world.adminPage.evaluate(id=>chrome.tabs.query({}).then((tabs:any[])=>tabs.filter(t=>t.id!==id).map(t=>[t.id,t.url])),discarded.id);

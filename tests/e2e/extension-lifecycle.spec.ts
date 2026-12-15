@@ -190,7 +190,7 @@ test("L07 Chrome names an undelivered message the way the background recognizes 
 });
 
 test("L03 a read on a discarded operation tab reloads it once and reads the page", async () => {
-  test.skip(process.platform === "win32", "Raw tabs.discard closes the Windows test browser connection (see D17)");
+  test.skip(process.platform === "win32" && world.runtime.browserVersion.startsWith("155."), "Raw tabs.discard closes the Chrome 155 Windows test connection (see D17)");
   const { page, operationId } = await attach("trusted.html");
   await world.adminPage.bringToFront();
   // This Chromium gives the discarded tab a new id (D17 covers the old id); the operation takes it with switch.
