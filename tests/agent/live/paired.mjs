@@ -132,7 +132,10 @@ async function json(file) {
 }
 
 async function readArm(dirs) {
-  const rounds=[], tools={tasks:0,tasksWithoutRecord:0,calls:0,failed:0,unmetButOk:0,coveredWithControls:0,coveredNextUsesControl:0};
+  const rounds=[], tools={tasks:0,tasksWithoutRecord:0,calls:0,failed:0,unmetButOk:0,
+    coveredAttempts:0,coveredConsecutive:0,coveredWithControls:0,coveredNextUsesControl:0,
+    coveredControlFailed:0,coveredControlCovered:0};
+  let coveredMaxPerAttempt=0;
   const byCategory=Object.fromEntries(CATEGORIES.map(k=>[k,0]));
   for(const dir of dirs) {
     const plan=await json(join(dir,'run.json'));
@@ -150,9 +153,10 @@ async function readArm(dirs) {
     rounds.push(rows);
     const summary=await summarizeArm(dir);
     for(const k of Object.keys(tools)) tools[k]+=summary[k];
+    coveredMaxPerAttempt=Math.max(coveredMaxPerAttempt,summary.coveredMaxPerAttempt);
     for(const k of CATEGORIES) byCategory[k]+=summary.byCategory[k];
   }
-  return {rounds,tools:{...tools,byCategory,failurePct:pct(tools.failed+tools.unmetButOk,tools.calls),
+  return {rounds,tools:{...tools,coveredMaxPerAttempt,byCategory,failurePct:pct(tools.failed+tools.unmetButOk,tools.calls),
     recoveryPct:pct(tools.coveredNextUsesControl,tools.coveredWithControls)}};
 }
 
