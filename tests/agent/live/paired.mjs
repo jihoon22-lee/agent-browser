@@ -72,11 +72,30 @@ function interval(clusters) {
   return [samples[249],samples[9749]];
 }
 
+/** Descriptive costs use only pairs with both readings. The median of the
+ * per-attempt differences is not, in general, the difference of the medians. */
+function pairedMetrics(pairs) {
+  // Elapsed times have tenths of a second precision; an even sample may use half a tick.
+  const median=values=>{
+    const value=stats(values).median;
+    return value===null ? null : Math.round(value*100)/100;
+  };
+  return Object.fromEntries(LIVE_METRICS.map(key=>{
+    const rows=pairs.map(([a,b])=>[a.metrics?.[key],b.metrics?.[key]])
+      .filter(values=>values.every(Number.isFinite));
+    const deltas=rows.map(([a,b])=>b-a);
+    return [key,{n:rows.length,baseMedian:median(rows.map(r=>r[0])),candidateMedian:median(rows.map(r=>r[1])),
+      medianDelta:median(deltas),lower:deltas.filter(v=>v<0).length,equal:deltas.filter(v=>v===0).length,
+      higher:deltas.filter(v=>v>0).length}];
+  }));
+}
+
 export function compareRounds(base,candidate,holdout) {
   if (!base.length || base.length!==candidate.length) throw Error('Need the same number of rounds in both arms');
   const report={base:describeRounds(base),candidate:describeRounds(candidate)};
   const fixed=index(base[0]), clusters=new Map();
-  let n=0,both=0,onlyBase=0,onlyCandidate=0;
+  const pairs=[];
+  let both=0,onlyBase=0,onlyCandidate=0;
   for (const [i,rows] of base.entries()) {
     const other = index(candidate[i]);
     sameTasks(fixed,other);
@@ -84,7 +103,7 @@ export function compareRounds(base,candidate,holdout) {
       const comparison=other.get(row.taskId);
       if (!eligible(row) || !eligible(comparison)) continue;
       const a=row.status==='success', b=comparison.status==='success';
-      n++;
+      pairs.push([row,comparison]);
       if (a && b) both++;
       else if (a) onlyBase++;
       else if (b) onlyCandidate++;
@@ -92,9 +111,14 @@ export function compareRounds(base,candidate,holdout) {
       task.n++; task.delta+=Number(b)-Number(a); clusters.set(row.taskId,task);
     }
   }
+  const n=pairs.length;
   report.paired={n,tasks:clusters.size,excluded:report.base.all.n-n,
     base:both+onlyBase,candidate:both+onlyCandidate,onlyBase,onlyCandidate,both,
     differencePp:pct(onlyCandidate-onlyBase,n),ci95Pp:interval([...clusters.values()])};
+  report.pairedMetrics={
+    eligible:pairedMetrics(pairs),
+    bothSucceeded:pairedMetrics(pairs.filter(([a,b])=>a.status==='success' && b.status==='success')),
+  };
   if (holdout) {
     if (holdout.some(r=>fixed.has(r.taskId))) throw Error('Overlapping holdout tasks');
     report.holdout=describeRounds([holdout]);

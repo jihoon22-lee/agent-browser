@@ -57,3 +57,22 @@ test('only documented stop categories can exclude a provider failure',()=>{
   assert.equal(stopKind('OpenCode reported an error; further runs stopped'),'other');
   assert.equal(stopKind(null),null);
 });
+
+test('compares cost only on matching finite observations and separates shared successes',()=>{
+  const sample=(id,status,elapsedSec,tokens,stop)=>({taskId:'private-'+id,level:'easy',status,stop,metrics:{elapsedSec,tokens}});
+  const success=(id,seconds,tokens,stop)=>sample(id,'success',seconds,tokens,stop);
+  const base=[success(1,4.1,200),success(2,7.3,190),success(3,25,190),success(4,80,700),
+    success(5,110,500),success(6,90,0),success(7,40,null),success(8,18,60)];
+  const next=[success(3,8,190),success(1,5.1,130),success(2,13.3,null),sample(4,'failure',60,500,'timeout'),
+    success(5,11,180,'provider'),success(6,null,50),sample(7,'error',42,80),success(8,70,100,'runner')];
+  const report=compareRounds([base],[next]);
+  assert.equal(report.paired.n,5);
+  assert.equal(report.paired.both,4);
+  const {eligible,bothSucceeded}=report.pairedMetrics;
+  assert.deepEqual(bothSucceeded.elapsedSec,{n:3,baseMedian:7.3,candidateMedian:8,medianDelta:1,lower:1,equal:0,higher:2});
+  assert.deepEqual(bothSucceeded.tokens,{n:3,baseMedian:190,candidateMedian:130,medianDelta:0,lower:1,equal:1,higher:1});
+  assert.deepEqual(eligible.elapsedSec,{n:4,baseMedian:16.15,candidateMedian:10.65,medianDelta:-8,lower:2,equal:0,higher:2});
+  assert.deepEqual(eligible.modelSteps,{n:0,baseMedian:null,candidateMedian:null,medianDelta:null,lower:0,equal:0,higher:0});
+  assert.deepEqual(compareRounds([base],[[...next].reverse()]).pairedMetrics,report.pairedMetrics);
+  assert.doesNotMatch(JSON.stringify(report),/private-/);
+});
