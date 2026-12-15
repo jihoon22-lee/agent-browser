@@ -856,8 +856,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         jobs={wb.state.jobs[wb.sessionId] ?? []}
         onFocusTab={heldOperation ? focusTab : undefined}
         onBackground={wb.apiVersion === "v2" ? () => void perform(async () => {
-          const sid = requireSessionId();
+          const sid = requireSessionId(), current = wb.captureScope();
           await api().backgroundSession?.(sid);
+          if (!current()) return;
           setNotice("실행 중인 도구를 백그라운드로 전환했습니다.");
           await wb.resync();
         }) : undefined}
@@ -875,7 +876,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           if (targetSession?.id) await selectSession(targetSession);
         }) : undefined}
         onCancelJob={wb.apiVersion === "v2" ? jobId => void perform(async () => {
+          const current = wb.captureScope();
           await api().cancelJob?.(jobId);
+          // 204 carries no job state, and the update stream may be reconnecting.
+          if (current()) await wb.refreshJobs();
         }) : undefined}
       />
       <form className={dragOver ? "composer drag-over" : "composer"} onSubmit={event => { event.preventDefault(); void send(); }}

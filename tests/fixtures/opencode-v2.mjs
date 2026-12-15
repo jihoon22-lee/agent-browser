@@ -26,6 +26,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
     active: new Set(),
     inbox: new Map(),
     jobs: [],
+    silentJobCancel: false,
     artifacts: new Map(),
     instructions: new Map(),
     requests: [],
@@ -314,7 +315,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
       title: '백그라운드 빌드',
       command: 'pnpm test',
       shellID: next('sh'),
-      time: { created: Date.now() },
+      time: { started: Date.now() },
       ...overrides,
     };
     state.jobs.push(job);
@@ -544,8 +545,9 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
         const job = state.jobs.find((j) => j.id === jobCancel[1]);
         if (!job) return send({ error: { message: 'Job not found' } }, 404);
         job.status = 'cancelled';
-        emit('experimental.job.updated', { info: job }, job.sessionID);
-        return send({ data: job });
+        job.time.completed = Date.now();
+        if (!state.silentJobCancel) emit('experimental.job.updated', { info: job }, job.sessionID);
+        return send(undefined, 204);
       }
 
       if (path === '/api/fs/find') {

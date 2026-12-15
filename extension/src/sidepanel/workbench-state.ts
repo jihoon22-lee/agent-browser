@@ -30,6 +30,16 @@ export const initialWorkbench: WorkbenchState = {
 };
 const byId = <T extends Data>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
 
+// A list can outlive a job event. A replay from the other stream can also arrive out of order.
+// For one execution, never replace a terminal status with a running one.
+function currentJob(held: Data | undefined, incoming: Data): Data {
+  if (!held || held.sessionID !== incoming.sessionID) return incoming;
+  const before = held.time?.started, after = incoming.time?.started;
+  if (typeof before === "number" && typeof after === "number" && before !== after) return before > after ? held : incoming;
+  if (["cancelled", "completed", "error"].includes(held.status) && incoming.status === "running") return held;
+  return incoming;
+}
+
 function normalizeInboxItem(raw: Data, fallbackId?: string, fallbackSessionId?: string): Data | null {
   if (!raw || typeof raw !== "object") return null;
   const item = raw.item && typeof raw.item === "object" ? raw.item : raw;
@@ -202,7 +212,9 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     return { ...state, inbox: { ...state.inbox, [action.sessionID]: byId(items) } };
   }
   if (action.type === "jobs") {
-    return { ...state, jobs: { ...state.jobs, [action.sessionID]: byId((action.jobs as Data[]).filter(j => typeof j?.id === "string")) } };
+    const held = new Map((state.jobs[action.sessionID] ?? []).map(job => [job.id, job]));
+    const jobs = (action.jobs as Data[]).filter(job => typeof job?.id === "string").map(job => currentJob(held.get(job.id), job));
+    return { ...state, jobs: { ...state.jobs, [action.sessionID]: byId(jobs) } };
   }
   // A list that could not be read (undefined) leaves the requests already on screen alone.
   if (action.type === "pending") return { ...state, questions: action.questions ? byId(action.questions) : state.questions, permissions: action.permissions ? byId(action.permissions) : state.permissions };
@@ -331,12 +343,14 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
   if (event.type === "experimental.job.updated") {
     const info = p.info ?? p.job;
     if (info && typeof info.id === "string" && typeof info.sessionID === "string") {
-      const jobs: Record<string, Data[]> = { ...state.jobs, [info.sessionID]: byId([...(state.jobs[info.sessionID] ?? []), info]) };
+      const owned = state.jobs[info.sessionID] ?? [];
+      const updated = currentJob(owned.find(item => item.id === info.id), info);
+      const jobs: Record<string, Data[]> = { ...state.jobs, [info.sessionID]: byId([...owned, updated]) };
       // Also update descendant copies tracked under parent sessions (loaded via listJobs(parentId, descendants=true)).
       for (const [sid, list] of Object.entries(state.jobs)) {
-        if (sid !== info.sessionID && list.some(item => item.id === info.id)) {
-          jobs[sid] = byId([...list, info]);
-        }
+        if (sid === info.sessionID) continue;
+        const item = list.find(item => item.id === info.id && item.sessionID === info.sessionID);
+        if (item) jobs[sid] = byId([...list, currentJob(item, updated)]);
       }
       return { ...next, jobs };
     }

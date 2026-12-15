@@ -207,6 +207,15 @@ export function useWorkbench() {
       bindings.current.set(operationID, { client: api, sessionID, profileId: currentProfile.current, directory: api.directory });
     }
   };
+  const jobRead = useRef(0);
+  const refreshJobs = useCallback(async () => {
+    const api = client.current, id = selected.current, current = captureScope();
+    if (!id || !api?.listJobs) return;
+    const request = ++jobRead.current;
+    const jobs = await api.listJobs(id);
+    if (current() && request === jobRead.current && id === selected.current) dispatch({ type: "jobs", sessionID: id, jobs });
+  }, [captureScope]);
+
   // `light` is the poll of a running response: it reads the status and the last message, and fetches the
   // whole conversation only when one of them changed or, as a safeguard, on every FULL_POLL_EVERY-th poll.
   const resync = useCallback(async (refreshDetails = true, light = false) => {
@@ -273,11 +282,7 @@ export function useWorkbench() {
                 if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) dispatch({ type: "inbox", sessionID: id, items });
               }).catch(() => {});
             }
-            if (caps.jobs && api.listJobs) {
-              void api.listJobs(id).then(jobs => {
-                if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) dispatch({ type: "jobs", sessionID: id, jobs });
-              }).catch(() => {});
-            }
+            if (caps.jobs) void refreshJobs().catch(() => {});
             if (api.capabilities.artifacts && api.listArtifacts) {
               void api.listArtifacts(id).then(list => {
                 if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) setArtifacts(list);
@@ -319,7 +324,7 @@ export function useWorkbench() {
         }
       }
     }
-  }, [refreshSessions, queueDelta, flushDeltas]);
+  }, [refreshSessions, refreshJobs, queueDelta, flushDeltas]);
   const watchResponse = useCallback(() => {
     responseWatch.current = { epoch: epoch.current, sessionID: selected.current, until: Date.now() + 15_000 };
     setWatchRevision(value => value + 1);
@@ -415,7 +420,7 @@ export function useWorkbench() {
           if (caps.savedPermissions && api.listSavedPermissions) void api.listSavedPermissions().then(next => { if (revision === epoch.current) setSavedPermissions(next); }).catch(() => {});
           const sid = selected.current;
           if (sid && caps.inbox && api.listInbox) void api.listInbox(sid).then(items => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "inbox", sessionID: sid, items }); }).catch(() => {});
-          if (sid && caps.jobs && api.listJobs) void api.listJobs(sid).then(jobs => { if (revision === epoch.current && sid === selected.current) dispatch({ type: "jobs", sessionID: sid, jobs }); }).catch(() => {});
+          if (sid && caps.jobs) void refreshJobs().catch(() => {});
           if (sid && api.capabilities.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }).catch(() => {});
@@ -584,7 +589,7 @@ export function useWorkbench() {
       if (!syncedOnOnline) await resync();
     } catch (value) { if (revision === epoch.current) fail(value); }
     finally { if (revision === epoch.current) setLoading(false); }
-  }, [resync, refreshSessions, updateSession, patchSession, removeSession, invalidateChildren, clearDeltas, readVcs]);
+  }, [resync, refreshSessions, refreshJobs, updateSession, patchSession, removeSession, invalidateChildren, clearDeltas, readVcs]);
   reconnect.current = connect;
   const selectSession = useCallback(async (session: Data) => {
     const rev = ++selectionRevision.current, ep = epoch.current;
@@ -774,5 +779,5 @@ export function useWorkbench() {
     }
   }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, notePublished, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, notePublished, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, refreshJobs, abortKnown, operationOwner };
 }

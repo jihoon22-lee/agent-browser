@@ -473,6 +473,30 @@ describe("OpenCodeV2Adapter & normalization", () => {
     expect(types).toEqual(["session.execution.started", "session.execution.succeeded"]);
   });
 
+  it.each(["cancelled", "error", "completed"])("keeps a %s job terminal across an old list and a delayed update", status => {
+    const running = { id: "job", sessionID: "child", status: "running", time: { started: 10 } };
+    const terminal = { ...running, status, time: { started: 10, completed: 20 } };
+    const update = (info: object) => ({ type: "event", event: { type: "experimental.job.updated", properties: { info } } });
+    const list = (sessionID: string, jobs: object[]) => ({ type: "jobs", sessionID, jobs });
+    let state = workbenchReducer(initialWorkbench, list("parent", [running]));
+    state = workbenchReducer(state, update(terminal));
+    state = workbenchReducer(state, list("parent", [running]));
+    state = workbenchReducer(state, list("child", [running]));
+    expect(state.jobs.parent).toEqual([terminal]);
+    expect(state.jobs.child).toEqual([terminal]);
+    state = workbenchReducer(state, update(running));
+    expect(state.jobs.parent).toEqual([terminal]);
+    expect(state.jobs.child).toEqual([terminal]);
+
+    const restarted = { ...running, time: { started: 30 } };
+    state = workbenchReducer(state, update(restarted));
+    state = workbenchReducer(state, update(terminal));
+    expect(state.jobs.parent).toEqual([restarted]);
+    expect(state.jobs.child).toEqual([restarted]);
+    state = workbenchReducer(state, list("parent", []));
+    expect(state.jobs.parent).toEqual([]);
+  });
+
   it("clears running compaction on terminal events, transitions retry->busy on step.started, and updates descendant jobs", () => {
     let state = initialWorkbench;
     state = workbenchReducer(state, { type: "event", event: { type: "session.compaction.started", properties: { sessionID: "s1", reason: "auto" } } });
