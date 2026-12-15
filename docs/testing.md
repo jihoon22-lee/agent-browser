@@ -560,6 +560,7 @@ fixture를 Windows 드라이브에 복사하거나 해당 배포판의 WSL UNC �
   Bridge 재시작과 이전 기록의 보수적 처리 및 정리를 확인한다. `/usr/bin/python3`가 필요하다.
 - `RUNTIME_SCENARIO=probe-count`: 동일 합성 서버에서 시작과 status 5회의 제어 호출을 센다.
   기준 바이너리에도 `wsl_control_status`의 같은 debug 로그를 넣는다. 로그 관측으로 WSL 호출을 추가하지 않는다.
+- `RUNTIME_KIND=wsl`, `RUNTIME_SCENARIO=vsock-v1` 또는 `vsock-v2`로 각 버전의 초기 프록시 연결에 WSL 전송 시간 초과를 주입한다. 새 서버에서만 해당 등록을 한 번 연결하고, 실제 Windows MCP가 Bridge에 연결된 뒤 준비 상태가 되는지 확인한다.
 - `RUNTIME_KIND=cmd`, `RUNTIME_SCENARIO=mcp-delay` / `mcp-failure`: HTTP 성공만으로 ready를
   반환하지 않는지, MCP 지연을 기다리는지, 실패 기한 뒤 자체 서버를 정리하는지 확인한다.
 - `wsl-start-failure`, `wsl-unknown-marker`, `healthy-fixture` 및 scenario 없는 실제 CLI 경로도 유지한다.

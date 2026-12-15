@@ -582,6 +582,7 @@ impl Manager {
         let (mut exited, mut ended_early) = (false, false);
         // The last readiness check that failed. Without it every start failure read the same.
         let mut last_check = LastCheck::default();
+        let mut mcp = McpStartup::default();
         loop {
             let inspection = match self.inspect(profile, &mut record).await {
                 Ok(value) => value,
@@ -613,7 +614,12 @@ impl Manager {
                         record.capabilities = Some(found.capabilities);
                         let remaining =
                             deadline.saturating_duration_since(tokio::time::Instant::now());
-                        match tokio::time::timeout(remaining, browser_mcp(profile, &record)).await {
+                        match tokio::time::timeout(
+                            remaining,
+                            mcp.poll(profile, &record, self.links.as_deref()),
+                        )
+                        .await
+                        {
                             // The proxy answers OpenCode before it has reached this Bridge; a tool call needs both.
                             Ok(Ok(()))
                                 if self
@@ -2022,6 +2028,8 @@ fn with_last_check(message: &str, reason: Option<&str>) -> String {
 mod issue8_runtime_tests;
 #[cfg(all(test, unix))]
 mod lock_release_tests;
+#[cfg(test)]
+mod mcp_start_tests;
 #[cfg(test)]
 mod overlay_identity_tests;
 #[cfg(all(test, unix))]

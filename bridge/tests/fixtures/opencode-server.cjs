@@ -41,7 +41,8 @@ const config = () => JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
 // link in addition to HTTP status. Unit tests may deliberately simulate only the HTTP side.
 let proxy;
 let proxyReady = process.env.AGENT_BROWSER_FIXTURE_PROXY !== '1';
-if (!proxyReady) {
+const vsockTimeout = process.env.AGENT_BROWSER_FIXTURE_VSOCK === '1';
+function startProxy() {
   const { spawn } = require('node:child_process');
   const { createInterface } = require('node:readline');
   const mcp = v2 ? config().mcp.servers.browser : config().mcp.browser;
@@ -60,10 +61,16 @@ if (!proxyReady) {
   });
   send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'runtime-fixture', version: '1' } } });
 }
+if (!proxyReady && !vsockTimeout) startProxy();
+function mcpStatus() {
+  if (vsockTimeout && !proxy) return { status: 'failed', error: 'Connection closed. WSL ERROR: UtilAcceptVsock:273: accept4 failed 110' };
+  const connected = proxyReady && Date.now() - started >= Number(process.env.AGENT_BROWSER_FIXTURE_MCP_DELAY_MS || 0);
+  return { status: process.env.AGENT_BROWSER_FIXTURE_MCP_STATUS || (connected ? 'connected' : 'failed') };
+}
 const v2Response = path => path === '/api/info' ? { version: '2.4.5' }
   : path === '/openapi.json' ? { paths: { '/api/session': {}, '/api/provider': {}, '/api/event': {}, '/api/mcp': {} } }
   // The browser MCP connects only when the overlay was written in the v2 shape.
-  : path === '/api/mcp' ? { data: [{ name: 'browser', status: { status: proxyReady && config().mcp?.servers?.browser ? 'connected' : 'failed' } }] }
+  : path === '/api/mcp' ? { data: [{ name: 'browser', status: config().mcp?.servers?.browser ? mcpStatus() : { status: 'failed' } }] }
   : '<!doctype html>';
 const server = http.createServer((request, response) => {
   const path = v2 ? (['/api/info', '/openapi.json', '/api/mcp'].find(prefix => request.url.startsWith(prefix)) || 'other')
@@ -73,10 +80,21 @@ const server = http.createServer((request, response) => {
   record('request', { path, authenticated });
   if (!authenticated) { response.writeHead(401); response.end(); return; }
   response.setHeader('Content-Type', 'application/json');
+  if (vsockTimeout && request.method === 'POST') {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const correct = url.pathname === (v2 ? '/api/experimental/mcp/browser/connect' : '/mcp/browser/connect')
+      && url.searchParams.get(v2 ? 'location[directory]' : 'directory') === process.env.ATTACH_EXPECTED_DIRECTORY;
+    record('reconnect', { correct, duplicate: Boolean(proxy) });
+    if (!correct || proxy) { response.writeHead(409); response.end(); return; }
+    startProxy();
+    response.writeHead(v2 ? 204 : 200);
+    response.end(v2 ? '' : 'true');
+    return;
+  }
   if (v2) { response.end(JSON.stringify(v2Response(path))); return; }
   response.end(JSON.stringify(path === '/doc'
     ? (process.env.AGENT_BROWSER_FIXTURE_DOC === 'not-v1' ? { paths: { '/api/session': {} } } : { paths: { '/session': {}, '/provider': {}, '/event': {}, '/mcp': {} } })
-    : path === '/mcp' ? { browser: { status: process.env.AGENT_BROWSER_FIXTURE_MCP_STATUS || (!proxyReady || Date.now()-started < Number(process.env.AGENT_BROWSER_FIXTURE_MCP_DELAY_MS || 0) ? 'failed' : 'connected') } } : path === '/config' ? JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}') : { healthy: true, version: '1.18.29' }));
+    : path === '/mcp' ? { browser: mcpStatus() } : path === '/config' ? JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}') : { healthy: true, version: '1.18.29' }));
 });
 server.on('error', error => fail(error, 'listen-error'));
 setTimeout(() => server.listen(port, '127.0.0.1', () => record('listening', { port })), 500);

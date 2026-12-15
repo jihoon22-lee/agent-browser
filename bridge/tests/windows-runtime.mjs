@@ -196,7 +196,7 @@ async function regression() {
     assert.equal((await call('runtime.status',{profileId:profile.id})).state,'stopped');
     assert.equal(await fetch(ready.baseUrl+'/').then(()=>true,()=>false),false);
     await call('profile.delete',{profileId:profile.id}); outcome.checks.push('server-and-keeper-cleanup');
-  } else if (['healthy-fixture','probe-count','mcp-failure','mcp-delay','previous-boot','orphan-leader','startup-crash','concurrent-callers'].includes(scenario)) {
+  } else if (['healthy-fixture','vsock-v1','vsock-v2','probe-count','mcp-failure','mcp-delay','previous-boot','orphan-leader','startup-crash','concurrent-callers'].includes(scenario)) {
     const file = join(home,'healthy-fixture.cjs');
     writeFileSync(file, readFileSync(new URL('./fixtures/opencode-server.cjs',import.meta.url),'utf8') + '\nsetTimeout(()=>process.exit(0),90000).unref();\n');
     if(kind === 'wsl') {
@@ -213,6 +213,12 @@ async function regression() {
     if(scenario==='mcp-failure') profile.env.AGENT_BROWSER_FIXTURE_MCP_STATUS='failed';
     else profile.env.AGENT_BROWSER_FIXTURE_PROXY='1';
     if(scenario==='mcp-delay') profile.env.AGENT_BROWSER_FIXTURE_MCP_DELAY_MS='3000';
+    if (scenario === 'vsock-v1' || scenario === 'vsock-v2') {
+      assert.equal(kind, 'wsl');
+      profile.env.AGENT_BROWSER_FIXTURE_API=scenario.slice(-2);
+      profile.env.AGENT_BROWSER_FIXTURE_VSOCK='1';
+      profile.env.AGENT_BROWSER_FIXTURE_LOG=windowsToWsl(join(home,'fixture-events.jsonl'));
+    }
     if(scenario==='orphan-leader' || scenario==='startup-crash') {
       assert.equal(kind,'wsl'); profile.env.AGENT_BROWSER_FIXTURE_LOG=windowsToWsl(join(home,'fixture-events.jsonl'));
       fixtureShutdown=async()=>{rmSync(file,{force:true});await sleep(350);};
@@ -270,6 +276,14 @@ async function regression() {
     }
     assert.equal(ready.state,'ready',ready.error);
     if (scenario === 'healthy-fixture' && kind === 'wsl') await interopCheck('profile-env');
+    if (scenario === 'vsock-v1' || scenario === 'vsock-v2') {
+      assert.equal(ready.apiVersion, scenario.slice(-2));
+      const requests = readFileSync(join(home,'fixture-events.jsonl'),'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const attempts = requests.filter(r => r.event === 'reconnect');
+      assert.equal(attempts.length, 1);
+      assert(attempts[0].correct && !attempts[0].duplicate);
+      outcome.checks.push('one-managed-proxy-reconnect-after-transient-wsl-failure');
+    }
     if(scenario==='previous-boot') assert.notEqual(JSON.parse(readFileSync(join(home,'runtime.json'))).runtimes[profile.id].instance,'previous-boot');
     if(scenario==='orphan-leader') {
       await interopCheck('kill-server-leader'); await sleep(300);
