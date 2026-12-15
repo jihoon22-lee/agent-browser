@@ -490,7 +490,7 @@ node .\bridge\tests\windows-runtime.mjs
 7가지 조합을 각각 실행한다. `cmd/health-failure`, `wsl/wsl-start-failure`, `wsl/wsl-unknown-marker`, `cmd/doctor-env`, `wsl/doctor-env`, `cmd/healthy-fixture`, `wsl/healthy-fixture`.
 WSL 배포 이름은 기본 Ubuntu이며 다른 이름은 `AGENT_BROWSER_TEST_WSL_DISTRO`로 지정한다.
 각 실행은 고유 임시 home, 포트, 자식 서버만 사용한다. health-failure는 제품의 60초 health timeout을 실제로 기다린다.
-`healthy-fixture`는 ready·status·Bridge 재시작 재사용·Stop·프로필 삭제를 검사한다.
+`healthy-fixture`는 합성 HTTP 서버에서 런타임이 제공한 실제 MCP 명령을 실행하고, 프록시와 Bridge가 연결된 뒤 ready·status·Bridge 재시작 재사용·Stop·프로필 삭제를 검사한다. WSL에서는 프로필의 `HOME`과 작업 디렉터리가 실제 서버에 전달됐는지도 확인한다.
 `RUNTIME_SCENARIO`를 생략한 기존 모드는 실제 OpenCode를 사용하므로 위 합성 검증과 구분한다.
 
 

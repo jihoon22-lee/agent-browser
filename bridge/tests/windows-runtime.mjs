@@ -47,6 +47,7 @@ function launch() { bridge = spawn(exe, ['serve', '--port', String(port)], { env
 function call(method, params = {}) {
   const id = String(++sequence);
   return new Promise((resolve, reject) => {
+    if (ws?.readyState !== WebSocket.OPEN) return reject(Error('Fixture Bridge connection is not open'));
     const timer = setTimeout(() => { pending.delete(id); reject(Error(method + ' timeout')); }, 90_000);
     pending.set(id, { resolve, reject, timer, socket: ws });
     ws.send(JSON.stringify({ v: 1, type: 'req', id, method, params }));
@@ -63,6 +64,10 @@ async function connect() {
   }
   assert(connected, 'Fixture Bridge must start');
   const connectedSocket=ws;
+  const heartbeat = setInterval(() => {
+    if (ws === connectedSocket && ws.readyState === WebSocket.OPEN) void call('heartbeat').catch(() => {});
+  }, 20_000);
+  connectedSocket.once('close', () => clearInterval(heartbeat));
   ws.on('close',()=>{for(const [id,request] of pending) {if(request.socket===connectedSocket){clearTimeout(request.timer);pending.delete(id);request.reject(Error('Fixture Bridge connection closed'));}}});
   ws.on('message', data => {
     const message = JSON.parse(data);
@@ -206,6 +211,7 @@ async function regression() {
       writeFileSync(launcher, '@echo off\r\n"%AB_FIXTURE_NODE%" "%AB_FIXTURE_FILE%" %*\r\n'); profile.executable = launcher;
     }
     if(scenario==='mcp-failure') profile.env.AGENT_BROWSER_FIXTURE_MCP_STATUS='failed';
+    else profile.env.AGENT_BROWSER_FIXTURE_PROXY='1';
     if(scenario==='mcp-delay') profile.env.AGENT_BROWSER_FIXTURE_MCP_DELAY_MS='3000';
     if(scenario==='orphan-leader' || scenario==='startup-crash') {
       assert.equal(kind,'wsl'); profile.env.AGENT_BROWSER_FIXTURE_LOG=windowsToWsl(join(home,'fixture-events.jsonl'));
@@ -386,8 +392,9 @@ if (process.argv[2] !== 'leaf') {
   } else if (scenario === 'doctor-env') {
     profile.env.AB_DOCTOR_FIXTURE = 'fixture-env-present';
     if(kind === 'wsl') {
+      profile.env.AB_DOCTOR_HOME = profile.env.HOME;
       const file = join(home,'version-env.sh');
-      writeFileSync(file, `#!/bin/sh\n[ "$AB_DOCTOR_FIXTURE" = fixture-env-present ] && [ "$PWD" = "$AB_DOCTOR_DIRECTORY" ] || exit 1\nprintf '1.18.29\\n'\n`);
+      writeFileSync(file, `#!/bin/sh\n[ "$AB_DOCTOR_FIXTURE" = fixture-env-present ] && [ "$PWD" = "$AB_DOCTOR_DIRECTORY" ] && [ "$HOME" = "$AB_DOCTOR_HOME" ] || exit 1\nprintf '1.18.29\\n'\n`);
       profile.executable = windowsToWsl(file); profile.directory = '/tmp';
     } else {
       const file = join(home,'version-env.cmd');
