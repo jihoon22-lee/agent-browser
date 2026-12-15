@@ -68,8 +68,8 @@ function keptWith(s: State, keys: string[]): Set<string> {
 }
 function storeOver(read: () => Promise<State | undefined>, write: (s: State) => Promise<void>): SessionStore {
     let tail: Promise<unknown> = Promise.resolve();
-    let cached: State | undefined;
-    const transaction = <T>(fn: (s: State) => T, mutates = true): Promise<T> => {
+    let cached: State | undefined, nextId: number | undefined;
+    const transaction = <T>(fn: (s: State) => T, changed: boolean | (() => boolean) = true): Promise<T> => {
         const work = tail.then(async () => {
             if (!cached) cached = (await read()) ?? empty();
             const s = cached;
@@ -94,6 +94,7 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State) => 
                     delete s.cancelled[k]; pruned = true;
                 }
             const result = fn(s);
+            const mutates = typeof changed === "function" ? changed() : changed;
             if (mutates) {
                 // Recount only when the mutation may have pushed counts over the eviction cap.
                 if (doneCount >= 200) {
@@ -112,7 +113,7 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State) => 
             }
             if (mutates || pruned) {
                 try { await write(s); }
-                catch (error) { cached = undefined; throw error; }
+                catch (error) { cached = undefined; nextId = undefined; throw error; }
             }
             return result;
         });
@@ -137,7 +138,22 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State) => 
         isCancelled: (id, p) => transaction(s => !!s.cancelled['req:' + id] || !!s.cancelled['op:' + p.operationId] || (!p.operationId && typeof p.generation === 'number' && p.generation <= s.legacyGeneration), false),
         hasSnapshot: (operationId,tabId,documentId) => transaction(s => Object.values(s.bindings).some(b => b.frames.some(f => f.operationId === operationId && (tabId === undefined || f.tabId === tabId) && (documentId === undefined || f.documentId === documentId))), false),
         // Deciseconds since 2026 stay short in base 36 and still increase after session storage is cleared.
-        nextSnapshotId: () => transaction(s => { const floor = Math.floor((Date.now() - SNAPSHOT_EPOCH_MS) / 100); s.sequence = s.sequence >= LEGACY_SEQUENCE ? floor : Math.max(s.sequence + 1, floor); return s.sequence; }),
+        // Reserve the high-water mark before exposing any id. A restart skips
+        // the unused part of this block. Bindings and write claims still persist
+        // individually before the caller receives a result.
+        nextSnapshotId: () => {
+            let reserved = false;
+            return transaction(s => {
+                const floor = Math.floor((Date.now() - SNAPSHOT_EPOCH_MS) / 100);
+                const id = Math.max(nextId ?? (s.sequence >= LEGACY_SEQUENCE ? floor : s.sequence + 1), floor);
+                if (id > s.sequence || s.sequence >= LEGACY_SEQUENCE) {
+                    s.sequence = id + 31;
+                    reserved = true;
+                }
+                nextId = id + 1;
+                return id;
+            }, () => reserved);
+        },
         bind: (id, frames, carried = []) => transaction(s => {
             // A page reports what it carried; only snapshots of the very same frame and document qualify.
             const same = (f: Binding) => frames.some(g => g.operationId === f.operationId && g.tabId === f.tabId && g.frameId === f.frameId && g.documentId === f.documentId);

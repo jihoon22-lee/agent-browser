@@ -152,6 +152,15 @@ pub(super) fn check_url(url: &str) -> Result<(), RpcError> {
     ))
 }
 
+const CONDITIONS: [&str; 6] = [
+    "text",
+    "textGone",
+    "urlIncludes",
+    "newText",
+    "element",
+    "elementGone",
+];
+
 /// Checks that depend on which action was asked for.
 pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> {
     if name == "browser_pointer" {
@@ -222,12 +231,12 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
             .as_object()
             .ok_or_else(|| invalid("waitFor must be an object"))?;
         if fields.keys().any(|k| {
-            !["text", "textGone", "urlIncludes", "match", "timeoutMs"].contains(&k.as_str())
+            !CONDITIONS.contains(&k.as_str()) && !matches!(k.as_str(), "match" | "timeoutMs")
         }) {
             return Err(invalid("Unknown waitFor condition"));
         }
         let mut count = 0;
-        for key in ["text", "textGone", "urlIncludes"] {
+        for key in CONDITIONS {
             if let Some(value) = fields.get(key).filter(|v| !v.is_null()) {
                 let text = value
                     .as_str()
@@ -239,7 +248,7 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
             }
         }
         if count == 0 {
-            return Err(invalid("waitFor needs text, textGone or urlIncludes"));
+            return Err(invalid("waitFor needs a page condition"));
         }
         if fields
             .get("match")
@@ -251,6 +260,34 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
             !v.is_null() && !v.as_u64().is_some_and(|ms| (100..=30000).contains(&ms))
         }) {
             return Err(invalid("waitFor timeoutMs must be 100..30000"));
+        }
+    }
+    if name == "browser_wait" {
+        let any = |key: &str| !args[key].is_null();
+        let fields = ["value", "option", "checked"]
+            .iter()
+            .filter(|k| any(k))
+            .count();
+        if fields > 1
+            || (fields == 1) != any("ref")
+            || (any("ref") && !args["ref"].as_str().is_some_and(element_ref))
+        {
+            return Err(invalid(
+                "Use ref with exactly one of value, option or checked",
+            ));
+        }
+        if any("refGone") && (fields > 0 || any("element") || any("elementGone")) {
+            return Err(invalid(
+                "Wait for refGone separately from field or element checks",
+            ));
+        }
+        for key in ["value", "option", "element", "elementGone"] {
+            if args[key].as_str().is_some_and(|s| {
+                s.encode_utf16().count() > 2000
+                    || (key.starts_with("element") && s.trim().is_empty())
+            }) {
+                return Err(invalid("Invalid field or element condition"));
+            }
         }
     }
     if name == "browser_wait"
@@ -408,7 +445,6 @@ pub(super) fn element_ref(text: &str) -> bool {
 /// Arguments whose meaning is plain are read that way instead of refused: a refusal costs the model a
 /// turn and tells it nothing it did not mean. Only rewrites that cannot change what the call does.
 fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
-    const CONDITIONS: [&str; 3] = ["text", "textGone", "urlIncludes"];
     // A ref beside find names the same element twice; the ref is the exact one.
     if matches!(
         name,
@@ -467,7 +503,10 @@ fn read_as_meant(name: &str, map: &mut serde_json::Map<String, Value>) {
         wait.retain(|key, value| {
             !(CONDITIONS.contains(&key.as_str()) && value.as_str() == Some(""))
         });
-        if !CONDITIONS.iter().any(|key| wait.contains_key(*key)) {
+        if wait
+            .keys()
+            .all(|k| matches!(k.as_str(), "match" | "timeoutMs"))
+        {
             map.remove("waitFor");
         }
     }

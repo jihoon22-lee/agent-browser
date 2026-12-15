@@ -1,6 +1,6 @@
 [
   {
-    "description": "list/windows read tabs. attach (no tabId: the request's tab) or new (url) with the Browser context requestId, then reuse operationId; a panel request may omit both. Returns a snapshot and openTabs. close: the current tab or, by tabId, another tab of the operation. about:blank tabs cannot be closed.",
+    "description": "List tabs/windows. Attach current or tabId, or new with url. Reuse operationId (panel: omit IDs). Returns snapshot and openTabs. Close current or attached tabId. about:blank tabs cannot be closed.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -46,7 +46,7 @@
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Read-only bookmarks: list a folder (folderId) or search. Needs the optional bookmarks permission.",
+    "description": "List a bookmark folder or search (optional permission).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -82,7 +82,7 @@
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Read page text and refs (DOM-based). Navigation, press and page-changing clicks already include one. query keeps matching lines, rows and elements. since=earlier snapshotId: changes only. Continue with offset/elementOffset/frameOffset.",
+    "description": "DOM text and refs. Reuse snapshots already returned. query matches lines, rows and controls. since=snapshotId for changes. Page via offset/elementOffset/frameOffset.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -120,7 +120,7 @@
     "title": "Page snapshot"
   },
   {
-    "description": "goto a URL, or back/forward/reload. Waits for load and returns a snapshot.",
+    "description": "goto url, back, forward or reload. Returns snapshot.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -146,7 +146,7 @@
     "title": "Navigate"
   },
   {
-    "description": "Click a ref from the latest snapshot, or find=its visible name; mode double/right/hover/drag (toRef). waitFor text/textGone/urlIncludes (clicked frame; default all, 5s), then returns a snapshot; the click is not replayed. newTab opens a link (waitFor checks that tab).",
+    "description": "Click ref or find by name. drag needs toRef. Use waitFor for known results (all, 5s, snapshot). newText requires an added match; element/elementGone use exact control names. Never repeat a delivered click. newTab opens a link and checks there.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -178,11 +178,20 @@
         "waitFor": {
           "additionalProperties": false,
           "properties": {
+            "element": {
+              "type": "string"
+            },
+            "elementGone": {
+              "type": "string"
+            },
             "match": {
               "enum": [
                 "all",
                 "any"
               ],
+              "type": "string"
+            },
+            "newText": {
               "type": "string"
             },
             "text": {
@@ -215,7 +224,7 @@
     "title": "Click"
   },
   {
-    "description": "Replace the text of an input, textarea or editable area, or set a slider to a number (ref, or find=its visible name). typing=true types key by key.",
+    "description": "Replace text or set slider by ref or find. typing=true sends keys.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -244,7 +253,7 @@
     "title": "Fill text"
   },
   {
-    "description": "Choose a select option by value or label, or set checked on a checkbox/radio (ref, or find=its visible name).",
+    "description": "Choose unique option value/label or set checkbox/radio checked.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -270,7 +279,7 @@
     "title": "Select option"
   },
   {
-    "description": "Press Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/arrows or a modified letter/digit on ref, find or focus; returns a snapshot. waitFor as in click.",
+    "description": "Press Enter/Tab/Escape/arrows or another key with optional modifiers on ref, find or focus. Returns snapshot. waitFor as in click.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -302,11 +311,20 @@
         "waitFor": {
           "additionalProperties": false,
           "properties": {
+            "element": {
+              "type": "string"
+            },
+            "elementGone": {
+              "type": "string"
+            },
             "match": {
               "enum": [
                 "all",
                 "any"
               ],
+              "type": "string"
+            },
+            "newText": {
               "type": "string"
             },
             "text": {
@@ -342,7 +360,7 @@
     "title": "Press key"
   },
   {
-    "description": "Several actions on a page, or a flow across pages, in one call: 1-20 steps of click/fill/select/press/scroll/wait/snapshot/extract/navigate/tabs, each that tool's arguments plus tool. After a page change, steps need find, not ref. Stops at a failure or dialog; reports which steps ran.",
+    "description": "1-20 ordered steps: click/fill/select/press/scroll/wait/snapshot/extract/navigate/tabs with tool and arguments. After page change use find. Stops on error, mismatch or dialog.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -408,10 +426,19 @@
     "annotations": {
       "readOnlyHint": true
     },
-    "description": "Wait for text/textGone/refGone/urlIncludes. Default any; match=all combines text and URL conditions (without refGone).",
+    "description": "Default any; match=all combines checks except refGone. element/elementGone use exact control names. With ref, check retained value (no passwords), selected option or checked.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "element": {
+          "type": "string"
+        },
+        "elementGone": {
+          "type": "string"
+        },
         "frameRef": {
           "type": "string"
         },
@@ -423,6 +450,12 @@
           "type": "string"
         },
         "operationId": {
+          "type": "string"
+        },
+        "option": {
+          "type": "string"
+        },
+        "ref": {
           "type": "string"
         },
         "refGone": {
@@ -440,6 +473,9 @@
           "type": "integer"
         },
         "urlIncludes": {
+          "type": "string"
+        },
+        "value": {
           "type": "string"
         }
       },

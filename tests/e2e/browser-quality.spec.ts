@@ -154,3 +154,42 @@ test('Q11 URL-only match-all does not depend on a content frame',async()=>{
     expect(result.verified).toMatchObject({met:'all',conditions:['urlIncludes']});expect(result.executed).toBe('no');
   } finally {await worker.evaluate(()=>(globalThis as any).__restoreFrameList());}
 });
+
+test("Q12 newText ignores an old result and recognizes a second occurrence without replay", async () => {
+  const {page,operationId,ref} = await setup();
+  await page.evaluate(() => { document.querySelector("#result")!.textContent = "Ready result"; });
+  const stale = await world.mcp.call("browser_click",{operationId,ref:ref("No change"),waitFor:{newText:"Ready result",timeoutMs:350}});
+  expect(stale).toMatchObject({ok:false,executed:"yes",error:{code:"TIMEOUT"}});
+  expect(await page.evaluate(() => (window as any).quality.counts.noop)).toBe(1);
+  await page.evaluate(() => {
+    document.querySelector("#change")!.addEventListener("click", () => {
+      setTimeout(() => {
+        const button = document.createElement("button"); button.textContent = "Continue";
+        document.querySelector("#shadow")!.shadowRoot!.append(button);
+        document.querySelector("#changed")!.textContent = "Ready result";
+      },150);
+    });
+  });
+  const done = await world.ok("browser_click",{operationId,ref:ref("Change"),waitFor:{newText:"Ready result",element:"Continue",timeoutMs:2000}});
+  expect(done.verified).toMatchObject({expectationMet:true,met:"all"});
+  expect(done.data).not.toHaveProperty("beforeTextCount");
+  expect(await page.evaluate(() => (window as any).quality.counts.change)).toBe(1);
+  await page.evaluate(() => { document.querySelector("#shadow")!.shadowRoot!.querySelector("button")!.hidden=true; });
+  expect((await world.ok("browser_wait",{operationId,elementGone:"Continue"})).verified?.met).toBe("elementGone");
+});
+
+test("Q13 field waits check retained values without reporting or probing secrets", async () => {
+  const {page,operationId} = await setup();
+  await page.evaluate(() => { document.body.innerHTML = '<input aria-label="Memo"><input aria-label="Pass" type="password" value="fixture-secret"><input type="checkbox" aria-label="Check"><select aria-label="Size"><option value="s" label="Small">S</option></select>'; });
+  const snapshot = (await world.ok("browser_snapshot",{operationId})).data;
+  const ref = (name:string) => elements(snapshot).find((el:any) => el.name === name).ref;
+  const wait = (name:string, args:Record<string, unknown>) => world.mcp.call("browser_wait",{operationId,ref:ref(name),timeoutMs:600,...args});
+  const transient = await page.locator('[aria-label="Memo"]').evaluate(el => { (el as HTMLInputElement).value="temporary"; setTimeout(()=>{ (el as HTMLInputElement).value=""; },60); return "temporary"; });
+  expect((await wait("Memo",{value:transient})).error?.code).toBe("TIMEOUT");
+  expect((await wait("Memo",{value:""})).verified?.met).toBe("value");
+  expect((await wait("Check",{checked:false})).verified?.met).toBe("checked");
+  expect((await wait("Size",{option:"Small"})).verified?.met).toBe("option");
+  const password = await wait("Pass",{value:"fixture-secret"});
+  expect(password.error?.code).toBe("INVALID_PARAMS");
+  expect(JSON.stringify(password)).not.toContain("fixture-secret");
+});

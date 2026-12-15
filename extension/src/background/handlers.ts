@@ -12,7 +12,7 @@ import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
 import { trackCreatedTabs } from './tab-routing';
-import { pageConditions, CONDITION_KEYS, pauseMs } from '../protocol/conditions';
+import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol/conditions';
 import { readSnapshot } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
@@ -188,6 +188,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         // A write sent without the time to hear back would run unseen; keep it unsent instead.
         if (WRITE.has(run.req.method) && within(run, own + PAGE_REPLY_MS) < FAIR_WAIT_MS) throw spent();
         if (WRITE.has(run.req.method)) { advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true; }
+        const dispatchTime = Date.now();
         const tabs = tracksTabs ? trackCreatedTabs(api,tabId,frame.frameId,run.controller.signal) : undefined;
         let response: { ok?: boolean; result?: ActionResult; error?: RpcError } | undefined;
         run.frame=frame;
@@ -198,7 +199,17 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // so the debugger stays attached until browser_dialog responds.
             const extendForDialog = WRITE.has(run.req.method) && advanced ? () => !!advanced.pending(tabId) : undefined;
             const work=()=>onPage(run, () => api.sendToFrame(tabId, frame, { kind: 'cmd', method, params: { ...params, requestId: run.req.id } }), WRITE.has(run.req.method), own + PAGE_REPLY_MS, extendForDialog);
-            response = await interruptible(WRITE.has(run.req.method) && advanced ? advanced.race(run.req,work) : work(), run.controller.signal);
+            if (method === "snapshot") {
+                // A fresh worker does not assume a receiver. If a known receiver
+                // vanished, retry only this undelivered, document-bound read.
+                response = await interruptible(work().catch(async error => {
+                    if (error instanceof ProtocolError || !undelivered(error)) throw error;
+                    await check(run.req,run.controller.signal);
+                    await onPage(run, () => frames.inject(tabId, frame));
+                    await check(run.req,run.controller.signal);
+                    return work();
+                }),run.controller.signal);
+            } else response = await interruptible(WRITE.has(run.req.method) && advanced ? advanced.race(run.req,work) : work(), run.controller.signal);
         }
         catch (e) {
             tabs?.dispose();
@@ -242,22 +253,28 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             }
             const confirmed = children.openedTabs?.length ? {...effective(result),...children} : {...result,...children};
             if (tracksTabs) run.confirmed = confirmed;
-            return run.req.params.waitFor ? confirmed : lateNavigation(tabId, startUrl, confirmed, run.controller.signal).then(withEffect);
+            return run.req.params.waitFor ? confirmed : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined).then(withEffect);
         }
         return run.req.params.waitFor ? response.result : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(withEffect);
     }
     /** A script may navigate a moment after the click's own observation window closed. Only a
      * reply that saw no change at all is checked, and only for this observable tab condition. */
-    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal): Promise<ActionResult | undefined> {
+    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal, dispatchedAt?: number): Promise<ActionResult | undefined> {
         const verified = result?.verified;
         if (startUrl === undefined || !watchesLateNavigation(result)) return result;
-        const deadline = Date.now() + LATE_NAVIGATION_MS;
-        while (Date.now() < deadline && !signal.aborted) {
+        // Include the DOM observation and new-tab grace in the click window. Do
+        // not deduct debugger transit, or time spent waiting on a page dialog.
+        const overlap = dispatchedAt !== undefined && !verified?.trusted
+            ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0;
+        const deadline = Date.now() + LATE_NAVIGATION_MS - overlap;
+        while (!signal.aborted) {
             const tab = await api.tabsGet(tabId).catch(() => undefined);
             if (!tab) return result;
             if (tab.pendingUrl || tab.url !== startUrl) return { ...result, verified: { ...verified, urlChanged: true, navigated: true, lateNavigation: true } };
             // The action already ran: a cancel during this watch ends the watch, not the result.
-            try { await interruptible(new Promise(r => setTimeout(r, 100)), signal); } catch { return result; }
+            const left = deadline - Date.now();
+            if (left <= 0) break;
+            try { await interruptible(new Promise(r => setTimeout(r, Math.min(left, 100))), signal); } catch { return result; }
         }
         return result;
     }
@@ -271,6 +288,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         const expected = p.waitFor == null ? undefined : pageConditions(p.waitFor);
         if(expected && !['browser.click','browser.press'].includes(req.method))
             throw new ProtocolError('INVALID_PARAMS','waitFor is for click/press.');
+        const extendedWait = req.method === "browser.wait" && ["ref","element","elementGone",...FIELD_KEYS].some(k => p[k] != null);
+        if (extendedWait && p.refGone != null)
+            throw new ProtocolError("INVALID_PARAMS","Wait for refGone separately from field or element checks.");
         if(req.method==='browser.wait'&&p.match==='all'&&p.refGone!==undefined)
             throw new ProtocolError('INVALID_PARAMS','match=all supports text, textGone and urlIncludes. Wait for refGone separately.');
         if(req.method==='browser.downloads'){
@@ -519,9 +539,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 await check(req, signal);
                 return frame;
             };
-            if(req.method==='browser.wait'&&p.match==='all') {
-                const conditions=pageConditions(Object.fromEntries([...CONDITION_KEYS,'match','timeoutMs'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]])));
-                if(conditions.text===undefined && conditions.textGone===undefined){
+            if(req.method==='browser.wait' && (p.match==='all' || extendedWait)) {
+                const conditions=pageConditions(Object.fromEntries([...CONDITION_KEYS,'ref','match','timeoutMs'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]])),true);
+                if(!extendedWait && conditions.text===undefined && conditions.textGone===undefined){
                     const result = await urlWait(tabId,{urlIncludes:conditions.urlIncludes,timeoutMs:conditions.timeoutMs},run,prepare) as ActionResult;
                     return {...result,verified:{...result.verified,met:'all',conditions:['urlIncludes']}};
                 }

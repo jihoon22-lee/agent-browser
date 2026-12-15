@@ -105,3 +105,26 @@ it('a diff keeps alive only snapshots of the same operation, tab, frame and docu
   expect(await s.binding(4,0)).toBeDefined();
  }finally{vi.useRealTimers();}
 });
+
+it("reserves snapshot ids in blocks without reusing one across a worker restart", async () => {
+  const backing = new CountingMap(), store = memorySessionStore(backing);
+  const ids = await Promise.all(Array.from({length:128}, () => store.nextSnapshotId()));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(backing.writes).toBeLessThan(8);
+  const restarted = memorySessionStore(backing);
+  expect(await restarted.nextSnapshotId()).toBeGreaterThan(Math.max(...ids));
+});
+
+it("does not reuse an id after a failed reservation or a failed binding write", async () => {
+  const backing = new CountingMap(), store = memorySessionStore(backing);
+  const fail = () => vi.spyOn(backing,"set").mockImplementationOnce(() => { throw Error("storage failed"); });
+  fail();
+  await expect(store.nextSnapshotId()).rejects.toThrow("storage failed");
+  const id = await store.nextSnapshotId();
+  fail();
+  await expect(store.bind(id,[frame()])).rejects.toThrow("storage failed");
+  const next = await store.nextSnapshotId();
+  expect(next).toBeGreaterThan(id);
+  expect(await memorySessionStore(backing).nextSnapshotId()).toBeGreaterThan(next);
+  vi.restoreAllMocks();
+});

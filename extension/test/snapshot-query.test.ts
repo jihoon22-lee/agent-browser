@@ -107,3 +107,16 @@ it('matches shadow DOM row text and exposes ARIA table/grid refs in snapshots',(
   const queried=takeSnapshot({...opts,query:'S-9001'});
   expect(queried.elements.some(e=>e.role==='button'&&e.name==='상세')).toBe(true);
 });
+
+it("counts skipped fields without fingerprinting all their values and preserves them for a diff", () => {
+  document.body.innerHTML = '<input aria-label="First"><input aria-label="Second" value="old">';
+  const field = document.querySelectorAll("input")[1]!;
+  const reads = vi.spyOn(field, "value", "get");
+  const first = takeSnapshot({...opts, maxElements:1});
+  expect(first.elementsTotal).toBe(2);
+  expect(reads).not.toHaveBeenCalled();
+  field.value = "new";
+  const diff = takeSnapshot({...opts,since:1,snapshotId:2});
+  expect(diff.elements).toMatchObject([{name:"Second",value:"new",change:"added"}]);
+  expect(diff.limits).toContain("since-unshown-added");
+});

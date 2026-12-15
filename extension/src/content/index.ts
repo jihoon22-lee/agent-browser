@@ -3,7 +3,7 @@ import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
 import { takeSnapshot } from "./snapshot";
 import { reaches, resetTyped, runAction, topAt } from "./actions";
-import { composedContains, deepActiveElement } from "./dom";
+import { composedContains, deepActiveElement, isDisabled } from "./dom";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, withCommandCancellation } from "./cancellation";
 import { deliveringAgentInput, observeUserInput } from "./user-input";
@@ -37,7 +37,7 @@ if (!window.__agentBrowserContent) {
         const el = resolveRef(msg.ref, false, 'dispatch');
         const focused = deepActiveElement(document);
         const hit = msg.point ? topAt({ clientX: msg.point.x, clientY: msg.point.y }) : null;
-        const within = hit ? reaches(hit, el) : false;
+        const within = hit && !isDisabled(el) && reaches(hit, el);
         sendResponse({ ok: (!msg.focus || Boolean(focused && composedContains(el, focused))) && (!msg.point || within) });
       } catch { sendResponse({ ok: false }); }
       return;

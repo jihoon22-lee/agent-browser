@@ -662,3 +662,57 @@ it("select that finds no option offers the closest ones of a long list, not its 
   expect(error.details).toMatchObject({ optionsTotal: 122, optionsTruncated: true });
   expect(error.details.options.length).toBeLessThanOrEqual(20);
 });
+
+it.each([["2𝟭", "𝟭"], ["A𐐀", "𐐀"], ["A𐐀", "A"], ["𐐀xyz", "𐐀"]])(
+  "never treats part of the Unicode word %s as the whole option %s",
+  async (label, option) => {
+    document.body.innerHTML = `<select aria-label="Code"><option>Pick</option><option value="x">${label}</option></select>`;
+    const el = document.querySelector("select")!;
+    const changed = vi.fn();
+    el.addEventListener("change", changed);
+    await expect(runAction("select", { ref: refOf("Code"), option })).rejects.toMatchObject({ code: "ELEMENT_NOT_FOUND" });
+    expect(el.selectedIndex).toBe(0);
+    expect(changed).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["same-label","same-value"])("does not choose the first ambiguous %s", async kind => {
+  document.body.innerHTML = '<select aria-label="Town"><option>Pick</option><option value="a">Springfield</option><option value="b">Springfield</option></select>';
+  const el = document.querySelector("select")!;
+  if (kind === "same-value") el.options[2]!.value = "a";
+  const listener = vi.fn(); el.addEventListener("change",listener);
+  await expect(runAction("select",{ref:refOf("Town"),option:kind === "same-value" ? "a" : "Springfield"}))
+    .rejects.toMatchObject({code:"ELEMENT_NOT_FOUND", details:{ambiguous:true}});
+  expect(listener).not.toHaveBeenCalled();
+  expect(el.selectedIndex).toBe(0);
+});
+
+it.each([true, false])("a detached option cannot verify a multi-select change to %s", async checked => {
+  document.body.innerHTML = '<select multiple aria-label="Town"><option value="a">A</option><option value="b">B</option></select>';
+  const el = document.querySelector("select")!;
+  el.options[1]!.selected = !checked;
+  el.addEventListener("change",()=>el.replaceChildren(new Option("C","c")));
+  await expect(runAction("select",{ref:refOf("Town"),option:"B",checked}))
+    .rejects.toMatchObject({code:"EXECUTION_UNKNOWN",retry:"unsafe"});
+});
+
+it("acknowledges an immediate text result early but keeps the full window for attribute-only feedback", async () => {
+  vi.useFakeTimers();
+  try {
+    document.body.innerHTML = '<button aria-label="Run">Run</button><div id="result"></div>';
+    const btn = document.querySelector("button")!, target = document.querySelector("#result")!;
+    btn.onclick = () => { target.textContent = "Saved"; };
+    let done = false;
+    const action = runAction("click",{ref:refOf("Run")}).then(r => { done = true; return r; });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toBe(true);
+    expect((await action).verified).toMatchObject({domChanged:true});
+    done=false;
+    btn.onclick = () => { target.setAttribute("aria-busy","true"); };
+    const pending = runAction("click",{ref:refOf("Run")}).then(r => { done = true; return r; });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await pending).verified).toMatchObject({domChanged:true});
+  } finally { vi.useRealTimers(); }
+});

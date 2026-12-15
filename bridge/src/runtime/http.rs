@@ -357,6 +357,81 @@ async fn health_v1(
     Ok(result)
 }
 
+const MCP_DISCONNECTED: &str = "OpenCode HTTP is available but browser MCP is not connected; inspect WSL interop and the Bridge executable";
+
+/// Scoped to one new managed launch. Diagnostics, status and reuse never reconnect a server.
+/// A connect request restarts a live server on OpenCode v2, so first require the
+/// same failed WSL transport on two separately owned, authenticated probes.
+#[derive(Default)]
+pub(super) enum McpStartup {
+    #[default]
+    Checking,
+    ConfirmFailure,
+    ReadOnly,
+}
+
+impl McpStartup {
+    pub(super) async fn poll(
+        &mut self,
+        profile: &Profile,
+        record: &RuntimeRecord,
+        links: Option<&super::Links>,
+    ) -> Result<(), RpcError> {
+        let value = read_mcp_status(profile, record, Duration::from_secs(35)).await?;
+        let v2 = record.api_version == Some(ApiVersion::V2);
+        let key = record.mcp_key();
+        if server_connected(&value, v2, key) {
+            *self = Self::ReadOnly;
+            return Ok(());
+        }
+        if links.is_some_and(|l| l.has(&record.instance)) {
+            *self = Self::ReadOnly;
+        }
+        if matches!(self, Self::ReadOnly)
+            || profile.kind != profile::Kind::Wsl
+            || record.wsl_keeper.is_none()
+            || !(key == super::NATIVE_SERVER || (v2 && key == crate::mcp::CODE_MODE_SERVER))
+        {
+            return Err(failure(MCP_DISCONNECTED));
+        }
+        let failed = server_status(&value, v2, key).is_some_and(|status| {
+            status["status"] == "failed"
+                && status["error"].as_str().is_some_and(|e| {
+                    e.contains("WSL")
+                        && e.contains("UtilAcceptVsock")
+                        && e.contains("accept4 failed 110")
+                })
+        });
+        if !failed {
+            *self = Self::Checking;
+        } else if matches!(self, Self::Checking) {
+            *self = Self::ConfirmFailure;
+        } else {
+            *self = Self::ReadOnly;
+            let mut url = mcp_url(profile, record)?;
+            url.set_path(&if v2 {
+                format!("/api/experimental/mcp/{key}/connect")
+            } else {
+                format!("/mcp/{key}/connect")
+            });
+            let accepted = http_client(&record.base_url)?
+                .post(url)
+                .basic_auth(&record.username, Some(&record.password))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            tracing::info!(
+                accepted,
+                "Requested a single browser MCP reconnect after WSL transport startup failed"
+            );
+            // Neither an accepted POST nor a lost reply proves readiness. The
+            // next status poll must still see connected and the proxy link.
+        }
+        Err(failure(MCP_DISCONNECTED))
+    }
+}
+
 pub(super) async fn browser_mcp(profile: &Profile, record: &RuntimeRecord) -> Result<(), RpcError> {
     browser_mcp_with_timeout(profile, record, Duration::from_secs(35)).await
 }
@@ -366,6 +441,18 @@ pub(super) async fn browser_mcp_with_timeout(
     record: &RuntimeRecord,
     timeout: Duration,
 ) -> Result<(), RpcError> {
+    let value = read_mcp_status(profile, record, timeout).await?;
+    if !server_connected(
+        &value,
+        record.api_version == Some(ApiVersion::V2),
+        record.mcp_key(),
+    ) {
+        return Err(failure(MCP_DISCONNECTED));
+    }
+    Ok(())
+}
+
+fn mcp_url(profile: &Profile, record: &RuntimeRecord) -> Result<reqwest::Url, RpcError> {
     let is_v2 = record.api_version == Some(ApiVersion::V2);
     let mut url = reqwest::Url::parse(&format!(
         "{}/{}",
@@ -380,8 +467,16 @@ pub(super) async fn browser_mcp_with_timeout(
         url.query_pairs_mut()
             .append_pair("directory", &profile.directory);
     }
+    Ok(url)
+}
+
+async fn read_mcp_status(
+    profile: &Profile,
+    record: &RuntimeRecord,
+    timeout: Duration,
+) -> Result<Value, RpcError> {
     let response = http_client(&record.base_url)?
-        .get(url)
+        .get(mcp_url(profile, record)?)
         .basic_auth(&record.username, Some(&record.password))
         .timeout(timeout)
         .send()
@@ -390,30 +485,25 @@ pub(super) async fn browser_mcp_with_timeout(
     if !response.status().is_success() {
         return Err(failure("Browser MCP status returned an error"));
     }
-    let value = limited_json(response, 1024 * 1024).await?;
-    if !server_connected(&value, is_v2, record.mcp_key()) {
-        return Err(failure(
-            "OpenCode HTTP is available but browser MCP is not connected; inspect WSL interop and the Bridge executable",
-        ));
-    }
-    Ok(())
+    limited_json(response, 1024 * 1024).await
 }
 
 /// Whether the MCP status lists `server` (the key this launch registered) as connected. Another entry,
 /// such as the user's own `browser` beside a Code Mode `agentbrowser`, does not count.
 fn server_connected(value: &Value, is_v2: bool, server: &str) -> bool {
-    if is_v2 {
-        value["data"]
-            .as_array()
-            .and_then(|servers| {
-                servers
-                    .iter()
-                    .find(|entry| entry["name"].as_str() == Some(server))
-            })
-            .is_some_and(|entry| entry["status"]["status"].as_str() == Some("connected"))
-    } else {
-        value[server]["status"] == "connected"
+    server_status(value, is_v2, server).is_some_and(|s| s["status"] == "connected")
+}
+
+fn server_status<'a>(value: &'a Value, is_v2: bool, server: &str) -> Option<&'a Value> {
+    if !is_v2 {
+        return value.get(server);
     }
+    let mut matching = value["data"]
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["name"].as_str() == Some(server));
+    let status = matching.next()?.get("status")?;
+    matching.next().is_none().then_some(status)
 }
 
 pub(super) fn http_client(base: &str) -> Result<reqwest::Client, RpcError> {

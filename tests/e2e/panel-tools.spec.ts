@@ -341,3 +341,63 @@ test("T06 v2 automations are made for a session and listed, paused, resumed, run
   expect(v2.state.automations.some(item => item.id === id)).toBe(false);
   expect(v2.state.modelsCalled).toBe(0);
 });
+
+test("T07 a manual resume reviews the chosen document, keeps drafts and sends only the remaining work", async ({},info) => {
+  const page = await world.open("quality.html?resume");
+  const tabId = await world.tabId(page);
+  const {id} = v2.session({title:"중단된 작업 합성 세션"});
+  const now = Date.now();
+  const failure = {ok:false,executed:"unknown",error:{code:"EXECUTION_UNKNOWN",message:"합성 중단"}};
+  const result = {tool:"browser_batch",operationId:"old-op",...failure,verified:{completed:2,total:3},data:{steps:[
+    {step:1,tool:"browser_fill",ok:true,executed:"yes",verified:{matches:true}},
+    {step:2,tool:"browser_click",...failure},
+  ]}};
+  v2.saveMessage(id,{id:"msg_recover_u",type:"user",text:"처음 지시",time:{created:now}});
+  v2.saveMessage(id,{id:"msg_recover_a",type:"assistant",agent:"build",model:{providerID:"fixture",id:"fixture"},
+    time:{created:now+1,completed:now+100},finish:"stop",content:[{
+      type:"tool",id:"tool_recover",name:"browser_browser_batch",time:{created:now+2,ran:now+4,completed:now+98},
+      state:{status:"completed",input:{steps:[{tool:"fill",ref:"old-ref"},{tool:"click"},{tool:"press"}]},content:[{type:"text",text:JSON.stringify(result)}]},
+    },{
+      type:"tool",id:"tool_recover_check",name:"browser_browser_wait",time:{created:now+99},
+      state:{status:"completed",input:{text:"확인"},content:[{type:"text",text:JSON.stringify({
+        tool:"browser_wait",operationId:"old-op",ok:false,error:{code:"TIMEOUT",message:"합성 확인 실패"},
+      })}]},
+    }]});
+  const prompts = () => v2.state.requests.filter(r=>r.path==="/api/session/"+id+"/prompt");
+  try {
+    await openPanel("v2",320);
+    await panel.getByRole("tab",{name:"세션",exact:true}).click();
+    await panel.getByRole("button",{name:/중단된 작업 합성 세션/}).first().click();
+    const card = panel.getByLabel("중단된 작업 확인");
+    await expect(card).toContainText("2단계 · 클릭 · 실행 불확실");
+    const draft = panel.getByRole("textbox",{name:"메시지",exact:true});
+    await draft.fill("기존 초안");
+    await panel.getByLabel("작업 대상",{exact:true}).selectOption(String(tabId));
+    const read = card.getByRole("button",{name:"현재 화면 확인"});
+    const resume = card.getByRole("button",{name:"새 요청으로 이어가기"});
+    await read.click();
+    await expect(card).toContainText("탭 "+tabId);
+    await expect(resume).toBeDisabled();
+    await card.getByLabel("이어갈 작업").fill("남은 수량만 읽어줘");
+    await page.reload();
+    await resume.click();
+    await expect(panel.getByText(/확인한 탭 또는 화면이 바뀌었습니다/).first()).toBeVisible();
+    expect(prompts()).toHaveLength(0);
+    await read.click();
+    await expect(resume).toBeEnabled();
+    await resume.scrollIntoViewIfNeeded();
+    expect(await fit(320,".resume-card, .resume-card :is(button, label, textarea, p, strong, div)")).toEqual({overflow:0,bad:[]});
+    await resume.scrollIntoViewIfNeeded();
+    await panel.screenshot({path:info.outputPath("review-320.png")});
+    await resume.click();
+    await expect.poll(()=>prompts().length).toBe(1);
+    expect(prompts()[0]!.body.text).toContain("남은 수량만 읽어줘");
+    expect(prompts()[0]!.body.text).toContain("2단계 · 클릭");
+    expect(prompts()[0]!.body.text).not.toMatch(/old-op|old-ref|처음 지시|기존 초안/);
+    await expect(draft).toHaveValue("기존 초안");
+    await expect(card).toHaveCount(0);
+    await openTools("브라우저 작업 성과");
+    await expect(panel.locator(".browser-activity")).toContainText("94ms");
+    expect(await fit(320,".browser-activity, .browser-activity :is(summary, p, dt, dd, div, li)")).toEqual({overflow:0,bad:[]});
+  } finally { await page.close(); }
+});

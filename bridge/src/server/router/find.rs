@@ -92,6 +92,10 @@ pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, R
         .filter(|e| name(e).contains(&wanted))
         .collect();
     match (exact.as_slice(), containing.as_slice()) {
+        ([one], _) | ([], [one]) if !listing.complete => Err(not_found(
+            "The search was incomplete. Confirm the intended element in a snapshot and pass its ref.".into(),
+            &[*one],
+        )),
         ([one], _) | ([], [one]) => Ok((*one).clone()),
         ([], []) => {
             // Something of another kind may carry the name (a label, the button next to the field).
@@ -302,12 +306,11 @@ pub(super) async fn resolve(
                 *kept = Some(read(state, op_id, tool, None, timeout).await?);
             }
             let mut picked = pick(kept.as_ref().expect("read"), tool, &text);
-            if picked.is_err() && reused {
+            if picked.is_err() && reused && kept.as_ref().expect("read").complete {
                 *kept = Some(read(state, op_id, tool, None, timeout).await?);
                 picked = pick(kept.as_ref().expect("read"), tool, &text);
             }
-            let exact = |e: &Value| fold(e["name"].as_str().unwrap_or_default()) == fold(&text);
-            if !kept.as_ref().expect("read").complete && !picked.as_ref().is_ok_and(exact) {
+            if !kept.as_ref().expect("read").complete {
                 picked = pick(
                     &read(state, op_id, tool, Some(&text), timeout).await?,
                     tool,

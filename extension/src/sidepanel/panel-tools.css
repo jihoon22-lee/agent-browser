@@ -93,3 +93,27 @@
 .save-preview pre { margin: 4px 0; padding: 6px 8px; max-height: 14em; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .save-note { color: var(--muted); }
 .save-status { margin: 6px 0 0; font-size: 11.5px; overflow-wrap: anywhere; }
+
+.batch-steps strong, .batch-step-state { flex: none; }
+.batch-step-state { margin-inline-start: auto; font-size: 10px; color: var(--muted); }
+.batch-steps .done .batch-step-state { color: var(--success); }
+.batch-steps .failed .batch-step-state, .batch-steps .unknown .batch-step-state { color: var(--danger); }
+.covered-guidance { padding: 8px; border-inline-start: 3px solid var(--warning); background: var(--canvas); overflow-wrap: anywhere; }
+.browser-activity, .resume-card { font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.browser-activity p, .resume-card p { margin: 6px 0; }
+.activity-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0; }
+.activity-grid div { border-radius: 9px; border: 1px solid var(--line); background: var(--canvas); padding: 6px 9px; }
+.activity-grid dt, .resume-preview small { font-size: 11px; color: var(--muted); }
+.activity-grid dd { margin: 0; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.browser-activity ul { margin: 6px 0; padding-inline-start: 18px; }
+.resume-card { padding: 11px; margin-block: 10px; border: 1px solid var(--line); border-inline-start: 3px solid var(--warning); background: var(--base); border-radius: 10px; }
+.resume-card h3 { margin: 0; font-size: 13px; }
+.resume-preview { display: grid; gap: 5px; min-width: 0; margin-top: 10px; }
+.resume-preview p { white-space: pre-wrap; max-height: 10em; overflow: auto; background: var(--canvas); margin: 0; padding: 7px; border-radius: 7px; }
+.resume-preview label { margin-top: 5px; }
+.resume-preview textarea { display: block; width: 100%; margin-top: 3px; resize: vertical; }
+.resume-preview .toolbar { flex-wrap: wrap; }
+.save-check { margin: 10px 0; padding: 2px 9px; min-width: 0; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
+.save-check legend { font-weight: 600; }
+.save-check select { width: 100%; min-width: 0; }
+.save-check p { font-size: 11px; line-height: 1.55; margin: 7px 0; }

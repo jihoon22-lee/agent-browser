@@ -1,6 +1,7 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
 import { SafeMarkdown, safeLink } from "./SafeMarkdown";
-import { download, toolOutcome, type Data, type UiMessage } from "./workbench-state";
+import { batchSteps, problem, reportedOutcome } from "./browser-activity";
+import { download, type Data, type UiMessage } from "./workbench-state";
 import { nestedToolCalls, targetText, toolLabel } from "./tool-names";
 import { CopyButton } from "./CopyButton";
 import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
@@ -69,18 +70,22 @@ function formatDuration(start: unknown, end: unknown): string {
   const min = Math.floor(ms / 60_000), sec = Math.round((ms % 60_000) / 1000);
   return `${min}분 ${sec}초`;
 }
-function BatchStepsPreview({ steps, completed }: { steps: Data[]; completed?: number }) {
+function BatchStepsPreview({ steps, outcome }: { steps: Data[]; outcome: Data | null }) {
+  const states = batchSteps(outcome, steps.length);
+  const labels = {verified:"검증됨",reported:"실행 보고",failed:"실패",unknown:"실행 불확실",skipped:"미실행",pending:"미확인"};
   return (
     <ol className="batch-steps" aria-label="묶음 실행 단계">
       {steps.map((step, index) => {
-        const name = toolLabel(`browser_${step.tool}`) ?? String(step.tool ?? "단계");
+        const tool = typeof step?.tool === "string" ? step.tool : "단계";
+        const name = toolLabel(tool) ?? toolLabel("browser_" + tool) ?? tool;
         const hint = toolHint(step);
-        const ran = typeof completed === "number" ? index < completed : undefined;
+        const status = states[index]!;
         return (
-          <li key={index} className={ran === true ? "done" : ran === false ? "skipped" : undefined}>
+          <li key={index} className={status === "verified" ? "done" : status}>
             <span className="batch-step-index">{index + 1}</span>
             <strong>{name}</strong>
             {hint && <span className="batch-step-hint">{hint}</span>}
+            <span className="batch-step-state">{labels[status]}</span>
           </li>
         );
       })}
@@ -88,8 +93,9 @@ function BatchStepsPreview({ steps, completed }: { steps: Data[]; completed?: nu
   );
 }
 function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; autoExpandError?: boolean; onOpenFile?: (part: Data) => void }) {
-  const state = part.state ?? {}, raw = state.status === "error" ? state.error ?? state.output : state.output ?? state.error, outcome = toolOutcome(raw);
-  const status = outcome?.ok === false ? "error" : state.status;
+  const state = part.state ?? {}, raw = state.status === "error" ? state.error ?? state.output : state.output ?? state.error, outcome = reportedOutcome(state);
+  const issue = problem(outcome);
+  const status = issue ? "error" : outcome?.verified?.noEffect === true ? "unconfirmed" : state.status;
   const [open, setOpen] = useState(status === "error" && autoExpandError);
   // Auto-open a newly failed call ONLY when it isn't already superseded by a later completed step.
   useEffect(() => { if (status === "error" && autoExpandError) setOpen(true); }, [status, autoExpandError]);
@@ -101,7 +107,10 @@ function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; au
     : status === "error"
       ? <AlertIcon size={12} className="tool-state-icon status-error" />
       : <span className={`tool-state-dot status-${status ?? "pending"}`} aria-hidden="true" />;
-  const statusText = state.streaming && status === "pending"
+  const statusText = issue === "검증 불일치" || issue === "일부 중단" ? issue
+    : issue === "EXECUTION_UNKNOWN" || issue === "실행 불확실" ? "실행 불확실"
+    : status === "unconfirmed" ? "변화 미감지"
+    : state.streaming && status === "pending"
     ? "인자 준비 중"
     : pct !== undefined && status === "running"
       ? `${pct}%`
@@ -123,16 +132,21 @@ function ToolDetails({ part, raw, outcome, onOpenFile }: { part: Data; raw: unkn
   const state = part.state ?? {}, output = raw === undefined ? "" : typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);
   const table = outcome?.data && Array.isArray(outcome.data.rows) ? outcome.data : undefined;
   const batchSteps = Array.isArray(state.input?.steps) ? (state.input.steps as Data[]) : undefined;
-  // The Bridge reports how many steps ran as verified.completed.
-  const batchCompleted = typeof outcome?.verified?.completed === "number" ? outcome.verified.completed : typeof outcome?.data?.completedSteps === "number" ? outcome.data.completedSteps : undefined;
+  const covered = outcome?.error?.details?.coveredBy, target = outcome?.error?.details?.target;
+  const controls: string[] = Array.isArray(covered?.controls)
+    ? covered.controls.slice(0,5).flatMap((item:Data) => typeof item?.name === "string" && item.name ? [item.name.slice(0,80)] : []) : [];
   const error = outcome?.error ?? (state.status === "error" ? { message: typeof state.error === "string" ? state.error : "도구 실행에 실패했습니다." } : undefined);
   let details = output;
   if (error) { try { details = JSON.stringify(JSON.parse(output), null, 2); } catch { /* Plain OpenCode errors need no JSON decoding. */ } }
   return <>
     <p className="muted">{part.tool}</p>
-    {batchSteps && batchSteps.length > 0 && <BatchStepsPreview steps={batchSteps} completed={batchCompleted} />}
+    {batchSteps && batchSteps.length > 0 && <BatchStepsPreview steps={batchSteps} outcome={outcome} />}
     <details><summary>입력</summary><pre>{JSON.stringify(state.input ?? {}, null, 2)}</pre></details>
     {error && <><p role="alert">{error.code ? `${error.code}: ` : ""}{error.message}</p>{error.code === "UNSUPPORTED_PAGE" && <p>일반 HTTP/HTTPS 페이지를 열고 해당 탭의 URL이나 제목을 지정해 다시 요청하세요. Chrome 설정·새 탭·확장 프로그램 페이지는 브라우저 도구로 읽거나 조작할 수 없습니다.</p>}</>}
+    {covered && <p className="covered-guidance">
+      {typeof target?.name === "string" && target.name ? "‘"+target.name.slice(0,80)+"’" : "선택한 대상"} 위에 다른 요소가 있습니다.
+      {controls.length > 0 && " 가린 영역의 버튼과 항목은 "+controls.join(", ")+"입니다."} 동의 또는 제출이 필요한지 직접 확인하세요. 화면을 다시 읽은 뒤 진행하세요.
+    </p>}
     {table && <InteractiveTable columns={Array.isArray(table.header) ? table.header : undefined} rows={table.rows} markdown={typeof table.markdown === "string" ? table.markdown : undefined} />}
     {output && (error ? <details className="tool-error-details"><summary>오류 세부 정보</summary><pre>{details.slice(0, 20000)}</pre></details> : table ? <details className="tool-raw-details"><summary>원본 JSON 보기</summary><pre>{output.slice(0, 20000)}{output.length > 20000 ? "\n… 화면 표시가 잘렸습니다. 결과 내보내기로 전체를 확인하세요." : ""}</pre></details> : <pre>{output.slice(0, 20000)}{output.length > 20000 ? "\n… 화면 표시가 잘렸습니다. 결과 내보내기로 전체를 확인하세요." : ""}</pre>)}
     <div className="toolbar"><CopyButton text={output} label="결과 복사" /><button onClick={() => download("tool-result.txt", output)}>결과 내보내기</button></div>

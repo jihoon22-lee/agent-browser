@@ -1,3 +1,4 @@
+import { browserPort, listenLocal } from "../fixtures/loopback.mjs";
 import { chromium, expect, type BrowserContext, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -22,9 +23,7 @@ async function killOwned(child: ChildProcess | undefined) {
 }
 async function freePort() {
   const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const port = (server.address() as { port: number }).port;
+  const port = await listenLocal(server);
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
@@ -56,9 +55,14 @@ export class ExtensionRelay {
 
   constructor(private bridgePort: number) {}
   async start() {
-    this.server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-    await once(this.server, "listening");
-    this.port = (this.server.address() as { port: number }).port;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt === 32) throw Error("No suitable browser relay port");
+      this.server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+      await once(this.server, "listening");
+      this.port = (this.server.address() as { port: number }).port;
+      if (browserPort(this.port)) break;
+      await this.stop();
+    }
     this.server.on("connection", (client, request) => {
       const started = new Map<string,{method:string;at:number}>(), heartbeats = new Map<string,number>();
       let closed = false;

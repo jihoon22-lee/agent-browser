@@ -1,9 +1,13 @@
 import { clipText } from "./text";
 const INTERACTIVE = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=spinbutton],[role=slider],[role=treeitem],[contenteditable=''],[contenteditable=true],[contenteditable=plaintext-only]";
-export const isInteractive = (el: Element) => el.matches(INTERACTIVE+', [onclick], [onmousedown], [onpointerdown], [draggable=true]') ||
-  // A label that opens a hidden file input is the page's upload button.
-  (el instanceof HTMLLabelElement && el.control instanceof HTMLInputElement && el.control.type === 'file') ||
-  (el.hasAttribute('tabindex') && (el as HTMLElement).tabIndex>=0);
+const INTERACTIVE_OR_HANDLER = INTERACTIVE + ",[onclick],[onmousedown],[onpointerdown],[draggable=true]";
+export function isInteractive(el: Element): boolean {
+  // Avoid the full selector list on the common paths through a large document.
+  if (el instanceof HTMLButtonElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || el.tagName === "SUMMARY") return true;
+  if (el instanceof HTMLLabelElement && el.control instanceof HTMLInputElement && el.control.type === "file") return true;
+  if (!el.hasAttributes()) return el instanceof HTMLInputElement;
+  return el.matches(INTERACTIVE_OR_HANDLER) || (el.hasAttribute("tabindex") && (el as HTMLElement).tabIndex >= 0);
+}
 
 export function composedParent(el: Element): Element | null {
   if (el.assignedSlot) return el.assignedSlot;
@@ -200,13 +204,18 @@ export function shownText(root: Element): string {
 
 export function walkDeep(root: Document | ShadowRoot, visit: (el: Element, inShadow: boolean) => void, inShadow = false, skipSubtree?: (el: Element) => boolean) {
   const doc = root.ownerDocument ?? (root as Document);
-  const filter = skipSubtree
-    ? { acceptNode: (node: Node) => skipSubtree(node as Element) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT }
-    : null;
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, filter);
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const el = n as Element;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let node = walker.nextNode();
+  while (node) {
+    const el = node as Element;
+    if (skipSubtree?.(el)) {
+      // Skip the descendants without a JS filter callback on every nextNode.
+      node = walker.nextSibling();
+      while (!node && walker.parentNode() && walker.currentNode !== root) node = walker.nextSibling();
+      continue;
+    }
     visit(el, inShadow);
     if (el.shadowRoot) walkDeep(el.shadowRoot, visit, true, skipSubtree);
+    node = walker.nextNode();
   }
 }

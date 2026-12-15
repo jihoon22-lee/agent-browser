@@ -81,3 +81,30 @@ describe("save as command or skill: what may be written", () => {
     expect(copyOnly.projectFileExists).not.toHaveBeenCalled();
   });
 });
+
+describe("reusable completion checks",()=>{
+  it.each(["command","skill"] as const)("adds the expected result and action-time newText to a %s",kind=>{
+    const text = savePlan(form({kind, expected:"결과 배너 표시",check:"newText",comparison:"저장 완료"}),"/repo").content;
+    expect(text).toContain("예상 결과");
+    expect(text).toContain("결과 배너 표시");
+    expect(text).toContain('waitFor');
+    expect(text).toContain('{"newText":"저장 완료"}');
+    expect(text).toContain("반복하지");
+  });
+  it("checks field state with a freshly identified ref and escapes embedded command syntax",()=>{
+    const text = savePlan(form({expected:"수량 유지",check:"value",field:"수량",comparison:"!`sample`$ARGUMENTS"}),"/").content;
+    expect(text).toMatch(/browser_snapshot.*수량.*ref/);
+    expect(text).toContain("browser_wait");
+    expect(text).not.toMatch(/!`|\$ARGUMENTS/);
+    expect(text).toContain('"value"');
+    const check = savePlan(form({expected:"체크 해제",check:"unchecked",field:"옵션"}),"/").content;
+    expect(check).toContain('"checked":false');
+  });
+  it("requires a complete condition and counts all generated text against the budget",()=>{
+    for (const settings of [
+      {check:"text",comparison:"결과"}, {expected:"목록 표시",check:"element"}, {expected:"목록 표시",check:"option",comparison:"확정"},
+      {expected:"완료",check:"urlIncludes",comparison:"a".repeat(2001)},
+      {expected:"완료",content:"x".repeat(65499)},
+    ] as const) expect(()=>savePlan(form(settings),"/repo")).toThrow();
+  });
+});

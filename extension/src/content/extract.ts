@@ -149,7 +149,7 @@ function tablePage(table: Element, maxChars: number, offset: number) {
   }
   const hasHeader = table instanceof HTMLTableElement ? htmlTableHasHeader(table) : !!headerSlots?.every(cell => cell?.getAttribute("role") === "columnheader");
   const full = { rowCount: hasHeader ? total - 1 : total, colCount }, limits = new Set<string>(), texts = new Map<Element, string>();
-  const columns = Math.min(full.colCount, Math.max(1, Math.floor((maxChars - 80) / 24)));
+  const columns = Math.min(full.colCount, Math.max(1, Math.floor((Math.min(maxChars, EXTRACT_BYTES) - 80) / 24)));
   if (columns < full.colCount) limits.add("table-columns-truncated");
   const header = hasHeader && headerSlots ? rowTexts(headerSlots, columns, texts) : null;
   const rows: string[][] = [];
@@ -160,12 +160,15 @@ function tablePage(table: Element, maxChars: number, offset: number) {
     let longest: { row: string[]; index: number; length: number } | undefined;
     for (const row of groups) row.forEach((value, index) => { if (value.length > (longest?.length ?? 0)) longest = { row, index, length: value.length }; });
     if (!longest) return false;
-    longest.row[longest.index] = clipText(longest.row[longest.index]!, Math.floor(longest.length / 2));
+    // clipText preserves a whole first code point even for a one-unit slice.
+    // Shrinking a cell must instead make strict progress on every pass.
+    const shorter = clipText(longest.row[longest.index]!, Math.floor(longest.length / 2));
+    longest.row[longest.index] = shorter.length < longest.length ? shorter : "";
     limits.add("table-cells-truncated");
     return true;
   };
   // Reserve room for at least one data row even when the heading is enormous.
-  while (JSON.stringify(payload([])).length > maxChars / 2 && shorten([])) { /* bounded header */ }
+  while ((JSON.stringify(payload([])).length > maxChars / 2 || !fits([])) && shorten([])) { /* bounded header */ }
   let index = hasHeader ? -1 : 0;
   for (const slots of walk({ left: TABLE_WORK_LIMIT })) {
     if (index++ < offset) continue;
@@ -173,6 +176,7 @@ function tablePage(table: Element, maxChars: number, offset: number) {
     if (fits(candidate)) { rows.push(row); continue; }
     if (rows.length) break;
     while (!fits(candidate) && shorten(candidate)) { /* a giant first row still advances the cursor */ }
+    if (!fits(candidate)) throw tableTooLarge();
     rows.push(row);
     break;
   }

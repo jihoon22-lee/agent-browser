@@ -120,3 +120,36 @@ test('renderComparison shows a change column and no messages or task ids', async
   assert.doesNotMatch(one, /change/);
   assert.doesNotMatch(one, /SYNTH|synth-|task-/);
 });
+
+test('cover recovery requires an exact ref in a target argument, not a prefix, old skipped tail or text', async t=>{
+  const {root,first}=await fixture(t);
+  const cover = fail('browser_browser_click','ELEMENT_NOT_INTERACTABLE','covered by another element',{coveredBy:{controls:[{ref:'s9f0e1'}]}});
+  const next = [
+    good('browser_browser_click',{ref:'s9f0e10'}),
+    good('browser_browser_fill',{text:'s9f0e1'}),
+    good('browser_browser_batch',{steps:[{tool:'snapshot'},{tool:'click',ref:'s9f0e1'}]},okEnvelope({completed:1})),
+    good('browser_browser_batch',{steps:[{tool:'click',ref:'s9f0e1'}]},okEnvelope({completed:1})),
+  ];
+  await writeFile(join(root,'ev-a','run-1.jsonl'),next.flatMap(call=>[cover,call]).join('\n'));
+  const arm=await summarizeArm(first,{root});
+  assert.equal(arm.coveredWithControls,4);
+  assert.equal(arm.coveredNextUsesControl,1);
+});
+
+test('count repeated covers within one attempt and distinguish a failed suggested target',async t=>{
+  const {root,first}=await fixture(t);
+  const input={ref:'e13'};
+  const cover=fail('browser_browser_click','ELEMENT_NOT_INTERACTABLE','covered by another element',
+    {coveredBy:{controls:[input]}},input);
+  const stale=fail('browser_browser_click','STALE_ELEMENT','changed',{},input);
+  await writeFile(join(root,'ev-a','run-1.jsonl'),[cover,cover,stale,cover].join('\n'));
+  await writeFile(join(root,'ev-b','run-1.jsonl'),[cover,good('browser_browser_click',input)].join('\n'));
+  const s=await summarizeArm(first,{root});
+  assert.equal(s.coveredAttempts,2);
+  assert.equal(s.coveredMaxPerAttempt,3);
+  assert.equal(s.coveredConsecutive,1);
+  assert.equal(s.coveredNextUsesControl,3);
+  assert.equal(s.coveredControlFailed,2);
+  assert.equal(s.coveredControlCovered,1);
+  assert.doesNotMatch(JSON.stringify(s),/e13|private-/);
+});

@@ -73,3 +73,32 @@ it('a wait with no condition waits its timeoutMs, at most ten seconds, one secon
     }
   } finally { vi.useRealTimers(); }
 });
+
+it("distinguishes new text from an existing match and skips hidden controls", () => {
+  document.body.innerHTML = '<button hidden>Next</button><span>Existing</span>';
+  expect(textConditions({newText:"Existing",beforeTextCount:1,element:"Next",elementGone:"Next"}))
+    .toEqual({newText:false,element:false,elementGone:true});
+  document.querySelector("button")!.hidden=false;
+  document.querySelector("span")!.textContent += " Existing";
+  expect(textConditions({newText:"Existing",beforeTextCount:1,element:"Next"})).toEqual({newText:true,element:true});
+});
+
+it("compares full control names even if the snapshot clips them", () => {
+  const start = "a".repeat(80);
+  document.body.innerHTML = "<button>" + start + " ending</button>";
+  expect(textConditions({element:start,elementGone:start+" ending"})).toEqual({element:false,elementGone:false});
+});
+
+it("checks the same unique option as select, never a label hiding the real value", async () => {
+  document.body.innerHTML = '<select><option value="a">B</option><option value="B">Other</option><option value="c">Other</option></select>';
+  const select = document.querySelector("select")!;
+  const resolve = vi.spyOn(await import('../src/content/refs'), 'resolveRef').mockReturnValue(select);
+  try {
+    const check = (option:string) => textConditions({ref:"r1",option}).option;
+    expect(check("B")).toBe(false);
+    select.selectedIndex = 1;
+    expect(check("B")).toBe(true);
+    expect(check("Other")).toBe(false);
+    expect(check("Loading")).toBe(false);
+  } finally { resolve.mockRestore(); }
+});

@@ -320,6 +320,42 @@ node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<st
 표에는 level별 성공·실패·`blockedDuringRun`·`notExecutable`·판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
 같은 과제에 대해 aside가 공개한 자체 결과(성공 수, 시간 중앙값)도 비교 열로 붙인다.
 
+### 반복 실행 비교
+
+같은 과제 집합으로 측정한 회차별 결과 폴더를 동일 순서로 넘긴다. 보류 표본은 기존 과제와 겹치면 거부한다. 원문·스크린샷·실행 증거는 ignored 결과 폴더에만 둔다.
+
+```bash
+node tests/agent/live/paired.mjs \
+  --base "$BASE1" --candidate "$NEXT1" \
+  --base "$BASE2" --candidate "$NEXT2" \
+  --base "$BASE3" --candidate "$NEXT3" \
+  --holdout "$HOLDOUT"
+```
+
+전체 성공 비율은 예정된 모든 시도를 분모로 한다. 누락·접근 불가·판정 누락도 분모에 남긴다. 과제와 회차를 맞춘 짝 비교는 양쪽에 판정이 있고 실행기를 시작했으며 모델 공급자 장애로 끝나지 않은 경우를 쓴다. 판정된 사이트 차단이나 제한 시간 초과는 제외하지 않는다. 같은 과제의 회차들을 한 묶음으로 10,000회 복원 추출해 성공률 차이의 95% 구간을 구한다. 결과의 `consistency`는 한 번도 성공하지 못한 과제부터 매회 성공한 과제까지 차례로 센 개수다. 토큰은 입력·출력·추론 합계이고, 시간과 토큰 등은 값이 있는 표본 수와 함께 보고한다.
+
+보조 지표 `pairedMetrics`는 같은 과제·회차에서 양쪽 모두 값이 있는 쌍만 비교한다. `eligible`은 유효한 짝 전체, `bothSucceeded`는 둘 다 성공한 짝에 한정한다. `medianDelta`는 각 짝에서 변경값에서 기존값을 뺀 뒤 그 차이의 중앙값을 구한다. 양쪽 중앙값의 차이와 다를 수 있다. `lower`·`equal`·`higher`는 측정값이 각각 감소·유지·증가한 횟수다. 둘 다 성공한 짝은 과제 구성이 달라지므로 전체 목표 판정에 쓰지 않는다.
+
+가림 오류가 소수 과제에 집중될 수 있다. `coveredAttempts`는 가림을 한 번 이상 겪은 실행 수, `coveredMaxPerAttempt`는 한 실행에서 나온 최대 가림 횟수다. `coveredConsecutive`는 한 실행 안에서 직전 브라우저 호출도 가림이었던 횟수다. 후보를 직접 사용한 다음 호출 중 오류로 끝난 횟수는 `coveredControlFailed`, 그중 다시 가린 횟수는 `coveredControlCovered`다. 다음 호출이 묶음이면 묶음의 최종 결과로 세므로 후보 자체가 원인이라고 단정할 수 없다.
+
+기존 도구 실패율은 실패와 성공 응답 속 미충족 기대 조건을 더해 전체 브라우저 도구 호출 수로 나눈 값이다. 가림 후보 사용률은 후보가 있는 오류 다음 호출에서 대상 ref가 정확히 일치하는 경우만 센다. 건너뛴 묶음 단계와 본문 안에 같은 글자가 들어간 경우는 제외한다. 후보 사용은 성공이나 동의 권한의 근거가 될 수 없다.
+
+### 조작 안전성과 패널 회귀
+
+`action-guards.spec.ts`는 실제 DOM에서 잘못된 하위 버튼 클릭, 원복 후 제출, 동명 항목, 조작 중 바뀐 필드와 슬라이더, 유니코드 숫자의 부분 일치, 선택 옵션·완료 조건을 확인한다. G12는 겹친 버튼 8개가 있어도 실제로 누를 수 있는 닫기 버튼만 제안하는지, 화면 전체를 감싸는 클릭 처리기와 가려진 버튼을 제외하는지 확인한다. `AB_GUARD_SAMPLES=100`을 Windows Node에 전달하면 반복 검사가 있는 사례별로 100회 실행한다. `panel-tools.spec.ts`는 문서를 다시 불러오면 전송을 중단하고 사용자가 새로 확인한 뒤에만 남은 지시를 보내는지 검사한다. `panel-save.spec.ts`는 검증 조건 편집과 저장 바이트를 확인한다. 장시간 호출과 재시작은 [브라우저 품질 측정](./browser-quality-metrics.md) 절차로 분리한다.
+
+Windows Chrome 155에서 `tabs.discard` 직후 테스트 연결이 닫히는 문제가 있었다. 이 버전에 한해 D17과 L03을 제외한다. 158에서는 둘 다 독립된 프로필에서 실행한다. 뒤로 가기와 앞으로 가기 캐시까지 확인하려면 `AB_TEST_BFCACHE=1`을 지정한다. 다운로드와 북마크는 별도 권한을 허용한 묶음에서 각각 확인한다.
+
+### 이전 배포본에서 새 버전으로 전환
+
+두 ZIP의 출처와 체크섬을 확인하고 각각 다른 디렉터리에 푼다. Windows용 고정 테스트 의존성과 설치된 Chrome으로 다음 검사를 실행한다. 첫 인수는 직전 버전, 두 번째는 0.9.4 이상 상위 버전의 패키지 폴더다.
+
+```powershell
+node tests/e2e/release-upgrade.windows.mjs "C:\temp\previous" "C:\temp\candidate"
+```
+
+새 임시 폴더 안에 설치·데이터·시작 프로그램 바로 가기·합성 프로필·Chrome 프로필을 만들고, 그 Chrome에서만 개발자 모드를 켜고 설치된 확장을 로드한다. 구 버전에서 입력한 탭을 열어 둔 채 업데이트한다. 새 Bridge에 연결하고 Worker의 manifest 버전이 저절로 바뀌는지, 설치 ID·포트·페어링·프로필·바로 가기·보존 파일이 같은지 확인한다. 같은 탭에서 새 완료 조건을 사용해 이전 입력과 클릭 결과를 확인한 뒤 임시 설치와 프로필을 지운다. 이 검사는 사용자의 Chrome 프로필이나 전역 OpenCode 설정을 변경하지 않는다.
+
 ## WSL interop와 Windows 프로세스 수명
 
 ```bash
@@ -460,7 +496,7 @@ node .\bridge\tests\windows-runtime.mjs
 7가지 조합을 각각 실행한다. `cmd/health-failure`, `wsl/wsl-start-failure`, `wsl/wsl-unknown-marker`, `cmd/doctor-env`, `wsl/doctor-env`, `cmd/healthy-fixture`, `wsl/healthy-fixture`.
 WSL 배포 이름은 기본 Ubuntu이며 다른 이름은 `AGENT_BROWSER_TEST_WSL_DISTRO`로 지정한다.
 각 실행은 고유 임시 home, 포트, 자식 서버만 사용한다. health-failure는 제품의 60초 health timeout을 실제로 기다린다.
-`healthy-fixture`는 ready·status·Bridge 재시작 재사용·Stop·프로필 삭제를 검사한다.
+`healthy-fixture`는 합성 HTTP 서버에서 런타임이 제공한 실제 MCP 명령을 실행하고, 프록시와 Bridge가 연결된 뒤 ready·status·Bridge 재시작 재사용·Stop·프로필 삭제를 검사한다. WSL에서는 프로필의 `HOME`과 작업 디렉터리가 실제 서버에 전달됐는지도 확인한다.
 `RUNTIME_SCENARIO`를 생략한 기존 모드는 실제 OpenCode를 사용하므로 위 합성 검증과 구분한다.
 
 
@@ -530,6 +566,7 @@ fixture를 Windows 드라이브에 복사하거나 해당 배포판의 WSL UNC �
   Bridge 재시작과 이전 기록의 보수적 처리 및 정리를 확인한다. `/usr/bin/python3`가 필요하다.
 - `RUNTIME_SCENARIO=probe-count`: 동일 합성 서버에서 시작과 status 5회의 제어 호출을 센다.
   기준 바이너리에도 `wsl_control_status`의 같은 debug 로그를 넣는다. 로그 관측으로 WSL 호출을 추가하지 않는다.
+- `RUNTIME_KIND=wsl`, `RUNTIME_SCENARIO=vsock-v1` 또는 `vsock-v2`로 각 버전의 초기 프록시 연결에 WSL 전송 시간 초과를 주입한다. 새 서버에서만 해당 등록을 한 번 연결하고, 실제 Windows MCP가 Bridge에 연결된 뒤 준비 상태가 되는지 확인한다.
 - `RUNTIME_KIND=cmd`, `RUNTIME_SCENARIO=mcp-delay` / `mcp-failure`: HTTP 성공만으로 ready를
   반환하지 않는지, MCP 지연을 기다리는지, 실패 기한 뒤 자체 서버를 정리하는지 확인한다.
 - `wsl-start-failure`, `wsl-unknown-marker`, `healthy-fixture` 및 scenario 없는 실제 CLI 경로도 유지한다.
@@ -540,11 +577,11 @@ fixture를 Windows 드라이브에 복사하거나 해당 배포판의 WSL UNC �
 
 ### 실제 OpenCode v2의 WSL 프로필 확인 (수동)
 
-`windows-runtime.mjs`의 WSL 시나리오는 합성 v1 서버를 쓰므로 v2 overlay 위치는 확인하지 못한다. 실제 v2는 다음처럼 확인한다(모델 호출 없음).
+`windows-runtime.mjs`의 `vsock-v1`과 `vsock-v2`는 합성 서버에서 각 버전의 재연결 경로를 검사한다. 실제 설치된 v2의 설정과 연결은 다음처럼 확인한다(모델 호출 없음).
 
 1. Windows용 exe를 작업 전용 Windows 폴더에 복사하고, 그 안의 새 폴더를 `--home`으로 `pair`를 실행한다. 이 격리 `config.json`에만 `pairedExtensionId`(고정 확장 ID)와 사용하지 않는 `port`를 적는다.
 2. `kind: wsl` 프로필의 `env`에 `HOME`·`XDG_CONFIG_HOME`·`XDG_DATA_HOME`·`XDG_STATE_HOME`·`XDG_CACHE_HOME`을 임시 폴더로 지정하고 사용하지 않는 `port`를 적어(없으면 Bridge가 OpenCode를 기본 포트 4096부터 시도해 띄운다) `profile save` 후 `runtime start --profile <id>`를 실행한다. 결과가 `state: ready`, `apiVersion: v2`여야 한다.
-3. WSL에서 `opencode serve` 프로세스의 `OPENCODE_CONFIG_CONTENT`를 읽어 `mcp.servers.browser.command`가 `/bin/sh -c … agent-browser-mcp …`이고 `environment.WSL_INTEROP`이 `runtime.json`의 keeper 소켓과 같은지, 구형 `mcp.browser` 키가 없는지 확인한다. `GET /api/mcp`의 `browser`는 `connected`여야 한다.
+3. 이 런타임의 소유 기록과 일치하는 WSL `opencode serve` 프로세스만 확인한다. 프로필에 명시한 `HOME`과 XDG 경로가 실제 환경과 같은지 확인한다. WSL에서 `HOME/u` 전달만으로는 배포판 기본 경로가 적용될 수 있다. 이 프로세스의 `OPENCODE_CONFIG_CONTENT`를 읽어 `mcp.servers.browser.command`가 `/bin/sh -c … agent-browser-mcp …`이고 `environment.WSL_INTEROP`이 `runtime.json`의 keeper 소켓과 같은지, 구형 `mcp.browser` 키가 없는지 확인한다. `GET /api/mcp`의 `browser`는 `connected`여야 한다.
 4. `runtime stop-all` 후 그 폴더의 exe로 뜬 `serve`만 종료하고 임시 폴더를 지운다. 비밀번호·토큰은 출력하지 않는다.
 
 ## WSL interop follow-up review scenarios

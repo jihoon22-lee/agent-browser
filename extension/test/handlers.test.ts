@@ -1316,3 +1316,26 @@ describe('a tab Chrome discarded (Memory Saver)', () => {
         expect(w.api.tabsGoBack).not.toHaveBeenCalled(); expect(w.api.tabsGoForward).not.toHaveBeenCalled();
     });
 });
+
+it.each([0, 990])("counts the click observation toward its late navigation budget (redirect at %i)", async redirect => {
+  const w = world(), h = createHandlers(w.api, memorySessionStore());
+  const ref = await firstRef(h), original = w.api.sendToFrame;
+  vi.useFakeTimers();
+  try {
+    let clicks = 0;
+    w.api.sendToFrame = async (id, frame, msg: any) => {
+      if (msg.method !== 'click') return original(id, frame, msg);
+      clicks++;
+      if (redirect) setTimeout(() => { w.tabs.get(1)!.pendingUrl = 'https://example.test/late'; }, redirect);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return {ok:true,result:{executed:true,verified:{urlChanged:false,domChanged:false}}};
+    };
+    let result: any;
+    const pending = h(request("browser.click",{ref})).then(r=>{ result=r; });
+    await vi.advanceTimersByTimeAsync(1250);
+    expect(result?.executed).toBe(true);
+    expect(!!result.verified.lateNavigation).toBe(!!redirect);
+    expect(clicks).toBe(1);
+    await pending;
+  } finally { vi.useRealTimers(); }
+});

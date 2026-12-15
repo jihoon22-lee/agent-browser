@@ -167,7 +167,11 @@ describe("MessageCard rich tool viewers", () => {
     expect(items.map(item => item.querySelector("strong")?.textContent)).toEqual(["텍스트 입력", "클릭", "조건 대기", "내용 추출", "페이지 이동", "탭 관리", "스크롤", "페이지 읽기"]);
     expect(items[0]!.querySelector(".batch-step-hint")?.textContent).toBe('"검색어"');
     expect(items[1]!.querySelector(".batch-step-hint")?.textContent).toBe('"다음 쪽"');
-    expect(items.map(item => item.className)).toEqual(["done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped"]);
+    // This legacy result supplies the attempted count, without per-step verification.
+    expect(items.map(item => item.className)).toEqual(["reported", "reported", "reported", "skipped", "skipped", "skipped", "skipped", "skipped"]);
+    expect(items.map(item => item.querySelector(".batch-step-state")?.textContent)).toEqual([
+      "실행 보고", "실행 보고", "실행 보고", "미실행", "미실행", "미실행", "미실행", "미실행",
+    ]);
   });
 
   it("shows a single action's find target where its ref would show", async () => {

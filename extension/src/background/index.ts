@@ -18,7 +18,7 @@ import { chromeDebugger, trustedInput, trustedTargetsFor } from './trusted-input
 import { readToolSettings, settingTools } from './tool-availability';
 import { storedLeases } from '../sidepanel/request-target';
 import { concurrentRequestsOn } from './concurrency';
-import { operationChanges, statusOperations, type LiveOperation } from './operations';
+import { operationChanges, sameTargets, statusOperations, type LiveOperation } from './operations';
 import { acceptTrustedRequest } from './trusted-message';
 import { groupTargets, loadGroupState, saveGroupState, chromeGroups, syncGroup, type GroupState } from './tab-groups';
 import { contextTab } from './context-tab';
@@ -116,9 +116,11 @@ const conn = new BridgeConnection({
       const next = statusOperations(data), { ended, moved } = operationChanges(liveOperations, next);
       // Each operation keeps its own screenshots and dialogs; only an ended or retargeted one loses them.
       if (!liveOperations.length || !next.length) advanced.reset(); else { for (const id of ended) advanced.forgetOperation(id); for (const id of moved) advanced.clear(id); }
+      const update = !liveOperations.length || !sameTargets(liveOperations,next);
       liveOperations = next;
       const mine = ownOperations(); void downloadTracker.observe(mine.length === 1 ? mine[0]!.id : undefined).catch(() => {});
-      refreshBadge(); refreshMarkers(); syncTrusted(); syncGroups();
+      if (update) { refreshBadge(); refreshMarkers(); syncGroups(); }
+      syncTrusted();
     }
     void chrome.runtime.sendMessage({ kind: "bridge-event", event, data }).catch(() => {});
   },
@@ -135,6 +137,8 @@ chrome.runtime.onInstalled.addListener(() => {
 // WebSocket keeps it alive. Neither path starts an unavailable OpenCode profile.
 const reconcile=()=>{
   if(lastStatus.state!=='connected')return;
+  // Repair markers lost to page replacement and pick up changed group permissions.
+  if (liveOperations.length) { refreshMarkers(); syncGroups(); }
   void requests.reconcile().catch(()=>{});
   void requests.attention().then(found=>{ if(found.waiting!==waiting){ waiting=found.waiting; refreshBadge(); } });
 };
@@ -187,15 +191,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const checked=async(phase?:string)=>{
           if(!active())return false;
           if(phase==='continue'||phase==='release')return active();
+          // Hover may reveal a separate action between mouseMoved and mousePressed.
+          // The top frame needs this guard even with advanced frame input off.
+          const pointer = msg.action === 'click' || msg.action === 'drag';
+          if (msg.ref && (pointer || advanced.enabled())) {
+            const verify = async (ref: string, point?: {x:number; y:number}) => {
+              const response = sender.documentId && await chrome.tabs.sendMessage(tabId,
+                {kind:'trusted-verify',ref,focus:!pointer,point},{documentId:sender.documentId}).catch(()=>null);
+              if (!response?.ok) throw Object.assign(Error('The input target changed'),{dispatched:false,verificationFailed:true});
+            };
+            await verify(msg.ref, pointer ? {x:msg.x, y:msg.y} : undefined);
+            if (msg.action === 'drag') await verify(msg.toRef, {x:msg.toX,y:msg.toY});
+          }
           if(advanced.enabled()&&sender.documentId){
-            if(msg.ref){const response=await chrome.tabs.sendMessage(tabId,{kind:'trusted-verify',ref:msg.ref,focus:msg.action==='text'||msg.action==='key',...(['click'].includes(msg.action)?{point:{x:msg.x,y:msg.y}}:{})},{documentId:sender.documentId}).catch(()=>null);if(!response?.ok)throw Object.assign(Error('The input target changed'),{dispatched:false,verificationFailed:true});}
             try {
               const mapped=await frameInputTarget(tabId,sender.documentId,msg.action==='text'||msg.action==='key'?undefined:{x:msg.x,y:msg.y},active);
               if(mapped&&(mapped.x!==from.x||mapped.y!==from.y))throw Error('Frame geometry changed');
               if(msg.action==='drag'){
-                const target=await chrome.tabs.sendMessage(tabId,{kind:'trusted-verify',ref:msg.toRef,point:{x:msg.toX,y:msg.toY}},{documentId:sender.documentId});
                 const end=await frameInputTarget(tabId,sender.documentId,{x:msg.toX,y:msg.toY},active);
-                if(!target?.ok||end?.x!==to.x||end?.y!==to.y)throw Error('Drag target changed');
+                if(end?.x!==to.x||end?.y!==to.y)throw Error('Drag target changed');
               }
             }catch(error){throw Object.assign(error as object,{dispatched:false,verificationFailed:true});}
             const documents=await chrome.webNavigation.getAllFrames({tabId});if(!documents?.some(f=>f.documentId===sender.documentId))throw Object.assign(Error('Frame document changed'),{dispatched:false,verificationFailed:true});

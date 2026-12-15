@@ -18,6 +18,7 @@ export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number }): 
     active: Set<string>;
     inbox: Map<string, Array<Record<string, any>>>;
     jobs: Array<Record<string, any>>;
+    silentJobCancel: boolean;
     artifacts: Map<string, Array<Record<string, any>>>;
     instructions: Map<string, Record<string, any>>;
     replies: Array<{ kind: string; id: string; body?: unknown }>;

@@ -582,6 +582,7 @@ impl Manager {
         let (mut exited, mut ended_early) = (false, false);
         // The last readiness check that failed. Without it every start failure read the same.
         let mut last_check = LastCheck::default();
+        let mut mcp = McpStartup::default();
         loop {
             let inspection = match self.inspect(profile, &mut record).await {
                 Ok(value) => value,
@@ -613,7 +614,12 @@ impl Manager {
                         record.capabilities = Some(found.capabilities);
                         let remaining =
                             deadline.saturating_duration_since(tokio::time::Instant::now());
-                        match tokio::time::timeout(remaining, browser_mcp(profile, &record)).await {
+                        match tokio::time::timeout(
+                            remaining,
+                            mcp.poll(profile, &record, self.links.as_deref()),
+                        )
+                        .await
+                        {
                             // The proxy answers OpenCode before it has reached this Bridge; a tool call needs both.
                             Ok(Ok(()))
                                 if self
@@ -1638,13 +1644,12 @@ impl Manager {
                 "--exec".into(),
                 "/bin/sh".into(),
                 "-c".into(),
-                script.into(),
+                wsl_profile_script(script, &mut env),
                 "agent-browser".into(),
                 profile.directory.clone(),
                 executable.into(),
                 url.into(),
             ]);
-            forward_wsl_env(&mut env);
             command = std::process::Command::new(process::wsl_executable());
             command.args(args);
         } else {
@@ -1879,9 +1884,6 @@ fn api_warning(choice: ApiChoice, restart: Option<Restart>) -> Option<String> {
 }
 async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     let mut env = profile.env.clone().unwrap_or_default();
-    if profile.kind == Kind::Wsl {
-        forward_wsl_env(&mut env);
-    }
     let executable = profile.executable.as_deref().unwrap_or_default();
     let mut command;
     if profile.kind == Kind::Wsl {
@@ -1890,7 +1892,10 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
             "--exec".into(),
             "/bin/sh".into(),
             "-c".into(),
-            "cd -- \"$1\" && test -x \"$2\" && exec \"$2\" --version".into(),
+            wsl_profile_script(
+                "cd -- \"$1\" && test -x \"$2\" && exec \"$2\" --version",
+                &mut env,
+            ),
             "agent-browser".into(),
             profile.directory.clone(),
             executable.into(),
@@ -2023,6 +2028,8 @@ fn with_last_check(message: &str, reason: Option<&str>) -> String {
 mod issue8_runtime_tests;
 #[cfg(all(test, unix))]
 mod lock_release_tests;
+#[cfg(test)]
+mod mcp_start_tests;
 #[cfg(test)]
 mod overlay_identity_tests;
 #[cfg(all(test, unix))]

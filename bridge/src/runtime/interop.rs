@@ -9,7 +9,8 @@ pub struct Keeper {
     pub socket: String,
 }
 
-pub(super) const WSL_PREFLIGHT: &str = r#"set -eu
+pub(super) fn wsl_preflight_script() -> String {
+    const CHECKS: &str = r#"set -eu
 [ -d "$1" ] && [ -x "$1" ] || exit 31
 [ -f "$4" ] && [ -x "$4" ] || exit 32
 [ "${5:-}" = diagnose ] || { [ -r "$2" ] && [ -w "$2" ] && [ "$(cat "$2")" = "pending $3" ] || exit 33; }
@@ -19,11 +20,12 @@ for tool in awk cat grep tr readlink mv sleep; do command -v "$tool" >/dev/null 
 [ -r /proc/$$/environ ] && [ -r /proc/$$/stat ] && [ -r /proc/sys/kernel/random/boot_id ] || exit 35
 # Registration metadata can be unavailable even when interop works. Exercise
 # this exact Windows Bridge, without starting its server or changing WSL policy.
-version=$(/usr/bin/timeout -k 1 5 "$6" --version 2>/dev/null) || exit 36
-case "$version" in 'browser-bridge '*) ;; *) exit 36;; esac
+probe_windows "$6" || exit 36
 "#;
+    format!("{CANARY_FUNCTION}\n{CHECKS}")
+}
 
-/// Covers a cold WSL boot plus the Windows canary (five seconds inside the script).
+/// Bound a cold WSL boot plus at most two read-only version probes.
 const WSL_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) async fn preflight_code(
@@ -49,7 +51,7 @@ pub(super) async fn preflight_code(
         "--exec".into(),
         "/bin/sh".into(),
         "-c".into(),
-        WSL_PREFLIGHT.into(),
+        wsl_preflight_script(),
         "agent-browser-preflight".into(),
         profile.directory.clone(),
         owner.into(),
@@ -163,6 +165,7 @@ impl Manager {
                 diagnostics::wsl_probe_reason(code)
             )));
         }
+        let mut env = env.clone();
         let mut args = wsl_args(profile);
         args.extend([
             "--exec".into(),
@@ -170,15 +173,13 @@ impl Manager {
             "--wait".into(),
             "/bin/sh".into(),
             "-c".into(),
-            WSL_LAUNCH.into(),
+            wsl_profile_script(WSL_LAUNCH, &mut env),
             "agent-browser".into(),
             profile.directory.clone(),
             mapped.clone(),
             instance.into(),
         ]);
         args.extend(command);
-        let mut env = env.clone();
-        forward_wsl_env(&mut env);
         let launcher = process::spawn(&process::wsl_executable(), &args, None, &env)
             .map_err(os_failure("Cannot launch the owned WSL runtime"))?;
         Ok((launcher, mapped))
@@ -347,9 +348,8 @@ fn ready_socket(value: &str, instance: &str) -> Option<String> {
     (pid > 2).then(|| fields[1].to_owned())
 }
 
-// WSL_LAUNCH has already recorded and durably authorized this process group.
-// Select only a socket belonging to our ancestry, excluding init's shared fallback.
-// A live socket is insufficient: execute the actual native Bridge with a deadline.
+// A live socket is insufficient: execute the native Bridge with a deadline. Both the
+// preflight and the keeper can encounter a transient failure at WSL interop startup.
 pub(super) const CANARY_FUNCTION: &str = r#"probe_windows() {
   attempt=0
   while :; do
@@ -362,6 +362,8 @@ pub(super) const CANARY_FUNCTION: &str = r#"probe_windows() {
   done
 }"#;
 
+// WSL_LAUNCH has already recorded and durably authorized this process group.
+// Select only a socket belonging to our ancestry, excluding init's shared fallback.
 pub(super) const KEEPER_SCRIPT: &str = r#"set -eu
 owner=$1; instance=$2; bridge=$3
 ancestor=$$
@@ -720,6 +722,15 @@ mod persistence_tests {
         let manager = Manager::new(home.path().into(), 4317);
         std::fs::create_dir(home.path().join("runtime.json")).unwrap();
         let instance = uuid::Uuid::new_v4().simple().to_string();
+        // WSL_LAUNCH fills keeper.tmp before renaming it. Keep a test-only
+        // link to that identity so cleanup can remove every real marker and
+        // we can still check the exact Linux process group independently.
+        let runtime = home.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let temporary = runtime.join(format!("{instance}.keeper.tmp"));
+        let captured = home.path().join("captured-keeper");
+        std::fs::write(&temporary, []).unwrap();
+        std::fs::hard_link(&temporary, &captured).unwrap();
         let profile:Profile=serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"wsl","distribution":"Ubuntu","directory":"/tmp","executable":"/bin/true"})).unwrap();
         let env = BTreeMap::from([
             ("AGENT_BROWSER_RUNTIME_ID".into(), instance.clone()),
@@ -741,18 +752,17 @@ mod persistence_tests {
             "Fixture must reach persistence, not fail its preflight: {}",
             error.message
         );
-        let owner = home
-            .path()
-            .join("runtime")
-            .join(format!("{instance}.keeper"));
-        assert!(
-            !home
-                .path()
-                .join("runtime")
-                .join(format!("{instance}.keeper.ready"))
-                .exists()
-        );
-        let record:RuntimeRecord=serde_json::from_value(json!({"profileId":"fixture","instance":instance,"baseUrl":"http://127.0.0.1:65531","username":"opencode","password":"fixture","launcher":{"pid":0,"created":0,"image":"absent"},"server":null,"wslOwnerFile":process::windows_to_wsl(&owner.to_string_lossy()),"version":null})).unwrap();
+        for suffix in ["", ".tmp", ".start", ".ready", ".ready.tmp"] {
+            assert!(!runtime.join(format!("{instance}.keeper{suffix}")).exists());
+        }
+        let record: RuntimeRecord = serde_json::from_value(json!({
+            "profileId": "fixture", "instance": instance, "baseUrl": "http://127.0.0.1:65531",
+            "username": "opencode", "password": "fixture",
+            "launcher": {"pid":0, "created":0, "image":"absent"},
+            "server": null, "wslOwnerFile": process::windows_to_wsl(&captured.to_string_lossy()),
+            "version": null
+        }))
+        .unwrap();
         assert_eq!(
             wsl_control_status(&profile, &record, "state").await,
             Some(11),

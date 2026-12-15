@@ -31,6 +31,23 @@ pub(super) fn forward_wsl_env(env: &mut BTreeMap<String, String>) {
     env.insert("WSLENV".into(), entries.join(":"));
 }
 
+/// wsl.exe sets HOME to the distribution user's home even if HOME/u was forwarded.
+/// Pass an explicit profile HOME as data, restore it inside WSL and drop the temporary key.
+pub(super) fn wsl_profile_script(script: &str, env: &mut BTreeMap<String, String>) -> String {
+    let mut result = String::new();
+    if let Some(home) = env.remove("HOME") {
+        let mut key = String::from("AGENT_BROWSER_WSL_HOME");
+        while env.keys().any(|name| name.eq_ignore_ascii_case(&key)) {
+            key.push('_');
+        }
+        result = format!("export HOME=\"${{{key}?missing profile HOME}}\"\nunset {key}\n");
+        env.insert(key, home);
+    }
+    forward_wsl_env(env);
+    result.push_str(script);
+    result
+}
+
 pub(super) const WSL_LAUNCH: &str = r#"set -eu
 directory=$1; owner=$2; instance=$3; shift 3
 stat=$(cat /proc/$$/stat); rest=${stat##*) }; ticks=$(printf '%s\n' "$rest" | awk '{print $20}')

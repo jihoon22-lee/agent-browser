@@ -407,6 +407,26 @@ test("V2-05 live tool progress, mid-run Steer/Queue inbox, background job tray, 
   expect(api.state.requests.some((r) => r.path === `/api/session/${id}/background`)).toBe(true);
 });
 
+test("V2-05b re-reads jobs after a 204 cancellation even when the update event is lost", async () => {
+  const id = await createSession();
+  const jobs = panel.getByLabel("백그라운드 작업", { exact: true });
+  const job = api.addJob(id, { title: "취소할 작업" });
+  const delayed = structuredClone(job);
+  await expect(jobs).toContainText("취소할 작업");
+  api.state.silentJobCancel = true;
+  try {
+    await jobs.getByRole("button", { name: /백그라운드 작업 취소/ }).click();
+    await expect.poll(() => job.status).toBe("cancelled");
+    await expect(jobs).toHaveCount(0);
+    api.emit("experimental.job.updated", { info: delayed }, id);
+    api.addJob(id, { title: "별도 작업" });
+    await expect(jobs).toContainText("별도 작업");
+    await expect(jobs).not.toContainText("취소할 작업");
+  } finally {
+    api.state.silentJobCancel = false;
+  }
+});
+
 test("V2-06 VCS branch pill, saved permissions drawer, usage limits meters, and 3-stage revert preview", async () => {
   const id = await createSession();
   // Git VCS badge in workspace summary row + live branch update

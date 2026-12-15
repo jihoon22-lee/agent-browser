@@ -1,3 +1,4 @@
+import { optionLabel } from "./choices";
 import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
@@ -54,7 +55,7 @@ function mixLeadingText(h: number, el: Element, limit: number): number {
   return h;
 }
 const PRINTED_ATTRIBUTES = new Set(["role", "aria-label", "aria-labelledby", "title", "placeholder", "alt", "href", "target", "type", "aria-expanded", "aria-selected",
-  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required"]);
+  "aria-pressed", "aria-checked", "aria-current", "aria-required", "aria-readonly", "aria-invalid", "aria-valuetext", "aria-valuenow", "aria-disabled", "readonly", "required", "min", "max", "step"]);
 /** What a snapshot would show of an element, cheaply: its own label, value, checked and states. A
  * label elsewhere (aria-labelledby, <label for>) is not read; a ref bound to it goes stale instead.
  * Only the attributes the element has are read; their order does not matter. */
@@ -63,7 +64,12 @@ function fingerprint(el: Element, pointer: boolean, focused: Element | null, dis
   let h = mixCode(FNV_SEED, (pointer ? 1 : 0) | (el === focused ? 2 : 0) | (disabled ? 4 : 0));
   if (el instanceof HTMLInputElement) h = mix(h, el.type === "password" ? "" : el.type === "checkbox" || el.type === "radio" ? String(el.checked) : el.value);
   else if (el instanceof HTMLTextAreaElement) h = mix(h, el.value);
-  else if (el instanceof HTMLSelectElement) { for (const option of el.selectedOptions) h = mix(h, option.value); h = mixCode(h, el.options.length); }
+  else if (el instanceof HTMLSelectElement) {
+    for (const option of el.selectedOptions) h = mix(mix(h, option.value), optionLabel(option));
+    h = mixCode(h, el.options.length);
+    // A change to an unselected label is visible in the displayed list too.
+    for (let i = 0; i < Math.min(20, el.options.length); i++) h = mix(h, optionLabel(el.options[i]!));
+  }
   let attributes = 0;
   if (el.hasAttributes()) {
     const list = el.attributes;
@@ -170,7 +176,7 @@ export function renderedText(root: Element, o: { limit: number; skipUndisplayed:
   }
   return text.replace(/\s+/g, " ").trim();
 }
-function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,RecordObservation>, query: string, inShadow: boolean): string {
+function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,RecordObservation>, compactQuery: string, inShadow: boolean): string {
   const row = composedClosest(el, "tr,li,[role=row],[role=listitem],article");
   const candidate = row ?? composedParent(el);
   if (!candidate || candidate === el.ownerDocument.body || candidate === el.ownerDocument.documentElement) return "";
@@ -179,9 +185,8 @@ function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,R
     // A necessary (not sufficient) match test avoids a tree walk for unrelated cards.
     // Remove whitespace on both sides because block/cell boundaries insert spaces.
     // Omitted nodes or open shadow roots make light-DOM textContent incomplete, so bypass the shortcut then.
-    const compact = (value: string) => value.toLowerCase().replace(/\s/g,'');
     const hasShadow = inShadow || Boolean(candidate.shadowRoot);
-    if (!hasShadow && !compact(candidate.textContent ?? '').includes(compact(query)) && !candidate.querySelector(SKIP)) {
+    if (!hasShadow && !(candidate.textContent ?? '').toLowerCase().replace(/\s/g,'').includes(compactQuery) && !candidate.querySelector(SKIP)) {
       rows.set(candidate,''); return '';
     }
     const full = (row || hasShadow) ? recordObservation(candidate,records).search : renderedText(candidate);
@@ -204,6 +209,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   // `since` names an earlier snapshot of this frame: only what changed since then is listed.
   const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
   const query = !base && o.query ? clipText(fold(o.query), 80) : "";
+  const compactQuery = query.replace(/\s/g, "");
   const rows = new Map<Element, string>();
   const records = new Map<Element, RecordObservation>();
   const names: NameCache = new WeakMap();
@@ -270,10 +276,13 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (el.tagName === "CANVAS") limits.add("canvas-content-not-readable");
     if ((el.tagName === "EMBED" || el.tagName === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
     const interactive = isInteractive(el);
-    const isTable = el.tagName === "TABLE" || el.matches('[role="table"],[role="grid"]');
+    const isTable = !interactive && (el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
     const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
     if ((!interactive && !isTable && !pointer) || !isRendered(el, { checkLayout: o.checkLayout, cache: styleCache })) return;
-    const entry: BaselineEntry = { node: new WeakRef(el), print: fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el)) };
+    // Hidden-by-budget and filtered entries have no ref. A later diff can
+    // only report them as added, so only fingerprint a shown or compared ref.
+    const entry: BaselineEntry = { node: new WeakRef(el), print: 0 };
+    const print = () => fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
     if (entries.length < BASELINE_ELEMENTS) entries.push(entry);
     let change: SnapElement["change"];
     if (before) {
@@ -282,6 +291,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       // Unchanged means it looks the same and the ref the model holds for it still resolves. An element
       // that snapshot counted but did not list (past a limit or offset, outside a query, cut for size)
       // has no ref: the model has not seen it, so it is added.
+      if (was?.ref) entry.print = print();
       if (was?.ref && was.print === entry.print && refResolves(was.ref)) {
         Object.assign(entry, { ref: was.ref, role: was.role, name: was.name });
         carried.add(was.ref);
@@ -298,9 +308,9 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
       name = accessibleName(el,false,80,names);
       const shownValue = el instanceof HTMLInputElement && el.type === "password" ? ""
-        : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(op => op.text).join(" ") || el.value
+        : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(optionLabel).join(" ") || el.value
         : (el as HTMLInputElement).value;
-      if (!(matches(name) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, query, inShadow)))) return;
+      if (!(matches(name) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, compactQuery, inShadow)))) return;
     }
     const index = result.elementsTotal++;
     if (index < offset || elements.length >= max || budgetFull) return;
@@ -313,9 +323,9 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     }
     if (el instanceof HTMLTextAreaElement) e.value = clip(el.value, 512);
     if (el instanceof HTMLSelectElement) {
-      e.value = clip(el.multiple ? [...el.selectedOptions].map(op => op.text).join(", ") : (el.selectedOptions[0]?.text ?? ""), 512);
+      e.value = clip(el.multiple ? [...el.selectedOptions].map(optionLabel).join(", ") : (el.selectedOptions[0] ? optionLabel(el.selectedOptions[0]) : ""), 512);
       if (el.options.length > 20) limits.add("element-fields-truncated");
-      e.options = [...el.options].slice(0, 20).map(op => clip(op.text, 128));
+      e.options = Array.from({length:Math.min(20, el.options.length)}, (_, i) => clip(optionLabel(el.options[i]!), 128));
       while (JSON.stringify(e.options).length > 2048) { e.options.pop(); limits.add("element-fields-truncated"); }
     }
     const ariaChecked = el.getAttribute("aria-checked");
@@ -338,6 +348,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       budgetFull = true; limits.add("snapshot-size-limited"); return;
     }
     usedChars += encoded.length + 24; usedBytes += itemBytes;
+    if (change !== "changed") entry.print = print();
     e.ref = table.add(el, records, names);
     Object.assign(entry, { ref: e.ref, role: e.role, name: e.name });
     elements.push(e); nodes.push(el); shown.push(entry);

@@ -230,7 +230,7 @@ pub(super) async fn run_batch_within(
             &mut listing,
             remaining,
         );
-        let (outcome, resolved) = match tokio::time::timeout(remaining + OVERRUN, step).await {
+        let (mut outcome, resolved) = match tokio::time::timeout(remaining + OVERRUN, step).await {
             Ok(done) => done,
             Err(_) => (out_of_time(name, step_args, &op_id), Value::Null),
         };
@@ -239,6 +239,18 @@ pub(super) async fn run_batch_within(
             (Executed::Yes, _) | (_, Executed::Yes) => Executed::Yes,
             _ => Executed::No,
         };
+        // A standalone field action reports what the page kept. In a batch, the
+        // model cannot inspect that answer before the next (possibly submitting) step.
+        if outcome.ok
+            && matches!(name.as_str(), "browser_fill" | "browser_select")
+            && outcome.verified["matches"] == false
+        {
+            outcome.ok = false;
+            outcome.error = Some(RpcError::new(
+                ErrorCode::ElementNotInteractable, Retry::Never,
+                format!("Step {} did not retain the requested value. Inspect its verification before continuing. Later steps did not run.", index + 1),
+            ).with_details(json!({"executed":outcome.executed == Executed::Yes,"verificationMismatch":true})));
+        }
         let dialog_pending = outcome.verified["dialogPending"] == true;
         if changed_page(name, step_args, &outcome) {
             changed_at = Some(index);
@@ -372,6 +384,13 @@ pub(super) async fn run_batch_within(
     if let Some(reason) = stop.filter(|reason| *reason != "failed") {
         verified["stopped"] = json!(reason);
     }
+    if last
+        .error
+        .as_ref()
+        .is_some_and(|e| e.details["verificationMismatch"] == true)
+    {
+        verified["stopped"] = json!("verificationMismatch");
+    }
     let stale = stop == Some("failed")
         && last
             .error
@@ -458,9 +477,17 @@ async fn run_step(
     // A wait gets the smaller of its own timeout and what is left (the Bridge adds 3 s to a wait).
     // A wait naming no condition is a pause, one second unless it says how long.
     if name == "browser_wait" {
-        let pause = !["text", "textGone", "refGone", "urlIncludes"]
-            .iter()
-            .any(|key| planned.get(*key).is_some_and(|v| !v.is_null()));
+        let pause = ![
+            "text",
+            "textGone",
+            "refGone",
+            "urlIncludes",
+            "element",
+            "elementGone",
+            "ref",
+        ]
+        .iter()
+        .any(|key| planned.get(*key).is_some_and(|v| !v.is_null()));
         let own = planned["timeoutMs"]
             .as_u64()
             .unwrap_or(if pause { 1000 } else { 5000 });

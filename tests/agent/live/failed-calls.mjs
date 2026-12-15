@@ -95,6 +95,17 @@ async function readCalls(file) {
   return calls;
 }
 
+// An id may be the prefix of a different ref, appear in a quote, or occur only in the
+// skipped tail of a batch. Count a candidate only when used as a target.
+function usesControl(call, controls) {
+  const input = call?.input;
+  if (!input) return false;
+  const targets = Array.isArray(input.steps) ? input.steps.slice(0,
+    call.envelope?.verified?.completed ?? call.envelope?.data?.steps?.length ?? (isFailed(call) ? 0 : input.steps.length)) : [input];
+  return controls.some(control => typeof control?.ref === 'string' && control.ref &&
+    targets.some(target => target?.ref === control.ref || target?.toRef === control.ref));
+}
+
 // ---- per-arm summary ----
 
 /** Failure measures for one arm folder; `root` is the folder each result's evidenceDir is relative to. */
@@ -103,7 +114,9 @@ export async function summarizeArm(dir, { root = REPO_ROOT } = {}) {
     tasks: 0, tasksWithoutRecord: 0, calls: 0, failed: 0, unmetButOk: 0, rate: 0,
     byCategory: Object.fromEntries(CATEGORIES.map(name => [name, 0])), byCode: {},
     perTaskFailed: { median: null, max: null }, perTaskCalls: { median: null }, tasksWithNoFailure: 0,
-    coveredWithControls: 0, coveredNextUsesControl: 0, firstCall: { ok: 0, failed: {} }, callsToFirstSuccess: null
+    coveredAttempts: 0, coveredMaxPerAttempt: 0, coveredConsecutive: 0,
+    coveredWithControls: 0, coveredNextUsesControl: 0, coveredControlFailed: 0, coveredControlCovered: 0,
+    firstCall: { ok: 0, failed: {} }, callsToFirstSuccess: null
   };
   const perTaskFailed = [];
   const perTaskCalls = [];
@@ -114,26 +127,35 @@ export async function summarizeArm(dir, { root = REPO_ROOT } = {}) {
     const calls = typeof result?.evidenceDir === 'string' ? await readCalls(join(root, result.evidenceDir, 'run-1.jsonl')) : null;
     if (!calls) { arm.tasksWithoutRecord++; continue; }
     arm.tasks++;
-    let bad = 0;
+    let bad = 0, covers = 0;
     let first = null;
+    const categories = calls.map(classify);
     calls.forEach((call, index) => {
-      const category = classify(call);
+      const category = categories[index];
       if (category) {
         arm.failed++; bad++;
         arm.byCategory[category]++;
         bump(arm.byCode, codeOf(call));
-        const controls = call.envelope?.error?.details?.coveredBy?.controls;
-        if (category === 'covered' && Array.isArray(controls) && controls.length) {
-          arm.coveredWithControls++;
-          const next = calls[index + 1];
-          const nextInput = next ? JSON.stringify(next.input) : '';
-          if (controls.some(control => typeof control?.ref === 'string' && nextInput.includes(control.ref))) arm.coveredNextUsesControl++;
+        if (category === 'covered') {
+          covers++;
+          if (categories[index - 1] === 'covered') arm.coveredConsecutive++;
+          const controls = call.envelope?.error?.details?.coveredBy?.controls;
+          if (Array.isArray(controls) && controls.length) {
+            arm.coveredWithControls++;
+            if (usesControl(calls[index + 1],controls)) {
+              arm.coveredNextUsesControl++;
+              if (categories[index + 1]) arm.coveredControlFailed++;
+              if (categories[index + 1] === 'covered') arm.coveredControlCovered++;
+            }
+          }
         }
       } else {
         if (unmetButOk(call)) { arm.unmetButOk++; bad++; }
         if (first === null && call.tool !== 'tabs') first = index + 1;
       }
     });
+    if (covers) arm.coveredAttempts++;
+    arm.coveredMaxPerAttempt = Math.max(arm.coveredMaxPerAttempt,covers);
     arm.calls += calls.length;
     perTaskFailed.push(bad);
     perTaskCalls.push(calls.length);
@@ -175,8 +197,13 @@ export function renderComparison(arms) {
     ['failed per task (max)', arm => arm.perTaskFailed.max],
     ['calls per task (median)', arm => arm.perTaskCalls.median],
     ['tasks with no failure', arm => arm.tasksWithNoFailure],
+    ['attempts with a cover', arm => arm.coveredAttempts],
+    ['covers per attempt (max)', arm => arm.coveredMaxPerAttempt],
+    ['consecutive cover pairs', arm => arm.coveredConsecutive],
     ['covered with controls', arm => arm.coveredWithControls],
     ['covered, next call uses a control', arm => arm.coveredNextUsesControl],
+    ['next call uses a control and fails', arm => arm.coveredControlFailed],
+    ['next call uses a control and hits a cover', arm => arm.coveredControlCovered],
     ['first call ok', arm => arm.firstCall.ok],
     ['first call failed', arm => sumValues(arm.firstCall.failed)],
     ['calls to first success (median)', arm => arm.callsToFirstSuccess]

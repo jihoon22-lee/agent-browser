@@ -729,8 +729,13 @@ it.each([true,false])('review R8 serializes rapid Stop clicks including fallback
     await act(async()=>finishAbort());
   }
   expect(test.post.mock.calls.filter(([path])=>path.endsWith('/abort'))).toHaveLength(abortSent?0:1);
+  // The idle transition schedules a status refresh. Its reply must agree with the next busy event,
+  // including when the 50ms refresh races a slow render.
+  const read = test.get.getMockImplementation()!;
+  test.get.mockImplementation((path:string,query?:unknown)=>path==="/session/status" ? Promise.resolve({"ses-one":{type:"busy"}}) : read(path,query));
   await act(async()=>test.stream({type:'session.status',properties:{sessionID:'ses-one',status:{type:'busy'}}}));
   expect(stop.disabled).toBe(false);
+  expect(stop.hidden).toBe(false);
 });
 it('review R8 releases the Stop guard after abort failure so the user can retry',async()=>{
   await render();
@@ -1352,4 +1357,80 @@ it("ledger §12: a model or agent change says in visible text that it applies fr
   await act(async () => button("보내기").click());
   await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
   expect(applies()).toBeNull();
+});
+
+async function openRecovery() {
+  const output = JSON.stringify({tool:"browser_batch",ok:false,operationId:"old-operation",executed:"unknown",
+    error:{code:"EXECUTION_UNKNOWN"},verified:{completed:2,total:3},data:{steps:[
+      {step:1,tool:"browser_fill",ok:true,verified:{matches:true,value:"old-value"}},
+      {step:2,tool:"browser_click",ok:false,executed:"unknown"}]}});
+  messages.push({info:{...info,id:"failed-run",role:"assistant",time:{created:2,completed:3}},
+    parts:[{type:"tool",id:"call-1",tool:"browser_batch",state:{status:"completed",input:{steps:[{tool:"fill",ref:"old-ref"},{tool:"click"},{tool:"click"}]},output}}]});
+  const win = {id:2,focused:true,tabs:[{id:31,active:true,url:"https://shop.test/orders"}]};
+  (chrome as any).windows={getLastFocused:vi.fn(async()=>structuredClone(win))};
+  const view = {frameId:0,documentId:"doc1",result:{url:win.tabs[0]!.url,title:"주문 확인",excerpt:"페이지 미리 보기 전용"}};
+  const observe = vi.fn(async()=>[structuredClone(view)]);
+  (chrome as any).scripting={executeScript:observe};
+  const runtime=chrome.runtime.sendMessage as ReturnType<typeof vi.fn>,original=runtime.getMockImplementation() as (m:any)=>Promise<any>;
+  runtime.mockImplementation(async(m:any)=>m.kind==="request-prepare"?{ok:true,result:{system:"fresh context"}}:original(m));
+  await render();
+  await draftValue("보존할 초안");
+  expect(observe).not.toHaveBeenCalled();
+  expect(host.querySelector(".resume-card")?.textContent).toMatch(/마지막 검증.*1단계.*텍스트 입력.*2단계.*클릭.*불확실/);
+  await act(async()=>button("현재 화면 확인").click());
+  expect(host.querySelector(".resume-card")?.textContent).toContain(view.result.excerpt);
+  expect(button("새 요청으로 이어가기").disabled).toBe(true);
+  expect(runtime.mock.calls.some(([m])=>m.kind==="request-prepare")).toBe(false);
+  await act(async()=>{
+    const el = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="이어갈 작업"]')!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(el,"주문 번호만 읽어줘");
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  return {runtime,view,win,observe};
+}
+
+it("requires a fresh local review and explicit instruction without replaying a prompt, page or draft", async()=>{
+  const {runtime,observe}=await openRecovery();
+  await act(async()=>button("새 요청으로 이어가기").click());
+  const prepares = runtime.mock.calls.filter(([m])=>m.kind==="request-prepare");
+  expect(prepares).toHaveLength(1);
+  expect(prepares[0]![0]).toMatchObject({target:{tabId:31,windowId:2},files:[],lease:{sessionId:"ses-one"}});
+  expect(observe.mock.calls.length).toBeGreaterThanOrEqual(3);
+  const sends = test.post.mock.calls.filter(([path])=>path.endsWith("/prompt_async"));
+  expect(sends).toHaveLength(1);
+  const sent = JSON.stringify(sends[0]![1]);
+  expect(sent).toContain("주문 번호만 읽어줘");
+  expect(sent).toContain("browser_snapshot");
+  expect(sent).not.toMatch(/기존 질문|보존할 초안|미리 보기 전용|old-ref|old-operation|old-value/);
+  expect(composerValue().value).toBe("보존할 초안");
+});
+
+it.each(["tab","document","text"])("refuses changed %s before reserving a resumed task", async change=>{
+  const {runtime,view,win}=await openRecovery();
+  if(change==="tab") win.tabs[0]!.id=32;
+  if(change==="document") view.documentId="new-doc";
+  if(change==="text") view.result.excerpt="변경됨";
+  await act(async()=>button("새 요청으로 이어가기").click());
+  expect(runtime.mock.calls.some(([m])=>m.kind==="request-prepare")).toBe(false);
+  expect(test.post.mock.calls.some(([path])=>path.endsWith("/prompt_async"))).toBe(false);
+  expect(composerValue().value).toBe("보존할 초안");
+});
+
+it("discards a prepared resume if the page changes before submission",async()=>{
+  const {runtime,view}=await openRecovery();
+  const original = runtime.getMockImplementation() as (m:any)=>Promise<any>;
+  runtime.mockImplementation(async(m:any)=>{if(m.kind==="request-prepare")view.documentId="new-doc";return original(m);});
+  await act(async()=>button("새 요청으로 이어가기").click());
+  const calls=runtime.mock.calls.map(([m])=>m);
+  expect(calls.find(m=>m.kind==="request-discard")?.requestId).toBe(calls.find(m=>m.kind==="request-prepare").lease.requestId);
+  expect(test.post.mock.calls.some(([path])=>path.endsWith("/prompt_async"))).toBe(false);
+});
+
+it("shows local browser counts and distinguishes the loaded scope from session totals",async()=>{
+  await openRecovery();
+  await act(async()=>button("작업 도구").click());
+  const card=host.querySelector(".browser-activity");
+  expect(card?.textContent).toMatch(/불러온.*호출1.*검증.*1.*실패.*1.*불확실.*1/);
+  expect(card?.textContent).toContain("토큰");
+  expect(card?.textContent).not.toMatch(/old-value|미리 보기 전용/);
 });

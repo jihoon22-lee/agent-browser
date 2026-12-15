@@ -1,3 +1,4 @@
+import { listenLocal } from '../fixtures/loopback.mjs';
 import {readFile} from 'node:fs/promises';
 import {basename} from 'node:path';
 import {test,expect,type Page} from '@playwright/test';
@@ -181,7 +182,7 @@ test('A24 same-name GET, redirect and POST downloads stay unbound until the user
  test.skip(process.env.AB_TEST_DOWNLOADS!=='1','isolated downloads permission fixture');
  const {createServer}=await import('node:http');
  const server=createServer((req,res)=>{if(req.url==='/redirect'){res.writeHead(302,{location:'/file'});res.end();}else{res.writeHead(200,{'content-type':'text/plain','content-disposition':'attachment; filename="same.txt"'});res.end('synthetic '+req.method);}});
- await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ await listenLocal(server);
  try {
  const base=`http://127.0.0.1:${(server.address() as any).port}`,{page,operationId}=await start();
  await page.evaluate(base=>{for(const [name,path] of [['Direct file','/file'],['Redirect file','/redirect']]){const link=document.createElement('a');link.href=base+path;link.textContent=name;document.body.prepend(link);}const form=document.createElement('form');form.action=base+'/file';form.method='POST';form.innerHTML='<button>Post file</button>';document.body.prepend(form);},base);

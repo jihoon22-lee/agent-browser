@@ -1,3 +1,4 @@
+import { listenLocal } from './loopback.mjs';
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join, normalize, extname } from "node:path";
@@ -77,7 +78,7 @@ function handler(req, res) {
 }
 
 function listen(port) {
-  return new Promise((resolve) => { const s = createServer(handler); s.listen(port, "127.0.0.1", () => resolve(s.address().port)); });
+  return listenLocal(createServer(handler), port);
 }
 const port = await listen(arg("--port", 8790));
 const altPort = args.includes("--alt-port") ? await listen(arg("--alt-port", 8791)) : null;

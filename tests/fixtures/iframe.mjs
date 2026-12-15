@@ -1,3 +1,4 @@
+import { listenLocal } from './loopback.mjs';
 import {createServer} from 'node:http';
 
 export async function startIframeFixture(){
@@ -21,6 +22,6 @@ export async function startIframeFixture(){
     res.writeHead(pages[req.url]?200:404,{'Content-Type':'text/html; charset=utf-8'});
     res.end('<!doctype html>'+ (pages[req.url]??'not found'));
   });
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  await listenLocal(server);
   return {port:server.address().port,close:()=>new Promise(resolve=>server.close(resolve))};
 }

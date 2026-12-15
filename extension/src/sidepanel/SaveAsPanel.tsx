@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentClient, Data } from "../agents/types";
 import { CopyButton } from "./CopyButton";
-import { conflictOf, savePlan, type SaveForm, type SavePlan } from "./save-as";
+import { CHECKS, conflictOf, needsComparison, needsField, savePlan, type Check, type SaveForm, type SavePlan } from "./save-as";
 import "./panel-tools.css";
 
 const errorText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
@@ -54,7 +54,8 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     return () => clearTimeout(timer);
   }, [saved, commands, skills]);
 
-  const edit = (patch: Partial<SaveForm>) => { setForm(current => ({ ...current, ...patch })); setPreview(undefined); setError(""); };
+  const generation = useRef(0);
+  const edit = (patch: Partial<SaveForm>) => { generation.current++; setForm(current => ({ ...current, ...patch })); setPreview(undefined); setError(""); };
   const stale = (shown: Preview) => shown.api !== api || shown.revision !== revision;
 
   async function showPreview() {
@@ -62,17 +63,17 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     let plan: SavePlan;
     try { plan = savePlan(form, directory); } catch (failure) { setError(errorText(failure)); return; }
     if (!api) { setError("먼저 실행 환경을 연결하세요."); return; }
-    const at = { api, revision };
+    const at = { api, revision }, editing = generation.current;
     setBusy(true);
     try {
       // v2's write API is in its spec; until that is read it is unknown, and unknown is not offered.
       const capabilities = apiVersion === "v2" ? (api.detectPanelCapabilities ? await api.detectPanelCapabilities() : api.capabilities) : {};
       const mode = apiVersion === "v2" && capabilities.fsWrite === true && api.writeProjectFile && api.projectFileExists ? "write" : "copy";
       const conflict = await conflictOf(api, plan, mode === "write");
-      if (!current(at)) return;
+      if (!current(at) || editing !== generation.current) return;
       if (conflict) { setError(conflict); return; }
       setPreview({ plan, mode, api, revision });
-    } catch (failure) { if (current(at)) setError(errorText(failure)); }
+    } catch (failure) { if (current(at) && editing === generation.current) setError(errorText(failure)); }
     finally { if (current(at)) setBusy(false); }
   }
 
@@ -81,8 +82,9 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     setBusy(true); setError("");
     try {
       // fs/write replaces a file without asking: check again right before writing.
+      const editing = generation.current;
       const conflict = await conflictOf(shown.api, shown.plan, true);
-      if (!current(shown)) return;
+      if (!current(shown) || editing !== generation.current) return;
       if (conflict) { setPreview(undefined); setError(conflict); return; }
       const written = await shown.api.writeProjectFile!(shown.plan.relative, shown.plan.content);
       if (!current(shown)) return;
@@ -92,7 +94,7 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     finally { if (current(shown)) setBusy(false); }
   }
 
-  const plan = preview?.plan;
+  const plan = preview?.plan, check = form.check ?? "manual";
   return <details className="workspace-section save-section" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>커맨드·스킬로 저장</summary>
     <p className="muted save-hint">자주 쓰는 지시를 이 프로젝트의 커맨드나 스킬 파일로 만듭니다. 저장하기 전에 경로와 내용을 보여 줍니다.</p>
@@ -102,6 +104,16 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
     <label className="save-field">이름<input aria-label="이름" placeholder="예: weekly-report" value={form.name} onChange={event => edit({ name: event.target.value })} /></label>
     <label className="save-field">설명{form.kind === "skill" ? " (필수)" : " (선택)"}<input aria-label="설명" value={form.description} onChange={event => edit({ description: event.target.value })} /></label>
     <label className="save-field">내용<textarea aria-label="내용" rows={5} value={form.content} onChange={event => edit({ content: event.target.value })} /></label>
+    <fieldset className="save-check">
+      <legend>완료 확인 (선택)</legend>
+      <label className="save-field">예상 결과<input aria-label="예상 결과" maxLength={2000} placeholder="예: 결과 목록에 주문이 표시됨" value={form.expected ?? ""} onChange={event=>edit({expected:event.target.value})} /></label>
+      <label className="save-field">검증 조건<select aria-label="검증 조건" value={check} onChange={event=>edit({check:event.target.value as Check,field:"",comparison:""})}>
+        {Object.entries(CHECKS).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label>
+      {needsField(check) && <label className="save-field">대상 필드 이름<input aria-label="대상 필드 이름" maxLength={200} value={form.field ?? ""} onChange={event=>edit({field:event.target.value})} /></label>}
+      {needsComparison(check) && <label className="save-field">확인할 값<input aria-label="확인할 값" maxLength={2000} placeholder={check.startsWith("element") ? "화면에 보이는 정확한 이름" : CHECKS[check]} value={form.comparison ?? ""} onChange={event=>edit({comparison:event.target.value})} /></label>}
+      <p className="muted">입력한 조건은 에이전트가 다음 실행에서 확인하도록 파일에 저장됩니다. 비밀번호나 개인 정보는 넣지 마세요.</p>
+    </fieldset>
     <div className="save-actions">
       <button type="button" disabled={!lastUserText || busy} onClick={() => edit({ content: lastUserText })}>최근 내 메시지 가져오기</button>
       <button type="button" disabled={busy} onClick={() => void showPreview()}>미리 보기</button>

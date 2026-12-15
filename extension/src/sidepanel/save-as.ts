@@ -2,7 +2,18 @@ import type { AgentClient, Data, UiMessage } from "../agents/types";
 
 /** Saving a prompt as a project command or skill file: what the file is, where it goes, and what is refused. */
 export type SaveKind = "command" | "skill";
-export type SaveForm = { kind: SaveKind; name: string; description: string; content: string };
+export const CHECKS = {
+  manual: "화면에서 결과 확인", text: "문구가 보임", textGone: "문구가 사라짐", newText: "같은 문구가 새로 추가됨",
+  element: "버튼·필드가 보임", elementGone: "버튼·필드가 사라짐", urlIncludes: "주소에 포함됨",
+  value: "입력값 유지", option: "선택 항목 유지", checked: "체크됨", unchecked: "체크 해제됨",
+} as const;
+export type Check = keyof typeof CHECKS;
+export type SaveForm = {
+  kind: SaveKind; name: string; description: string; content: string;
+  expected?:string; check?:Check; comparison?:string; field?:string;
+};
+export const needsField = (check:Check) => ["value","option","checked","unchecked"].includes(check);
+export const needsComparison = (check:Check) => !["manual","checked","unchecked"].includes(check);
 export type SavePlan = {
   kind: SaveKind;
   name: string;
@@ -28,6 +39,29 @@ export function projectPath(directory: string | undefined, relative: string): st
   return windows ? `${base}\\${relative.replaceAll("/", "\\")}` : `${base}/${relative}`;
 }
 
+// Keep inline command syntax, file mentions and argument expansion out of typed check values.
+const literal = (value:unknown) => JSON.stringify(value).replace(/[`$@\u2028\u2029]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4,"0"));
+function verification(form:SaveForm) {
+  const expected = form.expected?.trim(), check = form.check ?? "manual";
+  if (!expected && check === "manual") return "";
+  if (!expected || expected.length > 2000) throw new Error("예상 결과를 1~2000자로 입력하세요.");
+  const comparison = form.comparison ?? "", field = form.field?.trim();
+  if (!Object.hasOwn(CHECKS,check)) throw new Error("검증 조건을 선택하세요.");
+  if (needsField(check) && (!field || field.length > 200)) throw new Error("대상 필드 이름을 1~200자로 입력하세요.");
+  if (needsComparison(check) && (!comparison.trim() || comparison.length > 2000)) throw new Error("확인할 값을 1~2000자로 입력하세요.");
+  let instruction: string;
+  if (check === "manual") instruction = "browser_snapshot으로 최신 화면을 읽고 예상 결과와 대조하세요.";
+  else if (check === "newText") instruction = "작업에 필요한 클릭이나 키 입력에 waitFor " + literal({newText:comparison}) + " 조건을 함께 전달하세요. 검증만을 위해 추가 조작을 하지 마세요.";
+  else if (needsField(check)) {
+    const criterion = needsComparison(check) ? {[check]:comparison} : {checked:check === "checked"};
+    instruction = "browser_snapshot에서 " + literal(field) + " 필드의 최신 ref를 찾고 browser_wait에 그 ref와 " + literal(criterion) + " 조건을 함께 전달하세요.";
+  } else instruction = "browser_wait으로 " + literal({[check]:comparison}) + " 조건을 확인하세요.";
+  return [
+    "", "## 완료 확인", "예상 결과는 " + literal(expected) + "입니다.", instruction,
+    "실제로 확인한 근거를 보고하세요. 조건이 맞지 않거나 결과가 불확실하면 조작을 반복하지 말고 중단한 단계와 이유를 알려 주세요.", "",
+  ].join("\n");
+}
+
 export function savePlan(form: SaveForm, directory: string | undefined): SavePlan {
   const name = form.name.trim(), description = form.description.trim();
   if (!name) throw new Error("이름을 입력하세요.");
@@ -40,7 +74,7 @@ export function savePlan(form: SaveForm, directory: string | undefined): SavePla
   if (description.length > 1024) throw new Error("설명은 1024자 이하로 입력하세요.");
   if (form.kind === "skill" && !description) throw new Error("스킬은 설명이 필요합니다. 언제 쓰는 스킬인지 한 줄로 적으세요.");
   if (!form.content.trim()) throw new Error("저장할 내용을 입력하세요.");
-  const body = form.content.endsWith("\n") ? form.content : `${form.content}\n`;
+  const body = (form.content.endsWith("\n") ? form.content : `${form.content}\n`) + verification(form);
   if (new TextEncoder().encode(body).length > MAX_CONTENT_BYTES) throw new Error("내용은 64KB 이하로 입력하세요.");
   // Always a frontmatter block, so a body that starts with --- stays the body. JSON strings are YAML double-quoted scalars.
   const front = form.kind === "skill" ? [`name: ${JSON.stringify(name)}`, `description: ${JSON.stringify(description)}`] : [`description: ${JSON.stringify(description)}`];

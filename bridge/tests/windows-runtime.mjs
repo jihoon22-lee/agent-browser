@@ -47,6 +47,7 @@ function launch() { bridge = spawn(exe, ['serve', '--port', String(port)], { env
 function call(method, params = {}) {
   const id = String(++sequence);
   return new Promise((resolve, reject) => {
+    if (ws?.readyState !== WebSocket.OPEN) return reject(Error('Fixture Bridge connection is not open'));
     const timer = setTimeout(() => { pending.delete(id); reject(Error(method + ' timeout')); }, 90_000);
     pending.set(id, { resolve, reject, timer, socket: ws });
     ws.send(JSON.stringify({ v: 1, type: 'req', id, method, params }));
@@ -63,6 +64,10 @@ async function connect() {
   }
   assert(connected, 'Fixture Bridge must start');
   const connectedSocket=ws;
+  const heartbeat = setInterval(() => {
+    if (ws === connectedSocket && ws.readyState === WebSocket.OPEN) void call('heartbeat').catch(() => {});
+  }, 20_000);
+  connectedSocket.once('close', () => clearInterval(heartbeat));
   ws.on('close',()=>{for(const [id,request] of pending) {if(request.socket===connectedSocket){clearTimeout(request.timer);pending.delete(id);request.reject(Error('Fixture Bridge connection closed'));}}});
   ws.on('message', data => {
     const message = JSON.parse(data);
@@ -191,10 +196,11 @@ async function regression() {
     assert.equal((await call('runtime.status',{profileId:profile.id})).state,'stopped');
     assert.equal(await fetch(ready.baseUrl+'/').then(()=>true,()=>false),false);
     await call('profile.delete',{profileId:profile.id}); outcome.checks.push('server-and-keeper-cleanup');
-  } else if (['healthy-fixture','probe-count','mcp-failure','mcp-delay','previous-boot','orphan-leader','startup-crash','concurrent-callers'].includes(scenario)) {
+  } else if (['healthy-fixture','vsock-v1','vsock-v2','probe-count','mcp-failure','mcp-delay','previous-boot','orphan-leader','startup-crash','concurrent-callers'].includes(scenario)) {
     const file = join(home,'healthy-fixture.cjs');
     writeFileSync(file, readFileSync(new URL('./fixtures/opencode-server.cjs',import.meta.url),'utf8') + '\nsetTimeout(()=>process.exit(0),90000).unref();\n');
     if(kind === 'wsl') {
+      if (scenario === 'healthy-fixture') profile.env.AB_PROFILE_SENTINEL='kept Korean value';
       const launcher = join(home,'healthy-fixture.sh');
       const start=`"${process.env.AGENT_BROWSER_TEST_WSL_NODE}" "${windowsToWsl(file)}" "$@"`;
       writeFileSync(launcher, `#!/bin/sh\n${scenario==='startup-crash'?'/bin/sleep 4\n':''}${scenario==='orphan-leader'?start+' &\nwait\n':'exec '+start+'\n'}`);
@@ -205,7 +211,14 @@ async function regression() {
       writeFileSync(launcher, '@echo off\r\n"%AB_FIXTURE_NODE%" "%AB_FIXTURE_FILE%" %*\r\n'); profile.executable = launcher;
     }
     if(scenario==='mcp-failure') profile.env.AGENT_BROWSER_FIXTURE_MCP_STATUS='failed';
+    else profile.env.AGENT_BROWSER_FIXTURE_PROXY='1';
     if(scenario==='mcp-delay') profile.env.AGENT_BROWSER_FIXTURE_MCP_DELAY_MS='3000';
+    if (scenario === 'vsock-v1' || scenario === 'vsock-v2') {
+      assert.equal(kind, 'wsl');
+      profile.env.AGENT_BROWSER_FIXTURE_API=scenario.slice(-2);
+      profile.env.AGENT_BROWSER_FIXTURE_VSOCK='1';
+      profile.env.AGENT_BROWSER_FIXTURE_LOG=windowsToWsl(join(home,'fixture-events.jsonl'));
+    }
     if(scenario==='orphan-leader' || scenario==='startup-crash') {
       assert.equal(kind,'wsl'); profile.env.AGENT_BROWSER_FIXTURE_LOG=windowsToWsl(join(home,'fixture-events.jsonl'));
       fixtureShutdown=async()=>{rmSync(file,{force:true});await sleep(350);};
@@ -262,6 +275,15 @@ async function regression() {
       await call('profile.delete',{profileId:profile.id}); outcome.checks.push('http-ready-mcp-failed-startup-cleanup'); return;
     }
     assert.equal(ready.state,'ready',ready.error);
+    if (scenario === 'healthy-fixture' && kind === 'wsl') await interopCheck('profile-env');
+    if (scenario === 'vsock-v1' || scenario === 'vsock-v2') {
+      assert.equal(ready.apiVersion, scenario.slice(-2));
+      const requests = readFileSync(join(home,'fixture-events.jsonl'),'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const attempts = requests.filter(r => r.event === 'reconnect');
+      assert.equal(attempts.length, 1);
+      assert(attempts[0].correct && !attempts[0].duplicate);
+      outcome.checks.push('one-managed-proxy-reconnect-after-transient-wsl-failure');
+    }
     if(scenario==='previous-boot') assert.notEqual(JSON.parse(readFileSync(join(home,'runtime.json'))).runtimes[profile.id].instance,'previous-boot');
     if(scenario==='orphan-leader') {
       await interopCheck('kill-server-leader'); await sleep(300);
@@ -384,8 +406,9 @@ if (process.argv[2] !== 'leaf') {
   } else if (scenario === 'doctor-env') {
     profile.env.AB_DOCTOR_FIXTURE = 'fixture-env-present';
     if(kind === 'wsl') {
+      profile.env.AB_DOCTOR_HOME = profile.env.HOME;
       const file = join(home,'version-env.sh');
-      writeFileSync(file, `#!/bin/sh\n[ "$AB_DOCTOR_FIXTURE" = fixture-env-present ] && [ "$PWD" = "$AB_DOCTOR_DIRECTORY" ] || exit 1\nprintf '1.18.29\\n'\n`);
+      writeFileSync(file, `#!/bin/sh\n[ "$AB_DOCTOR_FIXTURE" = fixture-env-present ] && [ "$PWD" = "$AB_DOCTOR_DIRECTORY" ] && [ "$HOME" = "$AB_DOCTOR_HOME" ] || exit 1\nprintf '1.18.29\\n'\n`);
       profile.executable = windowsToWsl(file); profile.directory = '/tmp';
     } else {
       const file = join(home,'version-env.cmd');

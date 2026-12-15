@@ -1,3 +1,4 @@
+import { listenLocal } from '../fixtures/loopback.mjs';
 import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
@@ -16,7 +17,7 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..'), owned=[], r
 const temp=await mkdtemp(join(tmpdir(),'agent-browser-iframe-full-'));
 let context;
 const fixtureServer=httpServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(req.url.startsWith('/case')?'<title>Task A</title><iframe src="/mail"></iframe>':req.url.startsWith('/mail')?'<title>Inbox</title><a href="/body" target="_blank">New tab</a>':'<title>Task B</title><p>Opened body</p>');});
-await new Promise(r=>fixtureServer.listen(0,'127.0.0.1',r));
+await listenLocal(fixtureServer);
 const fixturePort=fixtureServer.address().port;
 const child=(exe,args,options={})=>{const p=spawn(exe,args,{windowsHide:true,stdio:['pipe','pipe','pipe'],...options});owned.push(p);p.stderr.on('data',()=>{});return p;};
 const firstLine=p=>new Promise((resolve,reject)=>{const l=createInterface({input:p.stdout});l.once('line',s=>{l.close();resolve(s)});p.once('error',reject)});

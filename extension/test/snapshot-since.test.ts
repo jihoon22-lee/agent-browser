@@ -163,3 +163,20 @@ it("keeps the diff text within the same budget and pages it with offset", () => 
   expect(more.text.content).toContain("+ line");
   expect(diff.text.content).not.toContain("start");
 });
+
+it.each([["min","2"],["max","300"],["step","2"]])("a range %s change must be in the diff", (attr, value) => {
+  document.body.innerHTML = '<input type="range" aria-label="Level" value="20" min="0" max="100">';
+  const first = snap();
+  document.querySelector("input")!.setAttribute(attr!,value!);
+  const diff = snap({since:first.snapshotId});
+  expect(diff.elements).toMatchObject([{change:"changed", [attr!]:value}]);
+});
+
+it("reads and tracks the displayed option label in a snapshot, query and diff", () => {
+  document.body.innerHTML = '<select aria-label="Choice"><option value="s" label="South">S</option><option value="n" label="North">N</option></select>';
+  const first = snap();
+  expect(first.elements[0]).toMatchObject({value:"South",options:["South","North"]});
+  expect(snap({query:"South"}).elements).toHaveLength(1);
+  document.querySelectorAll("option")[1]!.label = "North-east";
+  expect(snap({since:first.snapshotId}).elements).toMatchObject([{change:"changed",options:["South","North-east"]}]);
+});

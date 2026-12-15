@@ -13,6 +13,9 @@ import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
 import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
+import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
+import { sessionActivity } from "./browser-activity";
+import { reviewedTarget, type Resume } from "./recovery";
 import { TargetPicker } from './TargetPicker';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
 import type { ConnStatus } from "../background/bridge-connection";
@@ -183,6 +186,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const usage = useMemo(() => computeUsage(messages as MessageRecord[], model as ModelInfo | undefined, wb.sessionId), [messages, model, wb.sessionId]);
   useEffect(() => { setDirectory(wb.directory); setSessionSearch(""); }, [wb.directory, wb.profileId]);
   const draftKey = JSON.stringify([wb.profileId, wb.directory, wb.sessionId]);
+  // A streaming token should never make us parse all previous browser results again.
+  const showActivity = !running || drawer === "tools";
+  const activityMessages = showActivity ? messages : undefined;
+  const activity = useMemo(() => sessionActivity(activityMessages ?? [],wb.sessionId),[activityMessages,wb.sessionId]);
+  const reviewKey = JSON.stringify([draftKey,wb.connectionRevision,target,activity.issue?.key,activity.issue?.code]);
+  const activeReview = useRef<string | undefined>(undefined);
   useEffect(() => {
     const previous = previousDraft.current;
     if (previous.key !== draftKey) {
@@ -353,7 +362,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   async function selectSession(session: Data) { const selection = wb.selectSession(session), current = wb.captureScope(); await selection; if (current()) { onViewChange("chat"); setDrawer(null); } }
   async function selectParent() { if (!currentSession?.parentID) return; const current = wb.captureScope(), parent = wb.knownSessions[currentSession.parentID] ?? await api().getSession(currentSession.parentID); if (current() && parent?.id) await selectSession(parent); }
   async function compact() { const current = wb.captureScope(); if (!model) throw new Error("압축에 사용할 모델을 선택하세요."); await api().compactSession(requireSessionId(), { providerID: model.providerID, modelID: model.id }); if (current()) await wb.resync(); }
-  async function send(overrideText?: string, opts?: { metadata?: Record<string, unknown>; delivery?: "steer" | "queue" }) {
+  async function send(overrideText?: string, opts?: { metadata?: Record<string, unknown>; delivery?: "steer" | "queue"; resume?: Resume }) {
+    const resume = opts?.resume;
+    if (resume && (resume.key !== activeReview.current || !wb.sessionId || running || requestHeld)) return;
     const isOverride = typeof overrideText === "string";
     const textToSend = isOverride ? overrideText : draft;
     const filesToSend = isOverride ? [] : attachments;
@@ -383,7 +394,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     followMessages.current = true; setShowJumpToBottom(false);
     const attempt={key:draftKey,cancelled:false,submitted:false,requestId:undefined as string|undefined};
     submission.current=attempt;
-    const canSubmit=()=>current()&&!attempt.cancelled;
+    const canSubmit=()=>current()&&!attempt.cancelled&&(!resume || activeReview.current === resume.key);
     const discard=async()=>{
       if(!attempt.requestId)return;
       const response=await chrome.runtime.sendMessage({kind:'request-discard',requestId:attempt.requestId});
@@ -420,7 +431,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         throw new Error("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.");
       }
       // Started before any wait: the automatic target is the tab in focus when the person pressed send.
-      const targetPromise=resolveRequestTarget(target);targetPromise.catch(()=>{});
+      const targetPromise = resume ? reviewedTarget(target,resume.review) : resolveRequestTarget(target);
+      targetPromise.catch(()=>{});
       const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
       const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId};
       const command = isOverride ? null : /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(textToSend.trim());
@@ -463,7 +475,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       } else {
         const baseSystem=await prepare();
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
-        attempt.submitted=true;
         const fileParts = filesToSend.filter(part => part.type === "file");
         const agentParts = filesToSend.filter(part => part.type === "agent");
         const instructions = [
@@ -475,6 +486,13 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         if (!a2uiEnabled && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
           await selectedApi.deleteInstruction(activeSessionId, "agent-browser-a2ui").catch(() => {});
         }
+        // The tab may navigate while the Bridge allocates the new request or v2 updates its instructions.
+        if (resume) {
+          try { await reviewedTarget(target,resume.review); }
+          catch (error) { await discard(); throw error; }
+        }
+        if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
+        attempt.submitted=true;
         await selectedApi.sendPrompt(activeSessionId, {
           messageID,
           text: textToSend,
@@ -636,6 +654,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   // request is live and its close or dialog call is the one waiting.
   const confirming = requestHeld && awaitsConfirmation(messages);
   const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  const canReview = activity.issue && wb.connected && model && !running && !stopping && !questions.length && !permissions.length;
+  activeReview.current = canReview ? reviewKey : undefined;
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
   sessionHandlers.current = {
     select: session => void perform(() => selectSession(session)),
@@ -813,6 +833,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
+      {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
+        onResume={(text,review)=>send(text,{resume:{key:reviewKey,review}})} />}
       {sending && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && !sending && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
@@ -834,8 +856,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         jobs={wb.state.jobs[wb.sessionId] ?? []}
         onFocusTab={heldOperation ? focusTab : undefined}
         onBackground={wb.apiVersion === "v2" ? () => void perform(async () => {
-          const sid = requireSessionId();
+          const sid = requireSessionId(), current = wb.captureScope();
           await api().backgroundSession?.(sid);
+          if (!current()) return;
           setNotice("실행 중인 도구를 백그라운드로 전환했습니다.");
           await wb.resync();
         }) : undefined}
@@ -853,7 +876,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           if (targetSession?.id) await selectSession(targetSession);
         }) : undefined}
         onCancelJob={wb.apiVersion === "v2" ? jobId => void perform(async () => {
+          const current = wb.captureScope();
           await api().cancelJob?.(jobId);
+          // 204 carries no job state, and the update stream may be reconnecting.
+          if (current()) await wb.refreshJobs();
         }) : undefined}
       />
       <form className={dragOver ? "composer drag-over" : "composer"} onSubmit={event => { event.preventDefault(); void send(); }}
@@ -1014,7 +1040,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} />}{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
       </aside>
     </div>

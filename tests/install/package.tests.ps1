@@ -39,6 +39,25 @@ try {
     }
     Assert ((Read-Utf8Text (Join-Path $out 'SHA256SUMS')).StartsWith($hash)) 'SHA256SUMS does not match zip'
     Write-Output 'PASS release allowlist, checksums, manifest and deterministic zip'
+    # PowerShell's current location and the process working directory may differ.
+    # Relative paths must be resolved by the caller's location even for new outputs.
+    $inputs=Join-Path $root 'relative inputs'
+    $null=New-Item -ItemType Directory -Path $inputs
+    Copy-Item -LiteralPath $BridgeExe -Destination (Join-Path $inputs 'browser-bridge.exe')
+    Copy-Item -LiteralPath (Join-Path $repo 'extension\dist') -Destination (Join-Path $inputs 'dist') -Recurse
+    Copy-Item -LiteralPath (Join-Path $repo 'release\notices') -Destination (Join-Path $inputs 'notices') -Recurse
+    $builder=(Get-Item -LiteralPath (Join-Path $Scripts 'build-release.ps1')).FullName
+    $folderName='relative output ' + [char]0xD55C + [char]0xAE00
+    $expectedFolder=Join-Path $root $folderName
+    Push-Location -LiteralPath $root
+    try {
+        $relative=& $builder -SkipBuild -BridgeExe '.\relative inputs\browser-bridge.exe' -ExtensionDir '.\relative inputs\dist' -NoticesDir '.\relative inputs\notices' -OutDir ('.\' + $folderName)
+        $expectedPath=Join-Path $expectedFolder ([IO.Path]::GetFileName($second.Package))
+        Assert ($relative.Package -eq $expectedPath) 'Relative output was not rooted in the calling location'
+        Assert ((Get-FileSha256 $expectedPath) -eq $hash) 'Relative inputs or output changed the ZIP'
+        Assert ((Read-Utf8Text (Join-Path $expectedFolder 'SHA256SUMS')).StartsWith($hash)) 'Relative checksum is missing or incorrect'
+    } finally { Pop-Location }
+    Write-Output 'PASS relative build paths use the calling PowerShell location and preserve ZIP bytes'
     $badExtension=Join-Path $root 'bad extension'; Copy-Item -LiteralPath (Join-Path $repo 'extension\dist') -Destination $badExtension -Recurse
     Write-Utf8Atomic (Join-Path $badExtension 'fixture-results.json') '{"synthetic":"must not ship"}'
     Assert-Throws { & (Join-Path $Scripts 'build-release.ps1') -SkipBuild -BridgeExe $BridgeExe -ExtensionDir $badExtension -OutDir (Join-Path $root 'bad-output') } 'Unexpected JSON artifact entered release'

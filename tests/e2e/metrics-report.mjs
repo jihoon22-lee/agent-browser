@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 export const BENCHMARK_SUITE_FILES = Object.freeze([
   'tests/e2e/browser-metrics.spec.ts','tests/e2e/metrics.config.ts','tests/e2e/metrics-report.mjs',
   'tests/e2e/harness.ts','tests/e2e/runtime.ts','tests/e2e/mcp-driver.ts','tests/e2e/package.json',
-  'tests/fixtures/server.mjs','tests/fixtures/site/quality.html','tests/fixtures/site/detail.html',
+  'tests/fixtures/server.mjs','tests/fixtures/loopback.mjs','tests/fixtures/site/quality.html','tests/fixtures/site/detail.html',
 ]);
 export async function benchmarkSuiteHash(root) {
   const digest = bytes => createHash('sha256').update(bytes).digest('hex');

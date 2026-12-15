@@ -10,6 +10,16 @@ export function statusOperations(data: unknown): LiveOperation[] {
   return valid(status.operation) ? [status.operation] : [];
 }
 
+/** Timeline-only events need no work-marker injections or tab regrouping. */
+export function sameTargets(before: LiveOperation[], after: LiveOperation[]): boolean {
+  return before.length === after.length && before.every((op, index) => {
+    const next = after[index]!;
+    return op.id === next.id && op.clientId === next.clientId && op.generation === next.generation &&
+      op.currentTab === next.currentTab && op.paused === next.paused &&
+      op.tabs?.length === next.tabs?.length && (op.tabs ?? []).every((id,i) => id === next.tabs?.[i]);
+  });
+}
+
 /** Which operations ended, and which moved to another tab or changed hands with the person. */
 export function operationChanges(before: LiveOperation[], after: LiveOperation[]): { ended: string[]; moved: string[] } {
   const next = new Map(after.map(op => [op.id, op]));
