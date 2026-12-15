@@ -357,6 +357,11 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     time:{created:now+1,completed:now+100},finish:"stop",content:[{
       type:"tool",id:"tool_recover",name:"browser_browser_batch",time:{created:now+2,ran:now+4,completed:now+98},
       state:{status:"completed",input:{steps:[{tool:"fill",ref:"old-ref"},{tool:"click"},{tool:"press"}]},content:[{type:"text",text:JSON.stringify(result)}]},
+    },{
+      type:"tool",id:"tool_recover_check",name:"browser_browser_wait",time:{created:now+99},
+      state:{status:"completed",input:{text:"확인"},content:[{type:"text",text:JSON.stringify({
+        tool:"browser_wait",operationId:"old-op",ok:false,error:{code:"TIMEOUT",message:"합성 확인 실패"},
+      })}]},
     }]});
   const prompts = () => v2.state.requests.filter(r=>r.path==="/api/session/"+id+"/prompt");
   try {
@@ -364,7 +369,7 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     await panel.getByRole("tab",{name:"세션",exact:true}).click();
     await panel.getByRole("button",{name:/중단된 작업 합성 세션/}).first().click();
     const card = panel.getByLabel("중단된 작업 확인");
-    await expect(card).toContainText("실행 불확실");
+    await expect(card).toContainText("2단계 · 클릭 · 실행 불확실");
     const draft = panel.getByRole("textbox",{name:"메시지",exact:true});
     await draft.fill("기존 초안");
     await panel.getByLabel("작업 대상",{exact:true}).selectOption(String(tabId));
@@ -387,6 +392,7 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     await resume.click();
     await expect.poll(()=>prompts().length).toBe(1);
     expect(prompts()[0]!.body.text).toContain("남은 수량만 읽어줘");
+    expect(prompts()[0]!.body.text).toContain("2단계 · 클릭");
     expect(prompts()[0]!.body.text).not.toMatch(/old-op|old-ref|처음 지시|기존 초안/);
     await expect(draft).toHaveValue("기존 초안");
     await expect(card).toHaveCount(0);

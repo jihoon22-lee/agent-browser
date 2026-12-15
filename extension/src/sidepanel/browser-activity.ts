@@ -98,7 +98,11 @@ export function sessionActivity(messages: UiMessage[], sessionId: string): Activ
       totals.failed++;
       if (unknown) totals.unknown++;
       totals.errors[code] = (totals.errors[code] ?? 0) + 1;
-      totals.issue = {...failedAt,key,code,unknown,...(manualReload ? {manualReload} : {}),...(last && operation && lastOperation === operation ? {last} : {})};
+      // A failed follow-up read cannot settle an earlier write. Keep the
+      // strongest warning in this turn, even if a later check succeeds.
+      if (!totals.issue?.unknown || (unknown && (!totals.issue.manualReload || manualReload))) {
+        totals.issue = {...failedAt,key,code,unknown,...(manualReload ? {manualReload} : {}),...(last && operation && lastOperation === operation ? {last} : {})};
+      }
       unresolved = {operation,name,rechecked:false};
     } else if (operation && unresolved?.operation === operation && result?.ok && (confirmed || name === "browser_snapshot")) {
       // A fresh read is a recheck, not evidence that an interrupted write succeeded.

@@ -86,6 +86,25 @@ it("allows a manual review after the assistant fails, without counting a browser
   expect(sessionActivity([user,done,{...stopped,info:{...stopped.info,turnIdle:undefined,error:{name:"Timeout"}}}],"s").issue).toBeDefined();
 });
 
+it("keeps an uncertain write visible if a later read fails and then recovers", () => {
+  const first = turn("batch",[part("b","batch",mixed)]);
+  const timeout = turn("check",[part("w","wait",{ok:false,error:{code:"TIMEOUT"}})]);
+  const recovered = turn("check-again",[part("w2","wait",{verified:{met:"text"}})]);
+  const shown = {label:"클릭",step:3,unknown:true,last:{label:"텍스트 입력",step:1}};
+  expect(sessionActivity([user,first,timeout],"s")).toMatchObject({calls:2,failed:2,issue:shown});
+  const result = sessionActivity([user,first,timeout,recovered],"s");
+  expect(result).toMatchObject({calls:3,failed:2,unknown:1,verified:2,rechecked:1,issue:shown});
+  expect(sessionActivity([first,timeout,recovered,user],"s").issue).toBeUndefined();
+});
+
+it("retains the manual reload warning when a second tool is interrupted", () => {
+  const gesture = part("g","dialog",{verified:{inputRecoveryRequired:true}});
+  const unknownRead = part("r","snapshot",{}, {status:"interrupted"});
+  expect(sessionActivity([turn("t",[gesture,unknownRead])],"s")).toMatchObject({
+    failed:2,unknown:2,issue:{manualReload:true,unknown:true,key:JSON.stringify(["t","g"])}
+  });
+});
+
 it("treats an interrupted gesture as uncertain even when a dialog was answered",()=>{
   const run = turn("r",[part("d","dialog",{verified:{dialogAnswered:true,inputRecoveryRequired:true}})]);
   expect(sessionActivity([user,run],"s")).toMatchObject({failed:1,unknown:1,issue:{unknown:true,manualReload:true}});
