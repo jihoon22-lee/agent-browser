@@ -729,8 +729,13 @@ it.each([true,false])('review R8 serializes rapid Stop clicks including fallback
     await act(async()=>finishAbort());
   }
   expect(test.post.mock.calls.filter(([path])=>path.endsWith('/abort'))).toHaveLength(abortSent?0:1);
+  // The idle transition schedules a status refresh. Its reply must agree with the next busy event,
+  // including when the 50ms refresh races a slow render.
+  const read = test.get.getMockImplementation()!;
+  test.get.mockImplementation((path:string,query?:unknown)=>path==="/session/status" ? Promise.resolve({"ses-one":{type:"busy"}}) : read(path,query));
   await act(async()=>test.stream({type:'session.status',properties:{sessionID:'ses-one',status:{type:'busy'}}}));
   expect(stop.disabled).toBe(false);
+  expect(stop.hidden).toBe(false);
 });
 it('review R8 releases the Stop guard after abort failure so the user can retry',async()=>{
   await render();
