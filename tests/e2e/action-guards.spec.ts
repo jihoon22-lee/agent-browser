@@ -172,3 +172,35 @@ test("G10 four emoji headers at the minimum budget still return a complete data 
     expect(result.data).toMatchObject({rowsReturned:1, rows:[["item","","",""]], nextOffset:null, limits:["table-cells-truncated"]});
   });
 });
+
+test("G12 recovery offers only reachable controls even when covered buttons fill the list", async () => {
+  const row = "position:absolute;bottom:16px;width:160px;height:48px;margin:0;box-sizing:border-box;";
+  const masked = Array.from({length:8}, (_,i) => `<button style="${row}left:20px">Behind ${i}</button>`).join("");
+  const markup = `<button onclick="document.body.dataset.hit='target'">Target</button>
+    <div id="notice" style="position:fixed;inset:0;z-index:99;background:#fff" onclick="document.body.dataset.hit='unexpected'">
+      ${masked}<div style="${row}left:20px;background:#eee;z-index:1"></div>
+      <button id="dismiss" style="${row}right:20px" onclick="event.stopPropagation();this.parentElement.remove()">Close notice</button>
+      <div style="${row}right:88px;width:24px;background:#eee;z-index:1"></div>
+    </div>`;
+  const inspect = async (ref:string) => {
+    const result = await call("click", {ref});
+    expect(result).toMatchObject({ok:false,executed:"no",error:{code:"ELEMENT_NOT_INTERACTABLE"}});
+    return result.error!.details as {recovery?:string;coveredBy:{controls?:{ref:string;name:string}[]}};
+  };
+  await trials(async () => {
+    const [target] = await show(markup);
+    const {coveredBy} = await inspect(target.ref);
+    expect(await page.getAttribute("body","data-hit")).toBeNull();
+    expect(coveredBy.controls?.map(c=>c.name)).toEqual(["Close notice"]);
+  });
+  const [target] = await show(markup);
+  await page.locator("#dismiss").evaluate(el=>{el.style.visibility="hidden"});
+  const none = await inspect(target.ref);
+  expect(none.coveredBy.controls).toBeUndefined();
+  expect(none.recovery).toBe("inspect-viewport");
+  await page.locator("#dismiss").evaluate(el=>{el.style.visibility="visible"});
+  const ready = await inspect(target.ref);
+  await world.ok("browser_click",{operationId,ref:ready.coveredBy.controls![0].ref});
+  expect(await page.locator("#notice").count()).toBe(0);
+  expect(await page.getAttribute("body","data-hit")).toBeNull();
+});

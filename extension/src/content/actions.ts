@@ -156,7 +156,13 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
     && (!!accessibleName(node) || (!!controlHint(node) && !wrapsTop(node)));
   const controlsOf = (node: Element) => {
     const found: Element[] = [];
-    const visit = (at: Element) => { if (usable(at)) found.push(at); for (const child of shownChildren(at)) visit(child); };
+    const visit = (at: Element) => {
+      const start = found.length;
+      for (const child of shownChildren(at)) visit(child);
+      // A delegated click handler can make a whole dialog look like one
+      // button named after all its children. Offer the individual controls.
+      if (found.length === start && usable(at)) found.push(at);
+    };
     visit(node);
     return found;
   };
@@ -178,7 +184,18 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
     if (beside) { layer = beside; controls = controlsOf(beside); }
   }
   const rank = (control: Element) => { const role = controlRole(control); return (role === "button" ? 0 : role === "clickable" ? 1 : 4) + (accessibleName(control) ? 0 : 2); };
-  return { layer, controls: controls.map((control, at) => ({ control, at, rank: rank(control) })).sort((a, b) => a.rank - b.rank || a.at - b.at).map(entry => entry.control).slice(0, COVER_CONTROLS) };
+  const ranked = controls.map((control, at) => ({ control, at, rank: rank(control) }))
+    .sort((a, b) => a.rank - b.rank || a.at - b.at);
+  // Another overlay may cover the layer's own buttons. Check the same hit
+  // points as an actual pointer without scrolling, focusing or clicking.
+  // Apply the limit after filtering so a usable control isn't crowded out.
+  const reachable: Element[] = [];
+  for (const {control} of ranked) {
+    if (!candidatePoints(control).some(point => inViewport(point) && reaches(topAt(point),control))) continue;
+    reachable.push(control);
+    if (reachable.length === COVER_CONTROLS) break;
+  }
+  return { layer, controls: reachable };
 }
 
 /** What a click can change without a DOM mutation: a checkbox or radio toggled through its `checked`
