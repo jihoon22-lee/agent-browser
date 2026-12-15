@@ -82,6 +82,12 @@ jobs:
         run: |
           pnpm --filter agent-browser-extension build
           pnpm --filter agent-browser-e2e check
+      - name: Load the real OpenCode integration test adapters without Vite
+        run: |
+          node --experimental-transform-types --input-type=module -e "
+            await import('./extension/src/agents/opencode-v2/client.ts')
+            await import('./extension/src/sidepanel/workbench-state.ts')
+          "
       - name: Synthetic Node regressions (no real OpenCode or model requests)
         run: |
           node --test tests/fixtures/server.test.mjs tests/fixtures/bench-data.test.mjs tests/fixtures/opencode.test.mjs tests/fixtures/opencode-v2.test.mjs \

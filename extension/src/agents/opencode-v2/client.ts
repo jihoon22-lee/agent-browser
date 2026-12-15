@@ -18,7 +18,7 @@ import type {
   VcsInfo,
   ProjectInfo,
 } from "../types";
-import { normalizeProjects } from "../projects";
+import { normalizeProjects } from "../projects.ts";
 import {
   normalizeForm,
   normalizeMcpList,
