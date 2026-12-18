@@ -141,6 +141,11 @@ pub(super) async fn run_batch_within(
                 if !fields.get("tabId").is_some_and(Value::is_i64)
                     && let Ok(op) = state.ops.check_active(&op_id)
                 {
+                    if op.current_tab_closed {
+                        return reject(format!(
+                            "step {n}: current tab is closed; pass an explicit tabId"
+                        ));
+                    }
                     fields.insert("tabId".into(), json!(op.current_tab));
                 }
             }

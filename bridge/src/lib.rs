@@ -178,14 +178,21 @@ pub fn run_mcp() -> anyhow::Result<()> {
         let link = client.clone();
         // Until the selected browser says otherwise, tools behind settings are left out.
         let (hidden, view) = tokio::sync::watch::channel(mcp::tools::default_hidden());
+        let code_mode = mcp::code_mode_from_env();
+        let mut init_view = view.clone();
         tokio::spawn(async move {
             link.warm_up().await;
             link.watch_tools(hidden).await
         });
+        if code_mode {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(250), init_view.changed())
+                    .await;
+        }
         let server = mcp::BridgeMcp {
             client,
             tools: mcp::ToolView::new(view),
-            code_mode: mcp::code_mode_from_env(),
+            code_mode,
         }
         .serve(rmcp::transport::stdio())
         .await?;

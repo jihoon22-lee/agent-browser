@@ -18,9 +18,9 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const START_WAIT: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_millis(200);
 const START_COOLDOWN: Duration = Duration::from_secs(30);
-/// Must exceed the longest reply serve can take: handoff wait (45s) + longest tool wait (48s)
-/// + follow-up snapshot/tab-list read (8s). Asserted in `server::router` tests.
-pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(105);
+/// Must exceed the longest reply serve can take: first-call attach (18s) + handoff wait (45s)
+/// + longest tool wait (48s) + follow-up snapshot/tab-list read (8s). Asserted in `server::router` tests.
+pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(120);
 
 /// Returns true when an agent-browser serve answers on `port`.
 ///
@@ -174,12 +174,19 @@ pub fn spawn_detached_serve(exe: &Path, port: u16, home: &Path) -> std::io::Resu
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            serve_environment(std::env::vars_os(), false);
+        env.retain(|(k, _)| k != "AGENT_BROWSER_HOME");
+        env.push((
+            std::ffi::OsString::from("AGENT_BROWSER_HOME"),
+            home.as_os_str().to_owned(),
+        ));
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("serve")
             .arg("--port")
             .arg(port.to_string())
             .env_clear()
-            .envs(serve_environment(std::env::vars_os(), false))
+            .envs(env)
             .current_dir(home)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -241,6 +248,13 @@ fn spawn_windows_without_handles(exe: &Path, port: u16, home: &Path) -> std::io:
     for (key, value) in serve_environment(std::env::vars_os(), true) {
         sorted.insert(key.to_string_lossy().to_ascii_uppercase(), (key, value));
     }
+    sorted.insert(
+        "AGENT_BROWSER_HOME".to_string(),
+        (
+            std::ffi::OsString::from("AGENT_BROWSER_HOME"),
+            home.as_os_str().to_owned(),
+        ),
+    );
     let mut environment = Vec::<u16>::new();
     for (key, value) in sorted.values() {
         environment.extend(key.encode_wide());
@@ -678,8 +692,26 @@ impl ServeClient {
         Ok(ws)
     }
 
+    /// Drops an idle socket that already received EOF/Close/error while waiting between calls,
+    /// and drains any unread frames (such as `tool.cancel` replies) so a fresh write never hits
+    /// a dead connection and gets misreported as `ExecutionUnknown`.
+    fn prune_idle_ws(slot: &mut Option<Ws>) {
+        let Some(ws) = slot.as_mut() else { return };
+        loop {
+            match futures_util::FutureExt::now_or_never(ws.next()) {
+                None => break,
+                Some(Some(Ok(Message::Close(_))) | Some(Err(_)) | None) => {
+                    *slot = None;
+                    break;
+                }
+                Some(Some(Ok(_))) => continue,
+            }
+        }
+    }
+
     /// Connects, starting a detached serve when nothing answers, and retries for up to 10 seconds.
     async fn ensure_connected(&self, slot: &mut Option<Ws>) {
+        Self::prune_idle_ws(slot);
         if slot.is_some() {
             return;
         }

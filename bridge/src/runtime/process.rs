@@ -267,11 +267,11 @@ fn spawn_windows(
     let mut application: Vec<u16> = executable.encode_utf16().chain([0]).collect();
     let mut command = windows_quote(executable);
     let raw_cmd_tail = executable.to_ascii_lowercase().ends_with("\\cmd.exe")
-        && args.len() == 4
-        && args[2] == "/c";
+        && args.len() >= 2
+        && args[args.len() - 2].eq_ignore_ascii_case("/c");
     for (index, arg) in args.iter().enumerate() {
         command.push(' ');
-        command.push_str(&if raw_cmd_tail && index == 3 {
+        command.push_str(&if raw_cmd_tail && index + 1 == args.len() {
             arg.clone()
         } else {
             windows_quote(arg)

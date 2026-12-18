@@ -1006,13 +1006,29 @@ async fn run_operation_tool(
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
     let timeout = match budget {
-        Some(limit) => timeout_for(name, args).min(
-            limit
-                .saturating_sub(started.elapsed())
-                .max(Duration::from_millis(500)),
-        ),
+        Some(limit) => {
+            let remaining = limit.saturating_sub(started.elapsed());
+            if class == CommandClass::Write && remaining < Duration::from_secs(1) {
+                return ToolOutcome::rejected(
+                    name,
+                    Some(op_id),
+                    RpcError::new(
+                        ErrorCode::Timeout,
+                        Retry::Safe,
+                        "Remaining batch budget was too short to start this write safely.",
+                    ),
+                );
+            }
+            timeout_for(name, args).min(remaining.max(Duration::from_millis(500)))
+        }
         None => timeout_for(name, args),
     };
+    if let Some(settle) = params.get("settleMs").and_then(Value::as_u64) {
+        let cap = ((timeout.as_millis() as u64) / 2).min(6000);
+        if settle > cap {
+            params.insert("settleMs".into(), json!(cap));
+        }
+    }
     let queued = match queue_operation_tool(state, op_id, &method, params, class, timeout) {
         Ok(queued) => queued,
         Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),

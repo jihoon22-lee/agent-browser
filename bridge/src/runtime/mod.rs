@@ -1664,7 +1664,7 @@ impl Manager {
                     .current_dir(&profile.directory);
             }
             #[cfg(windows)]
-            if executable.to_ascii_lowercase().ends_with(".cmd") {
+            if is_batch_launcher(executable) {
                 use std::os::windows::process::CommandExt;
                 env.insert("AGENT_BROWSER_ATTACH_EXEC".into(), executable.into());
                 env.insert("AGENT_BROWSER_ATTACH_URL".into(), url.into());
@@ -1808,15 +1808,34 @@ fn choose_port(
     }
     Err(failure("Cannot reserve an unused OpenCode port"))
 }
+#[cfg(windows)]
+fn is_batch_launcher(executable: &str) -> bool {
+    let lower = executable.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
 fn native_command(executable: &str, args: Vec<String>) -> (String, Vec<String>) {
     #[cfg(windows)]
-    if executable.to_ascii_lowercase().ends_with(".cmd") {
+    if is_batch_launcher(executable) {
         let cmd = format!(
             "{}\\System32\\cmd.exe",
             std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
         );
-        let tail = format!("\"\"{executable}\" {}\"", args.join(" "));
-        return (cmd, vec!["/d".into(), "/s".into(), "/c".into(), tail]);
+        let quoted_args: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') || a.contains('\t') {
+                    format!("\"{a}\"")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        let tail = format!("\"\"{executable}\" {}\"", quoted_args.join(" "));
+        return (
+            cmd,
+            vec!["/d".into(), "/v:off".into(), "/s".into(), "/c".into(), tail],
+        );
     }
     (executable.into(), args)
 }
@@ -1912,9 +1931,9 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
         command = tokio::process::Command::new(program);
         #[cfg(windows)]
         {
-            if executable.to_ascii_lowercase().ends_with(".cmd") {
+            if is_batch_launcher(executable) {
                 use std::os::windows::process::CommandExt;
-                command.as_std_mut().args(&args[..3]).raw_arg(&args[3]);
+                command.as_std_mut().args(&args[..4]).raw_arg(&args[4]);
             } else {
                 command.args(args);
             }

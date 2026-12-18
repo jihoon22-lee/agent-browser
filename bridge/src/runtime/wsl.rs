@@ -160,7 +160,8 @@ inspect_orphan_group() {
     [ "$3" = "$wanted_group" ] && [ "$1" != Z ] || continue
     found_live=1; member_ticks=${20}
     member_pid=${member_stat#/proc/}; member_pid=${member_pid%/stat}
-    tr '\000' '\n' </proc/$member_pid/environ 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$wanted_nonce" || continue
+    [ -r "/proc/$member_pid/environ" ] || continue
+    tr '\000' '\n' <"/proc/$member_pid/environ" 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$wanted_nonce" || continue
     # Recheck after reading the nonce: never adopt a reused/moved member PID.
     member_text=$(cat "$member_stat" 2>/dev/null) || continue
     member_rest=${member_text##*) }; set -- $member_rest
@@ -196,7 +197,8 @@ validate_owner() {
     inspect_orphan_group "$pid" "$owner_instance"; return $?
   fi
   [ "$group" = "$pid" ] || return 12
-  tr '\000' '\n' </proc/$pid/environ | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$owner_instance" || return 12
+  [ -r "/proc/$pid/environ" ] || return 11
+  tr '\000' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$owner_instance" || return 12
 }
 stat_group() { set -- $1; procgroup=$3; }
 if validate_owner "$1" "$2"; then code=0; else code=$?; fi

@@ -398,7 +398,12 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
                     );
                     delivered_failure(Some(op_id), error)
                 }
-                Err(error) => delivered_failure(Some(op_id), error),
+                Err(error) => {
+                    if matches!(error.code, ErrorCode::TabNotFound | ErrorCode::TabClosed) {
+                        state.ops.forget_missing_tab(op_id, tab_id);
+                    }
+                    delivered_failure(Some(op_id), error)
+                }
             }
         }
         "release" => {
