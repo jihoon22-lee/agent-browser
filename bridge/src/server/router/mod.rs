@@ -961,6 +961,7 @@ async fn run_operation_tool(
     if let Err(error) = state.ops.wait_until_resumed(op_id, handoff_wait).await {
         return ToolOutcome::rejected(name, Some(op_id), error);
     }
+    let original_args = args.clone();
     let mut args = std::borrow::Cow::Borrowed(args);
     let resolved = if by_name {
         let limit = budget.map_or(FOLLOW_UP_TIMEOUT, |limit| {
@@ -1005,44 +1006,91 @@ async fn run_operation_tool(
     }
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
-    let timeout = match budget {
-        Some(limit) => {
-            let remaining = limit.saturating_sub(started.elapsed());
-            if class == CommandClass::Write && remaining < Duration::from_secs(1) {
-                return ToolOutcome::rejected(
+    let mut resolved = resolved;
+    let mut outcome = loop {
+        let timeout = match budget {
+            Some(limit) => {
+                let remaining = limit.saturating_sub(started.elapsed());
+                if class == CommandClass::Write && remaining < Duration::from_secs(1) {
+                    return ToolOutcome::rejected(
+                        name,
+                        Some(op_id),
+                        RpcError::new(
+                            ErrorCode::Timeout,
+                            Retry::Safe,
+                            "Remaining batch budget was too short to start this write safely.",
+                        ),
+                    );
+                }
+                timeout_for(name, args).min(remaining.max(Duration::from_millis(500)))
+            }
+            None => timeout_for(name, args),
+        };
+        if let Some(settle) = params.get("settleMs").and_then(Value::as_u64) {
+            let cap = ((timeout.as_millis() as u64) / 2).min(6000);
+            if settle > cap {
+                params.insert("settleMs".into(), json!(cap));
+            }
+        }
+        let queued =
+            match queue_operation_tool(state, op_id, &method, params.clone(), class, timeout) {
+                Ok(queued) => queued,
+                Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
+            };
+        let origin = queued.origin.clone();
+        let attempt = finish(
+            state,
+            name,
+            op_id,
+            class,
+            &origin,
+            queued.wait().await,
+            !caller.defer_observation,
+        );
+        // For standalone `find` calls, if the resolved ref went stale before any execution,
+        // re-resolve once from a fresh snapshot (matching batch behavior).
+        let can_retry_find = by_name
+            && budget.is_none()
+            && !attempt.ok
+            && attempt.executed == Executed::No
+            && attempt
+                .error
+                .as_ref()
+                .is_some_and(|e| e.code == ErrorCode::StaleElement);
+        if can_retry_find {
+            let mut retry_args = original_args.clone();
+            if let Ok(fresh) =
+                find::resolve(state, op_id, name, &mut retry_args, None, FOLLOW_UP_TIMEOUT).await
+                && let Some(fresh_ref) = fresh["ref"].as_str()
+            {
+                params.insert("ref".into(), json!(fresh_ref));
+                resolved = fresh;
+                // Only one retry: mark by_name false by breaking after the second attempt.
+                let retry_queued = match queue_operation_tool(
+                    state,
+                    op_id,
+                    &method,
+                    params,
+                    class,
+                    timeout_for(name, &retry_args),
+                ) {
+                    Ok(queued) => queued,
+                    Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
+                };
+                let retry_origin = retry_queued.origin.clone();
+                break finish(
+                    state,
                     name,
-                    Some(op_id),
-                    RpcError::new(
-                        ErrorCode::Timeout,
-                        Retry::Safe,
-                        "Remaining batch budget was too short to start this write safely.",
-                    ),
+                    op_id,
+                    class,
+                    &retry_origin,
+                    retry_queued.wait().await,
+                    !caller.defer_observation,
                 );
             }
-            timeout_for(name, args).min(remaining.max(Duration::from_millis(500)))
         }
-        None => timeout_for(name, args),
+        break attempt;
     };
-    if let Some(settle) = params.get("settleMs").and_then(Value::as_u64) {
-        let cap = ((timeout.as_millis() as u64) / 2).min(6000);
-        if settle > cap {
-            params.insert("settleMs".into(), json!(cap));
-        }
-    }
-    let queued = match queue_operation_tool(state, op_id, &method, params, class, timeout) {
-        Ok(queued) => queued,
-        Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
-    };
-    let origin = queued.origin.clone();
-    let mut outcome = finish(
-        state,
-        name,
-        op_id,
-        class,
-        &origin,
-        queued.wait().await,
-        !caller.defer_observation,
-    );
     if !resolved.is_null() {
         with_resolved(&mut outcome, resolved);
     }

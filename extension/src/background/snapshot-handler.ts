@@ -106,9 +106,24 @@ export async function readSnapshot(
     }
     const live = await deps.frames.list(tabId);
     const current = await getTab(deps.api, tabId);
-    if (bindings.some(f => !live.some(now => now.frameId === f.frameId && now.documentId === f.documentId)) || current.url !== tab.url || current.pendingUrl) {
+    const isLive = (f: FrameInfo) => live.some(now => now.frameId === f.frameId && now.documentId === f.documentId);
+    const topChanged = bindings.some(f => f.frameId === 0 && !isLive(f)) || current.url !== tab.url || !!current.pendingUrl;
+    if (topChanged) {
         if (snapshotAttempt < 2) return deps.retry(snapshotAttempt + 1, snapshotDeadline);
         throw new ProtocolError('FRAME_UNAVAILABLE', 'Navigation changed the snapshot repeatedly. Wait for the expected page state and take a fresh snapshot.', 'safe');
+    }
+    // If only a child subframe reloaded mid-snapshot (e.g. an ad iframe), drop that stale subframe
+    // and report it in frameErrors rather than discarding the valid top-frame snapshot.
+    const staleChildren = new Set(bindings.filter(f => f.frameId !== 0 && !isLive(f)).map(f => f.frameId));
+    if (staleChildren.size) {
+        for (let i = bindings.length - 1; i >= 0; i--) {
+            const f = bindings[i]!;
+            if (!staleChildren.has(f.frameId)) continue;
+            bindings.splice(i, 1);
+            const rIdx = results.findIndex(r => r.frameId === f.frameId);
+            if (rIdx >= 0) results.splice(rIdx, 1);
+            errors.push({ frameId: f.frameId, url: clipText(f.url, 2048), code: 'FRAME_UNAVAILABLE', message: 'Subframe document changed during snapshot.' });
+        }
     }
     await deps.store.bind(snapshotId, bindings.map(f => ({ ...f, tabId, operationId: String(p.operationId) })), carried);
     // A query answers for the whole page: a match in any frame clears every frame's "no match".

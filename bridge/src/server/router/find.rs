@@ -7,11 +7,13 @@ use crate::server::{conn::ServerState, registry::CommandClass};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// The elements one snapshot listed, over all frames. `complete` is false when some were left out.
+/// The elements one snapshot listed, over all frames. `complete` is false when some were left out;
+/// `top_complete` is true when frame 0 and all read frames were uncut (only child `frameErrors` exist).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Listing {
     elements: Vec<Value>,
     complete: bool,
+    top_complete: bool,
 }
 
 impl Listing {
@@ -30,10 +32,15 @@ impl Listing {
                     .as_array()
                     .is_some_and(|limits| limits.iter().any(|l| l == "snapshot-size-limited"))
         };
-        let complete = data["framesTruncated"] != true
-            && data["frameErrors"].as_array().is_none_or(Vec::is_empty)
-            && !frames.iter().any(cut);
-        Self { elements, complete }
+        let top_complete = data["framesTruncated"] != true
+            && !frames.iter().any(cut)
+            && frames.iter().any(|f| f["frameId"] == 0);
+        let complete = top_complete && data["frameErrors"].as_array().is_none_or(Vec::is_empty);
+        Self {
+            elements,
+            complete,
+            top_complete,
+        }
     }
 }
 
@@ -91,12 +98,16 @@ pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, R
         .copied()
         .filter(|e| name(e).contains(&wanted))
         .collect();
+    let is_top_frame = |e: &Value| e["ref"].as_str().is_some_and(|r| r.contains("f0e"));
     match (exact.as_slice(), containing.as_slice()) {
-        ([one], _) | ([], [one]) if !listing.complete => Err(not_found(
+        ([one], _) if listing.complete || (listing.top_complete && is_top_frame(one)) => {
+            Ok((*one).clone())
+        }
+        ([], [one]) if listing.complete => Ok((*one).clone()),
+        ([one], _) | ([], [one]) => Err(not_found(
             "The search was incomplete. Confirm the intended element in a snapshot and pass its ref.".into(),
             &[*one],
         )),
-        ([one], _) | ([], [one]) => Ok((*one).clone()),
         ([], []) => {
             // Something of another kind may carry the name (a label, the button next to the field).
             let elsewhere: Vec<&Value> = enabled
@@ -223,7 +234,8 @@ async fn read(
     query: Option<&str>,
     timeout: Duration,
 ) -> Result<Listing, Box<ToolOutcome>> {
-    let mut params = json!({"maxChars": 200, "maxElements": 150, "settleMs": 6000});
+    let settle_ms = ((timeout.as_millis() as u64) / 2).min(6000);
+    let mut params = json!({"maxChars": 200, "maxElements": 150, "settleMs": settle_ms});
     if let Some(query) = query {
         params["query"] = json!(clip(query));
     }
@@ -306,13 +318,22 @@ pub(super) async fn resolve(
                 *kept = Some(read(state, op_id, tool, None, timeout).await?);
             }
             let mut picked = pick(kept.as_ref().expect("read"), tool, &text);
-            if picked.is_err() && reused && kept.as_ref().expect("read").complete {
-                *kept = Some(read(state, op_id, tool, None, timeout).await?);
+            let left_after_first = timeout.saturating_sub(started.elapsed());
+            if picked.is_err()
+                && reused
+                && kept.as_ref().expect("read").complete
+                && left_after_first >= Duration::from_millis(500)
+            {
+                *kept = Some(read(state, op_id, tool, None, left_after_first).await?);
                 picked = pick(kept.as_ref().expect("read"), tool, &text);
             }
-            if !kept.as_ref().expect("read").complete {
+            let left_for_query = timeout.saturating_sub(started.elapsed());
+            if !kept.as_ref().expect("read").complete
+                && picked.is_err()
+                && left_for_query >= Duration::from_millis(500)
+            {
                 picked = pick(
-                    &read(state, op_id, tool, Some(&text), timeout).await?,
+                    &read(state, op_id, tool, Some(&text), left_for_query).await?,
                     tool,
                     &text,
                 );
@@ -346,6 +367,7 @@ mod tests {
         Listing {
             elements: elements.as_array().unwrap().clone(),
             complete: true,
+            top_complete: true,
         }
     }
     fn page() -> Listing {
@@ -557,5 +579,18 @@ mod tests {
             *cut.pointer_mut(pointer).unwrap() = value;
             assert!(!Listing::from_snapshot(&cut).complete, "{pointer}");
         }
+        // Unreadable child iframe (frameErrors) still permits an exact unique match in uncut frame 0,
+        // while truncated frame 0 still refuses.
+        let mut with_ad_err = full.clone();
+        *with_ad_err.pointer_mut("/frameErrors").unwrap() = json!([{"frameId": 3}]);
+        let ad_listing = Listing::from_snapshot(&with_ad_err);
+        assert!(!ad_listing.complete && ad_listing.top_complete);
+        assert_eq!(
+            pick(&ad_listing, "browser_click", "a").unwrap()["ref"],
+            "s1f0e1"
+        );
+        let mut cut_top = full.clone();
+        *cut_top.pointer_mut("/frames/0/elementsTruncated").unwrap() = json!(true);
+        assert!(pick(&Listing::from_snapshot(&cut_top), "browser_click", "a").is_err());
     }
 }
