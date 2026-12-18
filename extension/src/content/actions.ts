@@ -3,7 +3,7 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
+import { accessibleName, composedClosest, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions, textCount } from "./wait";
 import { extract } from "./extract";
@@ -31,7 +31,9 @@ function candidatePoints(el: Element): Point[] {
   const points: Point[] = [];
   for (const r of rects.length ? rects : [el.getBoundingClientRect()]) {
     const left = Math.max(0, r.left), right = Math.min(innerWidth, r.left + r.width), top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.top + r.height);
-    for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]] as const) points.push({ clientX: left + (right - left) * fx, clientY: top + (bottom - top) * fy });
+    for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75], [0.1, 0.5], [0.9, 0.5], [0.5, 0.1], [0.5, 0.9]] as const) {
+      points.push({ clientX: left + (right - left) * fx, clientY: top + (bottom - top) * fy });
+    }
   }
   return points;
 }
@@ -62,8 +64,8 @@ export function reaches(top: Element | null, el: Element): boolean {
   let hit: Element | null = top;
   while (hit && hit !== el) hit = composedParent(hit);
   if (hit) return ownHit(top, el);
-  // A visually hidden native control is commonly covered by its own styled label.
-  const label = top?.closest("label");
+  // A visually hidden native control is commonly covered by its own styled label (including inside shadow roots).
+  const label = top ? composedClosest(top, "label") as HTMLLabelElement | null : null;
   return !!label && ownHit(top, label) && "labels" in el && [...((el as HTMLInputElement).labels ?? [])].includes(label);
 }
 
@@ -96,18 +98,23 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     }
     return synthetic;
   };
-  const usable = pick(candidatePoints(el), inViewport);
+  const labelPoints = (): Point[] => {
+    if (!("labels" in el)) return [];
+    const labels = [...((el as HTMLInputElement).labels ?? [])].filter(l => isRendered(l, { checkLayout: true }));
+    return labels.flatMap(l => candidatePoints(l));
+  };
+  const usable = pick(candidatePoints(el), inViewport) ?? pick(labelPoints(), inViewport);
   if (usable) return usable;
   if (!allowScroll) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el) || el.tagName} cannot be reached without scrolling the page again.`);
   // "instant" defeats CSS smooth scrolling, so hit testing uses the new position.
   (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   let points = candidatePoints(el);
-  const scrolled = pick(points, () => true);
+  const scrolled = pick(points, () => true) ?? pick(labelPoints(), () => true);
   if (scrolled) return scrolled;
   // "nearest" stops at the viewport edge, which a fixed header or footer may cover: try the middle once.
-  (el as HTMLElement).scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  (el as HTMLElement).scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   points = candidatePoints(el);
-  const centred = pick(points, () => true);
+  const centred = pick(points, () => true) ?? pick(labelPoints(), () => true);
   if (centred) return centred;
   const top = points.map(point => topAt(point)).find((hit): hit is Element => hit !== null) ?? null;
   if (top) {
@@ -119,12 +126,19 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     const text = clipText(shownText(layer), 200);
     const listed = refs.map((ref, at) => { const name = clipText(accessibleName(controls[at]!), 80); return { ref, role: controlRole(controls[at]!), name, ...(name ? {} : { hint: controlHint(controls[at]!) }) }; });
     const target = {ref:findRef(el),role:controlRole(el),name:accessibleName(el)};
+    const iframeEl = top instanceof HTMLIFrameElement ? top : (!listed.length && layer instanceof HTMLIFrameElement ? layer : (!listed.length ? layer.querySelector("iframe") : null));
+    const iframeMeta = iframeEl instanceof HTMLIFrameElement ? {
+      iframeSrc: clipText(iframeEl.getAttribute("src") || iframeEl.src || "", 200),
+      ...(iframeEl.title ? { iframeTitle: clipText(iframeEl.title, 80) } : {}),
+    } : {};
     const next = listed.length
       ? "Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don't assume consent. Then snapshot to verify the target."
-      : "Inspect the layer and viewport in a fresh snapshot before acting.";
+      : iframeEl
+        ? "Covering element is an iframe. Check details.coveredBy.controls or child frames in browser_snapshot for dismiss controls."
+        : "Inspect the layer and viewport in a fresh snapshot before acting.";
     throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
       { target, recovery:listed.length ? "inspect-controls" : "inspect-viewport",
-        coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
+        coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...iframeMeta, ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
   }
   // Nothing is hit outside the viewport: the element could not be scrolled into it (fixed or
   // clipped off screen). A visually hidden native control is used through its label instead.
@@ -149,11 +163,11 @@ const shownChildren = (node: Element) => shownNodes(node).filter((child): child 
  * closing and accepting are buttons far more often than links. */
 function coveringLayer(top: Element, el: Element): { layer: Element; controls: Element[] } {
   const holdsTarget = (node: Element) => { for (let at: Element | null = el; at; at = composedParent(at)) if (at === node) return true; return false; };
-  // An unnamed control is told by its id or class alone, which says nothing for the covering element itself
-  // or what wraps it: a backdrop with a pointer cursor is not the way to answer the layer it dims.
+  // An unnamed control is told by its id or class alone, which says nothing for a non-interactive
+  // backdrop wrapping the covering element: only exclude non-interactive wrappers of `top`.
   const wrapsTop = (node: Element) => { for (let at: Element | null = top; at; at = composedParent(at)) if (at === node) return true; return false; };
   const usable = (node: Element) => (isInteractive(node) || isPointerTarget(node)) && !isDisabled(node) && isRendered(node, { checkLayout: true })
-    && (!!accessibleName(node) || (!!controlHint(node) && !wrapsTop(node)));
+    && (!!accessibleName(node) || (!!controlHint(node) && (isInteractive(node) || !wrapsTop(node))));
   const controlsOf = (node: Element) => {
     const found: Element[] = [];
     const visit = (at: Element) => {
@@ -166,22 +180,47 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
     visit(node);
     return found;
   };
-  let layer: Element = top, withControl: Element | undefined, overlay = false;
+  const isPopoverOpen = (node: Element) => {
+    if (!node.hasAttribute("popover")) return false;
+    try { return node.matches(":popover-open"); } catch { return isRendered(node, { checkLayout: true }); }
+  };
+  // Find the overlay layer first in one fast style walk before scanning descendants.
+  let layer: Element = top, overlay = false;
+  const ancestors: Element[] = [];
   for (let node: Element | null = top; node && !holdsTarget(node); node = composedParent(node)) {
-    const position = getComputedStyle(node).position;
-    if (node.matches(DIALOG) || position === "fixed" || position === "sticky") { layer = node; withControl = undefined; overlay = true; break; }
-    if (!withControl && controlsOf(node).length) withControl = node;
+    ancestors.push(node);
+    const style = getComputedStyle(node);
+    const position = style.position;
+    const zIndex = Number.parseInt(style.zIndex) || 0;
+    if (node.matches(DIALOG) || isPopoverOpen(node) || position === "fixed" || position === "sticky" || (position === "absolute" && zIndex > 0)) {
+      layer = node; overlay = true; break;
+    }
   }
-  if (withControl) layer = withControl;
   let controls = controlsOf(layer);
-  const parent = overlay && !controls.length ? composedParent(layer) : null;
-  if (parent) {
-    const backdrop = layer, depth = (node: Element) => Number.parseInt(getComputedStyle(node).zIndex) || 0;
-    const over = shownChildren(parent).filter(other => other !== backdrop && !holdsTarget(other) && controlsOf(other).length
-      && (other.matches(DIALOG) || getComputedStyle(other).position !== "static")
-      && (depth(other) > depth(backdrop) || (depth(other) === depth(backdrop) && !!(backdrop.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING))));
-    const beside = over.find(other => other.matches(DIALOG) || !!other.querySelector(DIALOG)) ?? over.at(-1);
-    if (beside) { layer = beside; controls = controlsOf(beside); }
+  if (!overlay && !controls.length) {
+    for (const node of ancestors) {
+      if (node === layer) continue;
+      const found = controlsOf(node);
+      if (found.length) { layer = node; controls = found; break; }
+    }
+  }
+  if (overlay && !controls.length) {
+    // Portaled React/MUI/OneTrust modals often wrap the backdrop in a dedicated single-child div
+    // before the sibling dialog under document.body. Walk through single-child wrappers up to body.
+    let backdrop = layer;
+    let parent = composedParent(backdrop);
+    while (parent && parent !== document.body && !holdsTarget(parent) && shownChildren(parent).length <= 1) {
+      backdrop = parent;
+      parent = composedParent(backdrop);
+    }
+    if (parent) {
+      const depth = (node: Element) => Number.parseInt(getComputedStyle(node).zIndex) || 0;
+      const over = shownChildren(parent).filter(other => other !== backdrop && !holdsTarget(other) && controlsOf(other).length
+        && (other.matches(DIALOG) || isPopoverOpen(other) || getComputedStyle(other).position !== "static")
+        && (depth(other) > depth(backdrop) || (depth(other) === depth(backdrop) && !!(backdrop.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING))));
+      const beside = over.find(other => other.matches(DIALOG) || isPopoverOpen(other) || !!other.querySelector(DIALOG)) ?? over.at(-1);
+      if (beside) { layer = beside; controls = controlsOf(beside); }
+    }
   }
   const rank = (control: Element) => { const role = controlRole(control); return (role === "button" ? 0 : role === "clickable" ? 1 : 4) + (accessibleName(control) ? 0 : 2); };
   const ranked = controls.map((control, at) => ({ control, at, rank: rank(control) }))
@@ -204,7 +243,7 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
 /** The checked state of a checkbox, radio or switch that `el` is or labels; nothing for any other element. */
 function toggleState(el: Element): { checked?: boolean } {
   if (!el.isConnected) return {};
-  const control = el instanceof HTMLInputElement ? el : el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control ?? null;
+  const control = el instanceof HTMLInputElement ? el : el instanceof HTMLLabelElement ? el.control : (composedClosest(el, "label") as HTMLLabelElement | null)?.control ?? null;
   if (control instanceof HTMLInputElement && (control.type === "checkbox" || control.type === "radio")) return { checked: control.checked };
   const aria = el.getAttribute("aria-checked");
   return aria === "true" || aria === "false" ? { checked: aria === "true" } : {};
@@ -212,7 +251,7 @@ function toggleState(el: Element): { checked?: boolean } {
 
 function quietState(el: Element): unknown[] {
   const controls: Element[] = [el, ...Array.from(el.querySelectorAll("input,select")).slice(0, 20)];
-  const labelled = el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control;
+  const labelled = el instanceof HTMLLabelElement ? el.control : (composedClosest(el, "label") as HTMLLabelElement | null)?.control;
   if (labelled) controls.push(labelled);
   const active = deepActiveElement(document);
   const typing = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && !["button", "submit", "reset", "checkbox", "radio", "image", "file", "color", "range"].includes(active.type)) || (active as HTMLElement | null)?.isContentEditable;
@@ -791,7 +830,7 @@ function fileInputFor(el: Element): HTMLInputElement | null {
   if (el instanceof HTMLLabelElement) return file(el.control) ? el.control : null;
   const inside = [...el.querySelectorAll('input[type=file]')];
   if (inside.length) return inside.length === 1 ? inside[0] as HTMLInputElement : null;
-  const label = el.closest('label');
+  const label = composedClosest(el, 'label') as HTMLLabelElement | null;
   if (label && file(label.control)) return label.control;
   const form = el.closest('form') ?? ((el as HTMLButtonElement).form ?? null);
   const inForm = form ? [...form.querySelectorAll('input[type=file]')] : [];

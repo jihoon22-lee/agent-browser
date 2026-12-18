@@ -7,7 +7,7 @@ import type { SessionStore, Outcome } from './dedupe';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { frameRouter } from './frames';
 import { elementPicker } from './element-picker';
-import { RefTable } from '../content/refs';
+import { RefTable, snapshotToken } from '../content/refs';
 import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
@@ -231,8 +231,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (!response?.ok) {
             tabs?.dispose();
             const e = response?.error as RpcError | undefined;
-            if (e)
-                throw new ProtocolError(e.code, e.message, e.retry, e.details);
+            if (e) {
+                const enriched = await enrichIframeOverlay(e, tabId, run);
+                throw new ProtocolError(enriched.code, enriched.message, enriched.retry, enriched.details);
+            }
             throw new ProtocolError('INTERNAL', 'Invalid content response.');
         }
         const stripInternal = (value: ActionResult | undefined): ActionResult | undefined => {
@@ -266,6 +268,58 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             return run.req.params.waitFor ? stripInternal(confirmed) : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined, observedPostDelivery).then(r => stripInternal(withEffect(r)));
         }
         return run.req.params.waitFor ? stripInternal(response.result) : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(r => stripInternal(withEffect(r)));
+    }
+    /** F1: When a target is occluded by an iframe (e.g. consent/cookie banner) with no light-DOM
+     * controls, locate the matching child frame and attach its dismiss controls with bound refs. */
+    async function enrichIframeOverlay(error: RpcError, tabId: number, run: Running): Promise<RpcError> {
+        if (error.code !== 'ELEMENT_NOT_INTERACTABLE' || run.controller.signal.aborted) return error;
+        const details = error.details as Record<string, unknown> | undefined;
+        const coveredBy = details?.coveredBy as Record<string, unknown> | undefined;
+        if (!coveredBy || (Array.isArray(coveredBy.controls) && coveredBy.controls.length > 0)) return error;
+        const iframeSrc = typeof coveredBy.iframeSrc === 'string' ? coveredBy.iframeSrc : '';
+        if (coveredBy.tag !== 'iframe' && !iframeSrc) return error;
+        try {
+            const liveFrames = (await frames.list(tabId)).filter(f => f.frameId !== 0 && isWeb(f.url));
+            if (!liveFrames.length) return error;
+            const norm = (u: string) => u.replace(/#.*$/, '');
+            const matched = iframeSrc
+                ? liveFrames.filter(f => norm(f.url) === norm(iframeSrc) || f.url.startsWith(norm(iframeSrc)))
+                : [];
+            const candidates = (matched.length ? matched : liveFrames).slice(0, 3);
+            const snapshotId = await store.nextSnapshotId();
+            const controls: Array<Record<string, unknown>> = [];
+            const boundFrames: FrameInfo[] = [];
+            for (const child of candidates) {
+                if (run.controller.signal.aborted || controls.length >= 8) break;
+                try {
+                    if (!frames.installed(tabId, child)) await onPage(run, () => frames.inject(tabId, child), false, 1500);
+                    const snap = await onPage(run, () => api.sendToFrame(tabId, child, {
+                        kind: 'cmd', method: 'snapshot',
+                        params: { operationId: run.req.params.operationId, generation: run.req.params.generation, snapshotId, frameId: child.frameId, maxChars: 200, maxElements: 16, offset: 0, elementOffset: 0 },
+                    }), false, 1500) as { ok?: boolean; result?: { elements?: Array<{ ref?: string; role?: string; name?: string; disabled?: boolean }> } } | undefined;
+                    const els = snap?.ok && Array.isArray(snap.result?.elements) ? snap.result.elements : [];
+                    const usable = els.filter(el => el && !el.disabled && typeof el.ref === 'string' && el.role && ['button', 'clickable', 'link'].includes(el.role));
+                    usable.sort((a, b) => (a.role === 'button' ? 0 : 1) - (b.role === 'button' ? 0 : 1));
+                    if (usable.length) {
+                        boundFrames.push(child);
+                        const frameRef = `s${snapshotToken(snapshotId)}f${child.frameId}`;
+                        for (const el of usable) {
+                            if (controls.length >= 8) break;
+                            controls.push({ ref: el.ref, role: el.role, name: el.name ?? '', frameId: child.frameId, frameRef });
+                        }
+                    }
+                } catch { /* cross-origin/sandboxed child frame: leave without bypassing policy */ }
+            }
+            if (!controls.length) return error;
+            await store.bind(snapshotId, boundFrames.map(f => ({ ...f, tabId, operationId: String(run.req.params.operationId) })), []);
+            return {
+                ...error,
+                message: 'Target is covered by an iframe overlay. Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don\'t assume consent. Then snapshot to verify the target.',
+                details: { ...details, recovery: 'inspect-controls', coveredBy: { ...coveredBy, controls } },
+            };
+        } catch {
+            return error;
+        }
     }
     /** A script may navigate a moment after the click's own observation window closed. Only a
      * reply that saw no change at all is checked, and only for this observable tab condition. */
