@@ -781,7 +781,103 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         if (el.checked !== want) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The page did not accept the requested checked state.", "never", { executed: changed, checked: el.checked });
         return { executed: changed, verified: { checked: el.checked, matches: true } };
       }
-      throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_select works on select, checkbox and radio elements.");
+      // F2: ARIA composite widgets — checkbox, radio, switch, menuitemcheckbox, menuitemradio.
+      const ariaRole = roleOf(el);
+      if (["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(ariaRole)) {
+        const want = p.checked ?? true;
+        if (typeof want !== "boolean") throw new ProtocolError("INVALID_PARAMS", "checked must be a boolean.");
+        const readChecked = () => {
+          const v = el.getAttribute("aria-checked");
+          if (v === "true") return true;
+          if (v === "false") return false;
+          return (el as HTMLElement).dataset?.state === "checked" || (el as HTMLElement).dataset?.state === "on";
+        };
+        const before = readChecked();
+        if ((ariaRole === "radio" || ariaRole === "menuitemradio") && before && !want) {
+          throw new ProtocolError("INVALID_PARAMS", "A selected radio cannot be cleared by clicking it. Select another radio in the group.");
+        }
+        const changed = before !== want;
+        if (changed) {
+          (el as HTMLElement).click?.();
+          await afterInput(String(p.ref), signal);
+        }
+        const after = readChecked();
+        if (after !== want) {
+          throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The page did not accept the requested checked state.", "never", { executed: changed, checked: after });
+        }
+        return { executed: changed, verified: { checked: after, matches: true, role: ariaRole } };
+      }
+      // F2: ARIA listbox / combobox option selection.
+      if (ariaRole === "listbox" || ariaRole === "combobox") {
+        if (p.option === undefined || p.option === null) {
+          throw new ProtocolError("INVALID_PARAMS", `browser_select on a ${ariaRole} needs option (its visible label or data-value).`);
+        }
+        const foldName = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+        const wanted = foldName(String(p.option));
+        const findPopupOptions = (): Element[] => {
+          const roots: Element[] = [el];
+          const rootNode = el.getRootNode() as Document | ShadowRoot;
+          for (const attr of ["aria-controls", "aria-owns"]) {
+            const ids = el.getAttribute(attr)?.trim().split(/\s+/) ?? [];
+            for (const id of ids) {
+              const popup = rootNode.getElementById?.(id);
+              if (popup) roots.push(popup);
+            }
+          }
+          const found: Element[] = [];
+          const seen = new Set<Element>();
+          const collect = (container: Element) => {
+            for (const opt of container.querySelectorAll('[role="option"]')) {
+              if (!seen.has(opt) && isRendered(opt, { checkLayout: hasLayout() })) { seen.add(opt); found.push(opt); }
+            }
+          };
+          for (const r of roots) collect(r);
+          // Fallback: open portaled listbox when combobox expanded without aria-controls.
+          if (!found.length && el.getAttribute("aria-expanded") === "true") {
+            for (const lb of document.querySelectorAll('[role="listbox"]')) {
+              if (isRendered(lb, { checkLayout: hasLayout() })) collect(lb);
+            }
+          }
+          return found;
+        };
+        let options = findPopupOptions();
+        if (!options.length && ariaRole === "combobox" && el.getAttribute("aria-expanded") !== "true") {
+          (el as HTMLElement).click?.();
+          await new Promise(r => setTimeout(r, 50));
+          checkCancelled(p, signal);
+          options = findPopupOptions();
+        }
+        if (!options.length) {
+          throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `No visible options were found for this ${ariaRole}.`, "never");
+        }
+        const optName = (o: Element) => foldName(accessibleName(o, false, 200) || o.getAttribute("data-value") || "");
+        const exact = options.filter(o => optName(o) === wanted || foldName(o.getAttribute("data-value") ?? "") === wanted);
+        const partial = exact.length ? [] : options.filter(o => optName(o).includes(wanted));
+        const matches = exact.length ? exact : partial;
+        if (!matches.length) {
+          throw new ProtocolError("ELEMENT_NOT_FOUND", `Option "${clipText(String(p.option), 80)}" was not found in this ${ariaRole}.`, "never", {
+            options: options.slice(0, 12).map(o => clipText(accessibleName(o, false, 80), 80)),
+          });
+        }
+        if (matches.length > 1) {
+          throw new ProtocolError("INVALID_PARAMS", `Multiple options matched "${clipText(String(p.option), 80)}". Pass an exact option label.`, "never", {
+            options: matches.slice(0, 12).map(o => clipText(accessibleName(o, false, 80), 80)),
+          });
+        }
+        const chosen = matches[0]!;
+        if (isDisabled(chosen)) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The requested option is disabled.");
+        const chosenLabel = clipText(accessibleName(chosen, false, 512), 512);
+        const alreadySelected = chosen.getAttribute("aria-selected") === "true";
+        if (!alreadySelected) {
+          (chosen as HTMLElement).click?.();
+          await afterInput(String(p.ref), signal);
+        }
+        const selectedNow = chosen.getAttribute("aria-selected") === "true"
+          || foldName(accessibleName(el, false, 200)).includes(foldName(chosenLabel))
+          || (el instanceof HTMLInputElement && foldName(el.value).includes(foldName(chosenLabel)));
+        return { executed: !alreadySelected, verified: { label: chosenLabel, matches: selectedNow, role: ariaRole } };
+      }
+      throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_select works on select, checkbox, radio, switch, listbox and combobox elements.");
     }
     case "press": {
       // A key on another element acts on what the typed field holds: its owed change goes first. A page

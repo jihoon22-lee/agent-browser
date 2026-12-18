@@ -4,7 +4,10 @@ const INTERACTIVE_OR_HANDLER = INTERACTIVE + ",[onclick],[onmousedown],[onpointe
 export function isInteractive(el: Element): boolean {
   // Avoid the full selector list on the common paths through a large document.
   if (el instanceof HTMLButtonElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || el.tagName === "SUMMARY") return true;
-  if (el instanceof HTMLLabelElement && el.control instanceof HTMLInputElement && el.control.type === "file") return true;
+  if (el instanceof HTMLLabelElement && el.control instanceof HTMLInputElement) {
+    if (el.control.type === "file") return true;
+    if ((el.control.type === "checkbox" || el.control.type === "radio") && !isDisplayRendered(el.control)) return true;
+  }
   if (!el.hasAttributes()) return el instanceof HTMLInputElement;
   return el.matches(INTERACTIVE_OR_HANDLER) || (el.hasAttribute("tabindex") && (el as HTMLElement).tabIndex >= 0);
 }
@@ -55,6 +58,7 @@ function isDisplayRendered(el: Element, cache?: StyleCache): boolean {
   }
   let ok = true;
   if ((el as HTMLElement).hidden) ok = false;
+  else if (el.parentElement?.shadowRoot && !el.assignedSlot) ok = false;
   else if (styleOf(el, cache).display === "none") ok = false;
   else {
     const parent = composedParent(el);
@@ -75,13 +79,15 @@ function isStyleRendered(el: Element, cache?: StyleCache): boolean {
  * signal. Count only the outermost pointer region outside an existing control. */
 export function isPointerTarget(el: Element, cache?: StyleCache): boolean {
   const doc = el.ownerDocument;
-  if (!(el instanceof HTMLElement) || el === doc.body || el === doc.documentElement) return false;
+  if (!(el instanceof HTMLElement || el instanceof SVGSVGElement) || el === doc.body || el === doc.documentElement) return false;
   if (styleOf(el, cache).cursor !== "pointer") return false;
   const parent = composedParent(el);
   if (parent && styleOf(parent, cache).cursor === "pointer") return false;
   // A card that holds its own button or link is acted on through that control.
   // Hidden or disabled controls cannot stand in for the card, so it stays listed then.
-  if ([...el.querySelectorAll(INTERACTIVE)].some(control => !isDisabled(control) && isRendered(control, { checkLayout: false, cache }))) return false;
+  for (const control of el.querySelectorAll(INTERACTIVE)) {
+    if (!isDisabled(control) && isRendered(control, { checkLayout: false, cache })) return false;
+  }
   return !composedClosest(parent, INTERACTIVE);
 }
 
@@ -108,7 +114,7 @@ export function roleOf(el: Element): string {
   if (tag === "input") {
     const t = (el as HTMLInputElement).type;
     if (t === "checkbox" || t === "radio") return t;
-    if (t === "submit" || t === "button" || t === "reset") return "button";
+    if (t === "submit" || t === "button" || t === "reset" || t === "image") return "button";
     if (t === "range") return "slider";
     return "textbox";
   }
@@ -119,11 +125,13 @@ const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").t
 
 /** Icon controls often carry their only name on a nested image, SVG title or labelled icon. */
 function nestedLabel(el: Element): string {
-  for (const node of el.querySelectorAll("img[alt], svg title, [aria-label]")) {
-    const value = node instanceof HTMLImageElement ? node.alt
-      : node.tagName.toLowerCase() === "title" ? node.textContent : node.getAttribute("aria-label");
-    const text = clean(value);
-    if (text) return text;
+  for (const root of el.shadowRoot ? [el, el.shadowRoot] : [el]) {
+    for (const node of root.querySelectorAll("img[alt], svg title, [aria-label]")) {
+      const value = node instanceof HTMLImageElement ? node.alt
+        : node.tagName.toLowerCase() === "title" ? node.textContent : node.getAttribute("aria-label");
+      const text = clean(value);
+      if (text) return text;
+    }
   }
   return "";
 }
@@ -174,13 +182,14 @@ function nameOf(el: Element, excludeEditableValue: boolean, visiting: Set<Elemen
   const text = excludeEditableValue && editable ? '' : clean((el as HTMLElement).innerText ?? el.textContent);
   if (text) return text;
   // A web component's button shows its label through a slot; that text is the host's, so innerText does not hold it.
-  if (!editable && el.querySelector('slot')) { const slotted = clean(shownText(el)); if (slotted) return slotted; }
+  if (!editable && (el.shadowRoot?.querySelector('slot') || el.querySelector('slot'))) { const slotted = clean(shownText(el)); if (slotted) return slotted; }
   const nested = nestedLabel(el);
   if (nested) return nested;
   const title = clean(el.getAttribute("title"));
   if (title) return title;
   // An input's value is what the user typed, not its name (and may be a password). Only
-  // submit/button/reset inputs use their value as the visible label.
+  // submit/button/reset inputs use their value as the visible label; image inputs use alt.
+  if (el instanceof HTMLInputElement && el.type === "image") return clean(el.alt);
   if (el instanceof HTMLInputElement && ["submit", "button", "reset"].includes(el.type)) return clean(el.value);
   return "";
 }

@@ -4,7 +4,7 @@ import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type Base
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
 
-export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
+export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; opensNewTab?: boolean; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
 /** What changed since an earlier snapshot of this document. Counts cover the whole frame; `removed`
  * names up to 20 removed elements that snapshot listed, by the ref the model holds. */
@@ -306,11 +306,12 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     let name: string | undefined;
     if (query) {
       const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
-      name = accessibleName(el,false,80,names);
+      const fullName = accessibleName(el, false, 240, names);
+      name = clip(fullName, 80);
       const shownValue = el instanceof HTMLInputElement && el.type === "password" ? ""
         : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(optionLabel).join(" ") || el.value
         : (el as HTMLInputElement).value;
-      if (!(matches(name) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, compactQuery, inShadow)))) return;
+      if (!(matches(fullName) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, compactQuery, inShadow)))) return;
     }
     const index = result.elementsTotal++;
     if (index < offset || elements.length >= max || budgetFull) return;
@@ -337,7 +338,10 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     const state = stateOf(el);
     if (state.length) e.state = state;
     if (isDisabled(el)) e.disabled = true;
-    if (el instanceof HTMLAnchorElement) e.href = clip(el.href, 2048);
+    if (el instanceof HTMLAnchorElement) {
+      e.href = clip(el.href, 2048);
+      if (el.target === "_blank") e.opensNewTab = true;
+    }
     if (change) e.change = change;
     // Reserve space for refs, pagination numbers and limit flags before admitting
     // another item. The cursor stays on that item when the aggregate budget fills.

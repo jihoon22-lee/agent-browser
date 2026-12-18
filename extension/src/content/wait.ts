@@ -6,6 +6,7 @@ import { resolveRef } from "./refs";
 import { cancellationError } from "./cancellation";
 import { observePage } from "./observe";
 import { pauseMs } from "../protocol/conditions";
+import { clipText } from "./text";
 
 /** Words as a person reads them: case, runs of spaces, the tab between table cells and a
  * non-breaking space do not matter. browser_snapshot's query reads the page the same way. */
@@ -64,8 +65,11 @@ export function textConditions(p: Record<string,unknown>): Record<string,boolean
     const checkLayout = document.documentElement.getClientRects().length > 0;
     walkDeep(document, el => {
       if ((!isInteractive(el) && !isPointerTarget(el,cache)) || !isRendered(el,{checkLayout, cache})) return;
-      const name = fold(accessibleName(el,false,Infinity,names));
+      const full = accessibleName(el, false, Infinity, names);
+      const name = fold(full);
+      const clipped = fold(clipText(full, 80));
       if (wanted.includes(name)) present.add(name);
+      if (clipped !== name && wanted.includes(clipped)) present.add(clipped);
     });
     if (typeof p.element === "string") result.element = present.has(fold(p.element));
     if (typeof p.elementGone === "string") result.elementGone = !present.has(fold(p.elementGone));
