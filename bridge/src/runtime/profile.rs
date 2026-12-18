@@ -209,27 +209,28 @@ impl Profile {
     }
 
     pub fn summary(&self) -> serde_json::Value {
-        let mut value = serde_json::to_value(self).expect("profile serializes");
-        let object = value.as_object_mut().unwrap();
-        object.remove("password");
-        object.remove("env");
-        object.insert(
-            "hasPassword".into(),
-            serde_json::json!(
-                self.password
-                    .as_ref()
-                    .is_some_and(|value| !value.is_empty())
-            ),
-        );
-        object.insert(
-            "envKeys".into(),
-            serde_json::json!(
-                self.env
-                    .as_ref()
-                    .map(|env| env.keys().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            ),
-        );
+        let mut value = serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(object) = value.as_object_mut() {
+            object.remove("password");
+            object.remove("env");
+            object.insert(
+                "hasPassword".into(),
+                serde_json::json!(
+                    self.password
+                        .as_ref()
+                        .is_some_and(|value| !value.is_empty())
+                ),
+            );
+            object.insert(
+                "envKeys".into(),
+                serde_json::json!(
+                    self.env
+                        .as_ref()
+                        .map(|env| env.keys().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                ),
+            );
+        }
         value
     }
 

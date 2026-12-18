@@ -144,26 +144,31 @@ impl Manager {
         suffix: &str,
         command: Vec<String>,
         env: &BTreeMap<String, String>,
+        run_preflight: bool,
     ) -> Result<(Identity, String), RpcError> {
         let owner = self
             .home
             .join("runtime")
             .join(format!("{instance}.{suffix}"));
-        std::fs::create_dir_all(owner.parent().unwrap())
-            .map_err(os_failure("Cannot create WSL ownership directory"))?;
+        if let Some(parent) = owner.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(os_failure("Cannot create WSL ownership directory"))?;
+        }
         let mapped = process::windows_to_wsl(&owner.to_string_lossy()).ok_or_else(|| {
             invalid("WSL runtimes require a Windows Bridge home on a drive mounted by WSL")
         })?;
         std::fs::write(&owner, format!("pending {instance}\n"))
             .map_err(os_failure("Cannot initialize WSL ownership marker"))?;
-        let code = preflight_code(profile, &mapped, instance, false).await;
-        if code != Some(0) {
-            // Nothing was launched for this marker, and no record will ever point at it.
-            let _ = std::fs::remove_file(&owner);
-            return Err(failure(format!(
-                "{}: WSL launch prerequisites could not be verified.",
-                diagnostics::wsl_probe_reason(code)
-            )));
+        if run_preflight {
+            let code = preflight_code(profile, &mapped, instance, false).await;
+            if code != Some(0) {
+                // Nothing was launched for this marker, and no record will ever point at it.
+                let _ = std::fs::remove_file(&owner);
+                return Err(failure(format!(
+                    "{}: WSL launch prerequisites could not be verified.",
+                    diagnostics::wsl_probe_reason(code)
+                )));
+            }
         }
         let mut env = env.clone();
         let mut args = wsl_args(profile);
@@ -232,6 +237,7 @@ impl Manager {
                     probe.clone(),
                 ],
                 &env,
+                true,
             )
             .await?;
         // This provisional record also covers a crash between keeper and server launch.
@@ -265,25 +271,39 @@ impl Manager {
         }
         let result = async {
             self.permit_wsl(&instance,"keeper")?;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let started_at = tokio::time::Instant::now();
+            let deadline = started_at + Duration::from_secs(20);
             let ready = self.home.join("runtime").join(format!("{instance}.keeper.ready"));
             let socket = loop {
                 if let Ok(value) = std::fs::read_to_string(&ready) {
                     if let Some(socket) = ready_socket(&value,&instance) { break socket; }
                     return Err(failure("WSL interop keeper returned an invalid readiness record"));
                 }
-                if process::exited(&record.launcher) || tokio::time::Instant::now() >= deadline {
+                let now = tokio::time::Instant::now();
+                if process::exited(&record.launcher) || now >= deadline {
                     return Err(failure("WSL interop keeper could not execute the Windows Bridge canary within 20 seconds; browser MCP was not started"));
                 }
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                let delay = if now.saturating_duration_since(started_at) < Duration::from_secs(2) { 50 } else { 200 };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
             };
-            record.wsl_keeper.as_mut().unwrap().socket = socket.clone();
+            let keeper_owner_file = {
+                let keeper = record
+                    .wsl_keeper
+                    .as_mut()
+                    .ok_or_else(|| failure("Missing WSL interop keeper state"))?;
+                keeper.socket = socket.clone();
+                keeper.owner_file.clone()
+            };
             // The shell and MCP use precisely the socket exercised by the canary.
             env.insert("AGENT_BROWSER_INTEROP_SOCKET".into(),socket.clone());
-            let mut overlay: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).map_err(|_| failure("Invalid managed MCP overlay"))?;
-            guard_browser_mcp(&mut overlay,&socket,json!(["/bin/sh","-c",MCP_LAUNCH,"agent-browser-mcp",record.wsl_keeper.as_ref().unwrap().owner_file,instance,socket,probe]))?;
+            let overlay_raw = env
+                .get("OPENCODE_CONFIG_CONTENT")
+                .ok_or_else(|| failure("Missing managed MCP overlay"))?;
+            let mut overlay: Value = serde_json::from_str(overlay_raw).map_err(|_| failure("Invalid managed MCP overlay"))?;
+            guard_browser_mcp(&mut overlay,&socket,json!(["/bin/sh","-c",MCP_LAUNCH,"agent-browser-mcp",keeper_owner_file,instance,socket,probe]))?;
             env.insert("OPENCODE_CONFIG_CONTENT".into(),overlay.to_string());
-            let (launcher,owner) = self.spawn_wsl_owned(profile,&instance,"owner",command,&env).await?;
+            // The keeper just passed WSL preflight and interop canary; skip a duplicate wsl.exe preflight.
+            let (launcher,owner) = self.spawn_wsl_owned(profile,&instance,"owner",command,&env,false).await?;
             record.launcher = launcher; record.wsl_owner_file = Some(owner);
             self.persist(&record)?;
             self.permit_wsl(&instance,"owner")?;
@@ -438,7 +458,7 @@ mod tests {
         let names = |files: Vec<std::path::PathBuf>| {
             files
                 .into_iter()
-                .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
+                .filter_map(|file| file.file_name().map(|n| n.to_string_lossy().into_owned()))
                 .collect::<Vec<_>>()
         };
         let both = [

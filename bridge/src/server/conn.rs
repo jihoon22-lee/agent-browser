@@ -498,11 +498,8 @@ fn open_pairing(state: &ServerState, params: &Value) -> Result<Value, RpcError> 
         ));
     }
     // Six digits from the OS CSPRNG; at most PAIRING_MAX_FAILURES guesses per window.
-    let random = u32::from_le_bytes(
-        uuid::Uuid::new_v4().as_bytes()[..4]
-            .try_into()
-            .expect("four bytes"),
-    );
+    let [b0, b1, b2, b3, ..] = *uuid::Uuid::new_v4().as_bytes();
+    let random = u32::from_le_bytes([b0, b1, b2, b3]);
     let code = format!("{:06}", random % 1_000_000);
     *state.pairing.lock_or_recover() = Some(PairingWindow {
         extension_id: extension_id.into(),

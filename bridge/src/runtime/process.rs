@@ -15,23 +15,41 @@ unsafe fn identity_from_handle(
     handle: windows_sys::Win32::Foundation::HANDLE,
     pid: u32,
 ) -> Option<Identity> {
-    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, FILETIME, GetLastError},
+        System::Threading::*,
+    };
     unsafe {
         let mut created: FILETIME = std::mem::zeroed();
         let mut exit = created;
         let mut kernel = created;
         let mut user = created;
-        let mut image = vec![0u16; 32768];
-        let mut len = image.len() as u32;
         let mut code = 0;
-        let okay = GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) != 0
-            && QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut len) != 0
-            && GetExitCodeProcess(handle, &mut code) != 0
-            && code == 259;
-        okay.then(|| Identity {
+        if GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) == 0
+            || GetExitCodeProcess(handle, &mut code) == 0
+            || code != 259
+        {
+            return None;
+        }
+        let mut stack_buf = [0u16; 512];
+        let mut len = stack_buf.len() as u32;
+        let image = if QueryFullProcessImageNameW(handle, 0, stack_buf.as_mut_ptr(), &mut len) != 0
+        {
+            String::from_utf16_lossy(&stack_buf[..len as usize])
+        } else if GetLastError() == ERROR_INSUFFICIENT_BUFFER {
+            let mut heap_buf = vec![0u16; 32768];
+            let mut heap_len = heap_buf.len() as u32;
+            if QueryFullProcessImageNameW(handle, 0, heap_buf.as_mut_ptr(), &mut heap_len) == 0 {
+                return None;
+            }
+            String::from_utf16_lossy(&heap_buf[..heap_len as usize])
+        } else {
+            return None;
+        };
+        Some(Identity {
             pid,
             created: ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64,
-            image: String::from_utf16_lossy(&image[..len as usize]),
+            image,
         })
     }
 }
@@ -416,16 +434,14 @@ fn parse_tcp_table_rows(
     let mut rows = Vec::with_capacity(n);
     for idx in 0..n {
         let base = table_offset + idx * row_size;
-        let port = u32::from_ne_bytes(
-            bytes[base + local_port_offset..base + local_port_offset + 4]
-                .try_into()
-                .unwrap(),
-        );
-        let pid = u32::from_ne_bytes(
-            bytes[base + owning_pid_offset..base + owning_pid_offset + 4]
-                .try_into()
-                .unwrap(),
-        );
+        let (Ok(port_bytes), Ok(pid_bytes)) = (
+            bytes[base + local_port_offset..base + local_port_offset + 4].try_into(),
+            bytes[base + owning_pid_offset..base + owning_pid_offset + 4].try_into(),
+        ) else {
+            continue;
+        };
+        let port = u32::from_ne_bytes(port_bytes);
+        let pid = u32::from_ne_bytes(pid_bytes);
         rows.push((port, pid));
     }
     rows

@@ -352,7 +352,11 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
                 }
                 ensure_not_held(op)?;
                 if op.needs_observation {return Err(observation_required(op));}
-                let mut params = json!({"operationId":op.id,"generation":op.generation,"tabId":tab}).as_object().cloned().expect("object");
+                let mut params = serde_json::Map::from_iter([
+                    ("operationId".into(), json!(op.id)),
+                    ("generation".into(), json!(op.generation)),
+                    ("tabId".into(), json!(tab)),
+                ]);
                 confirm_params(caller, &mut params);
                 reply_within(&mut params, DEFAULT_TIMEOUT);
                 let queued = state.registry.queue_command_for(&op.client_id,"browser.tabs.close",Value::Object(params),CommandClass::Write)?;

@@ -578,12 +578,12 @@ async fn run_as(
     };
     let mut outcome = if name == "browser_bookmarks" {
         // This read belongs to the selected browser profile, not a page operation.
-        let properties = def.schema["properties"].as_object().unwrap();
+        let properties = def.schema["properties"].as_object();
         let params = args
             .as_object()
-            .unwrap()
-            .iter()
-            .filter(|(key, _)| properties.contains_key(*key))
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| properties.is_some_and(|p| p.contains_key(*key)))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         match state
@@ -1396,11 +1396,11 @@ pub(super) async fn unobserved_follow_up(
 ) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
     // link click finish committing the next document before it is read.
-    let mut params =
-        json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS })
-            .as_object()
-            .cloned()
-            .expect("object");
+    let mut params = serde_json::Map::from_iter([
+        ("maxChars".into(), json!(1500)),
+        ("settleMs".into(), json!(6000)),
+        ("maxElements".into(), json!(FOLLOW_UP_MAX_ELEMENTS)),
+    ]);
     if let Some(offset) = element_offset {
         params.insert("elementOffset".into(), json!(offset));
     }

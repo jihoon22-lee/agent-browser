@@ -871,7 +871,7 @@ impl ServeClient {
             let send = tokio::select! {
                 biased;
                 _ = &mut cancel => {
-                    if queued { Self::cancel_request(&mut conn, req.id().unwrap()).await; }
+                    if queued && let Some(req_id) = req.id() { Self::cancel_request(&mut conn, req_id).await; }
                     return Ok(self.cancelled(name, &args, queued));
                 },
                 sent = async {
@@ -904,13 +904,25 @@ impl ServeClient {
             return Ok(self.failure(name, &args, false, "no", error));
         }
 
-        let ws = conn
-            .as_mut()
-            .expect("connection exists after a successful send");
+        let Some(ws) = conn.as_mut() else {
+            return Ok(self.failure(
+                name,
+                &args,
+                false,
+                "unknown",
+                RpcError::new(
+                    ErrorCode::BrowserDisconnected,
+                    Retry::Unsafe,
+                    "Bridge connection disappeared after send",
+                ),
+            ));
+        };
         let reply = tokio::select! {
             biased;
             _ = &mut cancel => {
-                Self::cancel_request(&mut conn, req.id().unwrap()).await;
+                if let Some(req_id) = req.id() {
+                    Self::cancel_request(&mut conn, req_id).await;
+                }
                 return Ok(self.cancelled(name, &args, true));
             },
             reply = tokio::time::timeout(REPLY_WAIT, async {

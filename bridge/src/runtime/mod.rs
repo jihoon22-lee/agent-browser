@@ -171,11 +171,11 @@ impl Manager {
         self
     }
     fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks
-            .lock_or_recover()
-            .entry(id.into())
-            .or_default()
-            .clone()
+        let mut locks = self.locks.lock_or_recover();
+        if locks.len() > 64 {
+            locks.retain(|k, v| k == id || Arc::strong_count(v) > 1);
+        }
+        locks.entry(id.into()).or_default().clone()
     }
     fn reserve_port(
         &self,
@@ -558,31 +558,28 @@ impl Manager {
         };
         // Recorded only when it is not the usual one, so a native launch writes the record it always did.
         record.mcp_server = (server_key != NATIVE_SERVER).then(|| server_key.to_string());
-        if profile.kind == Kind::Wsl {
-            if let Err(error) = self.persist(&record) {
-                self.terminate(profile, &record).await;
-                return Err(error);
+        // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
+        if let Err(error) = self.store.update(|config| {
+            config.reservations.remove(&profile.id);
+            if let Some(api) = record.api_version {
+                config.api_versions.insert(record.profile_id.clone(), api);
             }
-        } else {
-            // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
-            if let Err(error) = self.store.update(|config| {
-                config.reservations.remove(&profile.id);
-                config
-                    .runtimes
-                    .insert(record.profile_id.clone(), record.clone());
-                Ok(())
-            }) {
-                self.terminate(profile, &record).await;
-                return Err(error);
-            }
-            reservation.disarm();
+            config
+                .runtimes
+                .insert(record.profile_id.clone(), record.clone());
+            Ok(())
+        }) {
+            self.terminate(profile, &record).await;
+            return Err(error);
         }
+        reservation.disarm();
         drop(reservation);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let (mut exited, mut ended_early) = (false, false);
         // The last readiness check that failed. Without it every start failure read the same.
         let mut last_check = LastCheck::default();
         let mut mcp = McpStartup::default();
+        let mut polls = 0u32;
         loop {
             let inspection = match self.inspect(profile, &mut record).await {
                 Ok(value) => value,
@@ -659,8 +656,9 @@ impl Manager {
             if tokio::time::Instant::now() >= deadline {
                 break;
             }
+            polls = polls.saturating_add(1);
             tokio::time::sleep(Duration::from_millis(if profile.kind == Kind::Wsl {
-                1500
+                if polls <= 6 { 350 } else { 800 }
             } else {
                 400
             }))
@@ -1236,13 +1234,20 @@ impl Manager {
     }
 
     pub async fn status(&self, id: &str) -> Result<Value, RpcError> {
+        self.status_with_target(id).await.map(|(value, _)| value)
+    }
+
+    async fn status_with_target(
+        &self,
+        id: &str,
+    ) -> Result<(Value, Option<(String, Option<String>, Option<String>)>), RpcError> {
         let profile = self.profile(id)?;
         let lock = self.lock(id);
         let Ok(_guard) = lock.try_lock() else {
-            return Ok(starting(id, &profile));
+            return Ok((starting(id, &profile), None));
         };
         let Some(_operation) = self.try_operation_lock(id)? else {
-            return Ok(starting(id, &profile));
+            return Ok((starting(id, &profile), None));
         };
         let profile = self.profile(id)?; // Re-read under the cross-process lock before persisting ownership.
         if profile.kind == Kind::External {
@@ -1258,12 +1263,14 @@ impl Manager {
                 )
                 .await
                 {
-                    Ok(found) => {
-                        json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false})
-                    }
-                    Err(error) => {
-                        json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message})
-                    }
+                    Ok(found) => (
+                        json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
+                        Some((url, profile.username.clone(), profile.password.clone())),
+                    ),
+                    Err(error) => (
+                        json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
+                        None,
+                    ),
                 },
             );
         }
@@ -1274,7 +1281,7 @@ impl Manager {
                     let mut value = info(&profile, &record, "starting", false, &self.home);
                     value["wslProbe"] =
                         json!({"reason":"WSL_START_PENDING","exitCode":inspection.probe_code});
-                    return Ok(value);
+                    return Ok((value, None));
                 }
                 WslState::Unknown => {
                     let mut value = info(&profile, &record, "error", false, &self.home);
@@ -1284,7 +1291,7 @@ impl Manager {
                         diagnostics::wsl_probe_reason(inspection.probe_code)
                     ));
                     value["wslProbe"] = json!({"reason":diagnostics::wsl_probe_reason(inspection.probe_code),"exitCode":inspection.probe_code});
-                    return Ok(value);
+                    return Ok((value, None));
                 }
                 _ => {}
             }
@@ -1295,7 +1302,7 @@ impl Manager {
                     value["error"] = json!(
                         "Bridge MCP configuration changed. Stop this profile in Options, then start it again; its existing runtime was left running."
                     );
-                    return Ok(value);
+                    return Ok((value, None));
                 }
                 if let Ok(found) = health(
                     &record.base_url,
@@ -1311,6 +1318,11 @@ impl Manager {
                     record.api_version = Some(found.api_version);
                     record.capabilities = Some(found.capabilities);
                     let _ = self.persist_changed(&record);
+                    let target = (
+                        record.base_url.clone(),
+                        Some(record.username.clone()),
+                        Some(record.password.clone()),
+                    );
                     // All state mutations are finished; drop both profile and cross-process locks before the
                     // read-only MCP HTTP probe so Stop/Save/CLI stop-all are never blocked behind a slow /mcp.
                     drop(_operation);
@@ -1319,31 +1331,37 @@ impl Manager {
                         .await
                         .is_ok()
                     {
-                        return Ok(info(&profile, &record, "ready", false, &self.home));
+                        return Ok((
+                            info(&profile, &record, "ready", false, &self.home),
+                            Some(target),
+                        ));
                     }
                     let mut value = info(&profile, &record, "error", false, &self.home);
                     value["httpReady"] = json!(true);
                     value["error"] =
                         json!("OpenCode HTTP is available but browser MCP is not ready");
-                    return Ok(value);
+                    return Ok((value, Some(target)));
                 }
                 let mut value = info(&profile, &record, "error", false, &self.home);
                 value["error"] = json!(
                     "Owned runtime failed its authenticated HTTP or browser MCP readiness check"
                 );
-                return Ok(value);
+                return Ok((value, None));
             }
             if inspection.owned {
                 let mut value = info(&profile, &record, "error", false, &self.home);
                 value["error"] = json!(
                     "Owned process is running, but its listener ownership cannot be verified"
                 );
-                return Ok(value);
+                return Ok((value, None));
             }
             self.forget_ended(&profile, &record, &inspection.state)
                 .await;
         }
-        Ok(json!({"profileId":id,"state":"stopped","directory":profile.directory,"owned":false}))
+        Ok((
+            json!({"profileId":id,"state":"stopped","directory":profile.directory,"owned":false}),
+            None,
+        ))
     }
     /// Drops a record once nothing it owns is left, so a reboot does not keep blocking profile
     /// edits. WSL only on a confirmed Stopped/NotStarted state (its keeper is stopped first);
@@ -1447,20 +1465,45 @@ impl Manager {
                     continue;
                 }
             };
-            if profile.kind == Kind::Wsl {
-                let owner =
-                    process::windows_to_wsl(&self.home.join("diagnostic-probe").to_string_lossy());
-                let code = if let Some(owner) = owner {
-                    interop::preflight_code(&profile, &owner, "", true).await
-                } else {
-                    None
-                };
-                checks.push(json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}));
+            // Run independent read-only probes in parallel (cuts WSL doctor latency by ~3x).
+            let (wsl_check, install_check, status_res) = tokio::join!(
+                async {
+                    if profile.kind != Kind::Wsl {
+                        return None;
+                    }
+                    let owner = process::windows_to_wsl(
+                        &self.home.join("diagnostic-probe").to_string_lossy(),
+                    );
+                    let code = if let Some(owner) = owner {
+                        interop::preflight_code(&profile, &owner, "", true).await
+                    } else {
+                        None
+                    };
+                    Some(
+                        json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}),
+                    )
+                },
+                async {
+                    if profile.kind == Kind::External {
+                        None
+                    } else {
+                        Some(installation_check(&profile).await)
+                    }
+                },
+                self.status_with_target(&id),
+            );
+            if let Some(item) = wsl_check {
+                checks.push(item);
             }
-            if profile.kind != Kind::External {
-                checks.push(installation_check(&profile).await);
+            if let Some(item) = install_check {
+                checks.push(item);
             }
-            let status = self.status(&id).await.unwrap_or_else(|error| json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}));
+            let (status, verified_target) = status_res.unwrap_or_else(|error| {
+                (
+                    json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
+                    None,
+                )
+            });
             let mut check = json!({"id":"opencode","profileId":id,"status":if status["state"] == "ready" {"ok"} else if status["state"] == "stopped" || status["state"] == "starting" {"warning"} else {"error"},"message":status["error"].as_str().unwrap_or(status["state"].as_str().unwrap_or("unknown")),"runtime":status});
             if let Some(reason) = check["runtime"]["reason"].as_str() {
                 check["reason"] = json!(reason);
@@ -1471,9 +1514,12 @@ impl Manager {
             }
             if status["state"] == "ready" || status["httpReady"] == true {
                 let is_v2 = status["apiVersion"] == "v2";
-                let mcp = self
-                    .diagnostic_api(&profile, if is_v2 { "api/mcp" } else { "mcp" }, is_v2)
-                    .await;
+                // Reuse the single verified runtime target from status_with_target instead of re-running
+                // inspect() / wsl.exe three more times, and query diagnostic endpoints concurrently.
+                let target = match verified_target {
+                    Some(t) => Ok(t),
+                    None => self.diagnostic_target(&profile).await,
+                };
                 // A managed runtime is checked under the key it was started with; an external one under `browser`.
                 let server = self
                     .store
@@ -1487,57 +1533,107 @@ impl Manager {
                             .map(|record| record.mcp_key().to_string())
                     })
                     .unwrap_or_else(|| NATIVE_SERVER.into());
+                let (mcp, providers_ok, provider_count, model_count) = match target {
+                    Err(error) => (Err(error), false, 0, 0),
+                    Ok((ref base, ref username, ref password)) => {
+                        if is_v2 {
+                            let (mcp, providers, models) = tokio::join!(
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "api/mcp",
+                                    true
+                                ),
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "api/provider",
+                                    true
+                                ),
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "api/model",
+                                    true
+                                ),
+                            );
+                            let p_count = providers
+                                .as_ref()
+                                .ok()
+                                .and_then(|v| v["data"].as_array())
+                                .map_or(0, Vec::len);
+                            let m_count = models
+                                .as_ref()
+                                .ok()
+                                .and_then(|v| v["data"].as_array())
+                                .map_or(0, |items| {
+                                    items
+                                        .iter()
+                                        .filter(|m| {
+                                            m["enabled"] != false && m["status"] != "deprecated"
+                                        })
+                                        .count()
+                                });
+                            (mcp, providers.is_ok() || models.is_ok(), p_count, m_count)
+                        } else {
+                            let (mcp, providers) = tokio::join!(
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "mcp",
+                                    false
+                                ),
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "provider",
+                                    false
+                                ),
+                            );
+                            let (p_count, m_count) = providers
+                                .as_ref()
+                                .map(|value| {
+                                    let connected =
+                                        value["connected"].as_array().cloned().unwrap_or_default();
+                                    let count = value["all"]
+                                        .as_array()
+                                        .map(|providers| {
+                                            providers
+                                                .iter()
+                                                .filter(|provider| {
+                                                    connected.contains(&provider["id"])
+                                                })
+                                                .map(|provider| {
+                                                    provider["models"]
+                                                        .as_object()
+                                                        .map_or(0, |models| models.len())
+                                                })
+                                                .sum::<usize>()
+                                        })
+                                        .unwrap_or(0);
+                                    (connected.len(), count)
+                                })
+                                .unwrap_or((0, 0));
+                            (mcp, providers.is_ok(), p_count, m_count)
+                        }
+                    }
+                };
                 checks.push(diagnostics::mcp_check(
                     &id,
                     profile.kind != Kind::External,
                     &server,
                     mcp.as_ref(),
                 ));
-                let (providers_ok, provider_count, model_count) = if is_v2 {
-                    let providers = self.diagnostic_api(&profile, "api/provider", true).await;
-                    let models = self.diagnostic_api(&profile, "api/model", true).await;
-                    let p_count = providers
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v["data"].as_array())
-                        .map_or(0, Vec::len);
-                    let m_count = models
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v["data"].as_array())
-                        .map_or(0, |items| {
-                            items
-                                .iter()
-                                .filter(|m| m["enabled"] != false && m["status"] != "deprecated")
-                                .count()
-                        });
-                    (providers.is_ok() || models.is_ok(), p_count, m_count)
-                } else {
-                    let providers = self.diagnostic_api(&profile, "provider", false).await;
-                    let (p_count, m_count) = providers
-                        .as_ref()
-                        .map(|value| {
-                            let connected =
-                                value["connected"].as_array().cloned().unwrap_or_default();
-                            let count = value["all"]
-                                .as_array()
-                                .map(|providers| {
-                                    providers
-                                        .iter()
-                                        .filter(|provider| connected.contains(&provider["id"]))
-                                        .map(|provider| {
-                                            provider["models"]
-                                                .as_object()
-                                                .map_or(0, |models| models.len())
-                                        })
-                                        .sum::<usize>()
-                                })
-                                .unwrap_or(0);
-                            (connected.len(), count)
-                        })
-                        .unwrap_or((0, 0));
-                    (providers.is_ok(), p_count, m_count)
-                };
                 checks.push(json!({"id":"model","profileId":id,"status":"warning","message":if providers_ok {"Configured model metadata was read; inference is untested and delegated to the user after deployment"} else {"Provider metadata is unavailable; no inference or provider request was attempted"},"providerCount":provider_count,"modelCount":model_count,"inferenceTested":false}));
             } else {
                 checks.push(json!({"id":"mcp","profileId":id,"status":"warning","message":"MCP was not checked because OpenCode is not ready; doctor does not start it"}));
@@ -1547,18 +1643,16 @@ impl Manager {
         Ok(json!({"ok":checks.iter().all(|check| check["status"] != "error"),"checks":checks}))
     }
 
-    async fn diagnostic_api(
+    async fn diagnostic_target(
         &self,
         profile: &Profile,
-        path: &str,
-        v2: bool,
-    ) -> Result<Value, RpcError> {
-        let (base, username, password) = if profile.kind == Kind::External {
-            (
+    ) -> Result<(String, Option<String>, Option<String>), RpcError> {
+        if profile.kind == Kind::External {
+            Ok((
                 profile.external_url()?.to_string(),
                 profile.username.clone(),
                 profile.password.clone(),
-            )
+            ))
         } else {
             // Inspection can record the listener: never race Stop or a profile edit with that write.
             let lock = self.lock(&profile.id);
@@ -1578,38 +1672,31 @@ impl Manager {
             if !self.inspect(profile, &mut record).await?.listener {
                 return Err(failure("Runtime ownership cannot be verified"));
             }
-            (
+            Ok((
                 record.base_url,
                 Some(record.username),
                 Some(record.password),
-            )
-        };
-        let client = http_client(&base)?;
-        let mut url = reqwest::Url::parse(&format!("{}/{}", base.trim_end_matches('/'), path))
-            .map_err(|_| invalid("Invalid runtime API URL"))?;
-        if v2 {
-            url.query_pairs_mut()
-                .append_pair("location[directory]", &profile.directory);
-        } else {
-            url.query_pairs_mut()
-                .append_pair("directory", &profile.directory);
+            ))
         }
-        let mut request = client.get(url).timeout(Duration::from_secs(12));
-        if let Some(password) = password.filter(|value| !value.is_empty()) {
-            request = request.basic_auth(
-                username.unwrap_or_else(|| "opencode".into()),
-                Some(password),
-            );
-        }
-        let response = request.send().await.map_err(|error| {
-            failure("Runtime diagnostic API is unavailable")
-                .with_details(json!({"reason":if error.is_timeout() {"timeout"} else {"network"}}))
-        })?;
-        if !response.status().is_success() {
-            return Err(failure("Runtime diagnostic API returned an error")
-                .with_details(json!({"httpStatus":response.status().as_u16()})));
-        }
-        limited_json(response, 8 * 1024 * 1024).await
+    }
+
+    #[cfg(test)]
+    async fn diagnostic_api(
+        &self,
+        profile: &Profile,
+        path: &str,
+        v2: bool,
+    ) -> Result<Value, RpcError> {
+        let (base, username, password) = self.diagnostic_target(profile).await?;
+        diagnostic_http(
+            &base,
+            username.as_deref(),
+            password.as_deref(),
+            &profile.directory,
+            path,
+            v2,
+        )
+        .await
     }
 
     pub async fn attach(&self, id: &str, origin: &str) -> Result<(), RpcError> {
@@ -1901,6 +1988,38 @@ fn api_warning(choice: ApiChoice, restart: Option<Restart>) -> Option<String> {
         ),
     })
 }
+async fn diagnostic_http(
+    base: &str,
+    username: Option<&str>,
+    password: Option<&str>,
+    directory: &str,
+    path: &str,
+    v2: bool,
+) -> Result<Value, RpcError> {
+    let client = http_client(base)?;
+    let mut url = reqwest::Url::parse(&format!("{}/{}", base.trim_end_matches('/'), path))
+        .map_err(|_| invalid("Invalid runtime API URL"))?;
+    if v2 {
+        url.query_pairs_mut()
+            .append_pair("location[directory]", directory);
+    } else {
+        url.query_pairs_mut().append_pair("directory", directory);
+    }
+    let mut request = client.get(url).timeout(Duration::from_secs(12));
+    if let Some(password) = password.filter(|value| !value.is_empty()) {
+        request = request.basic_auth(username.unwrap_or("opencode"), Some(password));
+    }
+    let response = request.send().await.map_err(|error| {
+        failure("Runtime diagnostic API is unavailable")
+            .with_details(json!({"reason":if error.is_timeout() {"timeout"} else {"network"}}))
+    })?;
+    if !response.status().is_success() {
+        return Err(failure("Runtime diagnostic API returned an error")
+            .with_details(json!({"httpStatus":response.status().as_u16()})));
+    }
+    limited_json(response, 8 * 1024 * 1024).await
+}
+
 async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     let mut env = profile.env.clone().unwrap_or_default();
     let executable = profile.executable.as_deref().unwrap_or_default();

@@ -235,15 +235,20 @@ async fn read(
     timeout: Duration,
 ) -> Result<Listing, Box<ToolOutcome>> {
     let settle_ms = ((timeout.as_millis() as u64) / 2).min(6000);
-    let mut params = json!({"maxChars": 200, "maxElements": 150, "settleMs": settle_ms});
+    let mut params = serde_json::Map::from_iter([
+        ("maxChars".into(), json!(200)),
+        ("maxElements".into(), json!(150)),
+        ("settleMs".into(), json!(settle_ms)),
+        ("includeText".into(), json!(false)),
+    ]);
     if let Some(query) = query {
-        params["query"] = json!(clip(query));
+        params.insert("query".into(), json!(clip(query)));
     }
     let queued = queue_operation_tool(
         state,
         op_id,
         "browser.snapshot",
-        params.as_object().cloned().expect("object"),
+        params,
         CommandClass::Read,
         timeout,
     )
@@ -317,18 +322,26 @@ pub(super) async fn resolve(
             if !reused {
                 *kept = Some(read(state, op_id, tool, None, timeout).await?);
             }
-            let mut picked = pick(kept.as_ref().expect("read"), tool, &text);
+            let mut picked = match kept.as_ref() {
+                Some(snap) => pick(snap, tool, &text),
+                None => Err(RpcError::new(
+                    ErrorCode::Internal,
+                    Retry::Safe,
+                    "Missing find snapshot",
+                )),
+            };
             let left_after_first = timeout.saturating_sub(started.elapsed());
             if picked.is_err()
                 && reused
-                && kept.as_ref().expect("read").complete
+                && kept.as_ref().is_some_and(|snap| snap.complete)
                 && left_after_first >= Duration::from_millis(500)
             {
-                *kept = Some(read(state, op_id, tool, None, left_after_first).await?);
-                picked = pick(kept.as_ref().expect("read"), tool, &text);
+                let fresh = read(state, op_id, tool, None, left_after_first).await?;
+                picked = pick(&fresh, tool, &text);
+                *kept = Some(fresh);
             }
             let left_for_query = timeout.saturating_sub(started.elapsed());
-            if !kept.as_ref().expect("read").complete
+            if kept.as_ref().is_some_and(|snap| !snap.complete)
                 && picked.is_err()
                 && left_for_query >= Duration::from_millis(500)
             {
@@ -339,10 +352,11 @@ pub(super) async fn resolve(
                 );
             }
             // The read by query lists nothing near the name; the batch's own listing may.
-            let kept = kept.as_ref().expect("read");
             picked.map_err(|error| {
-                if bare_miss(&error) {
-                    with_closest(error, kept, tool, &text)
+                if bare_miss(&error)
+                    && let Some(snap) = kept.as_ref()
+                {
+                    with_closest(error, snap, tool, &text)
                 } else {
                     error
                 }
@@ -351,11 +365,10 @@ pub(super) async fn resolve(
     };
     let element =
         picked.map_err(|error| Box::new(ToolOutcome::failure(tool, Some(op_id), true, error)))?;
-    let fields = args
-        .as_object_mut()
-        .expect("validated arguments are an object");
-    fields.remove("find");
-    fields.insert("ref".into(), element["ref"].clone());
+    if let Some(fields) = args.as_object_mut() {
+        fields.remove("find");
+        fields.insert("ref".into(), element["ref"].clone());
+    }
     Ok(json!({"ref": element["ref"], "role": element["role"], "name": element["name"]}))
 }
 

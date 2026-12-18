@@ -281,6 +281,14 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
                 "Wait for refGone separately from field or element checks",
             ));
         }
+        for key in ["text", "textGone", "urlIncludes"] {
+            if args[key]
+                .as_str()
+                .is_some_and(|s| s.encode_utf16().count() > 2000)
+            {
+                return Err(invalid(format!("{key} must be at most 2000 characters")));
+            }
+        }
         for key in ["value", "option", "element", "elementGone"] {
             if args[key].as_str().is_some_and(|s| {
                 s.encode_utf16().count() > 2000
@@ -300,8 +308,12 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
     }
     match name {
         "browser_tabs" => match args["action"].as_str() {
-            Some("new") if args["url"].as_str().is_some_and(|url| url != "about:blank") => {
-                check_url(args["url"].as_str().unwrap())
+            Some("new") => {
+                if let Some(url) = args["url"].as_str().filter(|url| *url != "about:blank") {
+                    check_url(url)
+                } else {
+                    Ok(())
+                }
             }
             Some("switch") if args["tabId"].as_i64().is_none() => {
                 Err(invalid("action=switch requires `tabId`"))
