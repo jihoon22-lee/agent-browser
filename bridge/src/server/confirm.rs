@@ -1,8 +1,9 @@
 //! Asking the user to confirm an action the browser refused, for MCP clients that can ask
 //! (2026-07-28 input-required retry; measured on OpenCode 2.4.5 and 2.5.1).
 //!
-//! Only two refusals can be confirmed: closing a tab whose form was edited, and leaving a page
-//! through a leave-page dialog this request caused. Serve tells the browser it may mark such a
+//! Only three refusals can be confirmed: closing a tab whose form was edited, leaving a page
+//! through a leave-page dialog this request caused, and an optional high-risk submit/delete click
+//! when the user enabled high-risk pre-confirmation. Serve tells the browser it may mark such a
 //! refusal (`mayConfirm`) only for a call of the open panel request from a client that can ask.
 //! The refusal and the facts the browser refused on are kept under a random single-use handle; the
 //! MCP proxy asks the user and the client calls again with the handle and the answer. Only an
@@ -87,11 +88,13 @@ impl Confirmations {
     }
 }
 
-/// The two refusals a user can confirm, and the tool each belongs to.
+/// The refusals a user can confirm, and the tool each belongs to.
 pub fn kind_fits(marker: &Value, tool: &str) -> bool {
     matches!(
         (marker["kind"].as_str(), tool),
-        (Some("closeUnsaved"), "browser_tabs") | (Some("leavePage"), "browser_dialog")
+        (Some("closeUnsaved"), "browser_tabs")
+            | (Some("leavePage"), "browser_dialog")
+            | (Some("highRiskClick"), "browser_click")
     )
 }
 
@@ -100,6 +103,9 @@ pub fn confirmable_call(tool: &str, args: &Value) -> bool {
     match tool {
         "browser_tabs" => args["action"] == "close",
         "browser_dialog" => args["action"] == "respond" && args["accept"] == true,
+        "browser_click" => {
+            (args["mode"].is_null() || args["mode"] == "click") && args["newTab"] != true
+        }
         _ => false,
     }
 }
@@ -159,6 +165,16 @@ pub fn question(marker: &Value) -> String {
             Some(site) => format!("AgentBrowser가 {site} 페이지를 나가려고 합니다. 페이지가 나가기 전에 확인을 요청했고, 나가면 저장하지 않은 내용이 사라질 수 있습니다. 페이지를 나갈까요?"),
             None => "AgentBrowser가 이 페이지를 나가려고 합니다. 페이지가 나가기 전에 확인을 요청했고, 나가면 저장하지 않은 내용이 사라질 수 있습니다. 페이지를 나갈까요?".into(),
         },
+        Some("highRiskClick") => {
+            let action = match marker["risk"].as_str() {
+                Some("delete") => "삭제·제거 성격의 버튼",
+                _ => "제출·결제 성격의 버튼",
+            };
+            match site {
+                Some(site) => format!("AgentBrowser가 {site} 페이지에서 {action}을 클릭하려고 합니다. 고위험 액션 사전 확인 모드가 켜져 있어 실행 전 확인을 요청합니다. 계속 진행할까요?"),
+                None => format!("AgentBrowser가 이 페이지에서 {action}을 클릭하려고 합니다. 고위험 액션 사전 확인 모드가 켜져 있어 실행 전 확인을 요청합니다. 계속 진행할까요?"),
+            }
+        }
         _ => match site {
             Some(site) => format!("AgentBrowser가 {site} 탭을 닫으려고 합니다. 이 탭에는 저장하지 않은 입력이 있을 수 있고, 닫으면 사라집니다. 탭을 닫을까요?"),
             None => "AgentBrowser가 이 탭을 닫으려고 합니다. 이 탭에는 저장하지 않은 입력이 있을 수 있고, 닫으면 사라집니다. 탭을 닫을까요?".into(),
@@ -309,11 +325,19 @@ mod tests {
             "a batch may have run earlier steps"
         );
         assert!(
+            confirmable_call("browser_click", &json!({"ref":"e1"}))
+                && confirmable_call("browser_click", &json!({"ref":"e1","mode":"click"}))
+                && !confirmable_call("browser_click", &json!({"ref":"e1","mode":"hover"}))
+                && !confirmable_call("browser_click", &json!({"ref":"e1","newTab":true}))
+        );
+        assert!(
             kind_fits(&json!({"kind":"closeUnsaved"}), "browser_tabs")
                 && kind_fits(&json!({"kind":"leavePage"}), "browser_dialog")
+                && kind_fits(&json!({"kind":"highRiskClick"}), "browser_click")
         );
         assert!(
             !kind_fits(&json!({"kind":"leavePage"}), "browser_tabs")
+                && !kind_fits(&json!({"kind":"highRiskClick"}), "browser_tabs")
                 && !kind_fits(&json!({"kind":"other"}), "browser_dialog")
         );
     }
@@ -347,6 +371,16 @@ mod tests {
         assert!(
             leave.contains("127.0.0.1:9000") && leave.contains("페이지를 나갈까요"),
             "{leave}"
+        );
+        let high_risk = question(
+            &json!({"kind":"highRiskClick","risk":"delete","url":"https://shop.example/items/99?secret=1"}),
+        );
+        assert!(
+            high_risk.contains("shop.example")
+                && high_risk.contains("삭제·제거")
+                && !high_risk.contains("secret")
+                && !high_risk.contains("items"),
+            "{high_risk}"
         );
         let odd = question(&json!({"kind":"closeUnsaved","url":"https://evil.example\u{202e}/"}));
         assert!(

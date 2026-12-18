@@ -10,6 +10,7 @@ import { AdvancedSetting } from "./AdvancedSetting";
 import { WebMcpSetting } from "./WebMcpSetting";
 import { CodeModeSetting } from "./CodeModeSetting";
 import { TrustedInputSetting } from "./TrustedInputSetting";
+import { ConfirmHighRiskSetting } from "./ConfirmHighRiskSetting";
 import { ConcurrentSetting } from "./ConcurrentSetting";
 import { TabGroupsPermission } from "./TabGroupsPermission";
 import { THEMES, themeNames, useTheme } from "../theme/themes";
@@ -105,6 +106,7 @@ export function App() {
     <BookmarksPermission />
     <ConcurrentSetting />
     <TrustedInputSetting />
+    <ConfirmHighRiskSetting />
     <AdvancedSetting />
     <WebMcpSetting />
     <CodeModeSetting connected={connected} />

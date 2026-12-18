@@ -115,7 +115,7 @@ function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
     return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
 }
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean,confirmHighRisk?:()=>boolean) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -645,7 +645,11 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 run.confirmed = opened;
                 return waitInOpenedTab(created.id, expected, run, opened);
             }
-            const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS } : p, run);
+            const baseParams = file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl }
+                : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS }
+                : p;
+            const clickParams = req.method === 'browser.click' && confirmHighRisk?.() ? { ...baseParams, confirmHighRisk: true } : baseParams;
+            const result = await send(tabId, frame, req.method.slice('browser.'.length), clickParams, run);
             if(result?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;
             return expected ? waitForConditions(tabId,frame,expected,run,result,tab.url) : result;

@@ -34,11 +34,12 @@ const recovery=inputRecovery(chrome.storage.session,realChromeApi.listFrames);
 chrome.tabs.onRemoved.addListener(tabId=>{void recovery.removeTab(tabId).catch(()=>{});});
 const trusted = trustedInput(debuggerApi,()=>advancedEnabled&&advancedAvailable(),recovery);
 // Page WebMCP tools (experimental, off by default) have their own setting and need no debugger.
-let trustedEnabled = false, webmcpEnabled = false, ownClientId: string | undefined;
-const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "webmcp", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, webmcp, clientId }) => {
+let trustedEnabled = false, webmcpEnabled = false, confirmHighRiskEnabled = false, ownClientId: string | undefined;
+const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "webmcp", "confirmHighRisk", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, webmcp, confirmHighRisk, clientId }) => {
   advancedEnabled = advanced === true;
   trustedEnabled = on === true;
   webmcpEnabled = webmcp === true;
+  confirmHighRiskEnabled = confirmHighRisk === true;
   if (typeof clientId === "string") ownClientId = clientId;
 }).catch(() => {});
 // The person holding the browser (paused operation) gets every tab back, debugger detached.
@@ -78,7 +79,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
   // Only the panel request that holds the browser now; its files are forgotten when it ends.
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
   return attachmentFor(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
-},advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled);
+},advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled,()=>confirmHighRiskEnabled);
 let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
 let liveOperations: LiveOperation[] = [], waiting = false;
@@ -166,6 +167,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     syncTrusted(); syncGroups(); refreshMarkers(); reportTools();
   }
   if (area === "local" && changes.webmcp) { webmcpEnabled = changes.webmcp.newValue === true; reportTools(); }
+  if (area === "local" && changes.confirmHighRisk) { confirmHighRiskEnabled = changes.confirmHighRisk.newValue === true; }
   if (area === "local" && (changes.pairingToken || changes.bridgeUrl)) { void ready.then(() => { conn.stop(); conn.start(); }); }
 });
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -255,7 +257,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     conn.pairWithCode(msg.code).then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: error instanceof ProtocolError ? error.toRpc() : { code: "INTERNAL", message: String(error), retry: "never" } }));
     return true;
   }
-  if (msg?.kind === "reconnect") { conn.stop(); conn.start(); sendResponse({ ok: true }); return; }
+  if (msg?.kind === "reconnect") { void ready.then(() => { conn.stop(); conn.start(); }); sendResponse({ ok: true }); return; }
   if (msg?.kind === "profiles-changed") { sendResponse({ ok: true }); return; }
   if (msg?.kind === "get-conn-status") { sendResponse(lastStatus); return; }
   if (msg?.kind === "browser-context" && ["current-tab", "selection"].includes(msg.reference)) {

@@ -1001,13 +1001,13 @@ async fn run_operation_tool(
     {
         params.insert("panelRequestId".into(), json!(request));
     }
-    if name == "browser_dialog" {
+    if matches!(name, "browser_dialog" | "browser_click") {
         confirm_params(caller, &mut params);
     }
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
     let mut resolved = resolved;
-    let mut outcome = loop {
+    let mut outcome = {
         let timeout = match budget {
             Some(limit) => {
                 let remaining = limit.saturating_sub(started.elapsed());
@@ -1065,7 +1065,6 @@ async fn run_operation_tool(
             {
                 params.insert("ref".into(), json!(fresh_ref));
                 resolved = fresh;
-                // Only one retry: mark by_name false by breaking after the second attempt.
                 let retry_queued = match queue_operation_tool(
                     state,
                     op_id,
@@ -1078,7 +1077,7 @@ async fn run_operation_tool(
                     Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
                 };
                 let retry_origin = retry_queued.origin.clone();
-                break finish(
+                finish(
                     state,
                     name,
                     op_id,
@@ -1086,10 +1085,13 @@ async fn run_operation_tool(
                     &retry_origin,
                     retry_queued.wait().await,
                     !caller.defer_observation,
-                );
+                )
+            } else {
+                attempt
             }
+        } else {
+            attempt
         }
-        break attempt;
     };
     if !resolved.is_null() {
         with_resolved(&mut outcome, resolved);
