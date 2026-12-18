@@ -39,3 +39,10 @@ it('abort while child navigation is pending removes every listener and cannot ad
   const result=tracking.finish();const rejected=expect(result).rejects.toThrow('stopped');await vi.advanceTimersByTimeAsync(100);controller.abort(Error('stopped'));await rejected;
   expect(w.targets.size+w.removed.size+w.updated.size).toBe(0);
 });
+it('skips the 100ms grace timer when graceMs is 0',async()=>{
+  const w=fixture(),tracking=trackCreatedTabs(w.api,1,0,new AbortController().signal);
+  w.tab(9);w.opened(9);
+  const result=await tracking.finish(0);
+  expect(result).toMatchObject({openedTabs:[{tabId:9,sourceTabId:1,sourceFrameId:0}]});
+  expect(vi.getTimerCount()).toBe(0);
+});

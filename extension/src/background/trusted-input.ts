@@ -166,12 +166,21 @@ export function trustedInput(api: DebuggerApi, advanced = () => false, recovery?
   async function sameDocument(h:Held){return !h.document||await recovery!.current(h.document);}
   async function sendInput(tabId:number,method:string,params:Record<string,unknown>) {
     const held=heldInputs.get(tabId);
-    if(!held||!owns(held)||!await sameDocument(held))throw new InputNotDelivered('The input document or debugger session changed.',true);
+    if(!held||!owns(held)||!await sameDocument(held)){
+      if(held&&owns(held)&&method==='Input.dispatchMouseEvent'&&params.type==='mouseReleased'&&held.mouse&&!held.mouse.buttons&&held.document?.sourceDocumentId&&held.document.sourceDocumentId!==held.document.documentId){
+        const topStillLive=await recovery!.current({tabId:held.document.tabId,documentId:held.document.documentId}).catch(()=>false);
+        if(topStillLive&&!openDialogs.has(tabId)){
+          try{await api.send(tabId,'Input.dispatchMouseEvent',{...held.mouse,type:'mouseReleased',buttons:0});held.mouse=undefined;}catch{}
+        }
+      }
+      throw new InputNotDelivered('The input document or debugger session changed.',true);
+    }
     const keyDown=method==='Input.dispatchKeyEvent'&&params.type==='keyDown';
     const mouseDown=method==='Input.dispatchMouseEvent'&&params.type==='mousePressed';
-    if((keyDown||mouseDown)&&!held.lease&&held.document){await recovery!.begin(held.document,held.id);held.lease=true;}
+    let beganLease = false;
+    if((keyDown||mouseDown)&&!held.lease&&held.document){await recovery!.begin(held.document,held.id);held.lease=true;beganLease=true;}
     // Persistence and document checks may yield. Never send a new down after cancellation.
-    if(!owns(held)||!await sameDocument(held))throw new InputNotDelivered('The input document changed before dispatch.',true);
+    if(!owns(held)||(beganLease&&!await sameDocument(held)))throw new InputNotDelivered('The input document changed before dispatch.',true);
     const cleanup=held.cleanupDeadline!==undefined;
     if(!cleanup&&!await held.active('continue'))throw new InputNotDelivered('The input ended before dispatch.',true);
     if(!current.enabled||!current.operationTabs.includes(tabId)||!cleanup&&(dialogEpoch.get(tabId)??0)!==held.epoch)throw new InputNotDelivered('The input was interrupted before dispatch.',true);

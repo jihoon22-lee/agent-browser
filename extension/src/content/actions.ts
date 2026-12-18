@@ -230,46 +230,64 @@ function focusFromPointer(el: Element) {
 }
 const activeIn = (el: Element) => (el.getRootNode() as Document | ShadowRoot).activeElement;
 
-type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { delivered(): void };
+type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { delivered(): void; cancel(): void; observedMs(): number };
 /** Watches the page from now until `ms` after the input was delivered. DOM input is delivered at
  * once. Trusted input makes a round trip through the debugger first: with `inTransit` the window
  * is counted from `delivered()`, so a slow round trip cannot use it up before the page reacts. */
 function observeChanges(ms: number, signal: AbortSignal, inTransit = false, earlyText = false): Changes {
   const startUrl = location.href;
-  let mutated = false, delivered = () => {};
+  let mutated = false, delivered = () => {}, cancel = () => {};
+  let deliveredAt: number | undefined, observed = 0;
   const changes = new Promise<{ urlChanged: boolean; domChanged: boolean }>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined, early: ReturnType<typeof setTimeout> | undefined, finished = false;
+    let sawEarlyTextAt: number | undefined;
     const mo = observePage(records => {
       mutated = true;
-      mo.disconnect();
       // Attribute changes alone (focus styles, aria-busy) often precede a result.
       // Shorten only the first window after visible text is delivered, never
-      // while native input is still in flight or an explicit condition is set.
-      if (!ms || !earlyText || timer === undefined || document.querySelector('[aria-busy="true"]')) return;
+      // while an explicit condition is set. Keep observing attribute-only mutations
+      // so text arriving in a later microtask/frame still triggers early exit.
+      if (!ms || !earlyText) { mo.disconnect(); return; }
+      if (document.querySelector('[aria-busy="true"]')) return;
       const hasText = (node: Node) => {
         const owner = node instanceof Element ? node : node.parentElement;
         return owner && node.isConnected && !owner.closest("style,script,template,noscript") &&
           isRendered(owner, {checkLayout:false}) && !!node.textContent?.trim();
       };
       if (records.some(record => record.type === "characterData" ? hasText(record.target)
-        : record.type === "childList" && Array.from(record.addedNodes).some(hasText))) early = setTimeout(finish, 125);
+        : record.type === "childList" && Array.from(record.addedNodes).some(hasText))) {
+        mo.disconnect();
+        if (timer !== undefined) {
+          if (!early) early = setTimeout(finish, 125);
+        } else if (sawEarlyTextAt === undefined) {
+          sawEarlyTextAt = Date.now();
+        }
+      }
     });
     const done = () => { finished = true; mo.disconnect(); clearTimeout(timer); clearTimeout(early); signal.removeEventListener("abort", abort); };
     const finish = () => {
       if (finished) return;
       if (!mutated) mutated = mo.refresh();
+      observed = deliveredAt !== undefined ? Math.max(0, Date.now() - deliveredAt) : 0;
       done();
       resolve({ urlChanged: location.href !== startUrl, domChanged: mutated });
     };
     const abort = () => { done(); reject(cancellationError(true)); };
+    cancel = () => { if (!finished) { done(); resolve({ urlChanged: location.href !== startUrl, domChanged: mutated }); } };
     delivered = () => {
       if (finished || timer !== undefined) return;
-      timer = setTimeout(finish, ms);
+      deliveredAt = Date.now();
+      if (sawEarlyTextAt !== undefined && ms > 0 && earlyText && !document.querySelector('[aria-busy="true"]')) {
+        const remaining = Math.max(0, 125 - (deliveredAt - sawEarlyTextAt));
+        timer = setTimeout(finish, Math.min(ms, remaining));
+      } else {
+        timer = setTimeout(finish, ms);
+      }
     };
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort(); else if (!inTransit) delivered();
   });
-  return Object.assign(changes, { delivered: () => delivered() });
+  return Object.assign(changes, { delivered: () => delivered(), cancel: () => cancel(), observedMs: () => observed });
 }
 
 function verificationValue(value: string) {
@@ -524,12 +542,28 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
       const unmark = highlight(el);
+      const quietBefore = quietState(el);
       const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger, mode === "click");
       void changes.then(unmark, unmark);
+      const outcome = async () => {
+        const seen = await changes;
+        const quiet = quietState(el).every((value, index) => value === quietBefore[index]);
+        // A toggle changes no markup: say which state the click left, so the model need not read the page again.
+        const left = { ...seen, ...toggleState(el) };
+        const verified = !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...left, noEffect: true } : left;
+        return { verified, quietChanged: !quiet };
+      };
+      const meta = (quietChanged: boolean) => ({
+        ...(changes.observedMs() > 0 ? { observedMs: changes.observedMs() } : {}),
+        ...(quietChanged ? { quietChanged: true } : {}),
+      });
       let trustedReason: string | undefined;
       if (viaDebugger) {
         const answer = await requestTrusted(String(p.requestId ?? ""), "click", { ref:p.ref, x: point.clientX, y: point.clientY, ...modeNote }).finally(changes.delivered);
-        if (answer.ok) return { executed: true, verified: { ...await changes, ...modeNote, trusted: true, ...trustedDetails(answer), ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        if (answer.ok) {
+          const { verified, quietChanged } = await outcome();
+          return { executed: true, ...meta(quietChanged), verified: { ...verified, ...modeNote, trusted: true, ...trustedDetails(answer), ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        }
         assertTrustedFallback(answer, p, signal);
         if (!answer.ok) trustedReason = answer.reason;
       }
@@ -546,16 +580,6 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const under = (at: Point = point): Element => { const top = hasLayout() ? topAt(at) : null; return top && top !== el && composedContains(el, top) && ownHit(top, el) ? top : el; };
       const pointer = (type: string, init: Record<string, unknown>) =>
         under().dispatchEvent(new (type.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent)(type, {...base,pointerId:1,pointerType:'mouse',isPrimary:true,...init}));
-      // Nothing observable happened: say so instead of leaving a bare "executed". (With waitFor the
-      // caller's own condition decides, and the observation window is not kept open.)
-      const quietBefore = quietState(el);
-      const outcome = async () => {
-        const seen = await changes;
-        const quiet = quietState(el).every((value, index) => value === quietBefore[index]);
-        // A toggle changes no markup: say which state the click left, so the model need not read the page again.
-        const left = { ...seen, ...toggleState(el) };
-        return !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...left, noEffect: true } : left;
-      };
       if (mode === "hover") {
         // enter events do not bubble: like a pointer arriving from outside, enter each ancestor, outermost first.
         const chain: Element[] = [];
@@ -564,7 +588,8 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           if (!type.endsWith("enter")) { pointer(type, { buttons: 0, detail: 0 }); continue; }
           for (const node of chain) node.dispatchEvent(new (type.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent)(type, {...base,buttons:0,detail:0,bubbles:false,pointerId:1,pointerType:'mouse',isPrimary:true}));
         }
-        return { executed: true, verified: { ...await outcome(), ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
+        const { verified, quietChanged } = await outcome();
+        return { executed: true, ...meta(quietChanged), verified: { ...verified, ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
       }
       const button = mode === "right" ? 2 : 0;
       const checkTarget = (): Point => {
@@ -603,7 +628,8 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           under(again).dispatchEvent(new MouseEvent('dblclick',{...base,...again,buttons:0,detail:2}));
         }
       }
-      return { executed: true, verified: { ...await outcome(), ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
+      const { verified, quietChanged } = await outcome();
+      return { executed: true, ...meta(quietChanged), verified: { ...verified, ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
     }
     case "fill": {
       const el = resolveRef(String(p.ref));
@@ -730,18 +756,24 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         const { key, modifiers } = keyOf(p);
         const answer = await requestTrusted(String(p.requestId ?? ""), "key", {ref:p.ref, key, ...(modifiers.length ? { modifiers } : {}) }).finally(changes.delivered);
         // The browser itself performs the key's default action; nothing is emulated here.
-        if (answer.ok) return { executed: true, verified: { key, ...(modifiers.length ? { modifiers } : {}), trusted: true, ...trustedDetails(answer), ...await changes, ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        if (answer.ok) {
+          const seen = await changes;
+          return { executed: true, ...(changes.observedMs() > 0 ? { observedMs: changes.observedMs() } : {}), verified: { key, ...(modifiers.length ? { modifiers } : {}), trusted: true, ...trustedDetails(answer), ...seen, ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        }
         // Do not wait 500ms on an undispatched fallback before running the synthetic press.
+        changes.cancel();
         assertTrustedFallback(answer, p, signal);
         const fallbackChanges = observeChanges(p.waitFor ? 0 : 500, signal);
         void fallbackChanges.catch(() => {});
         const fallback = pressKey(p, assertInteractable) as { executed: boolean; verified: Record<string, unknown> };
-        return { ...fallback, verified: { ...fallback.verified, ...await fallbackChanges, trusted: false, trustedReason: answer.ok ? "" : answer.reason } };
+        const seen = await fallbackChanges;
+        return { ...fallback, ...(fallbackChanges.observedMs() > 0 ? { observedMs: fallbackChanges.observedMs() } : {}), verified: { ...fallback.verified, ...seen, trusted: false, trustedReason: answer.ok ? "" : answer.reason } };
       }
       const changes = observeChanges(p.waitFor ? 0 : 500, signal);
       void changes.catch(() => {});
       const result = pressKey(p, assertInteractable) as { executed: boolean; verified: Record<string, unknown> };
-      return { ...result, verified: { ...result.verified, ...await changes } };
+      const seen = await changes;
+      return { ...result, ...(changes.observedMs() > 0 ? { observedMs: changes.observedMs() } : {}), verified: { ...result.verified, ...seen } };
     }
     case "upload": return upload(p, signal);
     case "scroll": return scroll(p);

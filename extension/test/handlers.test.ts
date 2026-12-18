@@ -1339,3 +1339,37 @@ it.each([0, 990])("counts the click observation toward its late navigation budge
     await pending;
   } finally { vi.useRealTimers(); }
 });
+
+it("deducts post-delivery observedMs for trusted clicks and strips internal timing metadata", async () => {
+  const w = world(), h = createHandlers(w.api, memorySessionStore());
+  const ref = await firstRef(h), original = w.api.sendToFrame;
+  vi.useFakeTimers();
+  try {
+    w.api.sendToFrame = async (id, frame, msg: any) => {
+      if (msg.method !== 'click') return original(id, frame, msg);
+      await new Promise(resolve => setTimeout(resolve, 560));
+      return { ok: true, result: { executed: true, observedMs: 500, verified: { trusted: true, urlChanged: false, domChanged: false } } };
+    };
+    let result: any;
+    const pending = h(request("browser.click", { ref })).then(r => { result = r; });
+    // 560ms sendToFrame + 0ms tabs.finish grace + 500ms lateNavigation (1000 - 500 overlap) = 1060ms
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(result?.executed).toBe(true);
+    expect(result?.observedMs).toBeUndefined();
+    expect(result?.quietChanged).toBeUndefined();
+    await pending;
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['browser.select', 'browser.fill'] as const)("%s recovers cleanly via navigatedAway when onchange navigates", async method => {
+  const w = world(), h = createHandlers(w.api, memorySessionStore());
+  const ref = await firstRef(h), original = w.api.sendToFrame;
+  w.api.sendToFrame = async (id, frame, msg: any) => {
+    if (msg.method !== method.replace('browser.', '')) return original(id, frame, msg);
+    w.frames.set(1, [{ frameId: 0, documentId: 'doc-navigated', url: 'https://example.test/changed' }]);
+    w.tabs.get(1)!.url = 'https://example.test/changed';
+    throw new Error('The message port closed before a response was received.');
+  };
+  await expect(h(request(method, { ref, ...(method === 'browser.fill' ? { text: 'abc' } : { option: 'A' }) })))
+    .resolves.toMatchObject({ executed: true, verified: { navigated: true, urlChanged: true } });
+});

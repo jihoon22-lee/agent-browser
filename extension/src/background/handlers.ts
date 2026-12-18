@@ -219,8 +219,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // navigation seen now was not caused by it (a lost reply after delivery is a different error).
             if (!(e instanceof ProtocolError) && undelivered(e))
                 throw new ProtocolError('STALE_ELEMENT', 'The page changed before the command reached it; nothing was done. Take a fresh snapshot.', 'safe', { executed: false });
-            // An upload's change handler may submit or navigate too.
-            if ((tracksTabs || run.req.method === 'browser.upload') && await navigatedAway(tabId, frame, run.sourceTopDocument))
+            // An upload, select or fill change handler may submit or navigate too.
+            if ((tracksTabs || run.req.method === 'browser.upload' || run.req.method === 'browser.select' || run.req.method === 'browser.fill') && await navigatedAway(tabId, frame, run.sourceTopDocument))
                 return { executed: true, verified: { navigated: true, urlChanged: true } };
             if (e instanceof ProtocolError)
                 throw e;
@@ -235,37 +235,50 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 throw new ProtocolError(e.code, e.message, e.retry, e.details);
             throw new ProtocolError('INTERNAL', 'Invalid content response.');
         }
-        if(response?.result?.verified?.dialogPending||response?.result?.verified?.incomplete||response?.result?.verified?.inputRecoveryRequired){tabs?.dispose();return response.result;}
+        const stripInternal = (value: ActionResult | undefined): ActionResult | undefined => {
+            if (!value) return value;
+            const { observedMs: _o, quietChanged: _q, ...clean } = value;
+            return clean;
+        };
+        if(response?.result?.verified?.dialogPending||response?.result?.verified?.incomplete||response?.result?.verified?.inputRecoveryRequired){tabs?.dispose();return stripInternal(response.result);}
         if (tabs) {
             // Only Chrome lifecycle metadata may claim a new tab; content replies
             // cannot nominate arbitrary user tabs as an action's descendants.
-            const {openedTabs:_ignored,openedTabWarnings:_warnings,...result} = response.result ?? {};
-            const children = await tabs.finish();
+            const rawObserved = typeof response.result?.observedMs === 'number' && Number.isFinite(response.result.observedMs) ? response.result.observedMs : undefined;
+            const {openedTabs:_ignored,openedTabWarnings:_warnings,observedMs:_obs,...result} = response.result ?? {};
+            const graceMs = rawObserved !== undefined ? Math.max(0, 100 - rawObserved) : 100;
+            const finishStart = Date.now();
+            const children = await tabs.finish(graceMs);
+            const finishElapsed = Math.max(0, Date.now() - finishStart);
             if (children.openedTabs?.length) {
                 // Check through the entire observation/load interval, even after
                 // the action response. A user action in this frame is ambiguous.
                 const inputAfter = await inputState(false);
                 aborted(run.controller.signal);
-                if (!inputBefore || inputBefore !== inputAfter) return {...effective(result),openedTabWarnings:[
+                if (!inputBefore || inputBefore !== inputAfter) return stripInternal({...effective(result),openedTabWarnings:[
                     ...(children.openedTabWarnings ?? []),
                     ...children.openedTabs.map(tab => ({tabId:tab.tabId,reason:inputBefore && inputAfter ? 'user-intervention' : 'source-unavailable'})),
-                ]};
+                ]});
             }
             const confirmed = children.openedTabs?.length ? {...effective(result),...children} : {...result,...children};
-            if (tracksTabs) run.confirmed = confirmed;
-            return run.req.params.waitFor ? confirmed : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined).then(withEffect);
+            if (tracksTabs) run.confirmed = stripInternal(confirmed);
+            const observedPostDelivery = rawObserved !== undefined ? rawObserved + finishElapsed : undefined;
+            return run.req.params.waitFor ? stripInternal(confirmed) : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined, observedPostDelivery).then(r => stripInternal(withEffect(r)));
         }
-        return run.req.params.waitFor ? response.result : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(withEffect);
+        return run.req.params.waitFor ? stripInternal(response.result) : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(r => stripInternal(withEffect(r)));
     }
     /** A script may navigate a moment after the click's own observation window closed. Only a
      * reply that saw no change at all is checked, and only for this observable tab condition. */
-    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal, dispatchedAt?: number): Promise<ActionResult | undefined> {
+    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal, dispatchedAt?: number, observedPostDelivery?: number): Promise<ActionResult | undefined> {
         const verified = result?.verified;
         if (startUrl === undefined || !watchesLateNavigation(result)) return result;
-        // Include the DOM observation and new-tab grace in the click window. Do
-        // not deduct debugger transit, or time spent waiting on a page dialog.
-        const overlap = dispatchedAt !== undefined && !verified?.trusted
-            ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0;
+        // Include the post-delivery DOM observation and new-tab grace in the click window.
+        // Using observedPostDelivery applies accurately to both DOM and trusted clicks
+        // without ever deducting debugger transit or time spent waiting on a page dialog.
+        const overlap = observedPostDelivery !== undefined
+            ? Math.min(500, Math.max(0, observedPostDelivery))
+            : (dispatchedAt !== undefined && !verified?.trusted
+                ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0);
         const deadline = Date.now() + LATE_NAVIGATION_MS - overlap;
         while (!signal.aborted) {
             const tab = await api.tabsGet(tabId).catch(() => undefined);
