@@ -177,10 +177,9 @@ export function trustedInput(api: DebuggerApi, advanced = () => false, recovery?
     }
     const keyDown=method==='Input.dispatchKeyEvent'&&params.type==='keyDown';
     const mouseDown=method==='Input.dispatchMouseEvent'&&params.type==='mousePressed';
-    let beganLease = false;
-    if((keyDown||mouseDown)&&!held.lease&&held.document){await recovery!.begin(held.document,held.id);held.lease=true;beganLease=true;}
+    if((keyDown||mouseDown)&&!held.lease&&held.document){await recovery!.begin(held.document,held.id);held.lease=true;}
     // Persistence and document checks may yield. Never send a new down after cancellation.
-    if(!owns(held)||(beganLease&&!await sameDocument(held)))throw new InputNotDelivered('The input document changed before dispatch.',true);
+    if(!owns(held)||!await sameDocument(held))throw new InputNotDelivered('The input document changed before dispatch.',true);
     const cleanup=held.cleanupDeadline!==undefined;
     if(!cleanup&&!await held.active('continue'))throw new InputNotDelivered('The input ended before dispatch.',true);
     if(!current.enabled||!current.operationTabs.includes(tabId)||!cleanup&&(dialogEpoch.get(tabId)??0)!==held.epoch)throw new InputNotDelivered('The input was interrupted before dispatch.',true);

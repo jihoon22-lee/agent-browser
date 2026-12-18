@@ -96,14 +96,14 @@ describe("F2 ARIA composite widgets and DOM/snapshot/wait accuracy", () => {
     expect(extLink?.opensNewTab).toBe(true);
   });
 
-  it("snapshot query matches words past 80 chars and textConditions.element matches 80-char clipped names", () => {
+  it("snapshot query matches words past 80 chars and textConditions.element compares full control names", () => {
     const longLabel = "Very long product button description that exceeds eighty characters easily before naming SPECIALSKU99";
     document.body.innerHTML = `<button>${longLabel}</button>`;
     const snap = takeSnapshot({ snapshotId: 1, frameId: 0, maxChars: 4000, offset: 0, query: "SPECIALSKU99", checkLayout: false });
     expect(snap.elements).toHaveLength(1);
     const clippedName = snap.elements[0]!.name;
     expect(clippedName.length).toBeLessThanOrEqual(80);
-    expect(textConditions({ element: clippedName })).toEqual({ element: true });
     expect(textConditions({ element: longLabel })).toEqual({ element: true });
+    expect(textConditions({ element: clippedName })).toEqual({ element: false });
   });
 });
