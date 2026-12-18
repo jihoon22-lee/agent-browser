@@ -1,14 +1,50 @@
 import { useState } from "react";
-import type { Activity, Issue } from "./browser-activity";
+import { formatDiagnosticMarkdown, maskedDiagnosticBundle, type Activity, type Issue } from "./browser-activity";
 import { resumePrompt, reviewPage, stepName, type PageReview } from "./recovery";
+import { tablesToCsv, tablesToMarkdown, type ExtractedTable, type OperationTabSummary } from "./table-export";
+import { download } from "./workbench-state";
 
 const duration = (ms:number, n:number) => n === 0 ? "정보 없음" : ms < 1000 ? Math.round(ms)+"ms" : (ms/1000).toFixed(1)+"초";
 const display = (n?:number) => n === undefined ? "정보 없음" : n.toLocaleString("ko-KR");
+const safeHost = (url: string) => { try { return new URL(url).host || url; } catch { return url; } };
 
-export function ActivityPanel({activity:a,tokens,wholeSession}:{activity:Activity;tokens?:number;wholeSession:boolean}) {
-  const errors = Object.entries(a.errors).sort((a,b) => b[1]-a[1]);
+export function ActivityPanel({
+  activity: a,
+  tokens,
+  wholeSession,
+  sessionId = "",
+  apiVersion,
+  tables = [],
+  operationTabs = [],
+}: {
+  activity: Activity;
+  tokens?: number;
+  wholeSession: boolean;
+  sessionId?: string;
+  apiVersion?: string;
+  tables?: ExtractedTable[];
+  operationTabs?: OperationTabSummary[];
+}) {
+  const errors = Object.entries(a.errors).sort((x, y) => y[1] - x[1]);
+  const causes = Object.entries(a.causes ?? {}).sort((x, y) => y[1] - x[1]);
+  const tools = Object.entries(a.byTool ?? {}).sort((x, y) => y[1].totalMs - x[1].totalMs || y[1].calls - x[1].calls);
+  const totalTableRows = tables.reduce((sum, t) => sum + t.rows.length, 0);
+  const exportDiagnostics = (format: "json" | "md") => {
+    const opts = { sessionId, apiVersion, tokens, wholeSession };
+    const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
+    if (format === "json") {
+      download(`agent-browser-diagnostics-${stamp}.json`, JSON.stringify(maskedDiagnosticBundle(a, opts), null, 2), "application/json;charset=utf-8");
+    } else {
+      download(`agent-browser-diagnostics-${stamp}.md`, formatDiagnosticMarkdown(a, opts), "text/markdown;charset=utf-8");
+    }
+  };
+  const exportTables = (format: "csv" | "md") => {
+    const stamp = new Date().toISOString().slice(0, 19).replaceAll(":", "-");
+    if (format === "csv") download(`agent-browser-tables-${stamp}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+    else download(`agent-browser-tables-${stamp}.md`, tablesToMarkdown(tables), "text/markdown;charset=utf-8");
+  };
   return <details className="workspace-section browser-activity">
-    <summary>브라우저 작업 성과</summary>
+    <summary>브라우저 작업 성과 · 진단</summary>
     <p className="muted">이 세션에서 불러온 기록만 이 패널에서 집계합니다. 묶음은 한 호출이며 검증은 단계별로 셉니다.</p>
     <dl className="activity-grid">
       <div><dt>브라우저 호출</dt><dd>{display(a.calls)}회</dd></div>
@@ -22,7 +58,24 @@ export function ActivityPanel({activity:a,tokens,wholeSession}:{activity:Activit
     </dl>
     <p className="muted">{a.calls ? "시간 기록이 있는 호출 " + a.measured + "/" + a.calls + "회" + (a.waits ? "와 개별 대기 " + a.measuredWaits + "/" + a.waits + "회" : "") + "를 합산했습니다." : "아직 집계할 브라우저 호출이 없습니다."} 코드 내부 호출은 보고된 상태만 집계합니다.</p>
     <p className="muted">재확인은 같은 요청의 같은 작업에서 실패 후 다시 읽거나 조건을 확인한 횟수입니다. 최종 완료 여부는 별도로 확인하세요.</p>
+    {causes.length > 0 && <ul aria-label="실패 병목 분류">{causes.map(([name, n]) => <li key={name}>{name} · {n}회</li>)}</ul>}
     {errors.length > 0 && <ul aria-label="실패 원인별 횟수">{errors.map(([name,n])=><li key={name}>{name} · {n}회</li>)}</ul>}
+    {tools.length > 0 && <ul aria-label="도구별 지연 및 실패">{tools.slice(0, 8).map(([name, m]) => <li key={name}>{name} · {m.calls}회{m.failed ? ` (실패 ${m.failed})` : ""}{m.measured ? ` · ${duration(m.totalMs, m.measured)}` : ""}</li>)}</ul>}
+    {a.calls > 0 && <div className="toolbar" aria-label="로컬 진단 내보내기">
+      <button type="button" className="quiet" onClick={() => exportDiagnostics("json")}>진단 JSON 내보내기</button>
+      <button type="button" className="quiet" onClick={() => exportDiagnostics("md")}>진단 MD 내보내기</button>
+    </div>}
+    {operationTabs.length > 1 && <div aria-label="멀티탭 작업 현황">
+      <strong>연결된 작업 탭 ({operationTabs.length}개)</strong>
+      <ul>{operationTabs.map(t => <li key={t.tabId}>탭 {t.tabId}{t.current ? " (현재)" : ""} · 호출 {t.calls}회{t.tables ? ` · 추출 표 ${t.tables}개` : ""}</li>)}</ul>
+    </div>}
+    {tables.length > 0 && <div aria-label="추출 표 일괄 내보내기">
+      <strong>추출된 표 ({tables.length}개 · {display(totalTableRows)}행)</strong>
+      <div className="toolbar">
+        <button type="button" className="quiet" onClick={() => exportTables("csv")}>CSV 일괄 내보내기</button>
+        <button type="button" className="quiet" onClick={() => exportTables("md")}>Markdown 일괄 내보내기</button>
+      </div>
+    </div>}
   </details>;
 }
 
@@ -45,7 +98,7 @@ export function RecoveryCard({issue,chosen,disabled,onResume,onRead}:Props) {
     <button type="button" disabled={disabled || reading} onClick={() => void preview()}>{reading ? "확인 중…" : "현재 화면 확인"}</button>
     {error && <p role="alert">{error}</p>}
     {page && <div className="resume-preview">
-      <strong>탭 {page.tabId} · {new URL(page.url).host}</strong>
+      <strong>탭 {page.tabId} · {safeHost(page.url)}</strong>
       <bdi>{page.title}</bdi>
       <p>{page.excerpt || "표시할 본문이 없습니다."}</p>
       <small>현재 페이지의 앞부분입니다. 미리 보기는 전송되지 않습니다.</small>

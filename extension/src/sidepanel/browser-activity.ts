@@ -5,11 +5,105 @@ import { toolOutcome, type Data, type UiMessage } from "./workbench-state";
 export type StepState = "verified" | "reported" | "failed" | "unknown" | "skipped" | "pending";
 type Step = { label: string; step?: number };
 export type Issue = Step & { key: string; code: string; unknown: boolean; last?: Step; manualReload?: boolean };
+export type ToolMetric = { calls: number; failed: number; totalMs: number; measured: number };
 export type Activity = {
   calls: number; verified: number; failed: number; unknown: number; rechecked: number;
   measured: number; totalMs: number; waits: number; measuredWaits: number; waitMs: number;
-  errors: Record<string, number>; issue?: Issue;
+  errors: Record<string, number>; byTool: Record<string, ToolMetric>; causes: Record<string, number>; issue?: Issue;
 };
+
+/** Classifies a failed outcome into a stable bottleneck bucket using only protocol error codes and fixed metadata. */
+function classifyCause(code: string, result: Data | null): string {
+  if (isUncertain(code)) return "실행 불확실";
+  if (result?.error?.details?.coveredBy) return "가림(오버레이)";
+  if (code === "ELEMENT_NOT_FOUND") return "대상 없음";
+  if (code === "STALE_ELEMENT") return "오래된 참조";
+  if (code === "TIMEOUT" || code === "검증 불일치") return "조건·대기 미충족";
+  if (code === "ELEMENT_NOT_INTERACTABLE") return "상호작용 불가";
+  return "기타 오류";
+}
+
+/** Local-only masked diagnostic bundle (strictly aggregate counters & durations; zero URLs, tokens, or page content). */
+export function maskedDiagnosticBundle(
+  activity: Activity,
+  opts: { sessionId: string; apiVersion?: string; tokens?: number; wholeSession: boolean; exportedAt?: string },
+) {
+  const sid = opts.sessionId ? `${opts.sessionId.slice(0, 6)}…(masked)` : "none";
+  const tools = Object.entries(activity.byTool)
+    .map(([tool, m]) => ({
+      tool,
+      calls: m.calls,
+      failed: m.failed,
+      failRatePct: m.calls ? Math.round((m.failed / m.calls) * 1000) / 10 : 0,
+      totalMs: Math.round(m.totalMs),
+      avgMs: m.measured ? Math.round(m.totalMs / m.measured) : null,
+      measured: m.measured,
+    }))
+    .sort((a, b) => b.totalMs - a.totalMs || b.calls - a.calls);
+  return {
+    schema: "agent-browser-local-diagnostics/v1",
+    exportedAt: opts.exportedAt ?? new Date().toISOString(),
+    redacted: true,
+    sessionRef: sid,
+    apiVersion: opts.apiVersion ?? "unknown",
+    summary: {
+      calls: activity.calls,
+      verified: activity.verified,
+      failed: activity.failed,
+      failRatePct: activity.calls ? Math.round((activity.failed / activity.calls) * 1000) / 10 : 0,
+      unknown: activity.unknown,
+      rechecked: activity.rechecked,
+      measuredCalls: activity.measured,
+      totalMs: Math.round(activity.totalMs),
+      waits: activity.waits,
+      waitMs: Math.round(activity.waitMs),
+      tokens: opts.tokens ?? null,
+      wholeSessionTokens: opts.wholeSession,
+    },
+    causes: activity.causes,
+    errors: activity.errors,
+    byTool: tools,
+  };
+}
+
+export function formatDiagnosticMarkdown(
+  activity: Activity,
+  opts: { sessionId: string; apiVersion?: string; tokens?: number; wholeSession: boolean; exportedAt?: string },
+): string {
+  const b = maskedDiagnosticBundle(activity, opts);
+  const lines = [
+    "# AgentBrowser 로컬 작업 진단 보고서",
+    "",
+    `- 내보낸 시각: ${b.exportedAt}`,
+    `- 세션 참조(마스킹): \`${b.sessionRef}\` · API: \`${b.apiVersion}\``,
+    `- 개인정보·URL·페이지 원문·입력값은 포함하지 않습니다.`,
+    "",
+    "## 요약",
+    "",
+    "| 지표 | 수치 |",
+    "| --- | ---: |",
+    `| 브라우저 호출 | ${b.summary.calls}회 |`,
+    `| 조건 검증 | ${b.summary.verified}건 |`,
+    `| 실패·중단 | ${b.summary.failed}회 (${b.summary.failRatePct}%) |`,
+    `| 실행 불확실 | ${b.summary.unknown}회 |`,
+    `| 실패 후 재확인 | ${b.summary.rechecked}회 |`,
+    `| 호출 시간 합계 | ${b.summary.totalMs}ms (${b.summary.measuredCalls}/${b.summary.calls}회 측정) |`,
+    `| 조건 대기 합계 | ${b.summary.waitMs}ms (${b.summary.waits}회) |`,
+    `| 토큰 | ${b.summary.tokens ?? "정보 없음"} |`,
+  ];
+  const causeEntries = Object.entries(b.causes).sort((a, c) => c[1] - a[1]);
+  if (causeEntries.length) {
+    lines.push("", "## 실패 원인 분류", "", "| 원인 | 건수 |", "| --- | ---: |");
+    for (const [k, v] of causeEntries) lines.push(`| ${k} | ${v} |`);
+  }
+  if (b.byTool.length) {
+    lines.push("", "## 도구별 호출 · 지연 · 실패", "", "| 도구 | 호출 | 실패 | 실패율 | 총 시간(ms) | 평균(ms) |", "| --- | ---: | ---: | ---: | ---: | ---: |");
+    for (const t of b.byTool) {
+      lines.push(`| ${t.tool} | ${t.calls} | ${t.failed} | ${t.failRatePct}% | ${t.totalMs} | ${t.avgMs ?? "-"} |`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
 
 export function reportedOutcome(state: Data) {
   // v2 sometimes supplies a generic error.message and puts the Bridge response in content.
@@ -56,7 +150,7 @@ const label = (name: string | undefined) => toolLabel(name) ?? "브라우저 작
 
 /** Only counters, protocol codes and fixed tool labels leave this function. Never store page data or tool inputs. */
 export function sessionActivity(messages: UiMessage[], sessionId: string): Activity {
-  const totals: Activity = { calls:0, verified:0, failed:0, unknown:0, rechecked:0, measured:0, totalMs:0, waits:0, measuredWaits:0, waitMs:0, errors:{} };
+  const totals: Activity = { calls:0, verified:0, failed:0, unknown:0, rechecked:0, measured:0, totalMs:0, waits:0, measuredWaits:0, waitMs:0, errors:{}, byTool:{}, causes:{} };
   if (!sessionId) return totals;
   let last: Step | undefined, lastOperation: string | undefined, turnStart = 0;
   let unresolved: { operation?: string; name: string; rechecked: boolean } | undefined;
@@ -64,12 +158,17 @@ export function sessionActivity(messages: UiMessage[], sessionId: string): Activ
     const name = browserName(tool);
     if (!name || !toolLabel(name) || !["completed","error","interrupted","failed"].includes(state.status)) return;
     totals.calls++;
+    const toolStat = (totals.byTool[name] ??= { calls: 0, failed: 0, totalMs: 0, measured: 0 });
+    toolStat.calls++;
     const waiting = name === "browser_wait", {start,end} = state.time ?? {};
     if (waiting) totals.waits++;
     if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      const elapsed = end - start;
       totals.measured++;
-      totals.totalMs += end - start;
-      if (waiting) { totals.measuredWaits++; totals.waitMs += end - start; }
+      totals.totalMs += elapsed;
+      toolStat.measured++;
+      toolStat.totalMs += elapsed;
+      if (waiting) { totals.measuredWaits++; totals.waitMs += elapsed; }
     }
     const result = reportedOutcome(state);
     let code = problem(result, state.status === "failed" ? "error" : state.status);
@@ -96,8 +195,11 @@ export function sessionActivity(messages: UiMessage[], sessionId: string): Activ
     if (code) {
       const unknown = isUncertain(code);
       totals.failed++;
+      toolStat.failed++;
       if (unknown) totals.unknown++;
       totals.errors[code] = (totals.errors[code] ?? 0) + 1;
+      const cause = classifyCause(code, result);
+      totals.causes[cause] = (totals.causes[cause] ?? 0) + 1;
       // A failed follow-up read cannot settle an earlier write. Keep the
       // strongest warning in this turn, even if a later check succeeds.
       if (!totals.issue?.unknown || (unknown && (!totals.issue.manualReload || manualReload))) {

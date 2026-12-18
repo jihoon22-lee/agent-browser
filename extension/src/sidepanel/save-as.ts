@@ -66,8 +66,11 @@ export function savePlan(form: SaveForm, directory: string | undefined): SavePla
   const name = form.name.trim(), description = form.description.trim();
   if (!name) throw new Error("이름을 입력하세요.");
   if (name.length > 64 || !NAME.test(name)) throw new Error("이름은 영문 소문자·숫자와 하이픈(-)만 써서 64자 이하로 입력하세요. 예: weekly-report");
-  // The composer runs /compact itself before it looks at the server's commands.
+  // The composer intercepts these built-in commands before looking up server commands.
   if (name === "compact") throw new Error("compact는 패널이 대화 압축에 쓰는 이름입니다. 다른 이름을 고르세요.");
+  if (form.kind === "command" && ["new", "sessions", "models", "skills", "commands"].includes(name)) {
+    throw new Error(`/${name}은(는) 패널 내장 명령과 겹치는 이름입니다. 다른 이름을 고르세요.`);
+  }
   // On a Windows server these open a device, not a file (as a file name and as a skill's folder alike).
   if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name)) throw new Error(`${name}은(는) Windows에서 장치 이름이라 파일 이름으로 쓸 수 없습니다. 다른 이름을 고르세요.`);
   if (controlChar(description)) throw new Error("설명은 줄바꿈이나 제어 문자 없이 한 줄로 입력하세요.");

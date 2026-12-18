@@ -1,0 +1,138 @@
+import { sessionActivity, maskedDiagnosticBundle, formatDiagnosticMarkdown } from "../src/sidepanel/browser-activity";
+import { collectOperationTabs, extractSessionTables, tablesToCsv, tablesToMarkdown } from "../src/sidepanel/table-export";
+import { savePlan } from "../src/sidepanel/save-as";
+import type { UiMessage } from "../src/sidepanel/workbench-state";
+
+function makeToolMsg(id: string, sessionID: string, tool: string, outcome: Record<string, unknown>, start = 1000, end = 1250): UiMessage {
+  return {
+    info: { id, sessionID, role: "assistant" },
+    parts: [{
+      id: `${id}:p`,
+      callID: `call-${id}`,
+      sessionID,
+      type: "tool",
+      tool,
+      state: {
+        status: outcome.ok === false ? "error" : "completed",
+        output: JSON.stringify(outcome),
+        time: { start, end },
+      },
+    }],
+  };
+}
+
+describe("F3 local diagnostics & masked export, F4 multi-tab table export, save-as reserved commands", () => {
+  it("F3 aggregates per-tool timing/failure bottlenecks and redacts sensitive fields in exports", () => {
+    const messages: UiMessage[] = [
+      makeToolMsg("m1", "ses_secret_1234567890", "browser_click", {
+        ok: false,
+        tool: "browser_click",
+        operationId: "op-1",
+        error: {
+          code: "ELEMENT_NOT_INTERACTABLE",
+          message: "covered at https://private.corp/secret?token=sk-12345",
+          details: { coveredBy: { tag: "iframe", iframeSrc: "https://consent.test/x" } },
+        },
+      }, 1000, 1400),
+      makeToolMsg("m2", "ses_secret_1234567890", "browser_snapshot", {
+        ok: true,
+        tool: "browser_snapshot",
+        operationId: "op-1",
+        data: { tabId: 1 },
+      }, 1500, 1620),
+    ];
+    const act = sessionActivity(messages, "ses_secret_1234567890");
+    expect(act.calls).toBe(2);
+    expect(act.failed).toBe(1);
+    expect(act.causes["가림(오버레이)"]).toBe(1);
+    expect(act.byTool.browser_click).toMatchObject({ calls: 1, failed: 1, totalMs: 400, measured: 1 });
+    expect(act.byTool.browser_snapshot).toMatchObject({ calls: 1, failed: 0, totalMs: 120, measured: 1 });
+
+    const bundle = maskedDiagnosticBundle(act, {
+      sessionId: "ses_secret_1234567890",
+      apiVersion: "v2",
+      tokens: 12345,
+      wholeSession: true,
+      exportedAt: "2026-12-18T00:00:00Z",
+    });
+    const serialized = JSON.stringify(bundle);
+    expect(bundle.redacted).toBe(true);
+    expect(serialized).not.toContain("ses_secret_1234567890");
+    expect(serialized).not.toContain("private.corp");
+    expect(serialized).not.toContain("sk-12345");
+    expect(bundle.summary.failRatePct).toBe(50);
+
+    const md = formatDiagnosticMarkdown(act, {
+      sessionId: "ses_secret_1234567890",
+      apiVersion: "v2",
+      tokens: 12345,
+      wholeSession: true,
+      exportedAt: "2026-12-18T00:00:00Z",
+    });
+    expect(md).toContain("가림(오버레이)");
+    expect(md).toContain("browser_click");
+    expect(md).not.toContain("ses_secret_1234567890");
+  });
+
+  it("F4 collects multi-tab tables, neutralizes CSV formula injection, and formats GFM Markdown", () => {
+    const messages: UiMessage[] = [
+      makeToolMsg("t1", "ses1", "browser_extract", {
+        ok: true,
+        tool: "browser_extract",
+        operationId: "op-multi",
+        data: {
+          tabId: 10,
+          title: "매출 요약",
+          headers: ["품목", "금액"],
+          rows: [["노트북, 16인치", "=SUM(A1:A2)"], ["키보드 | 한글", "120,000"]],
+        },
+      }),
+      makeToolMsg("t2", "ses1", "browser_extract", {
+        ok: true,
+        tool: "browser_extract",
+        operationId: "op-multi",
+        data: {
+          tabId: 11,
+          title: "재고",
+          headers: ["코드", "수량"],
+          rows: [["SKU-1", "5"]],
+        },
+      }),
+    ];
+    const tables = extractSessionTables(messages, "ses1");
+    expect(tables).toHaveLength(2);
+    expect(tables[0]!.tabId).toBe(10);
+    expect(tables[1]!.tabId).toBe(11);
+
+    const tabs = collectOperationTabs(
+      { id: "op-multi", clientId: "c1", currentTab: 11, tabs: [10, 11], state: "running", generation: 1 } as any,
+      messages,
+      "ses1",
+      tables,
+    );
+    expect(tabs).toEqual([
+      { tabId: 10, current: false, calls: 1, tables: 1 },
+      { tabId: 11, current: true, calls: 1, tables: 1 },
+    ]);
+
+    const csv = tablesToCsv(tables);
+    expect(csv.startsWith("\uFEFF")).toBe(true);
+    expect(csv).toContain('"노트북, 16인치"');
+    expect(csv).toContain("'=SUM(A1:A2)");
+    expect(csv).toContain("Tab 10");
+    expect(csv).toContain("Tab 11");
+
+    const md = tablesToMarkdown(tables);
+    expect(md).toContain("### 표 1 (탭 10) — 매출 요약");
+    expect(md).toContain("키보드 \\| 한글");
+    expect(md).toContain("### 표 2 (탭 11) — 재고");
+  });
+
+  it("savePlan blocks all 6 built-in composer commands for command kind", () => {
+    for (const reserved of ["compact", "new", "sessions", "models", "skills", "commands"]) {
+      expect(() => savePlan({ kind: "command", name: reserved, description: "desc", content: "body" }, "/work")).toThrow();
+    }
+    expect(savePlan({ kind: "command", name: "weekly-check", description: "desc", content: "body" }, "/work").relative)
+      .toBe(".opencode/command/weekly-check.md");
+  });
+});
