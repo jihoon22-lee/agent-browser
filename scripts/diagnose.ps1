@@ -14,7 +14,7 @@ function ConvertTo-SafeDiagnostic($Doctor,[string]$Version) {
             if(-not $profiles.ContainsKey($key)){$profiles[$key]=$profiles.Count+1}
             $number=$profiles[$key]
         }
-        $id=if($check.id -cin @('bridge','extension','wslPrerequisites','opencode','model','mcp','executable','runtime')){[string]$check.id}else{'unknown'}
+        $id=if($check.id -cin @('bridge','extension','wslPrerequisites','opencode','apiVersion','profiles','model','mcp','executable','runtime')){[string]$check.id}else{'unknown'}
         $status=if($check.status -cin @('ok','warning','error')){[string]$check.status}else{'unknown'}
         $item=[ordered]@{check=$id;profile=$number;status=$status}
         if($check.version -and ([string]$check.version).Length -lt 40 -and $check.version -match '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$'){$item.version=[string]$check.version}

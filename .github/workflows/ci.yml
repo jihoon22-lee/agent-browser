@@ -19,10 +19,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux:
-    name: Linux checks
+  linux-build:
+    name: Linux build and unit tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -96,22 +96,78 @@ jobs:
             tests/agent/live/tasks.test.mjs tests/agent/live/judge.test.mjs tests/agent/live/live-lib.test.mjs tests/agent/live/probe-lib.test.mjs tests/agent/live/failed-calls.test.mjs tests/agent/live/paired.test.mjs \
             tests/e2e/interop-check.test.mjs tests/e2e/runtime.test.ts \
             tests/install/wsl-probe.test.mjs
+      - name: Upload Linux build artifacts for E2E shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/debug/browser-bridge
+            extension/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-e2e:
+    name: Linux E2E (shard ${{ matrix.shard }}/3)
+    needs: [linux-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 9.15.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.18.0
+          cache: pnpm
+      - name: Install locked JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download Linux build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .
+      - name: Mark Bridge binary executable
+        run: chmod +x target/debug/browser-bridge
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-linux-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install locked Playwright Chromium and system libraries
-        run: pnpm --filter agent-browser-e2e exec playwright install --with-deps chromium
-      - name: Linux Chromium extension E2E with synthetic APIs
-        run: pnpm --filter agent-browser-e2e exec playwright test
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm --filter agent-browser-e2e exec playwright install-deps chromium
+          else
+            pnpm --filter agent-browser-e2e exec playwright install --with-deps chromium
+          fi
+      - name: Linux Chromium extension E2E (shard ${{ matrix.shard }}/3)
+        run: pnpm --filter agent-browser-e2e exec playwright test --shard=${{ matrix.shard }}/3
       - name: Linux optional downloads permission fixture
+        if: matrix.shard == 1
         env:
           AB_TEST_DOWNLOADS: '1'
         run: pnpm --filter agent-browser-e2e exec playwright test advanced-browser.spec.ts save-pdf.spec.ts -g "A07|A24|P01"
       - name: Collect synthetic browser quality metrics (Linux)
+        if: matrix.shard == 1
         env:
           AB_METRICS_RUN: ci-linux
           AB_METRICS_SAMPLES: '5'
           AB_METRICS_REQUIRE_QUALITY: '1'
         run: pnpm bench:browser
       - name: Upload numeric browser metrics and HTML report (Linux)
-        if: always()
+        if: always() && matrix.shard == 1
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-browser-metrics-${{ github.run_id }}
@@ -122,16 +178,24 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: linux-e2e-failure-${{ github.run_id }}
+          name: linux-e2e-failure-shard${{ matrix.shard }}-${{ github.run_id }}
           path: tests/e2e/.artifacts/
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
 
-  windows:
-    name: Windows checks
+  linux:
+    name: Linux checks
+    needs: [linux-build, linux-e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "All Linux build, unit, E2E shard, and metric checks passed."
+
+  windows-build:
+    name: Windows build, Rust tests and package
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 25
     defaults:
       run:
         shell: pwsh
@@ -160,51 +224,141 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Fetch locked Rust dependencies for offline builds and notices
         run: cargo fetch --locked
-      - name: Native Windows Rust unit and portable integration tests
-        # mcp_stdio has a Unix-only cleanup command; Windows MCP lifecycle is covered by native Chrome E2E below.
-        # Every other integration test is portable (loopback sockets and temp directories only).
-        run: cargo test --offline --locked -p agent-browser-bridge --target x86_64-pc-windows-msvc --lib --test protocol_contract --test config_concurrent --test runtime_management --test serve_auth --test serve_port_conflict --test tool_router --test pairing_window --test request_binding --test snapshot_paging --test unreadable_response
+      - name: Native Windows Rust unit and all portable integration tests
+        # Unix-only tests inside mcp_stdio.rs are gated with #[cfg(unix)], so every integration test
+        # target (including user_confirmation.rs) runs automatically on Windows.
+        run: cargo test --offline --locked -p agent-browser-bridge --target x86_64-pc-windows-msvc
       - name: Build native Windows release Bridge
         run: cargo build --offline --locked --release -p agent-browser-bridge --target x86_64-pc-windows-msvc
       - name: Build extension
         run: pnpm --filter agent-browser-extension build
-      - name: Native Windows installed Chrome E2E with synthetic APIs
+      - name: Generate locked third-party notices
+        run: node scripts/generate-third-party-notices.mjs
+      - name: Build reviewable Windows package (does not publish a Release)
+        shell: powershell
+        run: .\scripts\build-release.ps1 -SkipBuild
+      - name: Upload Windows build artifacts for downstream jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/x86_64-pc-windows-msvc/release/browser-bridge.exe
+            extension/dist/
+            THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload Windows package and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64-package-${{ github.sha }}
+          path: |
+            release/agent-browser-*-windows-x64.zip
+            release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-e2e:
+    name: Windows Chrome E2E (shard ${{ matrix.shard }}/2)
+    needs: [windows-build]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 9.15.9
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.18.0
+          cache: pnpm
+      - name: Install locked JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download Windows build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .
+      - name: Native Windows installed Chrome E2E (shard ${{ matrix.shard }}/2)
         env:
           AB_TEST_BFCACHE: '1'
-        # Uses the runner's installed Google Chrome, isolated temporary profiles, and native Windows Node/exe.
-        # The harness records the exact browser/Node versions. WSL and real OpenCode are separate manual checks.
-        run: node tests/e2e/windows-run.ts --exe "$env:GITHUB_WORKSPACE\target\x86_64-pc-windows-msvc\release\browser-bridge.exe" --extension "$env:GITHUB_WORKSPACE\extension\dist"
+        run: node tests/e2e/windows-run.ts --exe "$env:GITHUB_WORKSPACE\target\x86_64-pc-windows-msvc\release\browser-bridge.exe" --extension "$env:GITHUB_WORKSPACE\extension\dist" -- --shard=${{ matrix.shard }}/2
       - name: Native Windows optional downloads permission fixture
+        if: matrix.shard == 1
         env:
           AB_TEST_DOWNLOADS: '1'
         run: node tests/e2e/windows-run.ts -- advanced-browser.spec.ts save-pdf.spec.ts -g "A07|A24|P01"
       - name: Native Windows request target boundaries
+        if: matrix.shard == 1
         env:
           AB_BRIDGE_EXE: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release\browser-bridge.exe
         run: node tests/e2e/request-target.windows.mjs
+      - name: Native Windows synthetic bookmark permission fixture
+        if: matrix.shard == 1
+        env:
+          AB_TEST_BOOKMARKS: '1'
+        run: node tests/e2e/windows-run.ts --exe "$env:GITHUB_WORKSPACE\target\x86_64-pc-windows-msvc\release\browser-bridge.exe" --extension "$env:GITHUB_WORKSPACE\extension\dist" -- bookmarks.spec.ts
+      - name: Native Windows iframe interaction boundaries
+        if: matrix.shard == 2
+        env:
+          AB_BRIDGE_EXE: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release\browser-bridge.exe
+        run: node tests/e2e/iframe.windows.mjs
       - name: Collect synthetic browser quality metrics (Windows)
+        if: matrix.shard == 2
         env:
           AB_METRICS_RUN: ci-windows
           AB_METRICS_SAMPLES: '5'
           AB_METRICS_REQUIRE_QUALITY: '1'
         run: node tests/e2e/windows-run.ts -- --config metrics.config.ts
       - name: Upload numeric browser metrics and HTML report (Windows)
-        if: always()
+        if: always() && matrix.shard == 2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-browser-metrics-${{ github.run_id }}
           path: tests/agent/results/browser-metrics/ci-windows/
           if-no-files-found: ignore
           retention-days: 14
-      - name: Native Windows synthetic bookmark permission fixture
-        env:
-          AB_TEST_BOOKMARKS: '1'
-        # A temporary extension copy and empty profile; never approves a user permission prompt.
-        run: node tests/e2e/windows-run.ts --exe "$env:GITHUB_WORKSPACE\target\x86_64-pc-windows-msvc\release\browser-bridge.exe" --extension "$env:GITHUB_WORKSPACE\extension\dist" -- bookmarks.spec.ts
-      - name: Native Windows iframe interaction boundaries
-        env:
-          AB_BRIDGE_EXE: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release\browser-bridge.exe
-        run: node tests/e2e/iframe.windows.mjs
+      - name: Upload synthetic E2E failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-e2e-failure-shard${{ matrix.shard }}-${{ github.run_id }}
+          path: tests/e2e/.artifacts/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-install:
+    name: Windows installer and PowerShell regressions
+    needs: [windows-build]
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download Windows build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .
+      - name: Download Windows release package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64-package-${{ github.sha }}
+          path: release
       - name: PowerShell 5.1 JSONC preservation
         shell: powershell
         run: .\tests\install\jsonc.tests.ps1
@@ -221,60 +375,50 @@ jobs:
       - name: PowerShell 5.1 managed-runtime ownership cleanup
         shell: powershell
         run: .\tests\install\runtime-cleanup.tests.ps1 -BridgeExe .\target\x86_64-pc-windows-msvc\release\browser-bridge.exe
-      - name: Generate locked third-party notices
-        run: node scripts/generate-third-party-notices.mjs
       - name: PowerShell 5.1 package allowlist, checksums and reproducibility
         shell: powershell
         run: .\tests\install\package.tests.ps1 -BridgeExe .\target\x86_64-pc-windows-msvc\release\browser-bridge.exe
-      - name: Build reviewable Windows package (does not publish a Release)
-        shell: powershell
-        run: .\scripts\build-release.ps1 -SkipBuild
       - name: Native GUI engine install/update/rollback/uninstall regressions
         run: |
           $fixture=Join-Path $env:USERPROFILE ('Documents\ab-test-' + [guid]::NewGuid().ToString('N').Substring(0,12))
           $package=Join-Path $fixture 'package'
           Expand-Archive -LiteralPath (Get-ChildItem release/agent-browser-*-windows-x64.zip | Select-Object -First 1).FullName -DestinationPath $package
           $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $refs=@('/r:System.Web.Extensions.dll','/r:System.Core.dll','/r:System.Management.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll')
+          $libMod=Join-Path $fixture 'InstallerTestLib.netmodule'
+          $coreSources=@('installer\NativeIO.cs','installer\Discovery.cs','installer\Jsonc.cs','installer\InstallerEngine.cs','installer\FileTransaction.cs','installer\BridgeControl.cs','installer\ProfileForm.cs','installer\SetupForm.cs','installer\SetupForm.Flow.cs','installer\SetupHelpers.cs') | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }
+          & $compiler /nologo /codepage:65001 /target:module ('/out:' + $libMod) @refs @coreSources
+          if ($LASTEXITCODE -ne 0) { throw 'InstallerTestLib.netmodule compilation failed' }
+          $sharedTestSources=@('tests\install\NativeEngineTests.cs','tests\install\InstallerReviewTests.cs','tests\install\UpgradeFixture.cs','tests\install\ManagedRuntimeUpgradeTests.cs') | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }
           $testExe=Join-Path $fixture 'NativeEngineTests.exe'
-          $sources=@('installer\NativeIO.cs','installer\Discovery.cs','installer\Jsonc.cs','installer\InstallerEngine.cs','installer\FileTransaction.cs','installer\BridgeControl.cs','installer\ProfileForm.cs','installer\SetupForm.cs','installer\SetupForm.Flow.cs','installer\SetupHelpers.cs','tests\install\NativeEngineTests.cs','tests\install\InstallerReviewTests.cs','tests\install\UpgradeFixture.cs','tests\install\ManagedRuntimeUpgradeTests.cs') | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }
-          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.NativeEngineTests ('/out:' + $testExe) /r:System.Web.Extensions.dll /r:System.Core.dll /r:System.Management.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sources
+          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.NativeEngineTests ('/out:' + $testExe) ('/addmodule:' + $libMod) @refs @sharedTestSources
           if ($LASTEXITCODE -ne 0) { throw 'Native installer test compilation failed' }
           & $testExe $package (Join-Path $package 'AgentBrowser-Setup.exe') (Join-Path $fixture 'cases')
           if ($LASTEXITCODE -ne 0) { throw 'Native installer regression failed' }
           $wizardExe=Join-Path $fixture 'SetupFlowTests.exe'
           $wizardSource=Join-Path $env:GITHUB_WORKSPACE 'tests\install\SetupFlowTests.cs'
-          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.SetupFlowTests ('/out:' + $wizardExe) /r:System.Web.Extensions.dll /r:System.Core.dll /r:System.Management.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sources $wizardSource
+          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.SetupFlowTests ('/out:' + $wizardExe) ('/addmodule:' + $libMod) @refs @sharedTestSources $wizardSource
           if ($LASTEXITCODE -ne 0) { throw 'Setup wizard test compilation failed' }
           .\tests\install\wizard-data-drive.tests.ps1 -TestExe $wizardExe -PackageDir $package -FixtureRoot $fixture
           foreach ($name in @('ManagedPathTests','SetupDisplayTests')) {
             $extraExe=Join-Path $fixture ($name + '.exe')
-            & $compiler /nologo /codepage:65001 /target:exe ('/main:AgentBrowser.Installer.' + $name) ('/out:' + $extraExe) /r:System.Web.Extensions.dll /r:System.Core.dll /r:System.Management.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sources (Join-Path $env:GITHUB_WORKSPACE ('tests\install\' + $name + '.cs'))
+            & $compiler /nologo /codepage:65001 /target:exe ('/main:AgentBrowser.Installer.' + $name) ('/out:' + $extraExe) ('/addmodule:' + $libMod) @refs @sharedTestSources (Join-Path $env:GITHUB_WORKSPACE ('tests\install\' + $name + '.cs'))
             if ($LASTEXITCODE -ne 0) { throw ($name + ' compilation failed') }
             & $extraExe (Join-Path $fixture $name) $package
             if ($LASTEXITCODE -ne 0) { throw ($name + ' failed') }
           }
           $coreExe=Join-Path $fixture 'NativeCoreTests.exe'
-          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.NativeCoreTests ('/out:' + $coreExe) /r:System.Web.Extensions.dll /r:System.Core.dll /r:System.Management.dll /r:System.IO.Compression.FileSystem.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @sources (Join-Path $env:GITHUB_WORKSPACE 'tests\install\NativeCoreTests.cs')
+          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.NativeCoreTests ('/out:' + $coreExe) ('/addmodule:' + $libMod) @refs @sharedTestSources (Join-Path $env:GITHUB_WORKSPACE 'tests\install\NativeCoreTests.cs')
           if ($LASTEXITCODE -ne 0) { throw 'NativeCoreTests compilation failed' }
           # No distribution argument: a hosted runner is not evidence of WSL. The cmd launcher probe and
           # OpenCode discovery (including the wsl.exe listing, whatever it prints here) must still complete.
           & $coreExe
           if ($LASTEXITCODE -ne 0) { throw 'NativeCoreTests failed' }
-      - name: Upload Windows package and checksum
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-x64-package-${{ github.sha }}
-          path: |
-            release/agent-browser-*-windows-x64.zip
-            release/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload synthetic E2E failure evidence
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-e2e-failure-${{ github.run_id }}
-          path: tests/e2e/.artifacts/
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
+
+  windows:
+    name: Windows checks
+    needs: [windows-build, windows-e2e, windows-install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "All Windows build, Rust, Chrome E2E, installer, and package checks passed."

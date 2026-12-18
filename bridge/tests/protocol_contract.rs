@@ -59,3 +59,36 @@ fn request_constructor_uses_unique_ids() {
     let b = Envelope::req("x", serde_json::json!({}));
     assert_ne!(a.id(), b.id());
 }
+
+#[test]
+fn tools_fixture_declares_explicit_type_for_every_enum_property() {
+    let tools: Vec<serde_json::Value> = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("protocol/fixtures/tools-list.json")).unwrap(),
+    )
+    .unwrap();
+    for tool in &tools {
+        let name = tool["name"].as_str().unwrap_or("");
+        if let Some(props) = tool["inputSchema"]["properties"].as_object() {
+            for (prop, schema) in props {
+                if schema.get("enum").is_some() {
+                    assert_eq!(
+                        schema.get("type").and_then(|v| v.as_str()),
+                        Some("string"),
+                        "{name}.{prop} enum must declare explicit type: string"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn status_changed_fixture_matches_current_event_shape() {
+    let text =
+        std::fs::read_to_string(repo_root().join("protocol/fixtures/evt-status-changed.json"))
+            .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(v["data"]["operations"].is_array());
+    assert!(v["data"]["timeline"].is_array());
+    assert!(v["data"]["browsers"][0]["connected"].is_boolean());
+}
