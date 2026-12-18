@@ -304,19 +304,19 @@ export function LiveActivityDock({
   return (
     <div className="live-dock" aria-label="실시간 작업 상태">
       {active && (
-        <div className={`live-phase phase-${phase.kind}`} role="status">
+        <div className={`live-phase phase-${phase.kind}`}>
           <span className="live-pulse" aria-hidden="true" />
           <div className="live-phase-body">
             <div className="live-phase-head">
               <SparkleIcon size={13} className="live-phase-icon" />
-              <strong>{phase.label}</strong>
+              <strong role="status">{phase.label}</strong>
               {phase.toolCount > 0 && (
                 <span className="live-chip">{phase.completedTools}/{phase.toolCount}단계</span>
               )}
               {phase.ttftMs !== undefined && phase.kind !== "waiting" && (
                 <span className="live-chip live-ttft">{formatTtft(phase.ttftMs)}</span>
               )}
-              {elapsed && <span className="live-elapsed">{elapsed}</span>}
+              {elapsed && <span className="live-elapsed" aria-live="off">{elapsed}</span>}
             </div>
             {phase.detail && <span className="live-phase-detail" title={phase.detail}>{phase.detail}</span>}
             {phase.progress?.percent !== undefined && (

@@ -17,6 +17,24 @@ export type WorkbenchState = {
   history: Record<string, MessageHistory>;
 };
 export type MessageHistory = { cursor: string | null; paged: boolean; ended?: boolean };
+/** Fills empty parentIDs on assistant messages across v2 pagination boundaries from the preceding user turn. */
+function repairParentIds(messages: UiMessage[]): UiMessage[] {
+  let lastUserId = "";
+  let changed = false;
+  const repaired = messages.map(message => {
+    if (message.info?.role === "user" && typeof message.info.id === "string") {
+      lastUserId = message.info.id;
+      return message;
+    }
+    if (message.info?.role === "assistant" && !message.info.parentID && lastUserId) {
+      changed = true;
+      return { ...message, info: { ...message.info, parentID: lastUserId } };
+    }
+    return message;
+  });
+  return changed ? repaired : messages;
+}
+
 export const initialWorkbench: WorkbenchState = {
   history: {},
   messages: {},
@@ -168,8 +186,8 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     const meet = next.length ? held.findIndex(message => message.info.id === next[0]!.info.id) : -1;
     const fresh = new Set(next.map((message: UiMessage) => message.info.id));
     const keep = history?.paged && meet >= 0 ? held.slice(0, meet).filter(message => !fresh.has(message.info.id)) : [];
-    const nextHistory: MessageHistory = keep.length ? history! : { cursor: action.older ?? null, paged: false };
-    return { ...state, messages: { ...state.messages, [action.sessionID]: [...keep, ...next] }, history: { ...state.history, [action.sessionID]: nextHistory } };
+    const nextHistory: MessageHistory = history?.paged && meet >= 0 ? history : { cursor: action.older ?? null, paged: false };
+    return { ...state, messages: { ...state.messages, [action.sessionID]: repairParentIds([...keep, ...next]) }, history: { ...state.history, [action.sessionID]: nextHistory } };
   }
   if (action.type === "older-messages") {
     // A page asked for from a cursor the newest snapshot has since replaced belongs to a history no longer shown.
@@ -179,7 +197,7 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
     const cursor = typeof action.cursor === "string" && action.cursor ? action.cursor : null;
     return {
       ...state,
-      messages: { ...state.messages, [action.sessionID]: [...older, ...held] },
+      messages: { ...state.messages, [action.sessionID]: repairParentIds([...older, ...held]) },
       history: { ...state.history, [action.sessionID]: { cursor, paged: true, ...(cursor ? {} : { ended: true }) } },
     };
   }

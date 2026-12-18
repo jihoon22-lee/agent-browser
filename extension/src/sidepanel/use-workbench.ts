@@ -44,7 +44,7 @@ export function useWorkbench() {
   const shownError = useRef({ message: "", code: undefined as string | undefined });
   const setError = useCallback((message: string, code?: string) => { shownError.current = { message, code: message ? code : undefined }; setErrorText(message); setErrorCode(message ? code : undefined); }, []);
   const client = useRef<AgentClient | undefined>(undefined), epoch = useRef(0), stream = useRef<AbortController | undefined>(undefined), selected = useRef("");
-  const syncing = useRef(false), buffered = useRef<Data[]>([]), refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), listTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const syncing = useRef(false), buffered = useRef<Data[]>([]), refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), pendingRefreshDetails = useRef(false), listTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingDeltas = useRef<Data[]>([]), deltaFrame = useRef<number | undefined>(undefined);
   const clearDeltas = useCallback(() => {
     if (deltaFrame.current !== undefined) {
@@ -310,17 +310,35 @@ export function useWorkbench() {
             else { flushDeltas(); dispatch({ type: "event", event }); }
           }
         } else {
-          // Snapshot timing cannot establish whether a delta is already included. Replay
-          // authoritative updates; reconcile buffered deltas with a debounced message-only refresh.
-          for (const event of events) if (!DELTA_EVENT_TYPES.has(event.type)) dispatch({ type: "event", event });
+          // Snapshot timing cannot establish whether a delta for the replaced session is already included.
+          // Preserve deltas for other (concurrent/child) sessions; reconcile replaced session deltas via refresh.
+          for (const event of events) {
+            if (!DELTA_EVENT_TYPES.has(event.type)) {
+              dispatch({ type: "event", event });
+            } else {
+              const eventSid = event.properties?.sessionID ?? event.properties?.part?.sessionID ?? event.properties?.info?.sessionID;
+              if (eventSid && eventSid !== id) queueDelta(event);
+            }
+          }
         }
         const rerun = rerunDetails.current; rerunDetails.current = false;
+        const scheduleResync = (details: boolean, delayMs: number) => {
+          pendingRefreshDetails.current = pendingRefreshDetails.current || details;
+          clearTimeout(refreshTimer.current);
+          refreshTimer.current = setTimeout(() => {
+            const wantDetails = pendingRefreshDetails.current;
+            pendingRefreshDetails.current = false;
+            void resync(wantDetails, false);
+          }, delayMs);
+        };
         if (rerun) {
-          clearTimeout(refreshTimer.current);
-          refreshTimer.current = setTimeout(() => void resync(true, false), 50);
-        } else if (replacedMessages && events.some(event => DELTA_EVENT_TYPES.has(event.type))) {
-          clearTimeout(refreshTimer.current);
-          refreshTimer.current = setTimeout(() => void resync(false, false), 600);
+          scheduleResync(true, 50);
+        } else if (replacedMessages && events.some(event => {
+          if (!DELTA_EVENT_TYPES.has(event.type)) return false;
+          const eventSid = event.properties?.sessionID ?? event.properties?.part?.sessionID ?? event.properties?.info?.sessionID;
+          return !eventSid || eventSid === id;
+        })) {
+          scheduleResync(false, 600);
         }
       }
     }
@@ -434,8 +452,32 @@ export function useWorkbench() {
         autoRecovered.current = true;
         void reconnect.current(id, api.directory, selected.current || undefined, true);
       };
+      const sameDirectory = (a: unknown, b: unknown): boolean => {
+        if (typeof a !== "string" || typeof b !== "string" || !a || !b) return true;
+        const norm = (p: string) => {
+          const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+          return /^[a-zA-Z]:/.test(s) ? s.toLowerCase() : s;
+        };
+        return norm(a) === norm(b);
+      };
+      const scheduleResync = (details: boolean, delayMs: number) => {
+        pendingRefreshDetails.current = pendingRefreshDetails.current || details;
+        clearTimeout(refreshTimer.current);
+        refreshTimer.current = setTimeout(() => {
+          const wantDetails = pendingRefreshDetails.current;
+          pendingRefreshDetails.current = false;
+          void resync(wantDetails, false);
+        }, delayMs);
+      };
+      const DIRECTORY_SCOPED = new Set([
+        "vcs.branch.updated", "session.created", "provider.updated", "model.updated",
+        "agent.updated", "command.updated", "skill.updated", "mcp.status.changed", "mcp.tools.changed",
+      ]);
       const handleStreamEvent = (event: Data) => {
         if (revision !== epoch.current) return;
+        const eventDir = event.location?.directory ?? event.properties?.location?.directory;
+        const isGlobalError = event.type === "session.error" && !event.properties?.sessionID;
+        if (eventDir && (DIRECTORY_SCOPED.has(event.type) || isGlobalError) && !sameDirectory(eventDir, api.directory)) return;
         if (event.id) {
           if (seenEventIds.current.has(event.id)) return;
           seenEventIds.current.add(event.id);
@@ -480,8 +522,7 @@ export function useWorkbench() {
             ? properties.sessionID
             : undefined;
         if (typeof terminalSid === "string" && terminalSid === selected.current) {
-          clearTimeout(refreshTimer.current);
-          refreshTimer.current = setTimeout(() => void resync(true, false), 60);
+          scheduleResync(true, 60);
         }
         const info = properties.info;
         if (event.type === "session.updated") {
@@ -530,8 +571,7 @@ export function useWorkbench() {
           if (event.type === "session.revert.committed" && properties.sessionID === selected.current) void resync(true);
         }
         if (event.type === "session.inbox.delivered" && properties.sessionID === selected.current) {
-          clearTimeout(refreshTimer.current);
-          refreshTimer.current = setTimeout(() => void resync(false, false), 150);
+          scheduleResync(false, 150);
         }
         if (event.type === "todo.updated" && properties.sessionID === selected.current && Array.isArray(properties.todos)) setTodos(properties.todos);
         // v2 announces status changes; v1 announces only a changed tool list, which also follows a (re)connect.
@@ -710,8 +750,13 @@ export function useWorkbench() {
         durableSyncedRef.current = true;
         setDurableSynced(true);
         if ((wasInitial || wasReplaying) && selected.current === sessionId) {
+          pendingRefreshDetails.current = pendingRefreshDetails.current || false;
           clearTimeout(refreshTimer.current);
-          refreshTimer.current = setTimeout(() => void resync(false, false), 60);
+          refreshTimer.current = setTimeout(() => {
+            const wantDetails = pendingRefreshDetails.current;
+            pendingRefreshDetails.current = false;
+            void resync(wantDetails, false);
+          }, 60);
         }
       },
       controller.signal,

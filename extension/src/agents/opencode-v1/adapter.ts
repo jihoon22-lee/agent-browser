@@ -186,8 +186,8 @@ export class OpenCodeV1Adapter implements AgentClient {
   }
   async replyForm() { throw new Error("OpenCode v1은 Form API를 지원하지 않습니다."); }
   listPendingPermissions() { return this.inner.get<Data[]>("/permission"); }
-  async replyPermission(request: Data, reply: "once" | "always" | "reject") {
-    await this.inner.post(`/permission/${encodeURIComponent(request.id)}/reply`, { reply });
+  async replyPermission(request: Data, reply: "once" | "always" | "reject", message?: string) {
+    await this.inner.post(`/permission/${encodeURIComponent(request.id)}/reply`, { reply, ...(message ? { message } : {}) });
   }
 
   events(onEvent: (event: NormalizedEvent) => void, onConnection: (connected: boolean) => void, signal: AbortSignal) {

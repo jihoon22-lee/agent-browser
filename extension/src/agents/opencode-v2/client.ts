@@ -464,7 +464,7 @@ export class OpenCodeV2Adapter implements AgentClient {
   async listMessages(sessionId: string, opts?: { limit?: number; timeoutMs?: number }): Promise<UiMessage[]> {
     // Request newest-first (`order=desc`) and reverse to ascending chronological order so long
     // sessions (>200 raw entries including synthetic/idle/switch markers) never lose recent turns.
-    const requestLimit = opts?.limit !== undefined ? Math.max(opts.limit, opts.limit === 1 ? 5 : opts.limit) : 200;
+    const requestLimit = opts?.limit !== undefined ? Math.min(200, Math.max(opts.limit * 3, 20)) : 200;
     const res = await this.request<{ data: V2SessionMessage[] }>("GET", `/api/session/${encodeURIComponent(sessionId)}/message`, {
       query: { order: "desc", limit: requestLimit },
       timeoutMs: opts?.timeoutMs,

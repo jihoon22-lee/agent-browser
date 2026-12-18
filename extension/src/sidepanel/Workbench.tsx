@@ -72,8 +72,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
-  // This conversation's operation. While only one runs it is shown here even before the panel can tell whose it is.
-  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId) ?? ((operations?.length ?? 0) <= 1 ? oldest : null);
+  // This conversation's operation. While only one runs it is shown here only before ownership is known for another session.
+  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId)
+    ?? ((operations?.length ?? 0) <= 1 && oldest && wb.operationOwner(oldest.id) === undefined ? oldest : null);
   const [requestHeld,setRequestHeld]=useState(false);
   const [stopping,setStopping]=useState(false);
   // This browser's id, so take-over is offered only for an operation it runs.
@@ -295,7 +296,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const nextVariant = current?.variant ?? "";
     setVariant(nextVariant && selected?.variants && Object.hasOwn(selected.variants, nextVariant) ? nextVariant : "");
     setAgent(currentSession?.agent ?? lastUser?.agent ?? wb.agents.find(item => !item.hidden && ["primary", "all"].includes(item.mode))?.name ?? "");
-  }, [wb.sessionId, wb.profileId, currentSession?.id, messages.length, models, wb.agents]);
+  }, [wb.sessionId, wb.profileId, currentSession?.id, currentSession?.model, currentSession?.agent, wb.catalog.default, messages.length, models, wb.agents]);
   useEffect(() => {
     stopHandler.current = async operationId => { const current = wb.captureScope(); const known = await wb.abortKnown(operationId); if (!current()) return; setNotice(known ? "브라우저 작업과 연결된 OpenCode 세션을 중단했습니다." : "브라우저 작업을 중단했습니다. 외부 CLI 세션은 식별할 수 없어 종료하지 않았습니다."); };
     return () => { stopHandler.current = async () => {}; };
@@ -553,6 +554,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const current = wb.captureScope();
     if (path.endsWith("/")) { setDraft(value => replaceMention(value, /\s/.test(path) ? `@"${path}` : `@${path}`)); composer.current?.focus(); return; }
     const file = await api().readFileContent(path);
+    if (file.encoding === "base64" && Math.floor((file.content?.length ?? 0) * 3 / 4) > 10 * 1024 * 1024) {
+      throw new Error("첨부 파일은 10MB 이하만 지원합니다.");
+    }
     const part = file.encoding === "base64" ? { type: "file", mime: file.mimeType ?? "application/octet-stream", filename: path.split(/[\\/]/).at(-1), url: `data:${file.mimeType ?? "application/octet-stream"};base64,${file.content}` } : await textFilePart(path, file.content);
     if (!current()) return;
     setAttachments(previous => [...previous, part]); setDraft(value => replaceMention(value, "")); composer.current?.focus();
@@ -955,7 +959,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   // v2 sums the whole session on the server (Session.Info and session.usage.updated); the loaded messages
   // may be only its newest page. v1 sends no such sum, and its message list is the whole session.
   const serverTokens = sessionTokenTotals(currentSession?.tokens);
-  const sessionTokens = serverTokens ?? usage.session;
+  const sessionTokens = usage.session && (!serverTokens || usage.session.total > serverTokens.total) ? usage.session : (serverTokens ?? usage.session);
   const liveSessionCost = typeof currentSession?.cost === "number" && Number.isFinite(currentSession.cost) && (serverTokens || usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
   const usagePanel = (
     <UsagePanel
