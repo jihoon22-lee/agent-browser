@@ -132,7 +132,12 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         while (Date.now() < deadline) {
             const tab = await getTab(api, tabId);
             if (tab.status === 'complete' && !tab.pendingUrl) return;
-            if (!tab.pendingUrl && (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).some(f => f.frameId === 0)) {
+            const topFrame = !tab.pendingUrl ? (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0) : undefined;
+            if (topFrame) {
+                if (frames.installed(tabId, topFrame)) {
+                    const probe = await api.sendToFrame(tabId, topFrame, { kind: 'ready-state' }).catch(() => undefined) as { readyState?: unknown } | undefined;
+                    if (probe?.readyState === 'interactive' || probe?.readyState === 'complete') return;
+                }
                 committedAt ??= Date.now();
                 if (Date.now() - committedAt >= 1500) return;
             } else committedAt = undefined;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { createComponentImplementation, useA2uiSurface, type ReactCatalogComponent } from "@a2ui/react";
-import { Catalog, type ComponentApi } from "@a2ui/web_core";
+import { Catalog, type ComponentApi } from "@a2ui/web_core/catalog";
 import { CommonSchemas } from "@a2ui/web_core/v1_0";
 import {
   A2uiButton,

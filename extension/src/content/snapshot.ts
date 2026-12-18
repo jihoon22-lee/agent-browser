@@ -1,5 +1,5 @@
 import { optionLabel } from "./choices";
-import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
+import { accessibleName, composedClosest, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
@@ -141,14 +141,26 @@ export function stateOf(el: Element): string[] {
   return states;
 }
 
+/** Builds an O(K * D) ancestor hit map for a look-alike group: an ancestor with count === 1 holds only
+ * this control and none of its look-alikes. */
+function ancestorCounts(group: Element[]): Map<Element, number> {
+  const counts = new Map<Element, number>();
+  for (const member of group) {
+    const body = member.ownerDocument.body;
+    for (let parent = composedParent(member); parent && parent !== body; parent = composedParent(parent)) {
+      counts.set(parent, (counts.get(parent) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
 /** The largest ancestor that holds this control but none of its look-alikes: the row or card,
  * whatever markup the site uses. */
-function contextRoot(el: Element, lookAlikes: Element[]): Element | null {
+function contextRoot(el: Element, counts: Map<Element, number>): Element | null {
   let best: Element | null = null;
   for (let parent = composedParent(el); parent && parent !== el.ownerDocument.body; parent = composedParent(parent)) {
-    const ancestor = parent;
-    if (lookAlikes.some(other => other !== el && composedContains(ancestor, other))) break;
-    best = ancestor;
+    if ((counts.get(parent) ?? 0) > 1) break;
+    best = parent;
   }
   return best;
 }
@@ -205,7 +217,7 @@ function aroundMatch(line: string, query: string): string {
   return `${start > 0 ? "…" : ""}${safeSlice(collapsed, start, start + 298)}${start + 298 < collapsed.length ? "…" : ""}`;
 }
 
-export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number }): FrameSnapshot {
+export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; includeText?: boolean }): FrameSnapshot {
   // `since` names an earlier snapshot of this frame: only what changed since then is listed.
   const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
   const query = !base && o.query ? clipText(fold(o.query), 80) : "";
@@ -226,11 +238,13 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (value.length > size) { limits.add("element-fields-truncated"); return clipText(value, size); }
     return value;
   };
-  const page = pageText(document);
+  const skipText = o.includeText === false && !base;
+  const page = skipText ? "" : pageText(document);
   if (base && base.text === null) limits.add("since-text-unavailable");
   // A query keeps only the lines that mention it, so a long page costs only what was asked for.
   // A diff keeps only the lines added or removed since the earlier snapshot.
-  const fullText = base ? (base.text === null ? page : diffLines(base.text, page))
+  const fullText = skipText ? ""
+    : base ? (base.text === null ? page : diffLines(base.text, page))
     : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
     : page;
   // Every element this snapshot counts, whatever page of them it returns, for a later `since`.
@@ -374,11 +388,15 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (!group) { group = []; groups.set(k, group); }
     group.push(nodes[i]!);
   });
+  const groupCounts = new Map<string, Map<Element, number>>();
   elements.forEach((e, i) => {
-    const group = groups.get(key(e))!;
+    const groupKey = key(e);
+    const group = groups.get(groupKey)!;
     let context = recordText(nodes[i]!,records);
     if (!context && group.length > 1) {
-      const root = contextRoot(nodes[i]!, group);
+      let countsMap = groupCounts.get(groupKey);
+      if (!countsMap) { countsMap = ancestorCounts(group); groupCounts.set(groupKey, countsMap); }
+      const root = contextRoot(nodes[i]!, countsMap);
       if (root) {
         context = contextText(root);
         // What the model was shown is what the ref means: bind it to the ancestor this context came from.
@@ -430,7 +448,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   result.elementsNextOffset = result.elementsTruncated ? next : null;
   if (!query && !base) table.nextOffset = result.elementsNextOffset;
   result.limits = [...limits];
-  if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: page.length <= BASELINE_TEXT ? page : null };
+  if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: !skipText && page.length <= BASELINE_TEXT ? page : null };
   registerTable(table);
   return result;
 }

@@ -39,26 +39,70 @@ export function selectAttachments(files: unknown): { accepted: Attachment[]; ski
   return { accepted, skipped };
 }
 
-export function attachmentRegistry() {
+const SESSION_PREFIX = "panelUploads:";
+const MAX_SESSION_BYTES = 4 * 1024 * 1024;
+type SessionArea = {
+  get(key: string): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(key: string): Promise<void>;
+};
+
+export function attachmentRegistry(session?: () => SessionArea | undefined) {
   const byRequest = new Map<string, Attachment[]>();
+  const key = (requestId: string) => `${SESSION_PREFIX}${requestId}`;
   return {
     register(requestId: string, files: unknown): { accepted: string[]; skipped: string[] } {
       const { accepted, skipped } = selectAttachments(files);
-      if (accepted.length) byRequest.set(requestId, accepted); else byRequest.delete(requestId);
+      const area = session?.();
+      if (accepted.length) {
+        byRequest.set(requestId, accepted);
+        const total = accepted.reduce((sum, f) => sum + f.dataUrl.length, 0);
+        if (area && total <= MAX_SESSION_BYTES) {
+          void area.set({ [key(requestId)]: accepted }).catch(() => {});
+        }
+      } else {
+        byRequest.delete(requestId);
+        if (area) void area.remove(key(requestId)).catch(() => {});
+      }
       return { accepted: accepted.map(f => f.name), skipped };
     },
     take(requestId: string, name: string): Attachment | undefined {
       const file = byRequest.get(requestId)?.find(f => f.name === name);
       return file && { ...file };
     },
-    forget(requestId: string) { byRequest.delete(requestId); },
+    async takeOrRestore(requestId: string, name: string): Promise<Attachment | undefined> {
+      const cached = byRequest.get(requestId)?.find(f => f.name === name);
+      if (cached) return { ...cached };
+      const area = session?.();
+      if (!area) return undefined;
+      try {
+        const stored = (await area.get(key(requestId)))[key(requestId)];
+        if (!Array.isArray(stored)) return undefined;
+        const { accepted } = selectAttachments(stored);
+        if (accepted.length) byRequest.set(requestId, accepted);
+        const found = accepted.find(f => f.name === name);
+        return found && { ...found };
+      } catch {
+        return undefined;
+      }
+    },
+    forget(requestId: string) {
+      byRequest.delete(requestId);
+      const area = session?.();
+      if (area) void area.remove(key(requestId)).catch(() => {});
+    },
   };
 }
-export const uploads = attachmentRegistry();
+export const uploads = attachmentRegistry(() => typeof chrome !== "undefined" ? chrome.storage?.session : undefined);
 
 /** The attachment, only when the Bridge says this operation belongs to the panel request still saved here.
  * A Bridge restart or an unscoped operation names no request, so a leftover lease cannot leak its files. */
 export function attachmentFor(registry: Pick<ReturnType<typeof attachmentRegistry>, "take">, lease: { requestId?: unknown } | undefined, panelRequestId: string | undefined, name: string) {
   const requestId = lease?.requestId;
   return typeof requestId === "string" && requestId === panelRequestId ? registry.take(requestId, name) : undefined;
+}
+
+export async function attachmentForAsync(registry: Pick<ReturnType<typeof attachmentRegistry>, "takeOrRestore">, lease: { requestId?: unknown } | undefined, panelRequestId: string | undefined, name: string) {
+  const requestId = lease?.requestId;
+  return typeof requestId === "string" && requestId === panelRequestId ? registry.takeOrRestore(requestId, name) : undefined;
 }

@@ -5,7 +5,7 @@ import { debugReads } from './debug-reads';
 import { frameInputTarget } from './frame-input';
 import { downloads } from './downloads';
 import { BridgeConnection, type ConnStatus } from "./bridge-connection";
-import { attachmentFor, uploads } from "./uploads";
+import { attachmentForAsync, uploads } from "./uploads";
 import { createHandlers } from "./handlers";
 import { chromeSessionStore } from "./dedupe";
 import { ProtocolError } from "../protocol/errors";
@@ -78,7 +78,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
 }, async (name, panelRequestId) => {
   // Only the panel request that holds the browser now; its files are forgotten when it ends.
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
-  return attachmentFor(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
+  return attachmentForAsync(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
 },advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled,()=>confirmHighRiskEnabled);
 let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
@@ -101,6 +101,14 @@ const refreshMarkers = () => { marking = marking.then(async () => {
 const refreshBadge = () => void chrome.storage.local.get("clientId")
   .then(({ clientId }) => applyBadge(badgeFor({ operation: badgeOperation(typeof clientId === "string" ? clientId : undefined), clientId: typeof clientId === "string" ? clientId : undefined, waiting })))
   .catch(() => {});
+const pendingTabEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+const emitTabEvent = (event: string, data: Record<string, unknown>) => {
+  if (lastStatus.state === "connected") conn.sendEvent(event, data);
+  else {
+    pendingTabEvents.push({ event, data });
+    if (pendingTabEvents.length > 64) pendingTabEvents.shift();
+  }
+};
 const conn = new BridgeConnection({
   WebSocketImpl: WebSocket,
   storage: chromeStorage,
@@ -109,7 +117,7 @@ const conn = new BridgeConnection({
   clearTimer: (id) => clearTimeout(id),
   onRequest: (req) => handleBridgeRequest(req),
   onDisconnect: () => handleBridgeRequest.disconnect(),
-  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; void requests.resume().catch(() => {}); reportTools(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
+  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; for (const queued of pendingTabEvents.splice(0)) conn.sendEvent(queued.event, queued.data); void requests.resume().catch(() => {}); reportTools(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
   extensionVersion: chrome.runtime.getManifest().version,
   reload: () => chrome.runtime.reload(),
   onEvent: (event, data) => {
@@ -286,9 +294,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
-chrome.tabs.onRemoved.addListener((tabId) => { conn.sendEvent("tab.closed", { tabId }); });
+chrome.tabs.onRemoved.addListener((tabId) => { emitTabEvent("tab.closed", { tabId }); });
 // Chrome swaps a tab for a new id when it unloads it to save memory; the Bridge moves the operation along.
-chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => { conn.sendEvent("tab.replaced", { removedTabId, addedTabId }); });
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => { emitTabEvent("tab.replaced", { removedTabId, addedTabId }); });
 // A navigation replaces the document and its marker; put it back on a tab that is still marked.
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionQualifiers }) => {
   if (frameId !== 0) return;

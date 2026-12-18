@@ -27,6 +27,10 @@ if (!window.__agentBrowserContent) {
       sendResponse(inputState());
       return;
     }
+    if (msg?.kind === "ready-state") {
+      sendResponse({ readyState: document.readyState });
+      return;
+    }
     // The agent's own input checks or hits this page next: a pick here ends first.
     if (msg?.kind === "visual-target" || msg?.kind === "trusted-verify") interruptPicker();
     if(msg?.kind==='visual-target'){

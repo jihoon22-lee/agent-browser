@@ -28,7 +28,13 @@ export async function frameInputTarget(tabId:number,documentId:string,point:{x:n
           // Rectangles preserve translation/axis-aligned scaling only. Reject transforms we cannot verify.
           for(let node:Element|null=frame;node;node=node.parentElement??(node.getRootNode() instanceof ShadowRoot?(node.getRootNode() as ShadowRoot).host:null)){
             const s=getComputedStyle(node);if(s.perspective!=='none'){finish(null);return;}
-            if(s.transform!=='none'){const m=new DOMMatrixReadOnly(s.transform);if(!m.is2D||m.b!==0||m.c!==0||m.a<=0||m.d<=0){finish(null);return;}}
+            if(s.transform!=='none'){
+              const m=new DOMMatrixReadOnly(s.transform);
+              const axisAligned=m.is2D
+                ? (m.b===0&&m.c===0&&m.a>0&&m.d>0)
+                : (m.m12===0&&m.m13===0&&m.m14===0&&m.m21===0&&m.m23===0&&m.m24===0&&m.m31===0&&m.m32===0&&m.m34===0&&m.m44===1&&m.m11>0&&m.m22>0);
+              if(!axisAligned){finish(null);return;}
+            }
           }
           const r=frame.getBoundingClientRect(),sx=r.width/frame.offsetWidth,sy=r.height/frame.offsetHeight;
           const p={x:r.left+(frame.clientLeft+parseFloat(getComputedStyle(frame).paddingLeft||'0')+point.x)*sx,y:r.top+(frame.clientTop+parseFloat(getComputedStyle(frame).paddingTop||'0')+point.y)*sy};
@@ -42,9 +48,11 @@ export async function frameInputTarget(tabId:number,documentId:string,point:{x:n
     }}).catch(()=>[]);
     // Await listener readiness without allowing a page script to nominate a different frame.
     let ready=false;
-    for(let i=0;i<30&&!ready;i++) {
-      const [r]=await chrome.scripting.executeScript({target:{tabId,documentIds:[parent.documentId]},args:[nonce],func:(key:string)=>Reflect.get(globalThis,key)===true});
-      ready=r?.result===true;if(!ready)await new Promise(r=>setTimeout(r,10));
+    for(let i=0;i<30&&!ready&&active();i++) {
+      let r:{result?:unknown}|undefined;
+      try { [r]=await chrome.scripting.executeScript({target:{tabId,documentIds:[parent.documentId]},args:[nonce],func:(key:string)=>Reflect.get(globalThis,key)===true}); }
+      catch { break; }
+      ready=r?.result===true;if(!ready)await new Promise(res=>setTimeout(res,10));
     }
     if(ready&&active()) await chrome.scripting.executeScript({target:{tabId,documentIds:[child.documentId]},args:[nonce],func:(nonce:string)=>{window.parent.postMessage({agentBrowserGeometry:nonce},'*');}});
     const [result]=await listening;
