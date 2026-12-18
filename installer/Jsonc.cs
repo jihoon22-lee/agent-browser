@@ -94,8 +94,9 @@ namespace AgentBrowser.Installer {
             if(servers!=null&&t[servers.First].Kind!="{") throw new FormatException("OpenCode mcp.servers must be an object.");
             var serverEntries=servers==null?new List<Property>():Properties(t,servers.First);
             var v2Browser=serverEntries.FirstOrDefault(p=>p.Name=="browser");
-            bool useV2=legacyBrowser==null&&(v2Browser!=null||servers!=null||v2);
-            var browser=useV2?v2Browser:legacyBrowser;string oldHash=null;
+            bool migrateToV2=!remove&&v2&&legacyBrowser!=null&&v2Browser==null;
+            bool useV2=migrateToV2||(legacyBrowser==null&&(v2Browser!=null||servers!=null||v2));
+            var browser=migrateToV2?legacyBrowser:(useV2?v2Browser:legacyBrowser);string oldHash=null;
             if(browser!=null) {
                 oldHash=NativeIO.TextHash(Minify(text.Substring(t[browser.First].Start,t[browser.Last].End-t[browser.First].Start)));
                 if(String.IsNullOrEmpty(expected)||oldHash!=expected) throw new McpConflictException(false,"mcp.browser belongs to another installation or was changed. No settings were overwritten.");
@@ -111,7 +112,16 @@ namespace AgentBrowser.Installer {
                 }
             } else {
                 string value=NativeIO.Json.Serialize(entry);hash=NativeIO.TextHash(Minify(value));
-                if(browser!=null) {if(oldHash!=hash) edited=text.Substring(0,t[browser.First].Start)+value+text.Substring(t[browser.Last].End);}
+                if(migrateToV2) {
+                    edited=Remove(text,t,legacyBrowser);
+                    var t2=Tokens(edited);var mcp2=Properties(t2,0).FirstOrDefault(p=>p.Name=="mcp");
+                    var entries2=mcp2==null?new List<Property>():Properties(t2,mcp2.First);
+                    var servers2=entries2.FirstOrDefault(p=>p.Name=="servers");
+                    if(servers2!=null) edited=Insert(edited,t2,servers2.First,"browser",value);
+                    else if(mcp2!=null) edited=Insert(edited,t2,mcp2.First,"servers","{\"browser\":"+value+"}");
+                    else {edited=Insert(edited,t2,0,"mcp","{\"servers\":{\"browser\":"+value+"}}");created=true;}
+                }
+                else if(browser!=null) {if(oldHash!=hash) edited=text.Substring(0,t[browser.First].Start)+value+text.Substring(t[browser.Last].End);}
                 else if(useV2) {
                     if(servers!=null) edited=Insert(text,t,servers.First,"browser",value);
                     else if(mcp!=null) edited=Insert(text,t,mcp.First,"servers","{\"browser\":"+value+"}");

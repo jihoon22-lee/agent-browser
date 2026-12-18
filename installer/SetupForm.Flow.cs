@@ -198,21 +198,21 @@ namespace AgentBrowser.Installer {
             return chosen!=null&&kind=="wsl"&&chosen.Kind=="wsl"&&chosen.Executable==executable&&String.Equals(chosen.Distribution,distribution,StringComparison.OrdinalIgnoreCase)?chosen.User:null;
         }
         async Task SaveRuntime(){
-            if(working)return;working=true;saveRuntime.Enabled=false;prepare.Enabled=false;back.Enabled=false;runtimeResult.Text="실행 환경을 확인하고 있습니다…";
+            if(working)return;working=true;cancellation=new CancellationTokenSource();var token=cancellation.Token;saveRuntime.Enabled=false;prepare.Enabled=false;back.Enabled=false;runtimeResult.Text="실행 환경을 확인하고 있습니다…";
             try{
                 string selectedFolder=folder.Text;
                 var chosen=runtimeCandidates.SelectedItem as OpenCodeCandidate;
                 var candidate=new OpenCodeCandidate{Kind=runtimeKind.SelectedIndex==1?"wsl":"windows",Distribution=runtimeDistribution.Text.Trim(),Executable=runtimeExecutable.Text.Trim()};
                 candidate.User=RuntimeUser(chosen,candidate.Kind,candidate.Distribution,candidate.Executable);
                 string directory=runtimeDirectory.Text.Trim();
-                var state=await Task.Run(()=>Verified(selectedFolder));
-                if(IsDisposed||Disposing)return;
+                var state=await Task.Run(()=>Verified(selectedFolder),token);
+                if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 bool replace=savedRuntimeId!=null,save=true;
                 string id=savedRuntimeId,name=candidate.Kind=="wsl"?"OpenCode ("+candidate.Distribution+")":"OpenCode (Windows)";
                 if(id==null) {
                     // An earlier wizard run may have saved this same runtime: reuse it instead of adding another.
-                    var listed=await Task.Run(()=>NativeIO.Json.Deserialize<Dictionary<string,object>>(BridgeControl.Invoke(state,new[]{"profile","list","--json"})));
-                    if(IsDisposed||Disposing)return;
+                    var listed=await Task.Run(()=>NativeIO.Json.Deserialize<Dictionary<string,object>>(BridgeControl.Invoke(state,new[]{"profile","list","--json"})),token);
+                    if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                     var same=ManagedProfile.FindSame(listed,candidate,directory);
                     if(same!=null) {
                         id=(string)same["id"];replace=true;object value;
@@ -222,19 +222,20 @@ namespace AgentBrowser.Installer {
                         save=!(listed.TryGetValue("defaultProfileId",out value)&&value as string==id)&&ManagedProfile.WizardCanRewrite(same);
                     } else id="managed-"+Guid.NewGuid().ToString("N").Substring(0,8);
                 }
-                var profile=await Task.Run(()=>ManagedProfile.Prepare(state,candidate,id,name,directory,replace));
-                if(save)await Task.Run(()=>ManagedProfile.Save(state,profile,makeDefault:true,replace:replace));
-                if(IsDisposed||Disposing)return;
+                var profile=await Task.Run(()=>ManagedProfile.Prepare(state,candidate,id,name,directory,replace),token);
+                if(save)await Task.Run(()=>ManagedProfile.Save(state,profile,makeDefault:true,replace:replace),token);
+                if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 savedRuntimeId=id;
                 await RefreshSavedProfiles();
-                if(IsDisposed||Disposing)return;
+                if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 if(Has(args,"--no-runtime-start")){runtimeResult.Text="✓ 저장했습니다. (시작 확인 생략)";return;}
                 runtimeResult.Text="저장했습니다. OpenCode를 시작해 브라우저 연결을 확인하고 있습니다… (최대 2분 30초)";
-                string started=await Task.Run(()=>ManagedProfile.Start(state,id));
-                if(IsDisposed||Disposing)return;
+                string started=await Task.Run(()=>ManagedProfile.Start(state,id),token);
+                if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 if(started.StartsWith("✓"))runtimeResult.Text=started;else runtimeResult.Fail(started);
-            }catch(Exception error){if(!IsDisposed&&!Disposing)runtimeResult.Fail(Friendly.Message(error));}
-            finally{working=false;if(!IsDisposed&&!Disposing){saveRuntime.Enabled=true;prepare.Enabled=true;back.Enabled=true;}}
+            }catch(OperationCanceledException){if(!IsDisposed&&!Disposing)runtimeResult.Text="확인을 취소했습니다.";}
+            catch(Exception error){if(!IsDisposed&&!Disposing)runtimeResult.Fail(Friendly.Message(error));}
+            finally{working=false;var cts=cancellation;cancellation=null;if(cts!=null)cts.Dispose();if(!IsDisposed&&!Disposing){saveRuntime.Enabled=true;prepare.Enabled=true;back.Enabled=true;}}
         }
         void LoadState(){
             manage.Enabled=false;
@@ -347,7 +348,7 @@ namespace AgentBrowser.Installer {
         }
         void AddRegistration() {
             if(!register.Checked){advancedStatus.Fail("CLI 등록을 선택한 뒤 설정 파일을 추가하세요.");return;}
-            try {var c=candidates.SelectedItem as OpenCodeCandidate;string path=Path.GetFullPath(config.Text);if(selected.Any(x=>InstallerEngine.Same(x.Path,path)))throw new IOException("이미 추가한 설정입니다.");string distro=distribution.Text.Trim();string schema=c!=null&&!String.IsNullOrEmpty(c.Version)&&c.Version.StartsWith("2.")?"v2":null;var entry=new McpRecord{Path=path,Kind=(string)kind.SelectedItem,Distribution=distro,User=c!=null&&c.Kind=="wsl"&&String.Equals(c.Distribution,distro,StringComparison.OrdinalIgnoreCase)?c.User:null,Schema=schema};if(entry.Kind=="wsl"&&String.IsNullOrWhiteSpace(entry.Distribution))throw new IOException("WSL 배포판을 선택하세요.");selected.Add(entry);registrations.Items.Add(entry.Kind+" · "+path);advancedStatus.Text="선택 목록에 추가했습니다. 미리보기 후 적용할 수 있습니다.";}catch(Exception error){advancedStatus.Fail(Friendly.Message(error));}
+            try {var c=candidates.SelectedItem as OpenCodeCandidate;string path=Path.GetFullPath(config.Text);if(selected.Any(x=>InstallerEngine.Same(x.Path,path)))throw new IOException("이미 추가한 설정입니다.");string distro=distribution.Text.Trim();string detectedVersion=c!=null?(!String.IsNullOrEmpty(c.Version)?c.Version:Discovery.Version(c)):null;string schema=!String.IsNullOrEmpty(detectedVersion)&&detectedVersion.StartsWith("2.")?"v2":null;var entry=new McpRecord{Path=path,Kind=(string)kind.SelectedItem,Distribution=distro,User=c!=null&&c.Kind=="wsl"&&String.Equals(c.Distribution,distro,StringComparison.OrdinalIgnoreCase)?c.User:null,Schema=schema};if(entry.Kind=="wsl"&&String.IsNullOrWhiteSpace(entry.Distribution))throw new IOException("WSL 배포판을 선택하세요.");selected.Add(entry);registrations.Items.Add(entry.Kind+" · "+path);advancedStatus.Text="선택 목록에 추가했습니다. 미리보기 후 적용할 수 있습니다.";}catch(Exception error){advancedStatus.Fail(Friendly.Message(error));}
         }
         async Task Prepare(){
             if(working)return;working=true;prepare.Enabled=false;back.Enabled=false;input.Enabled=false;status.Text="설치 위치와 파일을 확인하고 있습니다.";

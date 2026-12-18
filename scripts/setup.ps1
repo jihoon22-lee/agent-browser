@@ -88,11 +88,13 @@ if ($old -and $old.Mcp) {
     if ($old.Mcp.PSObject.Properties['Schema'] -and $old.Mcp.Schema -eq 'v2') { $useV2 = $true }
 }
 $nativeEntry = New-BrowserMcpEntry $state 'windows' -V2:$useV2
-$fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json @{ mcp=@{ browser=$nativeEntry } } -Depth 30) }
+$nativeFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$nativeEntry } } } } else { @{ mcp=@{ browser=$nativeEntry } } }
+$fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json $nativeFrag -Depth 30) }
 $selectedEntry = $nativeEntry
 if ($OpenCodeKind -eq 'wsl') {
     $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution -V2:$useV2
-    $fragments['examples/mcp-wsl.json'] = ConvertTo-Json @{ mcp=@{ browser=$selectedEntry } } -Depth 30
+    $wslFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$selectedEntry } } } } else { @{ mcp=@{ browser=$selectedEntry } } }
+    $fragments['examples/mcp-wsl.json'] = ConvertTo-Json $wslFrag -Depth 30
 }
 foreach ($relative in $fragments.Keys) {
     $target = Join-SafePath $root $relative
@@ -120,7 +122,7 @@ if ($OpenCodeConfig) {
     if ($existed) { $original = Read-Utf8Text $settingsPath; $originalHash = Get-FileSha256 $settingsPath }
     $expected = $null; if ($old -and $old.Mcp) { $expected = $old.Mcp.EntryHash }
     $edit = $null
-    try { $edit = Edit-BrowserMcp -Text $original -Entry $selectedEntry -ExpectedEntryHash $expected -RegisterMissing:$RegisterMissing }
+    try { $edit = Edit-BrowserMcp -Text $original -Entry $selectedEntry -ExpectedEntryHash $expected -RegisterMissing:$RegisterMissing -V2:$useV2 }
     catch {
         # An entry that was never this installation's is still refused. One it wrote and the user then changed
         # or deleted is left as it is; the old record keeps it recognisable next time.

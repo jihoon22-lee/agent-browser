@@ -153,8 +153,9 @@ namespace AgentBrowser.Installer {
         [STAThread] public static int Main(string[] args) {
             try {
                 if(args.Length==2&&args[0]=="--start") {var state=InstallerEngine.State(InstallerEngine.Root(args[1]));if(state==null)throw new IOException("설치 상태를 찾지 못했습니다.");BridgeControl.Start(state);return 0;}
+                EnableDpiAwareness();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
                 if(RelaunchInstalled(args))return 0;
-                EnableDpiAwareness();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new SetupForm(args));return 0;
+                Application.Run(new SetupForm(args));return 0;
             } catch(Exception error) {MessageBox.Show(Friendly.Message(error),"AgentBrowser",MessageBoxButtons.OK,MessageBoxIcon.Error);return 1;}
         }
     }
