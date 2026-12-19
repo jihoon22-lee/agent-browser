@@ -1242,6 +1242,11 @@ fn finish(
             cancellation.expect("captured cancellation"),
         ),
         Ok(mut data) => {
+            // A batch can switch tabs between two extracts. Label each table with
+            // the actual dispatch tab even if the operation has since moved on.
+            if name == "browser_extract" && data["rows"].is_array() {
+                data["tabId"] = json!(origin.current_tab);
+            }
             if observe
                 && ((name == "browser_snapshot"
                     && data["tabId"].as_i64() == Some(origin.current_tab))

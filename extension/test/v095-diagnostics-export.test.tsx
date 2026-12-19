@@ -1,5 +1,5 @@
 import { sessionActivity, maskedDiagnosticBundle, formatDiagnosticMarkdown } from "../src/sidepanel/browser-activity";
-import { collectOperationTabs, extractSessionTables, tablesToCsv, tablesToMarkdown } from "../src/sidepanel/table-export";
+import { tableReport, tablesToCsv, tablesToMarkdown } from "../src/sidepanel/table-export";
 import { savePlan } from "../src/sidepanel/save-as";
 import type { UiMessage } from "../src/sidepanel/workbench-state";
 
@@ -99,17 +99,11 @@ describe("F3 local diagnostics & masked export, F4 multi-tab table export, save-
         },
       }),
     ];
-    const tables = extractSessionTables(messages, "ses1");
+    const {tables, operationTabs:tabs} = tableReport(messages, "ses1",
+      { id: "op-multi", clientId: "c1", currentTab: 11, tabs: [10, 11], state: "running", generation: 1 } as any);
     expect(tables).toHaveLength(2);
     expect(tables[0]!.tabId).toBe(10);
     expect(tables[1]!.tabId).toBe(11);
-
-    const tabs = collectOperationTabs(
-      { id: "op-multi", clientId: "c1", currentTab: 11, tabs: [10, 11], state: "running", generation: 1 } as any,
-      messages,
-      "ses1",
-      tables,
-    );
     expect(tabs).toEqual([
       { tabId: 10, current: false, calls: 1, tables: 1 },
       { tabId: 11, current: true, calls: 1, tables: 1 },
@@ -135,4 +129,34 @@ describe("F3 local diagnostics & masked export, F4 multi-tab table export, save-
     expect(savePlan({ kind: "command", name: "weekly-check", description: "desc", content: "body" }, "/work").relative)
       .toBe(".opencode/command/weekly-check.md");
   });
+});
+
+it("exports real single and partial batch table pages exactly once and only for the current conversation", () => {
+  const first = makeToolMsg("m1","s","browser_extract", {ok:true, tool:"browser_extract",operationId:"active",
+    data:{tabId:2, header:["항목","값"], rows:[["상품","B"],["가격","18000"]], truncated:true}});
+  first.parts.push({...first.parts[0]!});
+  first.parts.push({...first.parts[0]!,callID:"outside",sessionID:"other"});
+  const partial = makeToolMsg("m2","s","browser_batch", {ok:false,tool:"browser_batch",operationId:"active",data:{steps:[
+    {ok:true,tool:"browser_extract",data:{tabId:3,header:["합계"],rows:[["12"]]}},
+    {ok:false,tool:"browser_extract",data:{tabId:3,header:["wrong"],rows:[["wrong"]]}}
+  ]}});
+  const all = [first, partial, makeToolMsg("m3","s","browser_extract",{ok:true,tool:"browser_extract",operationId:"old",data:{tabId:2,header:["Earlier"],rows:[["previous"]]}})];
+  const {tables, operationTabs} = tableReport(all,"s",{id:"active",currentTab:3,tabs:[2,3]} as any);
+  expect(tables.map(t=>t.headers)).toEqual([["항목","값"],["합계"],["Earlier"]]);
+  expect(tables[0]).toMatchObject({truncated:true});
+  expect(tablesToCsv(tables)).toContain("항목,값\r\n상품,B");
+  expect(operationTabs).toEqual([
+    {tabId:2,current:false,calls:1,tables:1},{tabId:3,current:true,calls:1,tables:1},
+  ]);
+});
+
+it("includes every table in one tool result and escapes markup and command-like values", () => {
+  const {tables} = tableReport([makeToolMsg("m","s","browser_extract",{ok:true,tool:"browser_extract",data:{tables:[
+    {title:"A\nB",header:["<b>"],rows:[["   =1+1"],["item\rorder"]]},
+    {title:"C",header:["Name"],rows:[["<img src=x>"]]}
+  ]}})],"s");
+  expect(tables).toHaveLength(2);
+  expect(tablesToCsv(tables)).toContain("'=1+1");
+  expect(tablesToMarkdown(tables)).toContain("&lt;img src=x&gt;");
+  expect(tablesToMarkdown(tables)).not.toMatch(/<b>|item\rorder|A\nB/);
 });

@@ -6,6 +6,7 @@ export type ExtractedTable = {
   id: string;
   tabId?: number;
   title?: string;
+  truncated?: boolean;
   headers: string[];
   rows: string[][];
 };
@@ -22,94 +23,73 @@ const MAX_EXPORT_ROWS = 5000;
 
 function normalizeCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  return String(value).replace(/\r?\n/g, " ").trim();
+  return String(value).replace(/\r\n?|\n/g, " ").trim();
 }
 
-function parseTableData(data: Data, id: string, tabId?: number): ExtractedTable | null {
-  if (!data || typeof data !== "object") return null;
-  const rawTables: Data[] = Array.isArray(data.tables) ? data.tables : (Array.isArray(data.rows) ? [data] : []);
-  for (const t of rawTables) {
-    if (!t || typeof t !== "object" || !Array.isArray(t.rows)) continue;
-    const headers = Array.isArray(t.headers) ? t.headers.map(normalizeCell) : [];
-    const rows = (t.rows as unknown[])
-      .slice(0, MAX_EXPORT_ROWS)
-      .filter(Array.isArray)
-      .map(row => (row as unknown[]).map(normalizeCell));
-    if (!headers.length && !rows.length) continue;
-    return {
-      id,
-      ...(typeof tabId === "number" ? { tabId } : {}),
-      ...(typeof t.caption === "string" && t.caption.trim() ? { title: t.caption.trim() } : typeof t.title === "string" && t.title.trim() ? { title: t.title.trim() } : {}),
-      headers,
-      rows,
-    };
+function parseTable(t: Data, id: string, tabId?: number): ExtractedTable | undefined {
+  if (!Array.isArray(t?.rows)) return;
+  // The Bridge emits a singular header. Older imported summaries may use headers.
+  const header = t.header ?? t.headers;
+  const headers = Array.isArray(header) ? header.map(normalizeCell) : [];
+  const rows = (t.rows as unknown[]).slice(0, MAX_EXPORT_ROWS).filter(Array.isArray)
+    .map(row => row.map(normalizeCell));
+  if (!headers.length && !rows.length) return;
+  const title = typeof t.caption === "string" ? t.caption : typeof t.title === "string" ? t.title : "";
+  return {
+    id, tabId, headers, rows, title: normalizeCell(title) || undefined,
+    truncated: t.truncated === true || t.offset > 0 || t.rows.length > rows.length,
+  };
+}
+
+function tabOf(result: Data): number | undefined {
+  const d = result.data;
+  return [d?.tabId, d?.tab?.tabId, d?.page?.tabId, d?.snapshot?.tabId, result.verified?.tabId]
+    .find(id => Number.isInteger(id) && id >= 0);
+}
+
+/** Parse the loaded conversation once. A batch counts once on each identified tab.
+ * Tab counters are scoped to the active operation, exports to the conversation. */
+export function tableReport(messages: UiMessage[], sessionId: string, operation?: Operation | null) {
+  const tables: ExtractedTable[] = [];
+  const tabs = new Map<number, OperationTabSummary>();
+  for (const tabId of operation?.tabs ?? []) {
+    tabs.set(tabId, {tabId, current: operation?.currentTab === tabId && !operation.currentTabClosed, calls:0, tables:0});
   }
-  return null;
-}
-
-/** Collects extracted tables across all browser_extract / browser_batch results in this session. */
-export function extractSessionTables(messages: UiMessage[], sessionId: string): ExtractedTable[] {
-  if (!sessionId) return [];
-  const out: ExtractedTable[] = [];
-  for (const { info, parts } of messages) {
+  let omittedTables = 0;
+  if (sessionId) for (const {info, parts} of messages) {
     if (info.sessionID !== sessionId || info.role !== "assistant") continue;
-    for (const [i, part] of parts.entries()) {
-      if (part.type !== "tool" || !part.state) continue;
-      const outcome = reportedOutcome(part.state);
-      if (!outcome || outcome.ok !== true) continue;
-      const entries: Data[] = outcome.tool === "browser_batch" && Array.isArray(outcome.data?.steps)
-        ? outcome.data.steps
-        : [outcome];
-      for (const [stepIndex, entry] of entries.entries()) {
-        if (!entry || entry.ok !== true || entry.tool !== "browser_extract") continue;
-        const tabId = typeof entry.data?.tabId === "number" ? entry.data.tabId
-          : typeof outcome.data?.tabId === "number" ? outcome.data.tabId : undefined;
-        const parsed = parseTableData(entry.data, `${info.id}:${part.callID ?? i}:${stepIndex}`, tabId);
-        if (parsed) {
-          out.push(parsed);
-          if (out.length >= MAX_EXPORT_TABLES) return out;
+    const calls = new Map<string, Data>();
+    for (const [i,part] of parts.entries()) {
+      if (part.type !== "tool" || (part.sessionID && part.sessionID !== sessionId)) continue;
+      if (!/^(?:(?:agent)?browser_)?browser_[a-z]+$/.test(part.tool ?? "")) continue;
+      calls.set(String(part.callID ?? part.id ?? i),part);
+    }
+    for (const [id,part] of calls) {
+      if (!part.state) continue;
+      const result = reportedOutcome(part.state);
+      if (!result) continue;
+      const own = operation && result.operationId === operation.id;
+      const touched = new Set<OperationTabSummary>();
+      const entries: Data[] = result.tool === "browser_batch" && Array.isArray(result.data?.steps) ? result.data.steps : [result];
+      for (const [i,entry] of entries.entries()) {
+        if (!entry || typeof entry !== "object") continue;
+        const tabId = tabOf(entry);
+        const tab = own && tabId !== undefined ? tabs.get(tabId) : undefined;
+        if (tab) touched.add(tab);
+        if (!entry.ok || entry.tool !== "browser_extract" || !entry.data) continue;
+        const pages: Data[] = Array.isArray(entry.data.tables) ? entry.data.tables : [entry.data];
+        for (const [pageIndex,page] of pages.entries()) {
+          if (!Array.isArray(page?.rows)) continue;
+          if (tab) tab.tables++;
+          if (tables.length >= MAX_EXPORT_TABLES) { omittedTables++; continue; }
+          const table = parseTable(page, `${info.id}:${id}:${i}:${pageIndex}`, tabId);
+          if (table) tables.push(table);
         }
       }
+      for (const tab of touched) tab.calls++;
     }
   }
-  return out;
-}
-
-/** Summarizes connected tabs of the active operation along with per-tab tool calls and extracted tables. */
-export function collectOperationTabs(
-  operation: Operation | null | undefined,
-  messages: UiMessage[],
-  sessionId: string,
-  tables: ExtractedTable[],
-): OperationTabSummary[] {
-  if (!operation || !Array.isArray(operation.tabs) || !operation.tabs.length) return [];
-  const callCounts = new Map<number, number>();
-  for (const { info, parts } of messages) {
-    if (info.sessionID !== sessionId || info.role !== "assistant") continue;
-    for (const part of parts) {
-      if (part.type !== "tool" || !part.state) continue;
-      const outcome = reportedOutcome(part.state);
-      if (!outcome || outcome.operationId !== operation.id) continue;
-      const tabId = typeof outcome.data?.tabId === "number"
-        ? outcome.data.tabId
-        : typeof outcome.data?.page?.tabId === "number"
-          ? outcome.data.page.tabId
-          : typeof outcome.verified?.tabId === "number"
-            ? outcome.verified.tabId
-            : undefined;
-      if (typeof tabId === "number") callCounts.set(tabId, (callCounts.get(tabId) ?? 0) + 1);
-    }
-  }
-  const tableCounts = new Map<number, number>();
-  for (const table of tables) {
-    if (typeof table.tabId === "number") tableCounts.set(table.tabId, (tableCounts.get(table.tabId) ?? 0) + 1);
-  }
-  return operation.tabs.map(tabId => ({
-    tabId,
-    current: operation.currentTab === tabId && !operation.currentTabClosed,
-    calls: callCounts.get(tabId) ?? 0,
-    tables: tableCounts.get(tabId) ?? 0,
-  }));
+  return {tables, operationTabs: [...tabs.values()], omittedTables};
 }
 
 /** RFC 4180 CSV cell encoding with spreadsheet formula-injection neutralization. */
@@ -139,7 +119,7 @@ export function tablesToCsv(tables: ExtractedTable[]): string {
 }
 
 function mdCell(raw: string): string {
-  return raw.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
+  return raw.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll("\\", "\\\\").replaceAll("|", "\\|");
 }
 
 /** Exports one or more extracted tables as GitHub Flavored Markdown. */
@@ -154,7 +134,7 @@ export function tablesToMarkdown(tables: ExtractedTable[]): string {
     const heading = [
       `### 표 ${index + 1}`,
       table.tabId !== undefined ? `(탭 ${table.tabId})` : "",
-      table.title ? `— ${table.title}` : "",
+      table.title ? `— ${mdCell(table.title)}` : "",
     ].filter(Boolean).join(" ");
     const lines = [
       heading,

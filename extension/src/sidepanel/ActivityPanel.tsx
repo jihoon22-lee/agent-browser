@@ -16,6 +16,7 @@ export function ActivityPanel({
   apiVersion,
   tables = [],
   operationTabs = [],
+  omittedTables = 0,
 }: {
   activity: Activity;
   tokens?: number;
@@ -24,6 +25,7 @@ export function ActivityPanel({
   apiVersion?: string;
   tables?: ExtractedTable[];
   operationTabs?: OperationTabSummary[];
+  omittedTables?: number;
 }) {
   const errors = Object.entries(a.errors).sort((x, y) => y[1] - x[1]);
   const causes = Object.entries(a.causes ?? {}).sort((x, y) => y[1] - x[1]);
@@ -67,10 +69,14 @@ export function ActivityPanel({
     </div>}
     {operationTabs.length > 1 && <div aria-label="멀티탭 작업 현황">
       <strong>연결된 작업 탭 ({operationTabs.length}개)</strong>
+      <p className="muted">이 작업에서 탭을 식별할 수 있는 호출만 집계합니다.</p>
       <ul>{operationTabs.map(t => <li key={t.tabId}>탭 {t.tabId}{t.current ? " (현재)" : ""} · 호출 {t.calls}회{t.tables ? ` · 추출 표 ${t.tables}개` : ""}</li>)}</ul>
     </div>}
     {tables.length > 0 && <div aria-label="추출 표 일괄 내보내기">
       <strong>추출된 표 ({tables.length}개 · {display(totalTableRows)}행)</strong>
+      <p className="muted">이 세션에서 불러온 표의 실제 내용이 파일에 포함됩니다. 공유 전에 확인하세요.</p>
+      {tables.some(t => t.truncated) && <p role="status">일부 표에는 추출된 범위만 포함됩니다.</p>}
+      {omittedTables > 0 && <p role="status">처음 {tables.length}개 표만 내보냅니다. 제외된 표는 {omittedTables}개입니다.</p>}
       <div className="toolbar">
         <button type="button" className="quiet" onClick={() => exportTables("csv")}>CSV 일괄 내보내기</button>
         <button type="button" className="quiet" onClick={() => exportTables("md")}>Markdown 일괄 내보내기</button>

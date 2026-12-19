@@ -420,3 +420,54 @@ test("T08 the side panel and options share the opt-in high-risk click setting", 
   await expect(toggle).not.toBeChecked();
   expect(await fit(320,".risk-confirmation, .risk-confirmation label")).toEqual({overflow:0,bad:[]});
 });
+
+test("T09 table downloads keep both tab IDs and headers while local diagnostics omit the data", async () => {
+  const first = await world.open("journey-detail.html?id=A");
+  const operationId = await world.attach(first);
+  const firstId = await world.tabId(first);
+  const one = await world.ok("browser_extract", {operationId,kind:"table"});
+  await world.ok("browser_tabs", {operationId,action:"new",url:world.fixture.base + "/journey-detail.html?id=B"});
+  await world.ok("browser_wait", {operationId,text:"합성 상품 B"});
+  const two = await world.ok("browser_batch", {operationId,steps:[{tool:"extract",kind:"table"}]});
+  const secondId = two.data.steps[0].data.tabId;
+  expect(secondId).toBeGreaterThan(0);
+  expect(secondId).not.toBe(firstId);
+  await world.ok("browser_tabs",{operationId,action:"release"});
+  const {id} = v2.session({title:"내보내기 합성 세션"});
+  const now = Date.now();
+  v2.saveMessage(id,{id:"msg_export",type:"assistant",agent:"build",model:{providerID:"fixture",id:"fixture"},
+    time:{created:now,completed:now+100},finish:"stop",content:[one,two].map((result,index)=>({
+      type:"tool",id:"tool_export_"+index,name:index===0?"browser_browser_extract":"browser_browser_batch",
+      time:{created:now,ran:now+5,completed:now+95},
+      state:{status:"completed",input:{},content:[{type:"text",text:JSON.stringify(result)}]}
+    }))});
+  try {
+    await openPanel("v2",320);
+    await panel.getByRole("tab",{name:"세션",exact:true}).click();
+    await panel.getByRole("button",{name:/내보내기 합성 세션/}).first().click();
+    await openTools("브라우저 작업 성과");
+    const read = async (name:string) => {
+      const pending = panel.waitForEvent("download");
+      await panel.getByRole("button",{name,exact:true}).click();
+      const file = await pending;
+      const {readFile} = await import("node:fs/promises");
+      return readFile(await file.path(),"utf8");
+    };
+    const csv = await read("CSV 일괄 내보내기");
+    expect(csv).toContain("항목,값\r\n상품,A");
+    expect(csv).toContain("상품,B");
+    expect(csv).toContain("Tab "+firstId);
+    expect(csv).toContain("Tab "+secondId);
+    const markdown = await read("Markdown 일괄 내보내기");
+    expect(markdown).toContain("| 항목 | 값 |");
+    expect(markdown).toContain("탭 "+secondId);
+    const json = await read("진단 JSON 내보내기");
+    const summary = JSON.parse(json);
+    expect(summary.summary.calls).toBe(2);
+    expect(json).not.toContain(operationId);
+    expect(json).not.toContain(id);
+    expect(json).not.toContain("18000");
+    expect(await read("진단 MD 내보내기")).not.toContain("12000");
+    expect(await fit(320,".browser-activity, .browser-activity button")).toEqual({overflow:0,bad:[]});
+  } finally { await first.close(); }
+});
