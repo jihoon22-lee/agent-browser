@@ -347,6 +347,8 @@ node tests/agent/live/paired.mjs \
 
 보조 지표 `pairedMetrics`는 같은 과제·회차에서 양쪽 모두 값이 있는 쌍만 비교한다. `eligible`은 유효한 짝 전체, `bothSucceeded`는 둘 다 성공한 짝에 한정한다. `medianDelta`는 각 짝에서 변경값에서 기존값을 뺀 뒤 그 차이의 중앙값을 구한다. 양쪽 중앙값의 차이와 다를 수 있다. `lower`·`equal`·`higher`는 측정값이 각각 감소·유지·증가한 횟수다. 둘 다 성공한 짝은 과제 구성이 달라지므로 전체 목표 판정에 쓰지 않는다.
 
+`ELEMENT_NOT_INTERACTABLE`에서 `details.coveredBy`가 있으면 가림으로 센다. 자식 프레임의 후보를 찾으면 안내 문구가 바뀌어도 집계에 포함한다. 이전 기록의 `covered by another element` 문구도 인정한다.
+
 가림 오류가 소수 과제에 집중될 수 있다. `coveredAttempts`는 가림을 한 번 이상 겪은 실행 수, `coveredMaxPerAttempt`는 한 실행에서 나온 최대 가림 횟수다. `coveredConsecutive`는 한 실행 안에서 직전 브라우저 호출도 가림이었던 횟수다. 후보를 직접 사용한 다음 호출 중 오류로 끝난 횟수는 `coveredControlFailed`, 그중 다시 가린 횟수는 `coveredControlCovered`다. 다음 호출이 묶음이면 묶음의 최종 결과로 세므로 후보 자체가 원인이라고 단정할 수 없다.
 
 기존 도구 실패율은 실패와 성공 응답 속 미충족 기대 조건을 더해 전체 브라우저 도구 호출 수로 나눈 값이다. 가림 오류율(`coveredPct`)은 전체 도구 호출 중 가림 오류가 난 비율이고, 후보 제시율(`controlsOfferedPct`)은 가림 오류 가운데 하나 이상의 후보를 돌려준 비율이다. 분모가 0이면 `null`로 둔다. 가림 후보 사용률(`recoveryPct`)은 후보가 있는 오류 다음 호출에서 대상 ref가 정확히 일치하는 경우만 센다. 건너뛴 묶음 단계와 본문 안에 같은 글자가 들어간 경우는 제외한다. 후보 사용은 성공이나 동의 권한의 근거가 될 수 없다.
