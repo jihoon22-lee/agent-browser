@@ -21,6 +21,10 @@ for tool in awk cat grep tr readlink mv sleep; do command -v "$tool" >/dev/null 
 # Registration metadata can be unavailable even when interop works. Exercise
 # this exact Windows Bridge, without starting its server or changing WSL policy.
 probe_windows "$6" || exit 36
+if [ "$5" = diagnose ]; then
+  cd -- "$1" || exit 31
+  "$4" --version || exit 37
+fi
 "#;
     format!("{CANARY_FUNCTION}\n{CHECKS}")
 }
@@ -28,12 +32,12 @@ probe_windows "$6" || exit 36
 /// Bound a cold WSL boot plus at most two read-only version probes.
 const WSL_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub(super) async fn preflight_code(
+pub(super) async fn preflight(
     profile: &Profile,
     owner: &str,
     instance: &str,
     diagnostic: bool,
-) -> Option<i32> {
+) -> (Option<i32>, Option<(String, ApiVersion)>) {
     // Unit-test harness executables do not implement the Bridge CLI. Native
     // persistence tests use the separately built real Bridge for this canary.
     #[cfg(test)]
@@ -44,14 +48,20 @@ pub(super) async fn preflight_code(
     let executable = std::env::current_exe().ok();
     let bridge = executable.and_then(|path| process::windows_to_wsl(&path.to_string_lossy()));
     let Some(bridge) = bridge else {
-        return Some(36);
+        return (Some(36), None);
     };
     let mut args = wsl_args(profile);
+    let mut script = wsl_preflight_script();
+    let mut env = BTreeMap::new();
+    if diagnostic {
+        env = profile.env.clone().unwrap_or_default();
+        script = wsl_profile_script(&script, &mut env);
+    }
     args.extend([
         "--exec".into(),
         "/bin/sh".into(),
         "-c".into(),
-        wsl_preflight_script(),
+        script,
         "agent-browser-preflight".into(),
         profile.directory.clone(),
         owner.into(),
@@ -62,20 +72,24 @@ pub(super) async fn preflight_code(
     ]);
     let mut probe = tokio::process::Command::new(process::wsl_executable());
     probe
+        .envs(env)
         .env_remove("WSL_INTEROP")
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     #[cfg(windows)]
     {
         probe.creation_flags(0x08000000);
     }
-    match tokio::time::timeout(WSL_PREFLIGHT_TIMEOUT, probe.status()).await {
-        Err(_) => Some(-2),
-        Ok(Err(_)) => Some(-3),
-        Ok(Ok(status)) => status.code(),
+    match tokio::time::timeout(WSL_PREFLIGHT_TIMEOUT, limited_output(probe, 4096)).await {
+        Err(_) => (Some(-2), None),
+        Ok(None) => (Some(-3), None),
+        // The canary passed, but the configured executable failed its version query.
+        Ok(Some((Some(37), _))) if diagnostic => (Some(0), None),
+        Ok(Some((Some(0), stdout))) if diagnostic => (Some(0), parse_cli_version(&stdout)),
+        Ok(Some((code, _))) => (code, None),
     }
 }
 
@@ -160,7 +174,7 @@ impl Manager {
         std::fs::write(&owner, format!("pending {instance}\n"))
             .map_err(os_failure("Cannot initialize WSL ownership marker"))?;
         if run_preflight {
-            let code = preflight_code(profile, &mapped, instance, false).await;
+            let (code, _) = preflight(profile, &mapped, instance, false).await;
             if code != Some(0) {
                 // Nothing was launched for this marker, and no record will ever point at it.
                 let _ = std::fs::remove_file(&owner);

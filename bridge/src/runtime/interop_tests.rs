@@ -468,3 +468,43 @@ async fn interop_regression_http_health_without_browser_mcp_is_not_ready() {
         "HTTP readiness must not hide a failed browser MCP connection"
     );
 }
+
+#[test]
+fn diagnosis_reads_the_configured_version_in_the_same_wsl_invocation_as_preflight() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, owner, canary, script) = preflight_fixture();
+    let exe = home.path().join("OpenCode with spaces");
+    let check = |mode| {
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script,
+                "fixture",
+                home.path().to_str().unwrap(),
+                owner.to_str().unwrap(),
+                "fixture",
+                exe.to_str().unwrap(),
+                mode,
+                canary.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(
+        &exe,
+        r#"#!/bin/sh
+[ "$1" = --version ] && [ "$#" = 1 ] && [ "$PWD/OpenCode with spaces" = "$0" ] || exit 1
+printf 'opencode v2.6.3\n'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let answer = check("diagnose");
+    assert!(answer.status.success());
+    assert_eq!(answer.stdout, b"opencode v2.6.3\n");
+    // Launch has already selected the API, so this must remain a canary-only check.
+    assert!(check("launch").stdout.is_empty());
+    std::fs::write(&exe, "#!/bin/sh\nprintf 'opencode v2.6.3\\n'\nexit 1\n").unwrap();
+    assert_eq!(check("diagnose").status.code(), Some(37));
+    assert_eq!(std::fs::read_to_string(owner).unwrap(), "pending fixture\n");
+}

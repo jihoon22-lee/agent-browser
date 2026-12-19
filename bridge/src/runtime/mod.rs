@@ -1476,39 +1476,31 @@ impl Manager {
                     continue;
                 }
             };
-            // Run independent read-only probes in parallel (cuts WSL doctor latency by ~3x).
-            let (wsl_check, install_check, status_res) = tokio::join!(
+            // One WSL invocation checks the installation and interop. In parallel,
+            // inspect the live runtime once and reuse its verified target for HTTP.
+            let (installation, status_res) = tokio::join!(
                 async {
-                    if profile.kind != Kind::Wsl {
-                        return None;
-                    }
-                    let owner = process::windows_to_wsl(
-                        &self.home.join("diagnostic-probe").to_string_lossy(),
-                    );
-                    let code = if let Some(owner) = owner {
-                        interop::preflight_code(&profile, &owner, "", true).await
-                    } else {
-                        None
-                    };
-                    Some(
-                        json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}),
-                    )
-                },
-                async {
-                    if profile.kind == Kind::External {
-                        None
-                    } else {
-                        Some(installation_check(&profile).await)
+                    match profile.kind {
+                        Kind::External => vec![],
+                        Kind::Windows => vec![installation_check(&profile).await],
+                        Kind::Wsl => {
+                            let owner = process::windows_to_wsl(
+                                &self.home.join("diagnostic-probe").to_string_lossy(),
+                            );
+                            let (code, version) = match owner {
+                                Some(owner) => interop::preflight(&profile, &owner, "", true).await,
+                                None => (None, None),
+                            };
+                            vec![
+                                json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}),
+                                version_check(&profile, version),
+                            ]
+                        }
                     }
                 },
                 self.status_with_target(&id),
             );
-            if let Some(item) = wsl_check {
-                checks.push(item);
-            }
-            if let Some(item) = install_check {
-                checks.push(item);
-            }
+            checks.extend(installation);
             let (status, verified_target) = status_res.unwrap_or_else(|error| {
                 (
                     json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
@@ -2090,8 +2082,8 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     } else {
         Duration::from_secs(8)
     };
-    match tokio::time::timeout(probe_timeout, limited_stdout(command, 4096)).await {
-        Ok(Some(output)) => parse_cli_version(&output),
+    match tokio::time::timeout(probe_timeout, limited_output(command, 4096)).await {
+        Ok(Some((Some(0), output))) => parse_cli_version(&output),
         _ => None,
     }
 }
@@ -2104,7 +2096,10 @@ async fn installation_check(profile: &Profile) -> Value {
             return json!({"id":"executable","profileId":profile.id,"status":"error","message":"The configured OpenCode executable or working directory does not exist"});
         }
     }
-    match probe_cli_version(profile).await {
+    version_check(profile, probe_cli_version(profile).await)
+}
+fn version_check(profile: &Profile, version: Option<(String, ApiVersion)>) -> Value {
+    match version {
         Some((version, api)) => {
             json!({"id":"executable","profileId":profile.id,"status":"ok","version":version,"apiVersion":api,"message":format!("Configured OpenCode {} executable and working directory are available", api.label())})
         }
@@ -2113,10 +2108,13 @@ async fn installation_check(profile: &Profile) -> Value {
         }
     }
 }
-/// Standard output of a successful run, refused beyond `limit` bytes: a version probe prints
+/// Exit code and standard output, refused beyond `limit` bytes: a version probe prints
 /// one short line, and whatever else the configured file writes is never buffered. The
 /// command must be kill-on-drop, which also ends it when the caller's deadline passes.
-async fn limited_stdout(mut command: tokio::process::Command, limit: u64) -> Option<String> {
+async fn limited_output(
+    mut command: tokio::process::Command,
+    limit: u64,
+) -> Option<(Option<i32>, String)> {
     use tokio::io::AsyncReadExt;
     let mut child = command.spawn().ok()?;
     let mut bytes = Vec::new();
@@ -2130,12 +2128,8 @@ async fn limited_stdout(mut command: tokio::process::Command, limit: u64) -> Opt
     if bytes.len() as u64 > limit {
         return None;
     }
-    child
-        .wait()
-        .await
-        .ok()?
-        .success()
-        .then(|| String::from_utf8(bytes).ok())?
+    let code = child.wait().await.ok()?.code();
+    Some((code, String::from_utf8(bytes).ok()?))
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Check {
