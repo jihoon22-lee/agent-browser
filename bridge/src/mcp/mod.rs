@@ -49,11 +49,11 @@ fn accepted(responses: Option<&InputResponses>) -> bool {
 }
 
 /// Asks the user the Bridge's question; the client calls again with the answer and `handle`.
-fn ask(handle: &str, message: &str) -> InputRequiredResult {
+fn ask(handle: &str, message: &str) -> Result<InputRequiredResult, McpError> {
     let schema = ElicitationSchema::builder()
         .required_bool_property(CONFIRM_KEY, |field| field.title("진행 허용"))
         .build()
-        .expect("a one-field boolean schema is valid");
+        .map_err(|_| McpError::internal_error("Invalid confirmation schema", None))?;
     let form = ElicitRequestParams::FormElicitationParams {
         meta: None,
         message: message.to_string(),
@@ -64,7 +64,10 @@ fn ask(handle: &str, message: &str) -> InputRequiredResult {
         CONFIRM_KEY.into(),
         InputRequest::Elicitation(ElicitRequest::new(form)),
     );
-    InputRequiredResult::new(Some(requests), Some(handle.to_string()))
+    Ok(InputRequiredResult::new(
+        Some(requests),
+        Some(handle.to_string()),
+    ))
 }
 
 /// What every model reads before the tool list. A model left alone calls one tool per action, and each
@@ -441,15 +444,15 @@ impl ServerHandler for BridgeMcp {
                     .schema
                     .as_object()
                     .cloned()
-                    .expect("tool schema is an object");
+                    .ok_or_else(|| McpError::internal_error("Invalid tool schema", None))?;
                 let tool = Tool::new(t.name, t.description, schema).with_title(t.title);
-                if t.read_only {
+                Ok(if t.read_only {
                     tool.with_annotations(ToolAnnotations::new().read_only(true))
                 } else {
                     tool
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, McpError>>()?;
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -526,7 +529,7 @@ impl ServerHandler for BridgeMcp {
             && let (Some(handle), Some(message)) =
                 (offer["handle"].as_str(), offer["message"].as_str())
         {
-            return Ok(ask(handle, message).into());
+            return Ok(ask(handle, message)?.into());
         }
         if self.code_mode {
             shape_for_code_mode(&req.name, &mut outcome);

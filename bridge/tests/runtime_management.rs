@@ -1133,7 +1133,7 @@ async fn status_releases_profile_locks_before_slow_browser_mcp_probe() {
         json!({"id":"managed-slow","name":"Managed Slow","kind":"windows","directory":"/tmp","executable":exe.to_string_lossy()}),
         "inst-slow",
         &format!("http://{addr}"),
-    );
+    ).unwrap();
     // Mark the runtime's overlay as current so status() proceeds past overlay_current() into /api/mcp.
     let runtime_path = home.path().join("runtime.json");
     let mut stored: serde_json::Value =

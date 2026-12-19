@@ -884,8 +884,11 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                     attached.push((id.clone(), op.clone()));
                     if attached.len() > 64 { attached.remove(0); }
                 }
-                let reply = Envelope::ok(id.clone(), serde_json::to_value(outcome).expect("tool outcome serializes"));
-                if !send(ws, &reply).await {
+                let delivered = match serde_json::to_value(outcome) {
+                    Ok(value) => send(ws, &Envelope::ok(id.clone(), value)).await,
+                    Err(_) => false,
+                };
+                if !delivered {
                     if let Some(op) = created_op {
                         attached.retain(|(req_id, _)| req_id != &id);
                         abort_created_operation(state, &op);

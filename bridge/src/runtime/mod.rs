@@ -1038,10 +1038,21 @@ impl Manager {
     }
     /// Integration tests: store a profile and a runtime record owned by this test process.
     #[doc(hidden)]
-    pub fn record_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
+    pub fn record_runtime_for_tests(
+        &self,
+        profile: Value,
+        instance: &str,
+        base_url: &str,
+    ) -> Result<(), RpcError> {
         self.record_for_tests(profile, instance, base_url, None)
     }
-    pub fn record_v2_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
+    #[doc(hidden)]
+    pub fn record_v2_runtime_for_tests(
+        &self,
+        profile: Value,
+        instance: &str,
+        base_url: &str,
+    ) -> Result<(), RpcError> {
         self.record_for_tests(profile, instance, base_url, Some(ApiVersion::V2))
     }
     fn record_for_tests(
@@ -1050,9 +1061,11 @@ impl Manager {
         instance: &str,
         base_url: &str,
         api_version: Option<ApiVersion>,
-    ) {
-        let profile: Profile = serde_json::from_value(profile).expect("test profile");
-        let identity = process::identity(std::process::id()).expect("test process identity");
+    ) -> Result<(), RpcError> {
+        let profile: Profile =
+            serde_json::from_value(profile).map_err(|_| invalid("Invalid test profile"))?;
+        let identity = process::identity(std::process::id())
+            .ok_or_else(|| failure("Cannot identify test process"))?;
         let record = RuntimeRecord {
             profile_id: profile.id.clone(),
             instance: instance.into(),
@@ -1071,13 +1084,11 @@ impl Manager {
             wsl_keeper: None,
             mcp_server: None,
         };
-        self.store
-            .update(|config| {
-                config.profiles.insert(profile.id.clone(), profile);
-                Ok(())
-            })
-            .expect("store test profile");
-        self.persist(&record).expect("store test runtime");
+        self.store.update(|config| {
+            config.profiles.insert(profile.id.clone(), profile);
+            Ok(())
+        })?;
+        self.persist(&record)
     }
 
     /// The runtime launched as `instance`, read from the store without any HTTP call.

@@ -1234,13 +1234,12 @@ fn finish(
         .err()
         .filter(|e| e.code == ErrorCode::Cancelled);
     let aborted = cancellation.is_some();
+    if class == CommandClass::Read
+        && let Some(error) = cancellation
+    {
+        return ToolOutcome::failure(name, Some(op_id), true, error);
+    }
     match result {
-        _ if aborted && class == CommandClass::Read => ToolOutcome::failure(
-            name,
-            Some(op_id),
-            true,
-            cancellation.expect("captured cancellation"),
-        ),
         Ok(mut data) => {
             // A batch can switch tabs between two extracts. Label each table with
             // the actual dispatch tab even if the operation has since moved on.

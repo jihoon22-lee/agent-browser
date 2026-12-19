@@ -1036,3 +1036,19 @@ fn overlay_hands_the_runtime_id_to_the_browser_mcp() {
         );
     }
 }
+
+#[test]
+fn invalid_test_profile_does_not_panic_or_persist_a_runtime() {
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::new(home.path().to_owned(), 54401);
+    let result = manager.record_v2_runtime_for_tests(
+        json!({"id":"incomplete"}),
+        "fixture",
+        "http://127.0.0.1:1",
+    );
+    assert_eq!(
+        result.unwrap_err().code,
+        crate::rpc::ErrorCode::InvalidParams
+    );
+    assert!(manager.store.read().unwrap().runtimes.is_empty());
+}
