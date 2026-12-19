@@ -23,6 +23,12 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - [모델 오류 처리와 판정 재개를 반영한 CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/50486182390)는 `eba0876`에서 13개 작업을 통과했다. Linux 6분 3초, Windows 12분 35초였다. 실행 기록에 GitHub가 Node 20용 작업을 Node 24로 바꿔 실행한다는 경고가 있었다.
 - [GitHub 전환 안내](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/)에 맞춰 외부 작업 7개를 Node 24를 지원하는 커밋에 고정했다. 각 릴리스와 일치하는 커밋과 `action.yml`을 확인하고 별칭을 포함한 35개 단계의 인수를 대조했다. [`ac1e914` 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50487480669)는 13개 작업이 모두 통과했고 해당 경고가 사라졌다. Linux 6분 27초, Windows 12분 21초였으며 Windows 패키지의 41개 파일 해시가 매니페스트와 일치했다. 확장 파일 18개는 로컬 검증본과 동일하다.
 
+### 설치본 API 호환성
+
+- Windows Node 24.18.1과 WSL Node 24.18.0에서 OpenCode 1.18.29·2.5.1·2.6.3을 각각 격리해 실제 API와 SSE를 검사했다. 여섯 조합에서 인증·세션·스트림 12건이 통과했다. [v2 명세 비교](opencode-v2-compatibility.md)에서 각 버전의 Windows와 WSL 문서가 일치했다. Windows의 v1 명세는 기존 162개 경로와 188개 연산 모두 일치했다.
+- [v1 이미지 전달 검사](../tests/integration/opencode-v1-image.mjs)에서 Node가 확장자 없는 모듈을 찾지 못했다. 두 운영 체제에서 재현한 뒤 `43e499a`에서 가져오기 경로를 고쳤다. 두 환경에서 실행 중인 도구와 MCP 이미지 전달을 확인했다. 위 15개 검사에서 외부 모델 호출은 없었다. CI에는 v1 클라이언트와 이미지 검사 모듈을 Vite 없이 불러오는 동작을 추가했다.
+- 관련 확장 테스트 7건, TypeScript와 lint를 통과했다. 확장을 다시 빌드해 18개 파일 모두 성능 측정본 `f360c65`와 바이트 단위로 일치하는 것을 확인했다.
+
 ### 빌드 도구와 카드 입력 한도
 
 - [Vite 보안 공지](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)에 따라 빌드 도구를 7.3.7에서 7.3.8로 올리고 lockfile을 고정했다. 같은 소스의 `dist` 파일을 모두 비교해 바이트가 같음을 확인했다.
