@@ -152,19 +152,30 @@ pub(super) async fn wsl_control(profile: &Profile, record: &RuntimeRecord, mode:
     wsl_control_status(profile, record, mode).await == Some(0)
 }
 pub(super) const WSL_CONTROL: &str = r#"set -eu
+# Read stat in this shell: a wrapper may own the listener in a child and
+# discovering that child must not fork a utility for every process in WSL.
+# A comm can span lines and contain parentheses. Use the last closing delimiter.
+read_proc_fields() {
+  {
+    IFS= read -r proc_text || return 1
+    while IFS= read -r proc_line; do proc_text="$proc_text $proc_line"; done
+  } 2>/dev/null < "$1" || return 1
+  proc_fields=${proc_text##*) }
+  [ "$proc_fields" != "$proc_text" ]
+}
 inspect_orphan_group() {
   wanted_group=$1; wanted_nonce=$2; found_live=0
   for member_stat in /proc/[0-9]*/stat; do
-    member_text=$(cat "$member_stat" 2>/dev/null) || continue
-    member_rest=${member_text##*) }; set -- $member_rest
+    read_proc_fields "$member_stat" || continue
+    set -- $proc_fields
     [ "$3" = "$wanted_group" ] && [ "$1" != Z ] || continue
     found_live=1; member_ticks=${20}
     member_pid=${member_stat#/proc/}; member_pid=${member_pid%/stat}
     [ -r "/proc/$member_pid/environ" ] || continue
     tr '\000' '\n' <"/proc/$member_pid/environ" 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$wanted_nonce" || continue
     # Recheck after reading the nonce: never adopt a reused/moved member PID.
-    member_text=$(cat "$member_stat" 2>/dev/null) || continue
-    member_rest=${member_text##*) }; set -- $member_rest
+    read_proc_fields "$member_stat" || continue
+    set -- $proc_fields
     [ "$3" = "$wanted_group" ] && [ "${20}" = "$member_ticks" ] && [ "$1" != Z ] && return 0
   done
   [ "$found_live" = 0 ] && return 11
@@ -189,7 +200,8 @@ validate_owner() {
     [ "$owner_mode" != leader ] || return 11
     inspect_orphan_group "$pid" "$owner_instance"; return $?
   fi
-  stat=$(cat /proc/$pid/stat) || return 12; rest=${stat##*) }; set -- $rest
+  read_proc_fields "/proc/$pid/stat" || return 12
+  set -- $proc_fields
   state=$1; group=$3; actual=${20}
   [ "$actual" = "$ticks" ] || return 11
   if [ "$state" = Z ]; then
@@ -234,8 +246,8 @@ if [ "$3" = inspect ]; then
   }
   owns_socket "$pid" && exit 0
   for statfile in /proc/[0-9]*/stat; do
-    procstat=$(cat "$statfile" 2>/dev/null) || continue
-    procrest=${procstat##*) }; stat_group "$procrest"
+    read_proc_fields "$statfile" || continue
+    stat_group "$proc_fields"
     [ "$procgroup" = "$pid" ] || continue
     procpid=${statfile#/proc/}; procpid=${procpid%/stat}
     [ "$procpid" = "$pid" ] && continue

@@ -521,6 +521,18 @@ fn owned_listener_inspection_batches_open_descriptors() {
     )
     .unwrap();
     std::fs::set_permissions(&counter, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // An unrelated socket or one owned by a child requires a process-group scan.
+    // Reading /proc should not launch a utility for each process on the machine.
+    let cat = home.path().join("cat");
+    std::fs::write(
+        &cat,
+        r#"#!/bin/sh
+case "$1" in /proc/[0-9]*/stat) printf x >> stat_calls;; esac
+exec /bin/cat "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cat, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(home.path().join("owner.start"), "fixture").unwrap();
     let mut child = Command::new("/usr/bin/setsid")
         .args([
@@ -534,11 +546,19 @@ fn owned_listener_inspection_batches_open_descriptors() {
             "fixture",
             "python3",
             "-c",
-            r#"import socket, time
+            r#"import os, socket, time
 fds = [open('/dev/null') for _ in range(80)]
 server = socket.socket()
 server.bind(('127.0.0.1',0))
 server.listen()
+if os.fork() == 0:
+    with open('/proc/self/comm', 'w') as f: f.write('embedded) \nname')
+    child_server = socket.socket()
+    child_server.bind(('127.0.0.1',0))
+    child_server.listen()
+    with open('child-listening', 'w') as f: f.write('%04X' % child_server.getsockname()[1])
+    time.sleep(20)
+    os._exit(0)
 with open('listening', 'w') as f: f.write('%04X' % server.getsockname()[1])
 time.sleep(20)"#,
         ])
@@ -547,9 +567,12 @@ time.sleep(20)"#,
         .unwrap();
     let ready = home.path().join("listening");
     let mut port = String::new();
+    let mut child_port = String::new();
     for _ in 0..200 {
         port = std::fs::read_to_string(&ready).unwrap_or_default();
-        if !port.is_empty() {
+        child_port =
+            std::fs::read_to_string(home.path().join("child-listening")).unwrap_or_default();
+        if !port.is_empty() && !child_port.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -580,9 +603,18 @@ time.sleep(20)"#,
         "inspect",
         &format!("{:04X}", unrelated.local_addr().unwrap().port()),
     );
+    let descendant = control("inspect", child_port.trim());
+    let stat_calls = std::fs::read(home.path().join("stat_calls"))
+        .unwrap_or_default()
+        .len();
     control("stop", "0000");
     child.wait().unwrap();
     assert_eq!(ours, Some(0));
+    assert_eq!(descendant, Some(0));
     assert_eq!(other, Some(20));
     assert!(calls <= 3, "a probe spawned readlink {calls} times");
+    assert!(
+        stat_calls == 0,
+        "listener probes spawned cat {stat_calls} times for stat"
+    );
 }
