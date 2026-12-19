@@ -400,7 +400,7 @@ node --experimental-transform-types tests/integration/opencode-v1-api.mjs
   --opencode 'C:\Users\USER\AppData\Local\AgentBrowser-dev\opencode\1.18.29\opencode.exe'
 ```
 
-Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다. `RUNTIME_KIND=wsl`과 `RUNTIME_SCENARIO=wsl-early-exit`를 함께 지정하면 버전만 답하고 바로 종료하는 합성 실행기로 조기 종료 메시지와 실패 후 정리를 확인한다.
+Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다. `RUNTIME_KIND=wsl`과 `RUNTIME_SCENARIO=wsl-early-exit`를 함께 지정하면 버전만 답하고 바로 종료하는 합성 실행기로 검사한다. 버전 조회 중 WSL 사전 검사 표시가 있고 아직 실행 허가가 없는지, 포트 충돌 뒤 사용하지 않은 표시가 사라지는지, 조기 종료 메시지와 실패 후 정리가 올바른지 확인한다.
 파일 상단에 명시된 exe/WSL 경로 환경변수와 RUNTIME_KIND(native/cmd/wsl)를 사용한다.
 서버와 설정을 격리하고 ensure 동시성·Bridge 재시작 복구·인증·overlay 보존·소유 프로세스 종료를 검사한다.
 attach는 fixture wrapper의 argv/env 및 실제 backend 인증까지 검사하며 대화형 TUI/모델 실행은 하지 않는다.

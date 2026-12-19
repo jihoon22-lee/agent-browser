@@ -449,12 +449,25 @@ impl Manager {
             })?;
             self.remove_wsl_markers(&record);
         }
-        // A slow or failed version check is not a v1 answer: ask again, then fall back to what this profile's server reported last.
-        let probed = match probe_cli_version(profile).await {
-            Some(found) => Some(found),
-            None => probe_cli_version(profile).await,
-        }
-        .map(|(_, api)| api);
+        // The version query and WSL preflight are independent. Start the keeper
+        // only after preflight succeeds and the API options have been selected.
+        let prepare = || async {
+            if profile.kind != Kind::Wsl {
+                return Ok(None);
+            }
+            let instance = uuid::Uuid::new_v4().simple().to_string();
+            self.prepare_keeper(profile, &instance).await.map(Some)
+        };
+        let version = async {
+            // An unanswered query is not a v1 answer. Retry before using the last known API.
+            match probe_cli_version(profile).await {
+                Some(found) => Some(found),
+                None => probe_cli_version(profile).await,
+            }
+            .map(|(_, api)| api)
+        };
+        let (keeper, probed) = tokio::join!(prepare(), version);
+        let keeper = keeper?;
         let choice = choose_api(
             probed,
             self.store.read()?.api_versions.get(&profile.id).copied(),
@@ -462,10 +475,13 @@ impl Manager {
         if choice.guessed() {
             tracing::warn!(profile_id = %profile.id, choice = ?choice, "OpenCode version check did not answer; start options are guessed");
         }
-        match self.launch(profile, origin, choice, None).await? {
+        match self.launch(profile, origin, choice, None, keeper).await? {
             Started::Ready(value) => Ok(value),
             Started::Restart(restart) => {
-                match self.launch(profile, origin, choice, Some(restart)).await? {
+                match self
+                    .launch(profile, origin, choice, Some(restart), prepare().await?)
+                    .await?
+                {
                     Started::Ready(value) => Ok(value),
                     Started::Restart(_) => Err(failure(
                         "OpenCode did not start with either API version's options",
@@ -482,12 +498,16 @@ impl Manager {
         origin: &str,
         choice: ApiChoice,
         restart: Option<Restart>,
+        keeper: Option<interop::PendingOwner>,
     ) -> Result<Started, RpcError> {
         let api = restart.map_or(choice.api(), Restart::api);
         let may_restart = choice.guessed() && restart.is_none();
         let mut reservation = self.reserve_port(&profile.id, profile.port)?;
         let port = reservation.port;
-        let instance = uuid::Uuid::new_v4().simple().to_string();
+        let instance = keeper
+            .as_ref()
+            .map(|pending| pending.instance.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
         let password = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -524,10 +544,11 @@ impl Manager {
             serve_args.push("--pure".into());
         }
         let mut record = if profile.kind == Kind::Wsl {
+            let keeper = keeper.ok_or_else(|| failure("Missing WSL keeper preflight"))?;
             let mut command = vec![executable.into()];
             command.extend(serve_args);
             let mut launched = self
-                .launch_wsl(profile, port, instance, password, env, command)
+                .launch_wsl(profile, port, keeper, password, env, command)
                 .await?;
             launched.api_version = known_api;
             launched.api_guess = api_guess;
@@ -1682,7 +1703,7 @@ impl Manager {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn diagnostic_api(
         &self,
         profile: &Profile,
