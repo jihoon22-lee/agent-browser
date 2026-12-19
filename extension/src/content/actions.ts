@@ -220,7 +220,12 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
     const style = getComputedStyle(node);
     const position = style.position;
     const zIndex = Number.parseInt(style.zIndex) || 0;
-    if (node.matches(DIALOG) || isPopoverOpen(node) || position === "fixed" || position === "sticky" || (position === "absolute" && zIndex > 0)) {
+    const isAbsoluteBackdrop = position === "absolute" && zIndex > 0 && (() => {
+      if (!hasLayout()) return true;
+      const r = node.getBoundingClientRect();
+      return r.width >= innerWidth * 0.45 && r.height >= innerHeight * 0.35;
+    })();
+    if (node.matches(DIALOG) || isPopoverOpen(node) || position === "fixed" || position === "sticky" || isAbsoluteBackdrop) {
       layer = node; overlay = true; break;
     }
   }
