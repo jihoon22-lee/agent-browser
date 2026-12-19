@@ -93,8 +93,13 @@ export function sliceText(full: string, offset: number, maxChars: number): TextS
 }
 
 export function pageText(doc: Document): string {
+  return readPage(doc).text;
+}
+
+function readPage(doc: Document) {
   const body = doc.body;
-  if (!body) return "";
+  let hasShadow = false;
+  if (!body) return { text: "", hasShadow };
   const plain = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
     if (!(node instanceof Element) || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(node.tagName) || !isRendered(node, { checkLayout: false })) return "";
@@ -108,7 +113,9 @@ export function pageText(doc: Document): string {
     let padded: string | undefined;
     const ancestors = () => padded ??= ` ${normalize(ancestorText)} `;
     for (const host of root.querySelectorAll("*")) {
-      if (!host.shadowRoot || !isRendered(host, { checkLayout: false })) continue;
+      if (!host.shadowRoot) continue;
+      hasShadow = true;
+      if (!isRendered(host, { checkLayout: false })) continue;
       const chunks = [...host.shadowRoot.childNodes].map(plain).filter((text) => normalize(text));
       // Some renderers include shadow text in an ancestor's innerText. Compare
       // only against ancestors, so identical independent shadow roots stay distinct.
@@ -117,7 +124,7 @@ export function pageText(doc: Document): string {
     }
   }
   shadows(doc, base);
-  return parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text: parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), hasShadow };
 }
 
 export const MAX_SNAPSHOT_CHARS = 32768;
@@ -188,7 +195,7 @@ export function renderedText(root: Element, o: { limit: number; skipUndisplayed:
   }
   return text.replace(/\s+/g, " ").trim();
 }
-function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,RecordObservation>, compactQuery: string, inShadow: boolean): string {
+function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,RecordObservation>, compactQuery: string, inShadow: boolean, prefilter: boolean): string {
   const row = composedClosest(el, "tr,li,[role=row],[role=listitem],article");
   const candidate = row ?? composedParent(el);
   if (!candidate || candidate === el.ownerDocument.body || candidate === el.ownerDocument.documentElement) return "";
@@ -198,7 +205,7 @@ function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,R
     // Remove whitespace on both sides because block/cell boundaries insert spaces.
     // Omitted nodes or open shadow roots make light-DOM textContent incomplete, so bypass the shortcut then.
     const hasShadow = inShadow || Boolean(candidate.shadowRoot);
-    if (!hasShadow && !(candidate.textContent ?? '').toLowerCase().replace(/\s/g,'').includes(compactQuery) && !candidate.querySelector(SKIP)) {
+    if (prefilter && !(candidate.textContent ?? '').toLowerCase().replace(/\s/g,'').includes(compactQuery) && !candidate.querySelector(SKIP)) {
       rows.set(candidate,''); return '';
     }
     const full = (row || hasShadow) ? recordObservation(candidate,records).search : renderedText(candidate);
@@ -222,6 +229,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
   const query = !base && o.query ? clipText(fold(o.query), 80) : "";
   const compactQuery = query.replace(/\s/g, "");
+  const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
   const rows = new Map<Element, string>();
   const records = new Map<Element, RecordObservation>();
   const names: NameCache = new WeakMap();
@@ -239,7 +247,16 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     return value;
   };
   const skipText = o.includeText === false && !base;
-  const page = skipText ? "" : pageText(document);
+  const { text: page, hasShadow } = skipText ? { text: "", hasShadow: true } : readPage(document);
+  // A nested shadow host can supply a sibling's row label. A Greek sigma's case
+  // also depends on word boundaries added by rendered blocks.
+  const prefilter = !hasShadow && !/[ςσ]/.test(compactQuery);
+  // In plain light DOM a row can only add whitespace to its textContent. Test the whole
+  // document once for a miss. Nested exclusions and shadow slots can join unrelated
+  // fragments, so keep their per-row checks. Labels, values and links still match.
+  const searchRows = !query || !prefilter || !document.body
+    || Boolean(document.body.querySelector(`:scope * :is(${SKIP})`))
+    || (document.body.textContent ?? "").toLowerCase().replace(/\s/g, "").includes(compactQuery);
   if (base && base.text === null) limits.add("since-text-unavailable");
   // A query keeps only the lines that mention it, so a long page costs only what was asked for.
   // A diff keeps only the lines added or removed since the earlier snapshot.
@@ -282,6 +299,8 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   if (document.contentType && !/^text\/|html|xml/i.test(document.contentType)) limits.add("document-content-not-readable");
   const skipSubtree = (el: Element) => {
     if ((el as HTMLElement).hidden) return true;
+    // Leaf visibility is checked at the point of use. A leaf has no subtree to prune.
+    if (!el.firstElementChild && !el.shadowRoot && !["CANVAS", "EMBED", "OBJECT"].includes(el.tagName)) return false;
     let cs = styleCache.style.get(el);
     if (!cs) { cs = getComputedStyle(el); styleCache.style.set(el, cs); }
     return cs.display === "none";
@@ -292,7 +311,13 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     const interactive = isInteractive(el);
     const isTable = !interactive && (el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
     const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
-    if ((!interactive && !isTable && !pointer) || !isRendered(el, { checkLayout: o.checkLayout, cache: styleCache })) return;
+    if (!interactive && !isTable && !pointer) return;
+    // Chrome checks both box generation and CSS visibility in one operation. Avoid
+    // materializing DOMRectLists and retaining styles for every unlisted control.
+    const shownInLayout = o.checkLayout && typeof el.checkVisibility === "function"
+      ? el.checkVisibility({ checkVisibilityCSS: true })
+      : isRendered(el, { checkLayout: o.checkLayout, cache: styleCache });
+    if (!shownInLayout) return;
     // Hidden-by-budget and filtered entries have no ref. A later diff can
     // only report them as added, so only fingerprint a shown or compared ref.
     const entry: BaselineEntry = { node: new WeakRef(el), print: 0 };
@@ -319,13 +344,12 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     // Match only what a snapshot would show: a password value must not become a search oracle.
     let name: string | undefined;
     if (query) {
-      const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
-      const fullName = accessibleName(el, false, 240, names);
-      name = clip(fullName, 80);
+      const fullName = accessibleName(el, false, Infinity, names);
       const shownValue = el instanceof HTMLInputElement && el.type === "password" ? ""
         : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(optionLabel).join(" ") || el.value
         : (el as HTMLInputElement).value;
-      if (!(matches(fullName) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, compactQuery, inShadow)))) return;
+      if (!(matches(fullName) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || (searchRows && matches(rowText(el, rows, records, compactQuery, inShadow, prefilter))))) return;
+      name = clip(fullName, 80);
     }
     const index = result.elementsTotal++;
     if (index < offset || elements.length >= max || budgetFull) return;

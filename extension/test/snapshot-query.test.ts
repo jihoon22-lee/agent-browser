@@ -120,3 +120,44 @@ it("counts skipped fields without fingerprinting all their values and preserves 
   expect(diff.elements).toMatchObject([{name:"Second",value:"new",change:"added"}]);
   expect(diff.limits).toContain("since-unshown-added");
 });
+
+it("searches the complete accessible name without returning a longer field or flagging a nonmatch as clipped", () => {
+  const label = "소개 ".repeat(100) + "서울역 지점";
+  document.body.innerHTML = '<button aria-label="' + label + '">Go</button>';
+  const found = takeSnapshot({...opts,query:"서울역 지점"});
+  expect(found.elements).toHaveLength(1);
+  expect(found.elements[0]!.name.length).toBeLessThanOrEqual(80);
+  expect(found.limits).toContain("element-fields-truncated");
+  const missing = takeSnapshot({...opts,snapshotId:2,query:"no such place"});
+  expect(missing.limits).not.toContain("element-fields-truncated");
+});
+
+it("uses a browser visibility check without materializing layout rectangles for every control", () => {
+  document.body.innerHTML = '<button>Listed</button><button>Collapsed</button><div hidden><button>Hidden</button></div>';
+  const buttons = [...document.querySelectorAll("button")];
+  const rects = buttons.map(button => vi.spyOn(button,"getClientRects"));
+  for (const button of buttons) button.checkVisibility = opts => opts?.checkVisibilityCSS === true && button.textContent !== "Collapsed";
+  const found = takeSnapshot({...opts,checkLayout:true});
+  expect(found.elements.map(e=>e.name)).toEqual(["Listed"]);
+  for (const spy of rects) expect(spy).not.toHaveBeenCalled();
+});
+
+it("rules out row text once on a plain document without dropping attribute-only matches", () => {
+  document.body.innerHTML = '<main>' + '<div><span>Other</span><button>Action</button></div>'.repeat(80)
+    + '<input aria-label="Only in a label"><a href="/only-in-a-label">More</a></main><script>boot()</script>';
+  const reads = vi.spyOn(HTMLDivElement.prototype, "textContent", "get");
+  const result = takeSnapshot({...opts, query:"Only in a label"});
+  expect(result.elements.map(e => e.name)).toEqual(["Only in a label"]);
+  expect(reads.mock.calls.length).toBeLessThan(3);
+});
+
+it("finds a sibling control when the row label comes from a nested open shadow root", () => {
+  document.body.innerHTML = '<ul><li><span></span><button>Open</button></li></ul>';
+  document.querySelector("span")!.attachShadow({mode:"open"}).textContent = "Item B-12";
+  expect(takeSnapshot({...opts, query:"B-12"}).elements.map(e => e.name)).toEqual(["Open"]);
+});
+
+it("does not let adjacent row text change case folding at a word boundary", () => {
+  document.body.innerHTML = '<ul><li><span>ΟΣ</span><div><button>Open</button></div></li></ul>';
+  expect(takeSnapshot({...opts, query:"ΟΣ"}).elements.map(e => e.name)).toEqual(["Open"]);
+});
