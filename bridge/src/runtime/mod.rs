@@ -575,12 +575,11 @@ impl Manager {
         reservation.disarm();
         drop(reservation);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        let (mut exited, mut ended_early) = (false, false);
         // The last readiness check that failed. Without it every start failure read the same.
         let mut last_check = LastCheck::default();
         let mut mcp = McpStartup::default();
         let mut polls = 0u32;
-        loop {
+        let ended_early = loop {
             let inspection = match self.inspect(profile, &mut record).await {
                 Ok(value) => value,
                 Err(error) => {
@@ -643,18 +642,15 @@ impl Manager {
             if profile.kind == Kind::Wsl
                 && matches!(inspection.state, WslState::Stopped | WslState::NotStarted)
             {
-                ended_early = true;
-                break;
+                break true;
             }
             // A listener is only adopted through its live launcher, so once the launcher has
             // positively exited without a recorded server nothing can become ready any more.
             if profile.kind != Kind::Wsl && ended(&record) {
-                exited = true;
-                ended_early = true;
-                break;
+                break true;
             }
             if tokio::time::Instant::now() >= deadline {
-                break;
+                break false;
             }
             polls = polls.saturating_add(1);
             tokio::time::sleep(Duration::from_millis(if profile.kind == Kind::Wsl {
@@ -663,7 +659,7 @@ impl Manager {
                 400
             }))
             .await;
-        }
+        };
         let cleaned = self.stop_inner(profile).await.inspect_err(|err| tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed")).is_ok();
         // v2 refuses v1's `--pure` and exits at once, so a wrong guess may never answer the health check.
         if may_restart && ended_early && cleaned {
@@ -675,7 +671,7 @@ impl Manager {
             tracing::warn!(profile_id = %profile.id, started = ?api, "OpenCode exited with guessed start options; restarting once with the other API version's options");
             return Ok(Started::Restart(Restart::Exited(other)));
         }
-        if exited {
+        if ended_early {
             return Err(failure(with_last_check(
                 "OpenCode exited before its server became ready. Check the executable/version, port, directory, and environment.",
                 last_check.reason(),

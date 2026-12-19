@@ -129,7 +129,19 @@ async function interopCheck(mode) {
   const stages=result.trim().split('\n').map(line=>JSON.parse(line)); outcome.stages??=[]; outcome.stages.push(...stages);
 }
 async function regression() {
-  if (scenario === 'interop-review') {
+  if (scenario === 'wsl-early-exit') {
+    assert.equal(kind, 'wsl');
+    const file = join(home, 'exit-before-ready.sh');
+    writeFileSync(file, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.18.29; exit 0; fi\nexit 42\n');
+    profile.executable = windowsToWsl(file);
+    await call('profile.save', { profile });
+    const result = await call('runtime.ensure', { profileId: profile.id });
+    assert.equal(result.state, 'error');
+    assert.match(result.error, /^OpenCode exited before its server became ready\./);
+    assert.equal((await call('runtime.status', { profileId: profile.id })).state, 'stopped');
+    await call('profile.delete', { profileId: profile.id });
+    outcome.checks.push('early-exit-is-not-a-readiness-timeout');
+  } else if (scenario === 'interop-review') {
     assert.equal(kind,'wsl');
     const settings=join(home,'existing-opencode.json');
     const original=JSON.stringify({$schema:'https://opencode.ai/config.json',instructions:['file-preserved'],mcp:{file_fixture:{type:'local',command:['nonexistent-fixture'],enabled:false}}});
