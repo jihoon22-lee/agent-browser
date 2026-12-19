@@ -15,6 +15,8 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 ### CI와 로컬 검증
 
+- Windows Node 24.18.1에서 E2E 실행 환경 단위 검사를 실행하니 8건 중 1건이 실패했다. Linux를 지정한 경우에도 Windows 경로 구분자를 사용했다. `b2a8a47`에서 지정한 플랫폼에 맞춰 경로를 조합하고 Windows CI에 검사를 추가했다. 수정 후 실제 Windows 8건과 Linux Node 전체 165건, E2E 타입 검사, actionlint를 통과했다. 호스트와 지정 플랫폼이 같은 경우의 수정 전후 설정·오류는 Linux와 Windows에서 각각 8개 입력 모두 일치했다.
+- 위 수정으로 [수집기](browser-quality-metrics.md)의 해시가 달라졌다. `858f7c9`까지의 비교는 그때의 수집기를 쓴 양쪽 표본으로만 계산했다. 이전 측정 파일과 해시는 유지했다.
 - [`858f7c9`의 CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/50521453325)는 13개 작업이 모두 통과했다. 실행 생성부터 Linux 필수 검사 완료까지 6분 2초, Windows 14분 2초였다. PR과 CI의 병합 결과가 같은 소스 트리임을 확인했다. GitHub 아티팩트와 내부 ZIP, 매니페스트의 파일 41개를 해시로 검증했다. 확장 파일 18개는 로컬 측정본과 바이트가 일치했다. 다음 측정에서 두 빌드는 같은 소스의 Windows용 Bridge를 각각 Windows CI와 WSL의 `cargo xwin`으로 빌드했다.
 - [`93ccd84`의 CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/50519853378)는 13개 작업을 모두 통과했다. Linux 6분 12초, Windows 14분 40초였다. CI가 검사한 병합 트리와 PR의 소스 트리가 같았다. Windows에서 ZIP의 41개 파일을 매니페스트와 대조하고 Bridge와 확장의 버전이 0.9.5임을 확인했다.
 - `c1ccef6`에서 1만 행을 그린 뒤 브라우저가 응답할 때까지의 시간을 따로 재는 진단 옵션을 추가했다. 긴 프레임 뒤에 대기를 다시 시작하는 경우, 닫힌 페이지, 끝나지 않는 프레임을 포함해 Node 162건과 E2E 타입 검사, 문서 링크 검사를 통과했다. 옵션 사용 여부에 따른 실제 결과는 아래에 구분했다.
