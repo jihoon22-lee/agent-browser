@@ -96,7 +96,7 @@ export function pageText(doc: Document): string {
   return readPage(doc).text;
 }
 
-function readPage(doc: Document) {
+function readPage(doc: Document, checkShadows = true) {
   const body = doc.body;
   let hasShadow = false;
   if (!body) return { text: "", hasShadow };
@@ -125,7 +125,7 @@ function readPage(doc: Document) {
       shadows(host.shadowRoot, `${ancestorText}\n${chunks.join("\n")}`);
     }
   }
-  shadows(doc, base);
+  if (checkShadows) shadows(doc, base);
   return { text: parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), hasShadow };
 }
 
@@ -226,6 +226,42 @@ function aroundMatch(line: string, query: string): string {
   return `${start > 0 ? "…" : ""}${safeSlice(collapsed, start, start + 298)}${start + 298 < collapsed.length ? "…" : ""}`;
 }
 
+/** Discover controls and shadow hosts together. On ordinary pages the text
+ * pass then needs only body.innerText, without another full document walk. */
+function snapshotControls(checkLayout: boolean, limits: Set<string>) {
+  const styleCache = createStyleCache();
+  const controls: { el: Element; pointer: boolean; inShadow: boolean }[] = [];
+  let encounteredShadow = false;
+  const skipSubtree = (el: Element) => {
+    if ((el as HTMLElement).hidden) return true;
+    // Leaf visibility is checked at the point of use. A leaf has no subtree to prune.
+    if (!el.firstElementChild && !el.shadowRoot) {
+      const tag = el.tagName;
+      if (tag !== "CANVAS" && tag !== "EMBED" && tag !== "OBJECT") return false;
+    }
+    let cs = styleCache.style.get(el);
+    if (!cs) { cs = getComputedStyle(el); styleCache.style.set(el, cs); }
+    return cs.display === "none";
+  };
+  walkDeep(document, (el, inShadow) => {
+    if (!encounteredShadow && el.shadowRoot) encounteredShadow = true;
+    if (el.tagName === "CANVAS") limits.add("canvas-content-not-readable");
+    if ((el.tagName === "EMBED" || el.tagName === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
+    const interactive = isInteractive(el);
+    const isTable = !interactive && (el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
+    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
+    if (!interactive && !isTable && !pointer) return;
+    // Chrome checks both box generation and CSS visibility in one operation. Avoid
+    // materializing DOMRectLists and retaining styles for every unlisted control.
+    const shownInLayout = checkLayout && typeof el.checkVisibility === "function"
+      ? el.checkVisibility({ checkVisibilityCSS: true })
+      : isRendered(el, { checkLayout, cache: styleCache });
+    if (!shownInLayout) return;
+    controls.push({ el, inShadow, pointer });
+  }, false, skipSubtree);
+  return { controls, encounteredShadow };
+}
+
 export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; includeText?: boolean }): FrameSnapshot {
   // `since` names an earlier snapshot of this frame: only what changed since then is listed.
   const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
@@ -235,7 +271,6 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const rows = new Map<Element, string>();
   const records = new Map<Element, RecordObservation>();
   const names: NameCache = new WeakMap();
-  const styleCache = createStyleCache();
   const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
   const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
   // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
@@ -248,8 +283,9 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (value.length > size) { limits.add("element-fields-truncated"); return clipText(value, size); }
     return value;
   };
+  const { controls, encounteredShadow } = snapshotControls(o.checkLayout, limits);
   const skipText = o.includeText === false && !base;
-  const { text: page, hasShadow } = skipText ? { text: "", hasShadow: true } : readPage(document);
+  const { text: page, hasShadow } = skipText ? { text: "", hasShadow: true } : readPage(document, encounteredShadow);
   // A nested shadow host can supply a sibling's row label. A Greek sigma's case
   // also depends on word boundaries added by rendered blocks.
   const prefilter = !hasShadow && !/[ςσ]/.test(compactQuery);
@@ -300,27 +336,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   let usedChars = JSON.stringify(result).length, usedBytes = utf8Bytes(JSON.stringify(result));
   // A PDF or image tab is a viewer around content the DOM does not hold.
   if (document.contentType && !/^text\/|html|xml/i.test(document.contentType)) limits.add("document-content-not-readable");
-  const skipSubtree = (el: Element) => {
-    if ((el as HTMLElement).hidden) return true;
-    // Leaf visibility is checked at the point of use. A leaf has no subtree to prune.
-    if (!el.firstElementChild && !el.shadowRoot && !["CANVAS", "EMBED", "OBJECT"].includes(el.tagName)) return false;
-    let cs = styleCache.style.get(el);
-    if (!cs) { cs = getComputedStyle(el); styleCache.style.set(el, cs); }
-    return cs.display === "none";
-  };
-  walkDeep(document, (el, inShadow) => {
-    if (el.tagName === "CANVAS") limits.add("canvas-content-not-readable");
-    if ((el.tagName === "EMBED" || el.tagName === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
-    const interactive = isInteractive(el);
-    const isTable = !interactive && (el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
-    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
-    if (!interactive && !isTable && !pointer) return;
-    // Chrome checks both box generation and CSS visibility in one operation. Avoid
-    // materializing DOMRectLists and retaining styles for every unlisted control.
-    const shownInLayout = o.checkLayout && typeof el.checkVisibility === "function"
-      ? el.checkVisibility({ checkVisibilityCSS: true })
-      : isRendered(el, { checkLayout: o.checkLayout, cache: styleCache });
-    if (!shownInLayout) return;
+  controls.forEach(({ el, inShadow, pointer }) => {
     if (++visible < BASELINE_ELEMENTS) known.set(el, null);
     let change: SnapElement["change"], print: number | undefined;
     if (base) {
@@ -397,7 +413,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     known.set(el, entry);
     entries.add(entry);
     elements.push(e); nodes.push(el); shown.push(entry);
-  }, false, skipSubtree);
+  });
   if (base) {
     const removed = base.entries.filter(entry => !seen.has(entry));
     result.diff = { since: o.since!, ...counts, removedTotal: removed.length,

@@ -2,7 +2,8 @@ import { clipText } from "./text";
 const INTERACTIVE = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=listbox],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=spinbutton],[role=slider],[role=treeitem],[contenteditable=''],[contenteditable=true],[contenteditable=plaintext-only]";
 const INTERACTIVE_OR_HANDLER = INTERACTIVE + ",[onclick],[onmousedown],[onpointerdown],[draggable=true]";
 export function isInteractive(el: Element): boolean {
-  // Avoid the full selector list on the common paths through a large document.
+  // Anonymous layout elements still get the separate CSS pointer check.
+  if ((el.tagName === "DIV" || el.tagName === "SPAN") && !el.hasAttributes()) return false;
   if (el instanceof HTMLButtonElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || el.tagName === "SUMMARY") return true;
   if (el instanceof HTMLLabelElement && el.control instanceof HTMLInputElement) {
     if (el.control.type === "file") return true;
@@ -80,7 +81,9 @@ function isStyleRendered(el: Element, cache?: StyleCache): boolean {
 export function isPointerTarget(el: Element, cache?: StyleCache): boolean {
   const doc = el.ownerDocument;
   if (!(el instanceof HTMLElement || el instanceof SVGSVGElement) || el === doc.body || el === doc.documentElement) return false;
-  if (styleOf(el, cache).cursor !== "pointer") return false;
+  // Reuse a style from subtree pruning without retaining the computed style
+  // of every text leaf for the duration of a large snapshot.
+  if ((cache?.style.get(el) ?? getComputedStyle(el)).cursor !== "pointer") return false;
   const parent = composedParent(el);
   if (parent && styleOf(parent, cache).cursor === "pointer") return false;
   // A card that holds its own button or link is acted on through that control.

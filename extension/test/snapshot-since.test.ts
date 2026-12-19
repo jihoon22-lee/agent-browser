@@ -211,3 +211,23 @@ it("reads nested shadow text without allocating a list of all document elements"
     expect(query).not.toHaveBeenCalledWith("*");
   } finally { query.mockRestore(); }
 });
+
+it("discovers controls and shadow presence in the same document walk on light DOM pages", () => {
+  document.body.innerHTML = '<section><div style="cursor:pointer"><span>Outer</span></div><div hidden><button>Hidden</button></div><button>Visible</button></section>';
+  const walker = vi.spyOn(document,"createTreeWalker");
+  try {
+    expect(snap().elements.map(e => e.name)).toEqual(["Outer","Visible"]);
+    expect(walker.mock.calls.filter(([root, what]) => root === document && what === NodeFilter.SHOW_ELEMENT)).toHaveLength(1);
+  } finally { walker.mockRestore(); }
+});
+
+it("does not suppress shadow text from a noninteractive host or expose a hidden host", () => {
+  document.body.innerHTML = '<section></section><section style="display:none"></section>';
+  const [shown, hidden] = document.querySelectorAll("section");
+  shown!.attachShadow({mode:"open"}).innerHTML = "<span>Visible shadow</span>";
+  hidden!.attachShadow({mode:"open"}).innerHTML = "<button>Secret shadow</button>";
+  const page = snap();
+  expect(page.text.content).toContain("Visible shadow");
+  expect(page.text.content).not.toContain("Secret shadow");
+  expect(page.elements).toHaveLength(0);
+});
