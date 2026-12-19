@@ -181,3 +181,18 @@ test('a failed runner startup does not consume the rest of the live set', async 
   assert.equal(pause, 'model runner startup failure');
   assert.deepEqual(seen, [1]);
 });
+
+test('consecutive model transport failures pause live dispatch even without HTTP status', async () => {
+  const reset = 'Model/API request failed; further runs stopped';
+  const stream = 'Model/API stream error reported by OpenCode; further runs stopped';
+  const unavailable = 'Model/API request failed (HTTP 503); further runs stopped';
+  for (const [a, b] of [[reset, reset], [reset, unavailable], [unavailable, stream], [stream, reset]]) {
+    const seen = [];
+    const paused = await runLivePool([a, undefined, b, null], 1, async stop => { seen.push(stop); return stop; });
+    assert.equal(paused, 'repeated model service errors');
+    assert.deepEqual(seen, [a, undefined, b]);
+  }
+  for (const done of [null, 'Run deadline exceeded', 'Model/API request failed (HTTP 400); further runs stopped']) {
+    assert.equal(await runLivePool([reset, done, reset], 1, async reason => reason), null);
+  }
+});

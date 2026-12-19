@@ -149,7 +149,8 @@ export async function runLivePool(items, limit, work) {
         paused = 'model access, quota or cost limit';
       } else if (reason.startsWith('The runner did not start the model run')) {
         paused = 'model runner startup failure';
-      } else if (/^Model\/API request failed \(HTTP 5\d\d\)/.test(reason)) {
+      } else if (/^Model\/API request failed(?: \(HTTP 5\d\d\)|;)/.test(reason)
+        || reason.startsWith('Model/API stream error reported by OpenCode;')) {
         if (++outages >= 2) paused = 'repeated model service errors';
       } else {
         outages = 0;
