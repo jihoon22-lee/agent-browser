@@ -30,16 +30,16 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - &checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - &pnpm
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9.15.9
           run_install: false
       - &node-with-cache
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.18.0
           cache: pnpm
@@ -51,7 +51,7 @@ jobs:
           rustup show active-toolchain
       - &rust-cache
         name: Cache locked Rust build dependencies
-        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
       - name: Install locked build and test dependencies
@@ -65,7 +65,7 @@ jobs:
           pnpm --filter agent-browser-extension build
           pnpm --filter agent-browser-e2e check
       - name: Upload Linux build artifacts for E2E shards
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-build-${{ github.run_id }}
           overwrite: true
@@ -151,7 +151,7 @@ jobs:
       - name: Install locked JavaScript dependencies
         run: pnpm install --frozen-lockfile
       - name: Download Linux build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-build-${{ github.run_id }}
           path: .
@@ -159,7 +159,7 @@ jobs:
         run: chmod +x target/debug/browser-bridge
       - name: Cache Playwright Chromium browser
         id: playwright-cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-linux-${{ hashFiles('pnpm-lock.yaml') }}
@@ -186,7 +186,7 @@ jobs:
         run: pnpm bench:browser
       - name: Upload numeric browser metrics and HTML report (Linux)
         if: always() && matrix.shard == 1
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-browser-metrics-${{ github.run_id }}
           path: tests/agent/results/browser-metrics/ci-linux/
@@ -194,7 +194,7 @@ jobs:
           retention-days: 14
       - name: Upload synthetic E2E failure evidence
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-e2e-failure-shard${{ matrix.shard }}-${{ github.run_id }}
           path: tests/e2e/.artifacts/
@@ -226,9 +226,10 @@ jobs:
         shell: pwsh
     steps:
       - *checkout
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.18.0
+          package-manager-cache: false
       - *rust-toolchain
       - *rust-cache
       - name: Fetch locked Rust dependencies
@@ -265,7 +266,7 @@ jobs:
         shell: powershell
         run: .\scripts\build-release.ps1 -SkipBuild
       - name: Upload Windows build artifacts for downstream jobs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build-${{ github.run_id }}
           overwrite: true
@@ -276,7 +277,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Upload Windows package and checksum
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64-package-${{ github.sha }}
           overwrite: true
@@ -305,7 +306,7 @@ jobs:
       - name: Install locked JavaScript dependencies
         run: pnpm install --frozen-lockfile
       - name: Download Windows build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-build-${{ github.run_id }}
           path: .
@@ -342,7 +343,7 @@ jobs:
         run: node tests/e2e/windows-run.ts -- --config metrics.config.ts
       - name: Upload numeric browser metrics and HTML report (Windows)
         if: always() && matrix.shard == 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-browser-metrics-${{ github.run_id }}
           path: tests/agent/results/browser-metrics/ci-windows/
@@ -350,7 +351,7 @@ jobs:
           retention-days: 14
       - name: Upload synthetic E2E failure evidence
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-e2e-failure-shard${{ matrix.shard }}-${{ github.run_id }}
           path: tests/e2e/.artifacts/
@@ -369,7 +370,7 @@ jobs:
     steps:
       - *checkout
       - name: Download Windows build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-build-${{ github.run_id }}
           path: .
@@ -404,7 +405,7 @@ jobs:
     steps:
       - *checkout
       - name: Download Windows release package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-x64-package-${{ github.sha }}
           path: release
