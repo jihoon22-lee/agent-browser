@@ -363,8 +363,9 @@ export function normalizeProviderCatalog(
   const all = [...byProvider.values()].filter(p => Object.keys(p.models).length > 0);
   const connected = all.map(p => p.id);
   const def: Record<string, string> = {};
-  if (defaultModel?.providerID && (defaultModel.modelID || defaultModel.id)) {
-    def[defaultModel.providerID] = defaultModel.modelID || defaultModel.id;
+  const preferred = defaultModel?.modelID || defaultModel?.id;
+  if (defaultModel?.providerID && preferred && Object.hasOwn(byProvider.get(defaultModel.providerID)?.models ?? {}, preferred)) {
+    def[defaultModel.providerID] = preferred;
   }
   return { all: all as ProviderCatalog["all"], connected, default: def };
 }

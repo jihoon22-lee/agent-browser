@@ -464,14 +464,26 @@ export class OpenCodeV2Adapter implements AgentClient {
   async listMessages(sessionId: string, opts?: { limit?: number; timeoutMs?: number }): Promise<UiMessage[]> {
     // Request newest-first (`order=desc`) and reverse to ascending chronological order so long
     // sessions (>200 raw entries including synthetic/idle/switch markers) never lose recent turns.
-    const requestLimit = opts?.limit !== undefined ? Math.min(200, Math.max(opts.limit * 3, 20)) : 200;
-    const res = await this.request<{ data: V2SessionMessage[] }>("GET", `/api/session/${encodeURIComponent(sessionId)}/message`, {
+    const limit = Math.min(200, Math.floor(opts?.limit ?? 200));
+    if (!(limit > 0)) return [];
+    const requestLimit = Math.min(200, Math.max(limit * 3, 20));
+    const path = `/api/session/${encodeURIComponent(sessionId)}/message`;
+    const res = await this.request<{ data: V2SessionMessage[]; cursor?: { next?: string | null } }>("GET", path, {
       query: { order: "desc", limit: requestLimit },
       timeoutMs: opts?.timeoutMs,
     });
     const items = [...(res?.data ?? [])].reverse();
-    const normalized = normalizeMessages(sessionId, items);
-    return opts?.limit !== undefined ? normalized.slice(-opts.limit) : normalized;
+    let normalized = normalizeMessages(sessionId, items);
+    // A poll asking for one visible message can hit a full page of idle or internal
+    // markers. Keep them for turn settlement, then fill from at most one older page.
+    const cursor = res?.cursor?.next;
+    if (cursor && requestLimit < 200 && items.length === requestLimit && normalized.length < limit) {
+      const older = await this.request<{ data: V2SessionMessage[] }>("GET", path, {
+        query: { cursor, limit: 200 - requestLimit }, timeoutMs: opts?.timeoutMs,
+      });
+      normalized = normalizeMessages(sessionId, [...(older?.data ?? [])].reverse().concat(items));
+    }
+    return normalized.slice(-limit);
   }
 
   /**
@@ -613,6 +625,10 @@ export class OpenCodeV2Adapter implements AgentClient {
   }
 
   async findFiles(query: string, limit = 12): Promise<string[]> {
+    const normalized = query.replaceAll("\\", "/");
+    // An empty search falls back to listing the current directory. Keep both
+    // requests inside the project even if the server accepts arbitrary paths.
+    if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized) || normalized.split("/").includes("..")) return [];
     const res = await this.request<{ data: Array<{ path?: string; name?: string; type?: string }> }>("GET", "/api/fs/find", {
       includeLocation: true,
       query: { query, limit },
@@ -622,7 +638,6 @@ export class OpenCodeV2Adapter implements AgentClient {
       .filter(Boolean)
       .map(item => item.replaceAll("\\", "/"));
     if (matches.length) return matches.slice(0, limit);
-    const normalized = query.replaceAll("\\", "/");
     const slash = normalized.lastIndexOf("/");
     const dir = slash < 0 ? "" : normalized.slice(0, slash + 1);
     const term = normalized.slice(slash + 1).toLocaleLowerCase();
