@@ -80,6 +80,9 @@ impl Store {
         }
     }
     pub fn read(&self) -> Result<RuntimeConfig, RpcError> {
+        crate::blocking_io(|| self.read_inner())
+    }
+    fn read_inner(&self) -> Result<RuntimeConfig, RpcError> {
         let path = self.home.join("runtime.json");
         let stamp = match std::fs::metadata(&path) {
             Ok(meta) => Some(FileStamp::of(&meta)),
@@ -142,6 +145,12 @@ impl Store {
         &self,
         update: impl FnOnce(&mut RuntimeConfig) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
+        crate::blocking_io(|| self.update_inner(update))
+    }
+    fn update_inner<T>(
+        &self,
+        update: impl FnOnce(&mut RuntimeConfig) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
         std::fs::create_dir_all(&self.home).map_err(os_failure(
             "Cannot create the runtime configuration directory",
         ))?;
@@ -156,30 +165,13 @@ impl Store {
         let lock = options
             .open(path)
             .map_err(os_failure("Cannot open runtime configuration lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            // Another writer holds it for a few milliseconds. Waiting sleeps on this thread, so
-            // an async worker first hands its other tasks to the runtime.
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let on_worker = tokio::runtime::Handle::try_current().is_ok_and(|handle| {
-                    handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
-                });
-                if on_worker {
-                    tokio::task::block_in_place(|| wait_for_lock(&lock))
-                } else {
-                    wait_for_lock(&lock)
-                }?;
-            }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(os_failure("Cannot lock runtime configuration")(error));
-            }
-        }
+        wait_for_lock(&lock)?;
         // Closing our descriptor alone can leave a Unix flock held by a concurrent
         // fork until exec; explicitly unlock the shared open-file description.
         let _held = FileLock(lock);
         // Bypass cache inside the exclusive write lock so external writers are always observed.
         *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let mut config = self.read()?;
+        let mut config = self.read_inner()?;
         let result = update(&mut config)?;
         let config_path = self.home.join("runtime.json");
         write_private_json(&config_path, &config)?;
@@ -257,6 +249,26 @@ pub fn write_private_json(path: &Path, value: &impl Serialize) -> Result<(), Rpc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_slow_store_update_yields_the_worker_even_with_an_uncontended_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let update = tokio::spawn(async move {
+            Store::new(home.path().into()).update(|_| {
+                started.send(std::time::Instant::now()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                Ok(())
+            })
+        });
+        let start = ready.await.unwrap();
+        let elapsed = tokio::spawn(async move { start.elapsed() }).await.unwrap();
+        update.await.unwrap().unwrap();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "worker blocked for {elapsed:?}"
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn waiting_for_the_configuration_lock_does_not_stall_other_tasks() {

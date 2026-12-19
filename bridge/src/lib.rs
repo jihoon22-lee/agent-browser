@@ -5,6 +5,19 @@ pub mod rpc;
 pub mod runtime;
 pub mod server;
 
+/// Keep a synchronous transaction intact while the resident Bridge lends its
+/// worker to other tasks. The CLI also calls these functions outside a runtime.
+/// Dropping an async caller must not leave a child launched without its owner.
+pub(crate) fn blocking_io<T>(work: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
+}
+
 /// Extension for `std::sync::Mutex` that recovers the inner guard on poison instead of panicking.
 /// Prevents cascading panics across unrelated connections and prevents process aborts in `Drop`.
 pub(crate) trait MutexExt<T> {
@@ -174,7 +187,9 @@ pub fn run_mcp() -> anyhow::Result<()> {
         use rmcp::ServiceExt;
         // The MCP handshake is answered at once: OpenCode marks a server failed when `initialize` is slow,
         // and reaching serve (or starting it) can take longer than that. A call made meanwhile waits for the link.
-        let client = std::sync::Arc::new(mcp::client::ServeClient::new(&home, port, &exe)?);
+        let client = std::sync::Arc::new(mcp::client::ServeClient::from_token(
+            &home, port, &exe, cfg.token,
+        ));
         let link = client.clone();
         // Until the selected browser says otherwise, tools behind settings are left out.
         let (hidden, view) = tokio::sync::watch::channel(mcp::tools::default_hidden());

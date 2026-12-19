@@ -211,6 +211,15 @@ pub fn spawn(
     directory: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> std::io::Result<Identity> {
+    crate::blocking_io(|| spawn_and_identify(executable, args, directory, env))
+}
+
+fn spawn_and_identify(
+    executable: &str,
+    args: &[String],
+    directory: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> std::io::Result<Identity> {
     #[cfg(windows)]
     {
         spawn_windows(executable, args, directory, env)

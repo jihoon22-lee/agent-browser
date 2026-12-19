@@ -57,7 +57,7 @@ pub async fn probe(port: u16) -> bool {
 
 /// Authenticate an existing Bridge for diagnostics, without starting a process.
 pub async fn probe_authenticated(home: &Path, port: u16) -> bool {
-    let Ok(cfg) = config::load_or_init(home) else {
+    let Ok(cfg) = config::load_or_init_async(home).await else {
         return false;
     };
     ServeClient::ephemeral(home, port, cfg.token)
@@ -73,7 +73,7 @@ pub async fn admin_request(
     method: &str,
     params: Value,
 ) -> anyhow::Result<Value> {
-    let cfg = config::load_or_init(home)?;
+    let cfg = config::load_or_init_async(home).await?;
     let client = ServeClient::ephemeral(home, port, cfg.token);
     let mut ws = client
         .open()
@@ -534,10 +534,13 @@ impl ServeClient {
     /// Reads the pairing token only; the link to serve opens on the first call or in `warm_up`.
     pub fn new(home: &Path, port: u16, exe: &Path) -> anyhow::Result<ServeClient> {
         let cfg = config::load_or_init(home)?;
-        Ok(ServeClient {
+        Ok(Self::from_token(home, port, exe, cfg.token))
+    }
+    pub(crate) fn from_token(home: &Path, port: u16, exe: &Path, token: String) -> Self {
+        ServeClient {
             exe: exe.to_path_buf(),
-            ..Self::ephemeral(home, port, cfg.token)
-        })
+            ..Self::ephemeral(home, port, token)
+        }
     }
     /// Opens the shared link ahead of the first tool call, starting serve when nothing answers.
     /// A failure is kept for the next call to report.
@@ -552,7 +555,8 @@ impl ServeClient {
         port: u16,
         exe: &Path,
     ) -> anyhow::Result<ServeClient> {
-        let client = Self::new(home, port, exe)?;
+        let cfg = config::load_or_init_async(home).await?;
+        let client = Self::from_token(home, port, exe, cfg.token);
         client.warm_up().await;
         Ok(client)
     }
@@ -615,8 +619,7 @@ impl ServeClient {
             Err(err) if err.starts_with("AUTH_FAILED:") => {
                 // Re-read an existing config.json in case Bridge was re-paired while this MCP proxy stayed running.
                 if !self.home.as_os_str().is_empty()
-                    && self.home.join("config.json").is_file()
-                    && let Ok(cfg) = config::load_or_init(&self.home)
+                    && let Ok(Some(cfg)) = config::existing(&self.home).await
                     && cfg.token != current
                 {
                     *self.token.lock_or_recover() = cfg.token.clone();
