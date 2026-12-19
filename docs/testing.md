@@ -9,7 +9,7 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 - 로컬에서 OpenCode 2.6 실행기 감지와 실제 WSL 서버 시작을 검증하더라도 버전 간 공개 웹 비교는 OpenCode 2.5.1과 같은 허용 모델, Code Mode 끔으로 고정한다. 운영 설치와 전역 설정을 바꾸지 않는다.
 - `action-guards.spec.ts`의 G13~G15는 다른 출처의 iframe, ARIA 선택지의 범위, 누르는 순간 교체되는 대상의 실제 이벤트를 센다. `user-confirmation.spec.ts`의 U03은 대상에 묶인 일회성 클릭 승인을 확인한다. Windows에서 `AB_GUARD_SAMPLES=100`으로 함께 실행하고, U01·U02는 별도 단건으로 기록한다.
-- CI에서 Linux 빌드를 세 Chromium 작업에, Windows 빌드를 두 Chrome 작업과 설치 테스트에 전달한다. Windows Rust 검사에 `user_confirmation.rs`를 포함한다. 설치기 테스트는 자체 복사로 실행하는 사례도 있어 공통 소스를 한 번 컴파일한 독립 실행 파일을 각 검사에 사용한다.
+- CI에서 단위 검사와 브라우저용 빌드를 병행한다. Linux 빌드는 세 Chromium 작업에, Windows 빌드는 두 Chrome 작업과 PowerShell 설치 검사에 전달한다. GUI 검사는 같은 빌드의 ZIP에서 실행한다. 운영체제별 최종 검사는 필수 작업이 하나라도 실패하거나 건너뛰면 실패한다. Windows Rust 검사에 `user_confirmation.rs`를 포함한다. 설치기 테스트는 자체 복사로 실행하는 사례도 있어 공통 소스를 한 번 컴파일한 독립 실행 파일을 각 검사에 사용한다.
 - 대형 페이지는 5천 행 전체 읽기와 검색 불일치를 따로 측정한다. Windows release 빌드에서 각 50회씩 세 번 구한 p95의 중앙값으로 비교하고, 탐색·조작 오류와 실제 DOM 대조 결과를 함께 확인한다.
 
 ## 계층과 실행
@@ -145,7 +145,7 @@ Windows Node가 실제 설치된 Google Chrome과 MSVC exe를 실행하며, Linu
 Zen의 명시적 무료 가격·현재 가용성·설치본 cost/toolcall metadata를 확인한 뒤 호출한다.
 모델 ID는 실행 인자 또는 환경 변수(`AB_MODEL`)로만 받는다. 소스 코드에 테스트 모델을 고정하지 않는다.
 
-OpenCode 계열은 `--version`으로 판별한다. v1은 검증한 1.18.29·1.19.3·1.19.5·1.19.6만, v2는 2.4.x·2.5.x를 받고 그 밖의 버전은 거부한다.
+OpenCode 계열은 `--version`으로 판별한다. v1은 검증한 1.18.29·1.19.3·1.19.5·1.19.6만, v2는 2.4.x·2.5.x·2.6.x를 받고 그 밖의 버전은 거부한다.
 OpenCode는 저장소 밖 중립 임시 폴더(`$TMPDIR/run-*`, 작업 폴더·HOME·TMPDIR·XDG 포함)에서 실행하며,
 그 폴더는 성공·실패·SIGINT/SIGTERM 모두에서 삭제한다. 시스템 프롬프트에 작업 폴더와 임시 폴더 경로가 들어가므로
 허용된 공급자 실행은 사용자·프로젝트 이름이 든 경로를 거부한다(`TMPDIR`, Windows는 `TEMP`를 중립 폴더로 지정).
@@ -391,7 +391,7 @@ node --experimental-transform-types tests/integration/opencode-v1-api.mjs
   --opencode 'C:\Users\USER\AppData\Local\AgentBrowser-dev\opencode\1.18.29\opencode.exe'
 ```
 
-Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다.
+Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다. `RUNTIME_KIND=wsl`과 `RUNTIME_SCENARIO=wsl-early-exit`를 함께 지정하면 버전만 답하고 바로 종료하는 합성 실행기로 조기 종료 메시지와 실패 후 정리를 확인한다.
 파일 상단에 명시된 exe/WSL 경로 환경변수와 RUNTIME_KIND(native/cmd/wsl)를 사용한다.
 서버와 설정을 격리하고 ensure 동시성·Bridge 재시작 복구·인증·overlay 보존·소유 프로세스 종료를 검사한다.
 attach는 fixture wrapper의 argv/env 및 실제 backend 인증까지 검사하며 대화형 TUI/모델 실행은 하지 않는다.
