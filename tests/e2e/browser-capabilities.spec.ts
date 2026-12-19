@@ -74,11 +74,19 @@ test('C05 ordinary anchor opens in a new operation tab without navigating the so
  expect((await world.ok('browser_snapshot',{operationId})).data.frames[0].text.content).toContain('Body 1');
 });
 test('C06 bookmarks permission is optional and a denied read does not prompt or navigate',async()=>{
- const pages=world.context.pages().length;
- expect(await world.adminPage.evaluate(()=>chrome.permissions.contains({permissions:['bookmarks']}))).toBe(false);
+ // Chrome can already have a tab before Playwright attaches its Page.
+ // Check the browser's tab identities and destinations as well as the permission.
+ const state=()=>world.adminPage.evaluate(async()=>({
+  granted:await chrome.permissions.contains({permissions:['bookmarks']}),
+  tabs:(await chrome.tabs.query({})).map(({id,url,pendingUrl}: {id:number;url?:string;pendingUrl?:string})=>
+   ({id,url,pendingUrl})).sort((a:{id:number},b:{id:number})=>a.id-b.id),
+ }));
+ const before=await state();
+ expect(before.granted).toBe(false);
+ expect(before.tabs.length).toBeGreaterThan(0);
  const response=await world.mcp.call('browser_bookmarks',{action:'list'});
  expect(response.error?.code).toBe('FORBIDDEN_METHOD');expect(response.error?.details).toMatchObject({permission:'bookmarks'});
- expect(world.context.pages()).toHaveLength(pages);
+ expect(await state()).toEqual(before);
 });
 
 test('C07 empty tab permission boundary is explicit and never bypassed',async()=>{
