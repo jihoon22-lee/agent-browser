@@ -99,7 +99,8 @@ jobs:
       - name: Upload Linux build artifacts for E2E shards
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: linux-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: linux-build-${{ github.run_id }}
+          overwrite: true
           path: |
             target/debug/browser-bridge
             extension/dist/
@@ -135,7 +136,7 @@ jobs:
       - name: Download Linux build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: linux-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: linux-build-${{ github.run_id }}
           path: .
       - name: Mark Bridge binary executable
         run: chmod +x target/debug/browser-bridge
@@ -240,17 +241,19 @@ jobs:
       - name: Upload Windows build artifacts for downstream jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: windows-build-${{ github.run_id }}
+          overwrite: true
           path: |
             target/x86_64-pc-windows-msvc/release/browser-bridge.exe
             extension/dist/
-            THIRD-PARTY-NOTICES.txt
+            release/notices/
           if-no-files-found: error
           retention-days: 1
       - name: Upload Windows package and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-package-${{ github.sha }}
+          overwrite: true
           path: |
             release/agent-browser-*-windows-x64.zip
             release/SHA256SUMS
@@ -286,7 +289,7 @@ jobs:
       - name: Download Windows build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: windows-build-${{ github.run_id }}
           path: .
       - name: Native Windows installed Chrome E2E (shard ${{ matrix.shard }}/2)
         env:
@@ -352,7 +355,7 @@ jobs:
       - name: Download Windows build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: windows-build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: windows-build-${{ github.run_id }}
           path: .
       - name: Download Windows release package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -383,36 +386,18 @@ jobs:
           $fixture=Join-Path $env:USERPROFILE ('Documents\ab-test-' + [guid]::NewGuid().ToString('N').Substring(0,12))
           $package=Join-Path $fixture 'package'
           Expand-Archive -LiteralPath (Get-ChildItem release/agent-browser-*-windows-x64.zip | Select-Object -First 1).FullName -DestinationPath $package
-          $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $refs=@('/r:System.Web.Extensions.dll','/r:System.Core.dll','/r:System.Management.dll','/r:System.IO.Compression.FileSystem.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll')
-          $libMod=Join-Path $fixture 'InstallerTestLib.netmodule'
-          $coreSources=@('installer\NativeIO.cs','installer\Discovery.cs','installer\Jsonc.cs','installer\InstallerEngine.cs','installer\FileTransaction.cs','installer\BridgeControl.cs','installer\ProfileForm.cs','installer\SetupForm.cs','installer\SetupForm.Flow.cs','installer\SetupHelpers.cs') | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }
-          & $compiler /nologo /codepage:65001 /target:module ('/out:' + $libMod) @refs @coreSources
-          if ($LASTEXITCODE -ne 0) { throw 'InstallerTestLib.netmodule compilation failed' }
-          $sharedTestSources=@('tests\install\NativeEngineTests.cs','tests\install\InstallerReviewTests.cs','tests\install\UpgradeFixture.cs','tests\install\ManagedRuntimeUpgradeTests.cs') | ForEach-Object { Join-Path $env:GITHUB_WORKSPACE $_ }
-          $testExe=Join-Path $fixture 'NativeEngineTests.exe'
-          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.NativeEngineTests ('/out:' + $testExe) ('/addmodule:' + $libMod) @refs @sharedTestSources
-          if ($LASTEXITCODE -ne 0) { throw 'Native installer test compilation failed' }
+          $testExe=Join-Path $fixture 'InstallerTestRunner.exe'
+          .\tests\install\compile-regressions.ps1 -OutputFile $testExe
           & $testExe $package (Join-Path $package 'AgentBrowser-Setup.exe') (Join-Path $fixture 'cases')
           if ($LASTEXITCODE -ne 0) { throw 'Native installer regression failed' }
-          $wizardExe=Join-Path $fixture 'SetupFlowTests.exe'
-          $wizardSource=Join-Path $env:GITHUB_WORKSPACE 'tests\install\SetupFlowTests.cs'
-          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.SetupFlowTests ('/out:' + $wizardExe) ('/addmodule:' + $libMod) @refs @sharedTestSources $wizardSource
-          if ($LASTEXITCODE -ne 0) { throw 'Setup wizard test compilation failed' }
-          .\tests\install\wizard-data-drive.tests.ps1 -TestExe $wizardExe -PackageDir $package -FixtureRoot $fixture
+          .\tests\install\wizard-data-drive.tests.ps1 -TestExe $testExe -TestArgs @('--suite','SetupFlowTests') -PackageDir $package -FixtureRoot $fixture
           foreach ($name in @('ManagedPathTests','SetupDisplayTests')) {
-            $extraExe=Join-Path $fixture ($name + '.exe')
-            & $compiler /nologo /codepage:65001 /target:exe ('/main:AgentBrowser.Installer.' + $name) ('/out:' + $extraExe) ('/addmodule:' + $libMod) @refs @sharedTestSources (Join-Path $env:GITHUB_WORKSPACE ('tests\install\' + $name + '.cs'))
-            if ($LASTEXITCODE -ne 0) { throw ($name + ' compilation failed') }
-            & $extraExe (Join-Path $fixture $name) $package
+            & $testExe --suite $name (Join-Path $fixture $name) $package
             if ($LASTEXITCODE -ne 0) { throw ($name + ' failed') }
           }
-          $coreExe=Join-Path $fixture 'NativeCoreTests.exe'
-          & $compiler /nologo /codepage:65001 /target:exe /main:AgentBrowser.Installer.NativeCoreTests ('/out:' + $coreExe) ('/addmodule:' + $libMod) @refs @sharedTestSources (Join-Path $env:GITHUB_WORKSPACE 'tests\install\NativeCoreTests.cs')
-          if ($LASTEXITCODE -ne 0) { throw 'NativeCoreTests compilation failed' }
           # No distribution argument: a hosted runner is not evidence of WSL. The cmd launcher probe and
           # OpenCode discovery (including the wsl.exe listing, whatever it prints here) must still complete.
-          & $coreExe
+          & $testExe --suite NativeCoreTests
           if ($LASTEXITCODE -ne 0) { throw 'NativeCoreTests failed' }
 
   windows:
