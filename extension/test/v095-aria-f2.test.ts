@@ -107,3 +107,66 @@ describe("F2 ARIA composite widgets and DOM/snapshot/wait accuracy", () => {
     expect(textConditions({ element: clippedName })).toEqual({ element: false });
   });
 });
+
+describe("ARIA selection only changes a uniquely owned option", () => {
+  it("lists a plain listbox and supports read-only field verification", async () => {
+    document.body.innerHTML = '<div role="listbox" aria-label="Colours"><div role="option" aria-selected="false">Red</div></div><button role="switch" aria-checked="true">Light</button>';
+    const option = document.querySelector('[role=option]')!;
+    option.addEventListener("click", () => option.setAttribute("aria-selected", "true"));
+    const ref = refOf("Colours");
+    expect(textConditions({ref, option:"Red"})).toEqual({option:false});
+    await expect(runAction("select", {ref, option:"Red"})).resolves.toMatchObject({executed:true,verified:{matches:true}});
+    expect(textConditions({ref, option:"Red"})).toEqual({option:true});
+    expect(textConditions({ref:refOf("Light"),checked:true})).toEqual({checked:true});
+  });
+
+  it("ignores a different listbox after opening a combobox with no ownership link", async () => {
+    document.body.innerHTML = '<button role="combobox" aria-expanded="false">City</button><div role="listbox"><div role="option">Seoul</div></div>';
+    const combo = document.querySelector("button")!;
+    const hit = vi.fn();
+    combo.onclick = () => combo.setAttribute("aria-expanded","true");
+    document.querySelector('[role=option]')!.addEventListener("click",hit);
+    await expect(runAction("select",{ref:refOf("City"),option:"Seoul"}))
+      .rejects.toMatchObject({code:"ELEMENT_NOT_INTERACTABLE",details:{executed:true}});
+    expect(hit).not.toHaveBeenCalled();
+  });
+
+  it("does not click an option on a recycled or detached opener", async () => {
+    document.body.innerHTML = '<button role="combobox" aria-controls="menu">City</button><div id="menu" hidden role="listbox"><div role="option">Seoul</div></div>';
+    const combo = document.querySelector("button")!, hit = vi.fn();
+    combo.onclick = () => { combo.remove(); document.getElementById("menu")!.hidden = false; };
+    document.querySelector('[role=option]')!.addEventListener("click", hit);
+    await expect(runAction("select",{ref:refOf("City"),option:"Seoul"})).rejects.toMatchObject({code:"EXECUTION_UNKNOWN"});
+    expect(hit).not.toHaveBeenCalled();
+  });
+
+  it("does not match part of a number, an empty choice or ambiguous exact labels", async () => {
+    document.body.innerHTML = '<div role="listbox" aria-label="Seats" tabindex="0"><div role="option">12</div><div role="option">12</div><div role="option">23</div></div>';
+    const hit = vi.fn();
+    document.querySelector('[role=listbox]')!.addEventListener("click",hit);
+    for (const option of ["2"," ","12"]) {
+      await expect(runAction("select",{ref:refOf("Seats"),option})).rejects.toMatchObject({code:expect.stringMatching(/INVALID_PARAMS|ELEMENT_NOT_FOUND/)});
+    }
+    expect(hit).not.toHaveBeenCalled();
+  });
+
+  it("does not verify a refused selection from the static accessible name", async () => {
+    document.body.innerHTML = '<div role="listbox" tabindex="0" aria-label="Red or Blue"><div role="option" aria-selected="false">Red</div></div>';
+    await expect(runAction("select",{ref:refOf("Red or Blue"),option:"Red"})).resolves.toMatchObject({executed:true,verified:{matches:false}});
+  });
+
+  it("distinguishes mixed and unset from unchecked", async () => {
+    document.body.innerHTML = '<button role="checkbox" aria-checked="mixed">Group</button><button role="switch">Unknown</button>';
+    const ref = refOf("Group");
+    expect(textConditions({ref,checked:false})).toEqual({checked:false});
+    await expect(runAction("select",{ref:refOf("Unknown"),checked:false})).rejects.toMatchObject({code:"ELEMENT_NOT_INTERACTABLE"});
+  });
+});
+
+it("never acts on options of a nested unrelated listbox", async () => {
+  document.body.innerHTML = '<div role="listbox" aria-label="A"><div role="option">First</div><div role="listbox" aria-label="B"><div role="option">Other</div></div></div>';
+  const hit = vi.fn();
+  document.querySelector('[aria-label=B]')!.addEventListener("click",hit);
+  await expect(runAction("select",{ref:refOf("A"),option:"Other"})).rejects.toMatchObject({code:"ELEMENT_NOT_FOUND"});
+  expect(hit).not.toHaveBeenCalled();
+});

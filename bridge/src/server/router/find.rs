@@ -67,7 +67,13 @@ fn acts_on(tool: &str, element: &Value) -> bool {
             tag == "select"
                 || matches!(
                     role,
-                    "checkbox" | "radio" | "switch" | "listbox" | "combobox"
+                    "checkbox"
+                        | "radio"
+                        | "switch"
+                        | "menuitemcheckbox"
+                        | "menuitemradio"
+                        | "listbox"
+                        | "combobox"
                 )
         }
         _ => true,
@@ -429,6 +435,23 @@ mod tests {
             "s1f2e1",
             "an element of a child frame"
         );
+    }
+
+    #[test]
+    fn select_accepts_the_same_aria_widgets_as_the_content_script() {
+        for role in [
+            "checkbox",
+            "radio",
+            "switch",
+            "menuitemcheckbox",
+            "menuitemradio",
+            "listbox",
+            "combobox",
+        ] {
+            let element = json!({"role":role,"tag":"div","name":"Widget","ref":"s1f0e1"});
+            assert!(acts_on("browser_select", &element), "{role}");
+        }
+        assert!(!acts_on("browser_select", &json!({"role":"option"})));
     }
 
     #[test]

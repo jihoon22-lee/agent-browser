@@ -1,4 +1,4 @@
-import { optionLabel } from "./choices";
+import { ariaChecked, checkableRole, optionLabel } from "./choices";
 import { accessibleName, composedClosest, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
@@ -343,9 +343,11 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       e.options = Array.from({length:Math.min(20, el.options.length)}, (_, i) => clip(optionLabel(el.options[i]!), 128));
       while (JSON.stringify(e.options).length > 2048) { e.options.pop(); limits.add("element-fields-truncated"); }
     }
-    const ariaChecked = el.getAttribute("aria-checked");
-    if (!(el instanceof HTMLInputElement) && (ariaChecked === "true" || ariaChecked === "false")) e.checked = ariaChecked === "true";
-    if (!(el instanceof HTMLInputElement) && RANGE_ROLES.has(roleOf(el))) {
+    if (e.checked === undefined && (el.hasAttribute("aria-checked") || checkableRole(e.role))) {
+      const checked = ariaChecked(el);
+      if (checked !== undefined) e.checked = checked;
+    }
+    if (!(el instanceof HTMLInputElement) && RANGE_ROLES.has(e.role)) {
       const value = el.getAttribute("aria-valuetext") ?? el.getAttribute("aria-valuenow");
       if (value) e.value = clip(value, 80);
     }

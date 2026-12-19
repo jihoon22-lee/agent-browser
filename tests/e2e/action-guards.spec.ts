@@ -6,7 +6,7 @@ if (!Number.isInteger(repeats) || repeats < 1 || repeats > 100) throw Error("AB_
 /** Report the empirical failure count on older builds too. Every failed trial still fails the test. */
 async function trials(check: (index: number) => Promise<void>) {
   const scenario = test.info().title.split(" ")[0];
-  const blocked = /^G0[1-5]b?$/.test(scenario) || /^G1[35]$/.test(scenario) || scenario === "G11";
+  const blocked = /^G0[1-5]b?$/.test(scenario) || /^G1[3-5]$/.test(scenario) || scenario === "G11";
   let failed = 0, unintended = 0, first: unknown;
   for (let i=0; i<repeats; i++) {
     try { await check(i); }
@@ -233,6 +233,21 @@ test("G13 a cross-origin overlay offers controls only from the unique covering d
     expect(clicked.ok).toBe(true);
     expect(await cover.locator("body").getAttribute("data-clicked")).toBe("1");
     await cover.locator("body").evaluate(body => body.removeAttribute("data-clicked"));
+  });
+});
+
+test("G14 ARIA selection never clicks an unrelated option or a longer numeric label", async () => {
+  await trials(async () => {
+    await show('<div role="listbox" aria-label="Seats" tabindex="0">' +
+      '<div role="option" aria-selected="false" onclick="document.body.dataset.hit=1">23</div>' +
+      '<div role="option" aria-selected="false" onclick="this.setAttribute(\'aria-selected\',\'true\')">8</div></div>' +
+      '<div role="listbox" aria-label="Time"><div role="option" onclick="document.body.dataset.hit=1">2</div></div>');
+    const miss = await call("select",{find:"Seats",option:"2"});
+    expect(await page.getAttribute("body", "data-hit")).toBeNull();
+    expect(miss).toMatchObject({ok:false,executed:"no",error:{code:"ELEMENT_NOT_FOUND"}});
+    const chosen = await call("select",{find:"Seats",option:"8"});
+    expect(chosen).toMatchObject({ok:true,verified:{matches:true,label:"8"}});
+    expect(await page.getByRole("option",{name:"8"}).getAttribute("aria-selected")).toBe("true");
   });
 });
 
