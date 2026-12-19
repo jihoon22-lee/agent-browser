@@ -171,3 +171,13 @@ test('live retries skip prior records, keep task errors, and stop scheduling aft
   assert.equal(pause, 'repeated model service errors');
   assert.equal(await runLivePool(steps.slice(0, 9), 1, async reason => reason), null);
 });
+
+test('a failed runner startup does not consume the rest of the live set', async () => {
+  const seen = [];
+  const pause = await runLivePool([1, 2, 3], 1, async item => {
+    seen.push(item);
+    return 'The runner did not start the model run: synthetic startup timeout';
+  });
+  assert.equal(pause, 'model runner startup failure');
+  assert.deepEqual(seen, [1]);
+});

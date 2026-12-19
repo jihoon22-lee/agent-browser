@@ -147,6 +147,8 @@ export async function runLivePool(items, limit, work) {
       const reason = (stop ?? '').replace(/^OpenCode run failed \(exit \d+\): /, '');
       if (/^(?:Model access denied|Model quota\/|Paid budget reached|Nonzero model cost|Zen free-tier access denied)/.test(reason)) {
         paused = 'model access, quota or cost limit';
+      } else if (reason.startsWith('The runner did not start the model run')) {
+        paused = 'model runner startup failure';
       } else if (/^Model\/API request failed \(HTTP 5\d\d\)/.test(reason)) {
         if (++outages >= 2) paused = 'repeated model service errors';
       } else {

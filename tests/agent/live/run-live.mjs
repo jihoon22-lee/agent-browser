@@ -7,6 +7,7 @@
 // AB_GLOBAL_CONFIG, AB_MODEL_TIMEOUT_MS) passes through unchanged; the model and provider are never printed or written.
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { homedir, tmpdir, userInfo } from 'node:os';
@@ -46,10 +47,18 @@ async function builds() {
   return { bridge: { path: bridge, version }, extension: { path: extension, version: (await readJson(join(extension, 'manifest.json')))?.version ?? null } };
 }
 
-function spawnLogged(command, args, env, logPath, echo = null) {
+// A task can run for ten minutes. Resolve the same locked CLI from the E2E
+// workspace without keeping another package-manager process alive per browser.
+function runBrowserTest(args, env, logPath, echo) {
+  const cwd = join(ROOT, 'tests/e2e');
+  const cli = createRequire(join(cwd, 'package.json')).resolve('@playwright/test/cli');
+  return spawnLogged([cli, 'test', ...args], env, logPath, echo, cwd);
+}
+
+function spawnLogged(args, env, logPath, echo = null, cwd = ROOT) {
   return new Promise(resolveRun => {
     // Our own process group, so an interrupted run stops exactly what it started.
-    const child = spawn(command, args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     children.add(child);
     let text = '';
     child.stdout.on('data', chunk => { text += chunk; if (echo) for (const line of String(chunk).split('\n')) if (line.startsWith(echo)) console.log(redact(line)); });
@@ -75,7 +84,7 @@ async function probe() {
   await writeFile(listFile, JSON.stringify(todo.map(({ taskId, website }) => ({ taskId, website })), null, 2) + '\n', { mode: 0o600 });
   await writeFile(earlierFile, JSON.stringify(earlier, null, 2) + '\n', { mode: 0o600 });
   console.log(`Probe: ${list.length} tasks (${picked.length} sampled + reserves), ${todo.length} to visit -> ${dir}`);
-  const { code } = todo.length ? await spawnLogged('pnpm', ['--filter', 'agent-browser-e2e', 'exec', 'playwright', 'test', '--config', 'agent-probe.config.ts', '--output', join(ROOT, 'tests/e2e/.artifacts', basename(dir))],
+  const { code } = todo.length ? await runBrowserTest(['--config', 'agent-probe.config.ts', '--output', join(ROOT, 'tests/e2e/.artifacts', basename(dir))],
     { ...process.env, AB_PROBE_LIST: listFile, AB_PROBE_OUT: raw, AB_PROBE_VISITED: earlierFile }, join(dir, 'probe.log'), 'PROBE ') : { code: 0 };
   const seen = { ...earlier, ...((await readJson(raw)) ?? {}) };
   await writeFile(raw, JSON.stringify(seen, null, 2) + '\n', { mode: 0o600 });
@@ -139,7 +148,7 @@ async function runTask({ taskId, level }) {
   await writeFile(taskFile, JSON.stringify({ taskId, level, task, website }, null, 2) + '\n', { mode: 0o600 });
   console.log(`task ${taskId} (${level}): started`);
   const output = join(ROOT, 'tests/e2e/.artifacts', basename(dir), taskId);
-  const { code } = await spawnLogged('pnpm', ['--filter', 'agent-browser-e2e', 'exec', 'playwright', 'test', '--config', 'agent-live.config.ts', '--output', output],
+  const { code } = await runBrowserTest(['--config', 'agent-live.config.ts', '--output', output],
     { ...process.env, AB_LIVE_TASK_FILE: taskFile, AB_LIVE_RESULT_DIR: taskDir, AB_MODEL_TIMEOUT_MS: process.env.AB_MODEL_TIMEOUT_MS ?? '600000' }, join(taskDir, 'playwright.log'));
   const result = await readJson(join(taskDir, 'result.json'));
   console.log(`task ${taskId}: ${!result ? 'no result.json (see playwright.log; --resume retries it)' : result.notExecutable ? 'site did not load' : 'ran'}${result?.blockedDuringRun ? ' - blocked during run: ' + result.blockedDuringRun.reason : ''}${result?.stopReason ? ' - ' + redact(result.stopReason).slice(0, 160) : ''} (exit ${code})`);
@@ -154,7 +163,7 @@ async function judgeTask({ taskId }) {
   if (judged && judged.status !== 'error') return;
   // Two images at a time per task, two tasks at a time: the permitted model is shared with other measurements.
   const args = [join(ROOT, 'tests/agent/live/judge.mjs'), '--run', taskDir, '--opencode', process.env.AB_OPENCODE, '--concurrency', '2', ...(process.env.AB_GLOBAL_CONFIG ? ['--global-config', process.env.AB_GLOBAL_CONFIG] : [])];
-  await spawnLogged(process.execPath, args, process.env, join(taskDir, 'judge.log'));
+  await spawnLogged(args, process.env, join(taskDir, 'judge.log'));
   const verdict = await readJson(join(taskDir, 'judge.json'));
   console.log(`judge ${taskId}: ${verdict?.status ?? 'no judge.json (see judge.log)'}`);
   if (verdict) return verdict.status === 'error' ? verdict.error ?? null : null;
@@ -180,6 +189,6 @@ console.log(redact(renderLive(summary)));
 if (missing.length) console.log('Without result.json (rerun with --resume): ' + missing.join(', '));
 console.log('Summary: ' + join(dir, 'live.json'));
 if (paused) {
-  console.error('Paused for ' + paused + '. Resume after service recovery with --resume and the original build.');
+  console.error('Paused for ' + paused + '. Resume when ready with --resume and the original build.');
   process.exitCode = 1;
 }
