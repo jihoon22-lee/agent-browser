@@ -252,18 +252,34 @@ it.each(["전체 분기", "새 세션", "여기서 분기"])("does not select a 
 it("keeps the user's draft when an A2UI action is queued into the composer during a running reply", async () => {
   const card = JSON.stringify({ version: "1.0", createSurface: { surfaceId: "pick", components: [{ id: "root", component: "Button", label: "이대로 적용", action: { event: { name: "apply_plan" } } }] } });
   messages.push({ info: { ...info, id: "msg-card", role: "assistant", time: { created: 2, completed: 3 } }, parts: [{ id: "prt-card", type: "text", text: `선택하세요.\n\n\`\`\`a2ui\n${card}\n\`\`\`` }] });
-  await render(); await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: "busy" } } }));
+  await render();
   const { preloadA2uiCard } = await import("../src/sidepanel/SafeMarkdown");
-  await act(async () => { await preloadA2uiCard(); await new Promise(resolve => setTimeout(resolve, 20)); });
+  await act(async () => { await preloadA2uiCard(); });
+  // Loading a card can outlast a poll. The fixture's stream and status
+  // endpoint must agree about whether the current reply is still running.
+  const read = test.get.getMockImplementation()!;
+  let status = "busy";
+  test.get.mockImplementation(async (path: string, query?: unknown) =>
+    path === "/session/status" ? { "ses-one": { type: status } } : read(path, query));
+  const statusQueries = () => test.get.mock.calls.filter(([path]) => path === "/session/status").length;
+  const before = statusQueries();
+  vi.useFakeTimers();
+  try {
+    await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: status } } }));
+    await act(async () => vi.advanceTimersByTimeAsync(2_500));
+    expect(statusQueries()).toBeGreaterThan(before);
+  } finally { vi.useRealTimers(); }
   const action = () => [...host.querySelectorAll<HTMLButtonElement>(".a2ui-shell button")].find(element => element.textContent?.includes("이대로 적용"))!;
   await draftValue("내가 쓰던 메모");
   await act(async () => action().click());
+  expect(test.post.mock.calls.some(([path]) => path.endsWith("/prompt_async"))).toBe(false);
   expect(composerValue().value.startsWith("내가 쓰던 메모\n\n[A2UI 액션: apply_plan]")).toBe(true);
   await draftValue("");
   await act(async () => action().click());
   expect(composerValue().value).toBe("[A2UI 액션: apply_plan]");
   // When idle the action is sent directly and the draft stays untouched.
-  await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: "idle" } } }));
+  status = "idle";
+  await act(async () => test.stream({ type: "session.status", properties: { sessionID: "ses-one", status: { type: status } } }));
   await draftValue("다른 초안");
   await act(async () => action().click());
   expect(test.post.mock.calls.some(([path, body]) => path.endsWith("/prompt_async") && JSON.stringify(body).includes("apply_plan"))).toBe(true);
