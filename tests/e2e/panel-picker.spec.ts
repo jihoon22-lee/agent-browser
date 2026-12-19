@@ -172,6 +172,16 @@ test("K01 picks in the top document, an open shadow root and same- and cross-ori
     await info.attach(`picker-chips-${width}`, { path: shot, contentType: "image/png" });
   }
 
+  // A chip can seed a reusable command without copying a stale ref or submitting a message.
+  await chips.first().getByRole("button", {name:"선택요소.txt 커맨드·스킬로 저장"}).click();
+  const save = panel.locator(".save-section");
+  await expect(save.getByLabel("내용", {exact:true})).toHaveValue(/다음 합성 페이지/);
+  await expect(save.getByLabel("내용", {exact:true})).not.toHaveValue(/https?:|s[0-9a-z]+f[0-9]+e[0-9]+/);
+  await save.getByLabel("이름", {exact:true}).fill("find-my-link");
+  await save.getByRole("button", {name:"미리 보기",exact:true}).click();
+  await expect(save.getByRole("region",{name:"저장 미리 보기"})).toContainText("find-my-link.md");
+  await panel.getByRole("button", {name:"대화로 돌아가기"}).click();
+  await expect(chips).toHaveCount(4);
   // The operation ends before the panel sends its own request; the attachments go with the message.
   await world.ok("browser_tabs", { action: "release", operationId });
   await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("고른 요소를 확인해줘");

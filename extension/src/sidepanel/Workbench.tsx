@@ -31,7 +31,7 @@ import { ProjectList } from "./ProjectList";
 import { ElementPicker, PickedChip } from "./ElementPicker";
 import { pickedChip } from "./element-pick";
 import { SaveAsPanel } from "./SaveAsPanel";
-import { latestUserText } from "./save-as";
+import { latestUserText, pickedInstruction } from "./save-as";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/action";
 import { ArtifactCard } from "./ArtifactCard";
@@ -127,6 +127,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [favorites, setFavorites] = useState<string[]>([]);
   const { theme, chooseTheme } = useTheme();
   const [drawer, setDrawer] = useState<"environment" | "tools" | "theme" | null>(null);
+  const savePick = useRef<((text: string) => void) | null>(null);
   const drawerTrigger = useRef<HTMLButtonElement | null>(null), drawerClose = useRef<HTMLButtonElement | null>(null);
   const drawerTitle = drawer === "tools" ? "작업 도구" : drawer === "theme" ? "화면 테마" : "실행 설정";
   const openDrawer = (next: "environment" | "tools" | "theme", trigger?: HTMLButtonElement) => { drawerTrigger.current = trigger ?? null; setDrawer(next); onViewChange("chat"); };
@@ -900,7 +901,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         }}>
         {attachments.length > 0 && <div className="attachments">{attachments.map((part, index) => {
           const picked = pickedChip(part);
-          if (picked) return <PickedChip key={index} part={part} pick={picked} onRemove={() => setAttachments(previous => previous.filter((_, i) => i !== index))} />;
+          if (picked) return <PickedChip key={index} part={part} pick={picked} onSave={wb.profileId ? trigger => {
+            openDrawer("tools", trigger);
+            savePick.current?.(pickedInstruction(picked));
+          } : undefined} onRemove={() => setAttachments(previous => previous.filter((_, i) => i !== index))} />;
           const isImg = part.type === "file" && typeof part.url === "string" && /^data:image\/(png|jpeg|webp|gif);/i.test(part.url);
           const bytes = part.type === "file" ? dataUrlBytes(part.url) : null;
           return <span className="chip" key={index}>{isImg && <img className="attachment-thumb" src={part.url} alt="" />}{part.type === "agent" ? "@" + part.name : part.filename}{bytes !== null && <small className="chip-size">{formatBytes(bytes)}</small>}<button type="button" aria-label={`${part.filename ?? part.name} 첨부 제거`} onClick={() => setAttachments(previous => previous.filter((_, i) => i !== index))}>×</button></span>;
@@ -1027,7 +1031,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     : null;
   // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
   // mounted across a reconnect (another project folder), which drops only its preview.
-  const saveAsPanel = wb.profileId ? <SaveAsPanel api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
+  const saveAsPanel = wb.profileId ? <SaveAsPanel pickRef={savePick} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>

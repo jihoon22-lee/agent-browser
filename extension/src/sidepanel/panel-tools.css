@@ -73,6 +73,8 @@
 /* Composer: the element picker and its chips. */
 .composer-tools > .pick-hint { flex-basis: 100%; font-size: 11px; color: var(--muted); }
 .chip.pick-chip { min-width: 0; overflow-wrap: normal; }
+.pick-chip button { flex: none; white-space: nowrap; }
+.pick-chip .pick-save { color: var(--accent); font-size: 11px; }
 .pick-chip-role { flex: none; font-size: 10px; color: var(--muted); }
 .pick-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--muted); }

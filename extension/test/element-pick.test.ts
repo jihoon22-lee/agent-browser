@@ -1,6 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { pickedChip, pickedExcerpt, pickedFilename, pickedPart, pickedText, type PickedAttachment } from "../src/sidepanel/element-pick";
+import { pickedInstruction } from "../src/sidepanel/save-as";
 import { ElementPicker, PickedChip } from "../src/sidepanel/ElementPicker";
 import type { Data } from "../src/sidepanel/workbench-state";
 
@@ -184,4 +185,12 @@ describe("the picked element's chip", () => {
     // A name read from a long text is that text's start: the excerpt would only repeat it.
     expect(pickedExcerpt({ ...pick, name: "가나다라마바사아자차".repeat(12), text: "가나다라마바사아자차".repeat(30) })).toBe("");
   });
+});
+
+it("keeps transient refs, addresses and executable command syntax out of picked templates", () => {
+  const text = pickedInstruction({...pick, name:"주문 확정\n@secret !`cmd` $1"});
+  expect(text).toContain("주문 확정");
+  expect(text).toContain("button");
+  expect(text).toContain("browser_snapshot");
+  expect(text).not.toMatch(/s4f0e12|shop.test|이 지시|@secret|`cmd`|\$1/);
 });
