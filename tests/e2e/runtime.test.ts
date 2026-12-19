@@ -8,12 +8,14 @@ test("Linux defaults remain the test bridge and Playwright Chromium", () => {
   assert.equal(config.bridgeExe, "/repo/target/debug/browser-bridge");
   assert.equal(config.extensionDir, "/repo/extension/dist");
   assert.equal(config.browserExecutable, undefined);
+  assert.equal(config.nativeWindows, false);
   assert.equal(config.headless, true);
 });
 
 test("Windows defaults use the built exe and installed branded Chrome", () => {
   const config = runtimeConfig({ ProgramFiles: "C:\\Program Files" }, "win32", "C:\\testing");
   assert.equal(config.bridgeExe, "C:\\testing\\target\\x86_64-pc-windows-msvc\\release\\browser-bridge.exe");
+  assert.equal(config.extensionDir, "C:\\testing\\extension\\dist");
   assert.equal(config.browserExecutable, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe");
   assert.equal(config.nativeWindows, true);
 });

@@ -232,6 +232,8 @@ jobs:
         with:
           node-version: 24.18.0
           package-manager-cache: false
+      - name: Check browser test runtime defaults with native Windows Node
+        run: node --test tests/e2e/runtime.test.ts
       - *rust-toolchain
       - *rust-cache
       - name: Fetch locked Rust dependencies
