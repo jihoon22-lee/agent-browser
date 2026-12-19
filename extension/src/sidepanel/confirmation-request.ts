@@ -10,7 +10,7 @@ const BROWSER_SERVERS = ["browser", "agentbrowser"];
 
 /**
  * The Bridge's question before an action the browser refused for the user's sake: closing a tab with edited
- * input, or leaving a page through the leave-page warning the agent's own action raised. OpenCode v2 shows it
+ * input, leaving a page with unsaved changes, or a high-risk click when opted in. OpenCode v2 shows it
  * as a global form (sessionID "global", tied to no conversation) with one yes/no field.
  */
 export function isBrowserConfirmation(request: Data): boolean {
@@ -33,8 +33,8 @@ export function confirmationHere(request: Data, directory: string): boolean {
 }
 
 /**
- * Whether this conversation has the kind of call the Bridge asks about still in flight: closing a tab, or
- * accepting a dialog. The form itself names no conversation, so several running in one project are told apart
+ * Whether this conversation has the kind of call the Bridge asks about still in flight: closing a tab,
+ * accepting a dialog or clicking a button. The form itself names no conversation, so several running in one project are told apart
  * by whose call is waiting.
  */
 export function awaitsConfirmation(messages: Data[]): boolean {
@@ -47,5 +47,6 @@ export function awaitsConfirmation(messages: Data[]): boolean {
   }));
 }
 function asksFirst(tool: string, input: Data = {}): boolean {
-  return (tool === "browser_tabs" && input?.action === "close") || (tool === "browser_dialog" && input?.action === "respond" && input?.accept === true);
+  return (tool === "browser_click" && (input?.mode == null || input.mode === "click") && input?.newTab !== true)
+    || (tool === "browser_tabs" && input?.action === "close") || (tool === "browser_dialog" && input?.action === "respond" && input?.accept === true);
 }

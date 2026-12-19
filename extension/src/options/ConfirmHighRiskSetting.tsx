@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react";
 
 /** Off by default: when enabled, submit/delete-like clicks ask the user for one-time confirmation first. */
-export function ConfirmHighRiskSetting() {
+export function ConfirmHighRiskSetting({panel = false}: {panel?: boolean} = {}) {
   const [enabled, setEnabled] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   useEffect(() => {
-    let live = true;
-    void chrome.storage.local.get("confirmHighRisk").then(({ confirmHighRisk }) => { if (live) setEnabled(confirmHighRisk === true); }).catch(() => {});
+    let live = true, changed = false;
+    void chrome.storage.local.get("confirmHighRisk").then(({ confirmHighRisk }) => { if (live && !changed) setEnabled(confirmHighRisk === true); }).catch(() => { if (live && !changed) setError("설정 상태를 불러올 수 없습니다."); }).finally(() => { if (live) setBusy(false); });
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === "local" && changes.confirmHighRisk && live) setEnabled(changes.confirmHighRisk.newValue === true);
+      if (area === "local" && changes.confirmHighRisk && live) {
+        changed = true;
+        setEnabled(changes.confirmHighRisk.newValue === true);
+      }
     };
     chrome.storage.onChanged?.addListener(onStorage);
     return () => { live = false; chrome.storage.onChanged?.removeListener(onStorage); };
@@ -18,16 +21,18 @@ export function ConfirmHighRiskSetting() {
     if (busy) return;
     setBusy(true); setError("");
     const next = !enabled;
-    try {
-      await chrome.storage.local.set({ confirmHighRisk: next });
-      setEnabled(next);
-    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    setEnabled(next);
+    try { await chrome.storage.local.set({ confirmHighRisk: next }); }
+    catch { setEnabled(enabled); setError("설정을 저장하지 못했습니다. 다시 시도하세요."); }
     finally { setBusy(false); }
   }
-  return <section><h2>고위험 액션 사전 확인</h2>
-    <p>제출·결제·삭제·해지 성격의 버튼을 에이전트가 클릭하기 전에 단발 확인 카드로 한 번 더 묻습니다. 기본값은 끔이며, 승인은 해당 클릭 1회에만 적용됩니다.</p>
+  const controls = <>
+    <p>제출·결제·삭제·해지로 인식한 버튼은 클릭하기 전에 한 번 더 묻습니다. 승인은 해당 클릭 한 번에만 적용됩니다.</p>
     <label className="check"><input type="checkbox" disabled={busy} checked={enabled} onChange={() => void toggle()} /> 제출·삭제 클릭 전 확인 요청</label>
     {error && <p role="alert" className="error">{error}</p>}
     {enabled && <p role="status">고위험 클릭 사전 확인 모드가 켜졌습니다. 확인을 지원하지 않는 클라이언트에서는 고위험 클릭이 차단됩니다.</p>}
-  </section>;
+  </>;
+  return panel
+    ? <details className="workspace-section risk-confirmation"><summary>고위험 액션 사전 확인</summary>{controls}</details>
+    : <section><h2>고위험 액션 사전 확인</h2>{controls}</section>;
 }

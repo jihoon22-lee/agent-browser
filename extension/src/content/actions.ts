@@ -628,12 +628,19 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const modeNote = mode === "click" ? {} : { mode };
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
-      const risk = mode === "click" ? isHighRiskClick(el) : null;
-      if (p.confirmHighRisk === true && risk) {
-        const confirmed = p.userConfirmed as { kind?: unknown; ref?: unknown; risk?: unknown } | undefined;
-        if (!(confirmed?.kind === "highRiskClick" && confirmed.ref === String(p.ref ?? "") && confirmed.risk === risk)) {
-          const details: Record<string, unknown> = { highRisk: risk };
-          if (p.mayConfirm === true) details.confirm = { kind: "highRiskClick", risk, ref: String(p.ref ?? ""), url: location.href };
+      const confirmed = p.userConfirmed as {kind?: unknown; ref?: unknown; risk?: unknown; url?: unknown; name?: unknown} | undefined;
+      if (p.confirmHighRisk === true || confirmed?.kind === "highRiskClick") {
+        const risk = mode === "click" || mode === "double" ? isHighRiskClick(el) : null;
+        const name = risk ? accessibleName(el) : "";
+        if (confirmed?.kind === "highRiskClick") {
+          // A client may accept much later. Revalidate even if the setting has since changed.
+          if (mode !== "click" || !risk || confirmed.risk !== risk || confirmed.ref !== p.ref
+            || confirmed.url !== location.href || confirmed.name !== name || !p.confirmHighRisk)
+            throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The confirmed target or page changed. Inspect it again.", "never", { executed: false });
+        } else if (risk) {
+          const details: Record<string, unknown> = { highRisk: risk, executed: false };
+          if (mode === "click" && p.mayConfirm === true)
+            details.confirm = {kind: "highRiskClick", risk, name, ref: String(p.ref), url: location.href};
           throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `High-risk ${risk} click requires user confirmation before proceeding.`, "never", details);
         }
       }

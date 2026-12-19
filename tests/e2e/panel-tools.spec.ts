@@ -401,3 +401,22 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     expect(await fit(320,".browser-activity, .browser-activity :is(summary, p, dt, dd, div, li)")).toEqual({overflow:0,bad:[]});
   } finally { await page.close(); }
 });
+
+test("T08 the side panel and options share the opt-in high-risk click setting", async () => {
+  await world.adminPage.evaluate(() => (globalThis as any).chrome.storage.local.remove("confirmHighRisk"));
+  await openPanel("v2", 320);
+  await openTools("고위험 액션 사전 확인");
+  const toggle = panel.getByRole("checkbox", {name:"제출·삭제 클릭 전 확인 요청"});
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect.poll(() => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("confirmHighRisk")).confirmHighRisk)).toBe(true);
+  const options = await world.context.newPage();
+  try {
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
+    const mirror = options.getByRole("checkbox", {name:"제출·삭제 클릭 전 확인 요청"});
+    await expect(mirror).toBeChecked();
+    await mirror.uncheck();
+  } finally { await options.close(); }
+  await expect(toggle).not.toBeChecked();
+  expect(await fit(320,".risk-confirmation, .risk-confirmation label")).toEqual({overflow:0,bad:[]});
+});

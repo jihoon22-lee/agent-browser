@@ -13,6 +13,7 @@ import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
 import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
+import { ConfirmHighRiskSetting } from "../options/ConfirmHighRiskSetting";
 import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
 import { sessionActivity } from "./browser-activity";
 import { collectOperationTabs, extractSessionTables } from "./table-export";
@@ -656,7 +657,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   };
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
   // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
-  // request is live and its close or dialog call is the one waiting.
+  // request is live and the confirmable call is waiting.
   const confirming = requestHeld && awaitsConfirmation(messages);
   const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const canReview = activity.issue && wb.connected && model && !running && !stopping && !questions.length && !permissions.length;
@@ -1045,7 +1046,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} tables={extractSessionTables(messages, wb.sessionId)} operationTabs={collectOperationTabs(operation, messages, wb.sessionId, extractSessionTables(messages, wb.sessionId))} />}{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} tables={extractSessionTables(messages, wb.sessionId)} operationTabs={collectOperationTabs(operation, messages, wb.sessionId, extractSessionTables(messages, wb.sessionId))} />}<ConfirmHighRiskSetting panel />{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
       </aside>
     </div>

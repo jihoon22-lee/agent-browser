@@ -82,11 +82,19 @@ describe("F5 high-risk click pre-confirmation", () => {
     })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
     expect(clicked).toBe(0);
 
+    // A confirmation cannot authorize a different page, even if a SPA kept its button.
+    await expect(runAction("click", {
+      ref, confirmHighRisk: true,
+      userConfirmed: { kind:"highRiskClick", risk:"delete", ref, url: location.href + "#another" },
+    })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
+    await expect(runAction("click",{ref,mode:"double",confirmHighRisk:true})).rejects.toMatchObject({code:"ELEMENT_NOT_INTERACTABLE"});
+    expect(clicked).toBe(0);
+
     // 4) Matching confirmation -> executes once.
     const result = await runAction("click", {
       ref,
       confirmHighRisk: true,
-      userConfirmed: { kind: "highRiskClick", risk: "delete", ref },
+      userConfirmed: { kind: "highRiskClick", risk: "delete", ref, url: location.href, name: "Delete workspace" },
     });
     expect(result.executed).toBe(true);
     expect(clicked).toBe(1);

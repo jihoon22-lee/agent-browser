@@ -207,8 +207,21 @@ async fn run_confirmable(
             // The model sees the refusal it would have seen.
             return pending.refusal;
         }
+        // Resolve a named click once. A second find would mint a new ref and
+        // could select a replacement control with the same accessible name.
+        let mut approved = std::borrow::Cow::Borrowed(args);
+        if name == "browser_click" && args["find"].is_string() {
+            let Some(original) = pending.marker["ref"].as_str() else {
+                return pending.refusal;
+            };
+            let Some(fields) = approved.to_mut().as_object_mut() else {
+                return pending.refusal;
+            };
+            fields.remove("find");
+            fields.insert("ref".into(), json!(original));
+        }
         caller.confirmed = Some(pending.marker);
-        let mut outcome = run(state, &caller, name, args).await;
+        let mut outcome = run(state, &caller, name, &approved).await;
         confirm::take_marker(&mut outcome);
         return outcome;
     }
@@ -268,6 +281,7 @@ async fn confirm_key(
         operation,
         generation: op.generation,
         tab: op.current_tab,
+        target_epoch: op.target_epoch,
         tool: name.to_string(),
         arguments: confirm::canonical(args),
     })
