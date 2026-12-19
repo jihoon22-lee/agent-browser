@@ -215,19 +215,31 @@ if [ "$3" = inspect ]; then
   missing=20
   inode=$(awk -v addr="0100007F:$4" '$2 == addr && $4 == "0A" {print $10; exit}' /proc/net/tcp)
   [ -n "$inode" ] || exit "$missing"
-  for fd in /proc/$pid/fd/*; do
-    link=$(readlink "$fd" 2>/dev/null) || continue
-    [ "$link" = "socket:[$inode]" ] && exit 0
-  done
+  # One readlink per process, including runtimes with many open files.
+  # Match whole NUL-delimited targets so newlines in filenames are harmless.
+  # Retain the portable path for older utilities and very large argument lists.
+  zero=false
+  if readlink -z -- /proc/self/exe /proc/self/cwd 2>/dev/null | grep -zq .; then zero=true; fi
+  owns_socket() {
+    set -- /proc/"$1"/fd/*
+    if [ "$zero" = true ] && [ "$#" -le 4096 ]; then
+      readlink -z -- "$@" 2>/dev/null | grep -Fzxq "socket:[$inode]"
+      return $?
+    fi
+    for fd do
+      link=$(readlink "$fd" 2>/dev/null) || continue
+      [ "$link" = "socket:[$inode]" ] && return 0
+    done
+    return 1
+  }
+  owns_socket "$pid" && exit 0
   for statfile in /proc/[0-9]*/stat; do
     procstat=$(cat "$statfile" 2>/dev/null) || continue
     procrest=${procstat##*) }; stat_group "$procrest"
     [ "$procgroup" = "$pid" ] || continue
     procpid=${statfile#/proc/}; procpid=${procpid%/stat}
-    for fd in /proc/$procpid/fd/*; do
-      link=$(readlink "$fd" 2>/dev/null) || continue
-      [ "$link" = "socket:[$inode]" ] && exit 0
-    done
+    [ "$procpid" = "$pid" ] && continue
+    owns_socket "$procpid" && exit 0
   done
   exit "$missing"
 fi
