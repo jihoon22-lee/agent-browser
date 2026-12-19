@@ -11,7 +11,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { parseLiveArgs, liveEntry, summarizeLive, renderLive } from './live-lib.mjs';
+import { parseLiveArgs, liveEntry, summarizeLive, renderLive, runLivePool } from './live-lib.mjs';
 import { SOURCE, DEFAULT_DEST, LEVELS } from './tasks.mjs';
 import { probeList, classifyVisit, buildSet } from './probe-lib.mjs';
 import { redactor } from '../suite-lib.mjs';
@@ -129,11 +129,6 @@ const ran = await builds();
 console.log('Live run: ' + dir);
 console.log(`Builds: bridge ${ran.bridge.version} (${ran.bridge.path}); extension ${ran.extension.version} (${ran.extension.path})`);
 
-async function pool(items, limit, work) {
-  const queue = [...items];
-  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => { while (queue.length) await work(queue.shift()); }));
-}
-
 async function runTask({ taskId, level }) {
   const taskDir = join(dir, taskId);
   if (existsSync(join(taskDir, 'result.json'))) return;
@@ -148,6 +143,7 @@ async function runTask({ taskId, level }) {
     { ...process.env, AB_LIVE_TASK_FILE: taskFile, AB_LIVE_RESULT_DIR: taskDir, AB_MODEL_TIMEOUT_MS: process.env.AB_MODEL_TIMEOUT_MS ?? '600000' }, join(taskDir, 'playwright.log'));
   const result = await readJson(join(taskDir, 'result.json'));
   console.log(`task ${taskId}: ${!result ? 'no result.json (see playwright.log; --resume retries it)' : result.notExecutable ? 'site did not load' : 'ran'}${result?.blockedDuringRun ? ' - blocked during run: ' + result.blockedDuringRun.reason : ''}${result?.stopReason ? ' - ' + redact(result.stopReason).slice(0, 160) : ''} (exit ${code})`);
+  if (result && !result.notExecutable) return result.stopReason ?? null;
 }
 
 async function judgeTask({ taskId }) {
@@ -159,11 +155,13 @@ async function judgeTask({ taskId }) {
   // Two images at a time per task, two tasks at a time: the permitted model is shared with other measurements.
   const args = [join(ROOT, 'tests/agent/live/judge.mjs'), '--run', taskDir, '--opencode', process.env.AB_OPENCODE, '--concurrency', '2', ...(process.env.AB_GLOBAL_CONFIG ? ['--global-config', process.env.AB_GLOBAL_CONFIG] : [])];
   await spawnLogged(process.execPath, args, process.env, join(taskDir, 'judge.log'));
-  console.log(`judge ${taskId}: ${(await readJson(join(taskDir, 'judge.json')))?.status ?? 'no judge.json (see judge.log)'}`);
+  const verdict = await readJson(join(taskDir, 'judge.json'));
+  console.log(`judge ${taskId}: ${verdict?.status ?? 'no judge.json (see judge.log)'}`);
+  if (verdict) return verdict.status === 'error' ? verdict.error ?? null : null;
 }
 
-if (!options.judgeOnly) await pool(plan.tasks, options.parallel, runTask);
-if (options.judge) await pool(plan.tasks, 2, judgeTask);
+let paused = options.judgeOnly ? null : await runLivePool(plan.tasks, options.parallel, runTask);
+if (!paused && options.judge) paused = await runLivePool(plan.tasks, 2, judgeTask);
 
 const entries = [], missing = [];
 for (const { taskId } of plan.tasks) {
@@ -181,3 +179,7 @@ await writeFile(join(dir, 'live.json'), redact(JSON.stringify(live, null, 2)) + 
 console.log(redact(renderLive(summary)));
 if (missing.length) console.log('Without result.json (rerun with --resume): ' + missing.join(', '));
 console.log('Summary: ' + join(dir, 'live.json'));
+if (paused) {
+  console.error('Paused for ' + paused + '. Resume after service recovery with --resume and the original build.');
+  process.exitCode = 1;
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LIVE_RULES, LIVE_SYSTEM, livePrompt, readLiveTask, finalAnswer, actionHistory, isBlocked, summarizeLive, renderLive, parseLiveArgs, liveEntry } from './live-lib.mjs';
+import { LIVE_RULES, LIVE_SYSTEM, livePrompt, readLiveTask, finalAnswer, actionHistory, isBlocked, summarizeLive, renderLive, parseLiveArgs, liveEntry, runLivePool } from './live-lib.mjs';
 
 // Synthetic OpenCode events only; no benchmark text.
 const outcome = (tool, data, extra = {}) => ({ ok: true, tool, delivered: true, operationId: 'op-1', data, ...extra });
@@ -139,4 +139,35 @@ test('a stopped batch never credits the unexecuted tail or blames it for a failu
   assert.deepEqual(history(result), ['fill e1 = "A" (failed: ELEMENT_NOT_INTERACTABLE)']);
   assert.deepEqual(history(outcome('browser_batch',{}, {verified:{completed:1,stopped:'observe'}})), ['fill e1 = "A"', 'batch stopped: observe']);
   assert.deepEqual(history({ok:false,tool:'browser_batch',error:{code:'INVALID_PARAMS'}}), ['batch (failed: INVALID_PARAMS)']);
+});
+
+test('a service refusal stops the live queue, drains active tasks and discloses no response body', async () => {
+  for (const stop of [
+    'Model access denied (HTTP 403); further runs stopped',
+    'Paid budget reached',
+    'OpenCode run failed (exit 1): Model quota/rate limit or billing error (HTTP 402); further runs stopped: private',
+    'OpenCode run failed (exit 1): Model quota/rate limit or billing error (HTTP 429); further runs stopped: private',
+  ]) {
+    const started = [], finished = [];
+    const pause = await runLivePool([1, 2, 3, 4], 2, async i => {
+      started.push(i);
+      if (i === 1) return stop;
+      await new Promise(resolve => setImmediate(resolve));
+      finished.push(i);
+    });
+    assert.deepEqual(started, [1, 2]);
+    assert.deepEqual(finished, [2]);
+    assert.equal(pause, 'model access, quota or cost limit');
+  }
+});
+
+test('live retries skip prior records, keep task errors, and stop scheduling after repeated service outages', async () => {
+  const outage = 'Model/API request failed (HTTP 503); further runs stopped';
+  const steps = [outage, 'Run deadline exceeded', 'site error (HTTP 403)', 'Model/API request failed; further runs stopped',
+    'The final verdict could not be parsed', outage, undefined, null, outage, undefined, 'OpenCode run failed (exit 1): ' + outage, null];
+  const seen = [];
+  const pause = await runLivePool(steps, 1, async reason => { seen.push(reason); return reason; });
+  assert.deepEqual(seen, steps.slice(0, -1));
+  assert.equal(pause, 'repeated model service errors');
+  assert.equal(await runLivePool(steps.slice(0, 9), 1, async reason => reason), null);
 });
