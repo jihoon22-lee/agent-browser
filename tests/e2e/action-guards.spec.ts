@@ -6,7 +6,7 @@ if (!Number.isInteger(repeats) || repeats < 1 || repeats > 100) throw Error("AB_
 /** Report the empirical failure count on older builds too. Every failed trial still fails the test. */
 async function trials(check: (index: number) => Promise<void>) {
   const scenario = test.info().title.split(" ")[0];
-  const blocked = /^G0[1-5]b?$/.test(scenario) || scenario === "G11";
+  const blocked = /^G0[1-5]b?$/.test(scenario) || /^G1[35]$/.test(scenario) || scenario === "G11";
   let failed = 0, unintended = 0, first: unknown;
   for (let i=0; i<repeats; i++) {
     try { await check(i); }
@@ -233,5 +233,21 @@ test("G13 a cross-origin overlay offers controls only from the unique covering d
     expect(clicked.ok).toBe(true);
     expect(await cover.locator("body").getAttribute("data-clicked")).toBe("1");
     await cover.locator("body").evaluate(body => body.removeAttribute("data-clicked"));
+  });
+});
+
+test("G15 removing the pressed target never forwards the rest of a click to its replacement", async () => {
+  await trials(async () => {
+    const [target] = await show('<button id="self">Close</button>');
+    await page.locator("#self").evaluate(node => node.addEventListener("pointerdown", () => {
+      const next = document.createElement("button");
+      next.textContent = "Submit";
+      next.onclick = () => { document.body.dataset.hit = "submit"; };
+      node.replaceWith(next);
+    }));
+    const outcome = await call("click", {ref:target.ref});
+    expect(await page.getAttribute("body","data-hit")).toBeNull();
+    expect(await page.getByRole("button",{name:"Submit"}).count()).toBe(1);
+    expect(outcome).toMatchObject({ok:true,executed:"yes",verified:{clickSkipped:true,endedAt:"pointerdown"}});
   });
 });

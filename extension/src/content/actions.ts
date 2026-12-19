@@ -702,12 +702,19 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
           const down=type.endsWith('down');
           const accepted = pointer(type, { button, buttons: down ? (button === 2 ? 2 : 1) : 0, pressure: down ? 0.5 : 0, detail });
+          // Menus often finish their action synchronously on press. Do not send the
+          // rest of the gesture to the control that has appeared underneath.
+          if (mode === "click" && down && (!el.isConnected || !isRendered(el, { checkLayout: hasLayout() }))) return type;
           // The browser moves focus as mousedown's default action; a page that cancels it keeps its focus.
           if (type === "mousedown" && accepted) focusFromPointer(el);
           checkTarget();
         }
       };
-      press(1);
+      const endedAt = press(1);
+      if (endedAt) {
+        const observed = await changes;
+        return { executed: true, ...meta(true), verified: { ...observed, endedAt, clickSkipped: true } };
+      }
       const finalPoint = checkTarget();
       // Retain native activation and viewport coordinates after the final check.
       // This is still untrusted input.
