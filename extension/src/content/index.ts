@@ -2,7 +2,7 @@ import { visualTarget } from './visual-target';
 import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
 import { takeSnapshot } from "./snapshot";
-import { reaches, resetTyped, runAction, topAt } from "./actions";
+import { reaches, reachableOverlayRef, resetTyped, runAction, topAt } from "./actions";
 import { composedContains, deepActiveElement, isDisabled } from "./dom";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, withCommandCancellation } from "./cancellation";
@@ -71,7 +71,12 @@ if (!window.__agentBrowserContent) {
     const input = !READS.has(String(msg.method));
     if (input) { interruptPicker(); acting++; }
     (async () => {
-      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => takeSnapshot({ ...msg.params, checkLayout: true }));
+      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => {
+        const snapshot = takeSnapshot({ ...msg.params, checkLayout: true });
+        if (!msg.overlay) return snapshot;
+        return { elements: snapshot.elements.filter(el => !el.disabled && ["button", "link", "clickable"].includes(el.role)
+          && reachableOverlayRef(el.ref)).map(({ ref, role, name }) => ({ ref, role, name })) };
+      });
       if (msg.method === "webmcp.list" || msg.method === "webmcp.call") return pageTools(msg.method, msg.params);
       return runAction(msg.method, msg.params);
     })().finally(() => { if (input) acting--; }).then(

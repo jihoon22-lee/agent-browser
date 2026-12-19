@@ -204,3 +204,34 @@ test("G12 recovery offers only reachable controls even when covered buttons fill
   expect(await page.locator("#notice").count()).toBe(0);
   expect(await page.getAttribute("body","data-hit")).toBeNull();
 });
+
+test("G13 a cross-origin overlay offers controls only from the unique covering document", async () => {
+  const origin = 'http://127.0.0.1:' + world.fixture.alt;
+  await page.evaluate(base => {
+    document.body.innerHTML = '<button id="target" onclick="document.body.dataset.hit=1">Order</button>' +
+      '<iframe id="other" style="position:absolute;top:500px" src="' + base + '/form.html-extra"></iframe>' +
+      '<iframe id="cover" style="position:fixed;inset:0;border:0;width:100%;height:100%;z-index:99" src="' + base + '/form.html?private=hidden#notice"></iframe>';
+  }, origin);
+  const cover = page.frameLocator("#cover");
+  await expect(cover.getByRole("button", { name: "저장" })).toBeVisible();
+  await cover.locator("body").evaluate(body => {
+    body.innerHTML = '<button disabled>Disabled</button><button id="reject" onclick="document.body.dataset.clicked=1">Reject all</button><button style="position:fixed;top:5000px">Offscreen</button>';
+  });
+  await trials(async () => {
+    const snap = (await call("snapshot")).data;
+    const target = snap.frames[0].elements.find((el: ElementInfo) => el.name === "Order");
+    const refused = await call("click", {ref:target.ref});
+    expect(refused).toMatchObject({ok:false, executed:"no", error:{code:"ELEMENT_NOT_INTERACTABLE"}});
+    const layer = (refused.error!.details as {coveredBy:{iframeSrc:string;iframeRect:{width:number};controls:(ElementInfo & {frameRef:string})[]}}).coveredBy;
+    expect(layer.iframeSrc).toBe(origin + "/form.html");
+    expect(layer.iframeRect.width).toBeGreaterThan(100);
+    expect(layer.controls.map((c: ElementInfo) => c.name)).toEqual(["Reject all"]);
+    expect(layer.controls[0]!.frameRef).toMatch(/^s[0-9a-z]+f[1-9]\d*$/);
+    expect(await page.getAttribute("body","data-hit")).toBeNull();
+    expect(await cover.locator("body").getAttribute("data-clicked")).toBeNull();
+    const clicked = await call("click", {ref:layer.controls[0]!.ref, waitFor:{element:"Reject all"}});
+    expect(clicked.ok).toBe(true);
+    expect(await cover.locator("body").getAttribute("data-clicked")).toBe("1");
+    await cover.locator("body").evaluate(body => body.removeAttribute("data-clicked"));
+  });
+});

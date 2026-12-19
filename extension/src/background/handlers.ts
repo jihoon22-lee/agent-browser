@@ -1,3 +1,4 @@
+import { frameSource } from '../protocol/overlay';
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
 import { isDebugKind } from './debug-reads';
@@ -237,7 +238,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             tabs?.dispose();
             const e = response?.error as RpcError | undefined;
             if (e) {
-                const enriched = await enrichIframeOverlay(e, tabId, run);
+                const enriched = await enrichIframeOverlay(e, tabId, frame, run);
                 throw new ProtocolError(enriched.code, enriched.message, enriched.retry, enriched.details);
             }
             throw new ProtocolError('INTERNAL', 'Invalid content response.');
@@ -274,55 +275,51 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         return run.req.params.waitFor ? stripInternal(response.result) : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(r => stripInternal(withEffect(r)));
     }
-    /** F1: When a target is occluded by an iframe (e.g. consent/cookie banner) with no light-DOM
-     * controls, locate the matching child frame and attach its dismiss controls with bound refs. */
-    async function enrichIframeOverlay(error: RpcError, tabId: number, run: Running): Promise<RpcError> {
+    /** Only a unique direct child of the document that refused the click may contribute refs.
+     * A redirect, a duplicate URL or a detached frame calls for a new snapshot. */
+    async function enrichIframeOverlay(error: RpcError, tabId: number, parent: FrameInfo, run: Running): Promise<RpcError> {
         if (error.code !== 'ELEMENT_NOT_INTERACTABLE' || run.controller.signal.aborted) return error;
         const details = error.details as Record<string, unknown> | undefined;
-        const coveredBy = details?.coveredBy as Record<string, unknown> | undefined;
-        if (!coveredBy || (Array.isArray(coveredBy.controls) && coveredBy.controls.length > 0)) return error;
-        const iframeSrc = typeof coveredBy.iframeSrc === 'string' ? coveredBy.iframeSrc : '';
-        if (coveredBy.tag !== 'iframe' && !iframeSrc) return error;
+        const cover = details?.coveredBy as Record<string, unknown> | undefined;
+        if (!cover || (Array.isArray(cover.controls) && cover.controls.length)) return error;
+        const src = typeof cover.iframeSrc === 'string' ? frameSource(cover.iframeSrc) : undefined;
+        if (!src) return error;
+        const currentChild = async () => {
+            const live = await onPage(run, () => frames.list(tabId), false, 1500);
+            if (!live.some(f => f.frameId === parent.frameId && f.documentId === parent.documentId)) return;
+            const matches = live.filter(f => f.parentFrameId === parent.frameId && frameSource(f.url) === src);
+            if (matches.length === 1 && !matches[0]!.errorOccurred) return matches[0];
+        };
         try {
-            const liveFrames = (await frames.list(tabId)).filter(f => f.frameId !== 0 && isWeb(f.url));
-            if (!liveFrames.length) return error;
-            const norm = (u: string) => u.replace(/#.*$/, '');
-            const matched = iframeSrc
-                ? liveFrames.filter(f => norm(f.url) === norm(iframeSrc) || f.url.startsWith(norm(iframeSrc)))
-                : [];
-            const candidates = (matched.length ? matched : liveFrames).slice(0, 3);
+            const child = await currentChild();
+            if (!child) return error;
+            if (!frames.installed(tabId, child)) await onPage(run, () => frames.inject(tabId, child), false, 1500);
             const snapshotId = await store.nextSnapshotId();
-            const controls: Array<Record<string, unknown>> = [];
-            const boundFrames: FrameInfo[] = [];
-            for (const child of candidates) {
-                if (run.controller.signal.aborted || controls.length >= 8) break;
-                try {
-                    if (!frames.installed(tabId, child)) await onPage(run, () => frames.inject(tabId, child), false, 1500);
-                    const snap = await onPage(run, () => api.sendToFrame(tabId, child, {
-                        kind: 'cmd', method: 'snapshot',
-                        params: { operationId: run.req.params.operationId, generation: run.req.params.generation, snapshotId, frameId: child.frameId, maxChars: 200, maxElements: 16, offset: 0, elementOffset: 0 },
-                    }), false, 1500) as { ok?: boolean; result?: { elements?: Array<{ ref?: string; role?: string; name?: string; disabled?: boolean }> } } | undefined;
-                    const els = snap?.ok && Array.isArray(snap.result?.elements) ? snap.result.elements : [];
-                    const usable = els.filter(el => el && !el.disabled && typeof el.ref === 'string' && el.role && ['button', 'clickable', 'link'].includes(el.role));
-                    usable.sort((a, b) => (a.role === 'button' ? 0 : 1) - (b.role === 'button' ? 0 : 1));
-                    if (usable.length) {
-                        boundFrames.push(child);
-                        const frameRef = `s${snapshotToken(snapshotId)}f${child.frameId}`;
-                        for (const el of usable) {
-                            if (controls.length >= 8) break;
-                            controls.push({ ref: el.ref, role: el.role, name: el.name ?? '', frameId: child.frameId, frameRef });
-                        }
-                    }
-                } catch { /* cross-origin/sandboxed child frame: leave without bypassing policy */ }
-            }
-            if (!controls.length) return error;
-            await store.bind(snapshotId, boundFrames.map(f => ({ ...f, tabId, operationId: String(run.req.params.operationId) })), []);
+            const operationId = String(run.req.params.operationId);
+            const snap = await onPage(run, () => api.sendToFrame(tabId, child, {
+                kind: 'cmd', method: 'snapshot', overlay: true,
+                params: { operationId, generation: run.req.params.generation, requestId: run.req.id, snapshotId,
+                    frameId: child.frameId, includeText: false, maxChars: 200, maxElements: 48, offset: 0 },
+            }), false, 1500);
+            if (!snap?.ok || !Array.isArray(snap.result?.elements)) return error;
+            const elements: {ref: string; role: string; name: string; disabled?: boolean}[] = snap.result.elements;
+            const frameRef = `s${snapshotToken(snapshotId)}f${child.frameId}`;
+            const controls = elements.filter(el => {
+                const parsed = typeof el?.ref === 'string' && RefTable.parse(el.ref);
+                return parsed && parsed.snapshotId === snapshotId && parsed.frameId === child.frameId
+                    && !el.disabled && ['button', 'clickable', 'link'].includes(el.role);
+            }).sort((a, b) => Number(b.role === 'button') - Number(a.role === 'button')).slice(0, 8)
+                .map(({ref, role, name}) => ({ ref, role, name: name ?? '', frameId: child.frameId, frameRef }));
+            if (!controls.length || (await currentChild())?.documentId !== child.documentId) return error;
+            await check(run.req, run.controller.signal);
+            await store.bind(snapshotId, [{ ...child, tabId, operationId }]);
             return {
                 ...error,
-                message: 'Target is covered by an iframe overlay. Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don\'t assume consent. Then snapshot to verify the target.',
-                details: { ...details, recovery: 'inspect-controls', coveredBy: { ...coveredBy, controls } },
+                message: "Target is covered by an iframe. Inspect details.coveredBy.controls. Only dismiss if authorized. Do not assume consent. Then snapshot to verify the target.",
+                details: { ...details, recovery: 'inspect-controls', coveredBy: { ...cover, controls } },
             };
         } catch {
+            aborted(run.controller.signal);
             return error;
         }
     }

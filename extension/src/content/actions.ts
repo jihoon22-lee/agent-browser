@@ -3,6 +3,7 @@ import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
+import { frameSource } from "../protocol/overlay";
 import { accessibleName, composedClosest, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions, textCount } from "./wait";
@@ -154,9 +155,11 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     const text = clipText(shownText(layer), 200);
     const listed = refs.map((ref, at) => { const name = clipText(accessibleName(controls[at]!), 80); return { ref, role: controlRole(controls[at]!), name, ...(name ? {} : { hint: controlHint(controls[at]!) }) }; });
     const target = {ref:findRef(el),role:controlRole(el),name:accessibleName(el)};
-    const iframeEl = top instanceof HTMLIFrameElement ? top : (!listed.length && layer instanceof HTMLIFrameElement ? layer : (!listed.length ? layer.querySelector("iframe") : null));
-    const iframeMeta = iframeEl instanceof HTMLIFrameElement ? {
-      iframeSrc: clipText(iframeEl.getAttribute("src") || iframeEl.src || "", 200),
+    const iframeEl = top instanceof HTMLIFrameElement ? top : layer instanceof HTMLIFrameElement ? layer : null;
+    const rect = iframeEl?.getBoundingClientRect();
+    const iframeMeta = iframeEl && rect ? {
+      iframeSrc: frameSource(iframeEl.src),
+      iframeRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       ...(iframeEl.title ? { iframeTitle: clipText(iframeEl.title, 80) } : {}),
     } : {};
     const next = listed.length
@@ -174,6 +177,18 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
   if (points[0] && !inViewport(points[0]) && !labelled)
     throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el) || el.tagName} is outside the viewport and cannot be scrolled into view.`);
   return points[0];
+}
+
+/** Candidate controls must be accessible at their current position, without moving the page. */
+function reachableHere(control: Element): boolean {
+  return candidatePoints(control).some(point => inViewport(point) && reaches(topAt(point), control));
+}
+
+export function reachableOverlayRef(ref: string): boolean {
+  try {
+    const control = resolveRef(ref);
+    return !isDisabled(control) && reachableHere(control);
+  } catch { return false; }
 }
 
 const COVER_CONTROLS = 8;
@@ -263,7 +278,7 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
   // Apply the limit after filtering so a usable control isn't crowded out.
   const reachable: Element[] = [];
   for (const {control} of ranked) {
-    if (!candidatePoints(control).some(point => inViewport(point) && reaches(topAt(point),control))) continue;
+    if (!reachableHere(control)) continue;
     reachable.push(control);
     if (reachable.length === COVER_CONTROLS) break;
   }

@@ -1,5 +1,5 @@
 import { runAction, reaches } from "../src/content/actions";
-import { resetRegistry } from "../src/content/refs";
+import { RefTable, resetRegistry } from "../src/content/refs";
 import { takeSnapshot } from "../src/content/snapshot";
 import { createHandlers } from "../src/background/handlers";
 import { memorySessionStore } from "../src/background/dedupe";
@@ -114,7 +114,7 @@ describe("F1 occlusion recovery and iframe overlay auto-mapping", () => {
   it("F1 background handler maps a covering iframe to its child frame dismiss controls", async () => {
     const frames: FrameInfo[] = [
       { frameId: 0, documentId: "doc-top", url: "https://shop.test/" },
-      { frameId: 7, documentId: "doc-consent", url: "https://consent.test/banner" },
+      { frameId: 7, parentFrameId: 0, documentId: "doc-consent", url: "https://consent.test/banner" },
     ];
     const tab = { id: 1, windowId: 10, active: true, url: "https://shop.test/", title: "Shop", status: "complete" } as chrome.tabs.Tab;
     const api: ChromeApi = {
@@ -183,9 +183,27 @@ describe("F1 occlusion recovery and iframe overlay auto-mapping", () => {
     expect(err?.details?.recovery).toBe("inspect-controls");
     expect(err?.details?.coveredBy?.controls).toHaveLength(2);
     expect(err?.details?.coveredBy?.controls[0]).toMatchObject({ role: "button", name: "Reject all", frameId: 7 });
-    // Verify the returned child frame ref is actually bound in SessionStore!
+    // The returned child frame ref must be usable in this operation.
     const childRef = err?.details?.coveredBy?.controls[0]?.ref as string;
-    const snapId = parseInt(childRef.slice(1, childRef.indexOf("f")), 36);
+    const snapId = RefTable.parse(childRef)!.snapshotId;
     expect(await store.binding(snapId, 7)).toMatchObject({ frameId: 7, documentId: "doc-consent", operationId: "op-f1" });
+
+    const blocked = (id: string) => h(req("browser.click", { ref: topRef }, id)).then(() => null, e => e);
+    frames[1]!.url = "https://consent.test/banner-other";
+    expect((await blocked("wrong-path")).details.coveredBy.controls).toBeUndefined();
+    frames[1]!.url = "https://consent.test/banner";
+    frames[1]!.parentFrameId = 6;
+    expect((await blocked("nested")).details.coveredBy.controls).toBeUndefined();
+    frames[1]!.parentFrameId = 0;
+    frames.push({ ...frames[1]!, documentId:"duplicate", frameId:8 });
+    expect((await blocked("ambiguous")).details.coveredBy.controls).toBeUndefined();
+    frames.pop();
+    const send = api.sendToFrame;
+    api.sendToFrame = async (id, target, msg) => {
+      const response = await send(id, target, msg);
+      if (target.frameId === 7) frames[1]!.documentId = "new-doc";
+      return response;
+    };
+    expect((await blocked("reloaded")).details.coveredBy.controls).toBeUndefined();
   });
 });
