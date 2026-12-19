@@ -37,13 +37,20 @@ export function confirmationHere(request: Data, directory: string): boolean {
  * accepting a dialog or clicking a button. The form itself names no conversation, so several running in one project are told apart
  * by whose call is waiting.
  */
-export function awaitsConfirmation(messages: Data[]): boolean {
+export function awaitsConfirmation(messages: Data[], form?: Data): boolean {
+  // OpenCode forwards the Bridge message, but drops the call and session IDs.
+  // Match the fixed question at the end, never a substring of a page-controlled name.
+  const message = String(form?.metadata?.message ?? "").trim();
+  const requested = message.endsWith("이 클릭을 한 번 허용할까요?") ? "browser_click"
+    : message.endsWith("탭을 닫을까요?") ? "browser_tabs"
+    : message.endsWith("페이지를 나갈까요?") ? "browser_dialog" : undefined;
+  const matches = (tool: string, input?: Data) => (!form || requested === tool) && asksFirst(tool, input);
   return messages.some(message => Array.isArray(message?.parts) && message.parts.some((part: Data) => {
     if (part?.type !== "tool" || !["pending", "running"].includes(part.state?.status)) return false;
     // A Code Mode script's calls are reported as `<server>.<tool>` while it runs.
-    if (part.tool === "execute") return nestedToolCalls(part.state).some(call => call.status === "running" && asksFirst(call.tool.replace(/^(?:agent)?browser\.(?=browser_)/, ""), call.input as Data | undefined));
+    if (part.tool === "execute") return nestedToolCalls(part.state).some(call => call.status === "running" && matches(call.tool.replace(/^(?:agent)?browser\.(?=browser_)/, ""), call.input as Data | undefined));
     // OpenCode prefixes an MCP tool with its server's name.
-    return asksFirst(String(part.tool ?? "").replace(/^(?:agent)?browser_(?=browser_)/, ""), part.state?.input);
+    return matches(String(part.tool ?? "").replace(/^(?:agent)?browser_(?=browser_)/, ""), part.state?.input);
   }));
 }
 function asksFirst(tool: string, input: Data = {}): boolean {

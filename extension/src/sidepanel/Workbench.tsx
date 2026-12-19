@@ -661,8 +661,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
   // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
   // request is live and the confirmable call is waiting.
-  const confirming = requestHeld && awaitsConfirmation(messages);
-  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (requestHeld && confirmationHere(request, wb.directory) && awaitsConfirmation(messages, request))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const canReview = activity.issue && wb.connected && model && !running && !stopping && !questions.length && !permissions.length;
   activeReview.current = canReview ? reviewKey : undefined;
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
