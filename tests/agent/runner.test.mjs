@@ -154,13 +154,14 @@ test('a paid model runs only with an explicit budget and receives only its own p
 const fakeProvider = { name: 'Synthetic Vendor', package: '@ai-sdk/openai-compatible', settings: { baseURL: 'https://llm.synthetic-vendor.test:8443/v1', apiKey: 'sk-synthetic-0123456789abcdef' }, models: { 'Synth Model 7': { name: 'Synth Seven', capabilities: { tools: true } } } };
 const v2Options = { model: 'opencode/synthetic-free', exe: '/x/browser-bridge', bridgeHome: '/x/home', bridgePort: 4317 };
 
-test('version detection maps 1.18-1.19 to v1 and 2.4-2.5 to v2, refusing everything else', () => {
+test('version detection maps 1.18-1.19 to v1 and 2.4-2.6 to v2, refusing everything else', () => {
   for (const v of ['1.18.29', '1.19.3', '1.19.5', '1.19.6']) assert.deepEqual(detectVersion(v + '\n'), { family: 'v1', version: v });
   assert.deepEqual(detectVersion('opencode v2.4.5'), { family: 'v2', version: '2.4.5' });
   assert.deepEqual(detectVersion('opencode v2.5.1\n'), { family: 'v2', version: '2.5.1' });
+  assert.deepEqual(detectVersion('opencode v2.6.3\n'), { family: 'v2', version: '2.6.3' });
   assert.equal(detectVersion('2.4.9').family, 'v2');
   assert.throws(() => detectVersion('1.19.9'), /not a locally verified/);
-  for (const bad of ['1.17.0', '2.3.9', '2.6.0', '3.0.0', 'opencode', '']) assert.throws(() => detectVersion(bad), /Unsupported|Unrecognised/);
+  for (const bad of ['1.17.0', '2.3.9', '2.7.0', '3.0.0', 'opencode', '']) assert.throws(() => detectVersion(bad), /Unsupported|Unrecognised/);
 });
 
 test('v2 config keeps only the browser MCP server and its tools, with Code Mode on, off or default', () => {

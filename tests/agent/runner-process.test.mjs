@@ -12,6 +12,11 @@ import { TOOL_NAMES } from './runner-lib.mjs';
 const exec = promisify(execFile);
 const posix = process.platform !== 'win32';
 
+test('runner help includes the supported 2.6 line', async () => {
+  const { stdout } = await exec(process.execPath, ['tests/agent/run-agent.mjs', '--help']);
+  assert.match(stdout, /v2 \(2\.4-2\.6\)/);
+});
+
 // Synthetic stand-ins for the permitted provider. None of these is a real value.
 const SECRET = { id: 'synthvendor', model: 'Synth Model 7', name: 'Synthetic Vendor', modelName: 'Synth Seven', host: 'llm.synthetic-vendor.test', baseURL: 'https://llm.synthetic-vendor.test/v1', key: 'sk-synthetic-0123456789abcdef' };
 
