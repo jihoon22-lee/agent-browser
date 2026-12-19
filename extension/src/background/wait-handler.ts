@@ -43,6 +43,9 @@ export async function waitForConditions(
     let injected = originalDocumentId;
     const documentKeys = keys.filter(k => k !== 'urlIncludes');
     const field = FIELD_KEYS.find(k => expected[k] !== undefined);
+    // Only bind a standalone wait to the original document when checking a specific ref/field or frameRef;
+    // standalone `urlIncludes` + `text` waits must survive cross-document navigation.
+    const strictDocument = !executed && (!!field || Boolean(run.req.params.ref) || Boolean(run.req.params.frameRef));
     let firstMatch: number | undefined;
     // Captured by the action in the same document, before dispatch. A new
     // document or an explicitly opened tab always starts with zero occurrences.
@@ -63,12 +66,12 @@ export async function waitForConditions(
                         // the enclosing document was actually replaced, including same-URL loads.
                         live = run.sourceTopDocument && top && top.documentId !== run.sourceTopDocument
                             ? top : documents.find(f => f.frameId === original.frameId);
-                        if (!executed && live?.documentId !== originalDocumentId) throw staleWait();
+                        if (strictDocument && live?.documentId !== originalDocumentId) throw staleWait();
                         if (live) {
                             if (injected !== live.documentId) { await interruptible(deps.frames.inject(tabId, live), signal); injected = live.documentId; }
                             const reply = await interruptible(deps.api.sendToFrame(tabId, live, { kind: 'cmd', method: 'conditions', params: { ...run.req.params, ...expected, beforeTextCount:live.documentId === originalDocumentId ? beforeTextCount : 0, requestId: run.req.id + ':conditions' } }), signal);
                             const current = (await interruptible(deps.frames.list(tabId), signal)).find(f => f.frameId === live!.frameId);
-                            if (!executed && current?.documentId !== originalDocumentId) throw staleWait();
+                            if (strictDocument && current?.documentId !== originalDocumentId) throw staleWait();
                             if (!reply?.ok && reply?.error && current?.documentId === live.documentId)
                                 throw new ProtocolError(reply.error.code,reply.error.message,reply.error.retry,reply.error.details);
                             if (reply?.ok && current?.documentId === live.documentId) {
@@ -91,7 +94,7 @@ export async function waitForConditions(
                     if (current.pendingUrl || current.url !== tab.url) continue;
                     if (live) {
                         const finalFrame = (await interruptible(deps.frames.list(tabId), signal)).find(f => f.frameId === live!.frameId);
-                        if (!executed && finalFrame?.documentId !== originalDocumentId) throw staleWait();
+                        if (strictDocument && finalFrame?.documentId !== originalDocumentId) throw staleWait();
                         if (finalFrame?.documentId !== live.documentId) continue;
                     }
                     return {

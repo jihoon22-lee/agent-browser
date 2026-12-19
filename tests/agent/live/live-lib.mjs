@@ -134,6 +134,32 @@ export function renderLive(summary) {
     + `\nref = ${REFERENCE_LABEL}, for the same tasks; judged here by WebJudge on the permitted model, not comparable with leaderboard figures.`;
 }
 
+/** Drain active tasks on a provider stop. A resumed/skipped item (undefined)
+ * says nothing about availability. A new result with no stop reason is null.
+ * Only runner errors count, never the website's HTTP status or the answer. */
+export async function runLivePool(items, limit, work) {
+  let next = 0, outages = 0, paused = null;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!paused && next < items.length) {
+      const stop = await work(items[next++]);
+      if (paused || stop === undefined) continue;
+      // Failed judge subprocesses wrap the same stopReason as browser runs.
+      const reason = (stop ?? '').replace(/^OpenCode run failed \(exit \d+\): /, '');
+      if (/^(?:Model access denied|Model quota\/|Paid budget reached|Nonzero model cost|Zen free-tier access denied)/.test(reason)) {
+        paused = 'model access, quota or cost limit';
+      } else if (reason.startsWith('The runner did not start the model run')) {
+        paused = 'model runner startup failure';
+      } else if (/^Model\/API request failed(?: \(HTTP 5\d\d\)|;)/.test(reason)
+        || reason.startsWith('Model/API stream error reported by OpenCode;')) {
+        if (++outages >= 2) paused = 'repeated model service errors';
+      } else {
+        outages = 0;
+      }
+    }
+  }));
+  return paused;
+}
+
 export const DEFAULT_SAMPLE = 'tests/agent/live/sample-100.json';
 export function parseLiveArgs(argv) {
   const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string' }, set: { type: 'string' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false }, probe: { type: 'boolean', default: false }, reserve: { type: 'string' }, reuse: { type: 'string' } } });

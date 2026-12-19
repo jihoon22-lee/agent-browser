@@ -49,6 +49,16 @@ bash scripts/test-windows.sh -- --config soak.config.ts
 
 `SOAK` 행에 수치만 기록한다. 지연 비교는 같은 버전의 Chrome과 같은 조건에서 각 시나리오의 최근접 순위 p95를 사용한다. 기본 측정은 50회씩 세 세트의 p95 중앙값이고 위 추가 시험은 한 세트다. 처음 DOM을 생성하는 시간은 별도로 기록한다. 컴퓨터 부하와 렌더링 직후의 작업은 결과에 영향을 준다.
 
+기본 장시간 검사는 레이아웃 계산이 끝나면 즉시 첫 읽기를 시도한다. 이때 브라우저가 응답하지 않으면 원래 실패 기록을 보존한다. 별도로 `AB_SOAK_RENDERED=1`을 지정하면 레이아웃 계산과 새로고침 직후 각각 브라우저의 응답이 안정될 때까지 걸린 시간을 잰다.
+
+```bash
+AB_SOAK_RENDERED=1 pnpm --filter agent-browser-e2e exec playwright test --config soak.config.ts
+# WSL에서 Windows Node로 진단 옵션 전달
+WSLENV="${WSLENV:+$WSLENV:}AB_SOAK_RENDERED/w" AB_SOAK_RENDERED=1 bash scripts/test-windows.sh -- --config soak.config.ts
+```
+
+진단에서는 시험 프로세스가 브라우저에 한 프레임씩 요청한다. 왕복이 100ms 이하인 구간이 500ms 이어지면 읽기를 시작한다. 180초 안에 안정되지 않거나 페이지가 닫히면 검사를 중단한다. `SOAK`의 `afterLayout`과 `afterReload`에는 각각 총 대기 시간과 가장 긴 왕복 시간을 ms로 기록한다. 도구 요청의 시간 제한과 반복 횟수는 동일하다. 대기 후 측정한 수치는 즉시 읽기의 결과와 구분하고, 위의 고정 비교에도 포함하지 않는다.
+
 ## 드래그 완료 조건 반복 측정
 
 빌드 후 `AB_ACTION_SAMPLES`로 P06의 포인터 정렬·HTML5 drop 반복 수를 지정한다(1~50, 기본 1). 각 입력 방식은 독립된 시험이며 한 번 예열한 뒤 측정한다.
@@ -72,7 +82,7 @@ AB_METRICS_MODEL=opencode/<verified-free-model> \
 AB_MODEL_RUNS=3 AB_MODEL_TIMEOUT_MS=180000 pnpm eval:browser
 ```
 
-Windows의 격리 demo는 [testing.md](./testing.md)의 준비 절차 후 `run-agent.sh`/`run-agent.mjs`에 `--task-mode goal`을 추가한다. runner는 OpenCode v1(1.18.29·1.19.3·1.19.5·1.19.6)과 v2(2.4.x·2.5.x)를 `--version`으로 판별한다. v2의 Code Mode 전환과 허용된 공급자 실행은 [testing.md](./testing.md#실제-opencode-검증)에 있다. 전역 설정·다른 MCP·인증정보를 상속하지 않으며, 매 실행 전에 공식 무료 가격·현재 모델 목록·설치본 도구 호출 metadata를 확인한다. HTTP 403/한도/비무료 비용/불확실한 가격에서는 중단한다. 유료 모델로 대체하지 않는다.
+Windows의 격리 demo는 [testing.md](./testing.md)의 준비 절차 후 `run-agent.sh`/`run-agent.mjs`에 `--task-mode goal`을 추가한다. runner는 OpenCode v1(1.18.29·1.19.3·1.19.5·1.19.6)과 v2(2.4.x·2.5.x·2.6.x)를 `--version`으로 판별한다. v2의 Code Mode 전환과 허용된 공급자 실행은 [testing.md](./testing.md#실제-opencode-검증)에 있다. 전역 설정·다른 MCP·인증정보를 상속하지 않으며, 매 실행 전에 공식 무료 가격·현재 모델 목록·설치본 도구 호출 metadata를 확인한다. HTTP 403/한도/비무료 비용/불확실한 가격에서는 중단한다. 유료 모델로 대체하지 않는다.
 
 각 결과 폴더의 `metrics.json`과 `report.html`에서 업무 정답, CLI 시작~종료 시간, 모델 step, 고유 도구 호출, 명시/연속 snapshot, 오류, 도구 시간 합계, 출력 bytes, input/output/reasoning/cache 토큰을 본다. 공급자가 보고한 total만 합산하며, 토큰 항목을 임의로 더해 total을 만들지 않는다. 누락된 usage·시간은 `null`/미측정이다. 도구 시간 합계는 추론 시간 추정치가 아니다.
 

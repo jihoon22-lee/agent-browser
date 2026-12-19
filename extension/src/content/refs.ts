@@ -4,12 +4,12 @@ import { recordRoot, observeRecord, recordObservation, type RecordObservation } 
 
 const REF_RE = /^s([0-9a-z]+)f(\d+)e(\d+)$/;
 export const snapshotToken = (id: number) => id.toString(36);
-const KEEP = 5;
-/** One element a snapshot counted, as it then looked (`print`). `ref`, `role` and `name` are set when a
- * snapshot listed it: the ref the model holds for it, which may come from an older snapshot. */
-export type BaselineEntry = { node: WeakRef<Element>; print: number; ref?: string; role?: string; name?: string };
-/** The whole frame at one snapshot, so a later `since` can tell what changed. `text` is null when too large to keep. */
-export type Baseline = { entries: BaselineEntry[]; text: string | null };
+const KEEP = 20;
+const BASELINE_KEEP = 5;
+/** Published refs and their fingerprints, in document order. Unlisted controls need
+ * only weak membership to distinguish them from new controls on the next diff. */
+export type BaselineEntry = { print: number; ref: string; role: string; name: string };
+export type Baseline = { known: WeakMap<Element, BaselineEntry | null>; entries: BaselineEntry[]; text: string | null };
 const recordKey = (root: Element | null) => JSON.stringify([root?.getAttribute('data-id'),root?.getAttribute('data-key')]);
 type RefScope = 'record' | 'target' | 'dispatch';
 const formOf = (el: Element) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el instanceof HTMLButtonElement ? el.form : null;
@@ -164,6 +164,8 @@ export function sideRefs(els: Element[]): string[] {
 export function registerTable(t: RefTable): RefTable {
   tables.push(t);
   while (tables.length > KEEP) { const old = tables.shift()!; old.baseline = undefined; }
+  // Keep `since` baselines only for the latest BASELINE_KEEP tables to bound memory while preserving older WeakRef entries.
+  for (let i = 0; i < tables.length - BASELINE_KEEP; i++) tables[i]!.baseline = undefined;
   return t;
 }
 export function newTable(snapshotId: number, frameId: number): RefTable {

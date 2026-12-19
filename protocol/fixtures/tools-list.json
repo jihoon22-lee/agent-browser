@@ -571,7 +571,8 @@
             "viewport",
             "fullPage",
             "region"
-          ]
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -605,7 +606,8 @@
             "hover",
             "drag",
             "wheel"
-          ]
+          ],
+          "type": "string"
         },
         "operationId": {
           "type": "string"
@@ -649,7 +651,8 @@
           "enum": [
             "list",
             "respond"
-          ]
+          ],
+          "type": "string"
         },
         "dialogId": {
           "type": "string"
@@ -681,7 +684,8 @@
             "status",
             "wait",
             "savePdf"
-          ]
+          ],
+          "type": "string"
         },
         "downloadId": {
           "minimum": 0,
@@ -713,7 +717,8 @@
           "enum": [
             "list",
             "call"
-          ]
+          ],
+          "type": "string"
         },
         "input": {
           "type": "object"

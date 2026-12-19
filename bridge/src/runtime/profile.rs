@@ -134,7 +134,7 @@ impl Profile {
             }
             Kind::Windows => {
                 let executable = self.executable.as_deref().ok_or_else(|| {
-                    invalid("A Windows OpenCode executable or .cmd launcher path is required")
+                    invalid("Specify the path to OpenCode for Windows (.exe, .cmd or .bat)")
                 })?;
                 #[cfg(windows)]
                 if !std::path::Path::new(executable).is_absolute()
@@ -153,12 +153,11 @@ impl Profile {
                         "Windows working directory must not contain double quotes",
                     ));
                 }
-                let lower = executable.to_ascii_lowercase();
-                if (lower.ends_with(".cmd") || lower.ends_with(".bat"))
+                if super::is_batch_launcher(executable)
                     && executable.contains(['%', '!', '&', '|', '<', '>', '^', '"'])
                 {
                     return Err(invalid(
-                        "A .cmd launcher path cannot contain cmd metacharacters; select its underlying .exe instead",
+                        "A .cmd or .bat launcher path cannot contain cmd metacharacters. Select the underlying .exe instead.",
                     ));
                 }
             }
@@ -209,27 +208,28 @@ impl Profile {
     }
 
     pub fn summary(&self) -> serde_json::Value {
-        let mut value = serde_json::to_value(self).expect("profile serializes");
-        let object = value.as_object_mut().unwrap();
-        object.remove("password");
-        object.remove("env");
-        object.insert(
-            "hasPassword".into(),
-            serde_json::json!(
-                self.password
-                    .as_ref()
-                    .is_some_and(|value| !value.is_empty())
-            ),
-        );
-        object.insert(
-            "envKeys".into(),
-            serde_json::json!(
-                self.env
-                    .as_ref()
-                    .map(|env| env.keys().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            ),
-        );
+        let mut value = serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(object) = value.as_object_mut() {
+            object.remove("password");
+            object.remove("env");
+            object.insert(
+                "hasPassword".into(),
+                serde_json::json!(
+                    self.password
+                        .as_ref()
+                        .is_some_and(|value| !value.is_empty())
+                ),
+            );
+            object.insert(
+                "envKeys".into(),
+                serde_json::json!(
+                    self.env
+                        .as_ref()
+                        .map(|env| env.keys().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                ),
+            );
+        }
         value
     }
 
@@ -296,25 +296,37 @@ mod tests {
     }
 
     #[test]
-    fn windows_profile_rejects_quoted_directory_and_bat_metacharacters() {
-        let quoted_dir: Profile = serde_json::from_value(json!({
+    fn windows_profile_validates_batch_launchers_and_working_directories() {
+        let root = std::path::Path::new(if cfg!(windows) { r"C:\Work" } else { "/tmp" });
+        let mut profile: Profile = serde_json::from_value(json!({
             "id": "win1",
             "name": "Win",
             "kind": "windows",
-            "directory": "/tmp/bad\"dir",
-            "executable": "/usr/bin/opencode"
+            "directory": root,
+            "executable": root.join("한글 실행.BaT")
         }))
         .unwrap();
-        assert!(quoted_dir.validate().is_err());
-
-        let bad_bat: Profile = serde_json::from_value(json!({
-            "id": "win2",
-            "name": "Win",
-            "kind": "windows",
-            "directory": "/tmp/ok",
-            "executable": "/tmp/open&calc.bat"
-        }))
-        .unwrap();
-        assert!(bad_bat.validate().is_err());
+        assert!(profile.validate().is_ok());
+        let directory = profile.directory.clone();
+        profile.directory.push('"');
+        assert!(
+            profile
+                .validate()
+                .unwrap_err()
+                .message
+                .contains("double quotes")
+        );
+        profile.directory = directory;
+        for extension in ["cmd", "BaT"] {
+            let path = root.join(format!("OpenCode & fixture.{extension}"));
+            profile.executable = Some(path.to_string_lossy().into_owned());
+            let error = profile.validate().unwrap_err();
+            assert!(error.message.contains("metacharacters"));
+            assert!(
+                error
+                    .message
+                    .contains(&format!(".{}", extension.to_lowercase()))
+            );
+        }
     }
 }

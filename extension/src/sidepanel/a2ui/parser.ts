@@ -2,9 +2,11 @@ import type { ProcessableMessage } from "@a2ui/web_core";
 import {
   A2UI_MAX_NESTING_DEPTH,
   AGENT_BROWSER_CATALOG_ID,
+  ARRAY_REJECTED_ERROR,
   CUSTOM_COMPONENT_NAMES,
   DEPTH_REJECTED_ERROR,
   DEPTH_TRUNCATED_WARNING,
+  MAX_ARRAY_ITEMS,
   MAX_PAYLOAD_BYTES,
   STANDARD_V1_CATALOG_ID,
   V09_BASIC_CATALOG_ID,
@@ -213,7 +215,7 @@ function normalizeMessage(
 
 /**
  * The inverse of `toV1Bindings` for a v0.9 surface: the form auto-binding writes v1.0 `{ "@path": p }` / `{ "@call": f }`,
- * which a v0.9 surface reads as `{ path: p }` / `{ call: f }`. Run only after `exceedsNestingDepth`.
+ * which a v0.9 surface reads as `{ path: p }` / `{ call: f }`. Run only after `dataLimitError`.
  */
 function toV09Bindings(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(toV09Bindings);
@@ -303,19 +305,20 @@ function limitComponentDepth(components: Array<Record<string, unknown>>): boolea
   return cut;
 }
 
-/** Whether any value nests deeper than the limit, counted from the message as the library does. Iterative. */
-function exceedsNestingDepth(message: unknown): boolean {
+/** Inspect data iteratively before handing messages to the renderer and schema validators. */
+function dataLimitError(message: unknown): string | undefined {
   const stack: Array<[unknown, number]> = [[message, 0]];
   while (stack.length) {
     const [value, level] = stack.pop()!;
-    if (level > A2UI_MAX_NESTING_DEPTH) return true;
+    if (level > A2UI_MAX_NESTING_DEPTH) return DEPTH_REJECTED_ERROR;
     if (Array.isArray(value)) {
+      if (value.length > MAX_ARRAY_ITEMS) return ARRAY_REJECTED_ERROR;
       for (const item of value) stack.push([item, level + 1]);
     } else if (isRecord(value)) {
       for (const item of Object.values(value)) stack.push([item, level + 1]);
     }
   }
-  return false;
+  return undefined;
 }
 
 const V09_CALL_KEYS = new Set(["call", "args", "returnType", "catalogId"]);
@@ -326,7 +329,7 @@ const VALUE_MAP_KEYS = new Set(["context", "args"]);
  * Rewrites v0.9 binding forms inside v1.0 component properties: `{ "path": p }` -> `{ "@path": p }` and
  * `{ "call": f, "args": a }` -> `{ "@call": f, "args": a }`. v1.0 reads neither old form as a binding, so the renderer
  * showed them as "[object Object]". A List template `{ componentId, path }` keeps its `path`, and a context or args
- * map that happens to have a single `path` key stays a map. Run only after `exceedsNestingDepth`, which bounds this
+ * map that happens to have a single `path` key stays a map. Run only after `dataLimitError`, which bounds this
  * recursion.
  */
 function toV1Bindings(value: unknown, isValueMap = false): unknown {
@@ -391,6 +394,8 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
       items = parsedLines;
     }
   }
+
+  if (items.length > MAX_ARRAY_ITEMS) return { ok: false, error: ARRAY_REJECTED_ERROR };
 
   // A run of bare components (no message envelope) is one component list for one surface: children refer to
   // siblings by id. Group each run so it is not split into one surface per component.
@@ -570,11 +575,11 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   for (const list of componentsBySurface.values()) {
     if (limitComponentDepth(list)) warnings.push(DEPTH_TRUNCATED_WARNING);
   }
-  // Deep data (dataModel, action context) cannot be cut meaningfully; refuse it rather than overflow the renderer.
-  if (messages.some(exceedsNestingDepth)) {
-    return { ok: false, error: DEPTH_REJECTED_ERROR };
-  }
+  // Truncating application data or action context could change its meaning.
+  if (messages.length > MAX_ARRAY_ITEMS) return { ok: false, error: ARRAY_REJECTED_ERROR };
   for (const msg of messages as unknown as Array<Record<string, unknown>>) {
+    const error = dataLimitError(msg);
+    if (error) return { ok: false, error };
     if (msg.version === "v0.9" && isRecord(msg.updateComponents) && Array.isArray(msg.updateComponents.components)) {
       msg.updateComponents.components = msg.updateComponents.components.map(comp => toV09Bindings(comp));
     }

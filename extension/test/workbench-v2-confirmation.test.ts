@@ -126,3 +126,21 @@ it("is not shown in a conversation without a live request, for another project, 
   expect(host.querySelectorAll('article[aria-label="브라우저 작업 확인"]').length).toBe(1);
   expect(posts.filter(post => post.path.includes("/form/"))).toEqual([]);
 });
+
+it("shows a high-risk click question only for a running click, never for a pending close", async () => {
+  storage.panelBrowserRequest = lease;
+  await render();
+  await closeInFlight();
+  const highRisk = browserForm("frm_click");
+  highRisk.metadata.message = "AgentBrowser가 example.test 페이지에서 삭제·제거 성격의 버튼 (페이지에 표시된 이름 「삭제」)을 클릭하려고 합니다. 이 클릭을 한 번 허용할까요?";
+  pending = [highRisk];
+  await emit("form.created", {form: highRisk});
+  expect(card()).toBeNull();
+  const action = {sessionID:session.id, assistantMessageID:"msg_a", id:"call_click"};
+  await emit("session.tool.input.started", {...action, name:"browser_browser_click"});
+  await emit("session.tool.called", {...action, input:{find:"삭제"}});
+  expect(card()?.textContent).toContain(highRisk.metadata.message);
+  await act(async () => button("거부")!.click());
+  await settle();
+  expect(posts).toContainEqual({path:"/api/session/global/form/frm_click/reply",body:{answer:{confirm:false}}});
+});

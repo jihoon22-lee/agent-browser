@@ -1036,3 +1036,150 @@ fn overlay_hands_the_runtime_id_to_the_browser_mcp() {
         );
     }
 }
+
+#[test]
+fn invalid_test_profile_does_not_panic_or_persist_a_runtime() {
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::new(home.path().to_owned(), 54401);
+    let result = manager.record_v2_runtime_for_tests(
+        json!({"id":"incomplete"}),
+        "fixture",
+        "http://127.0.0.1:1",
+    );
+    assert_eq!(
+        result.unwrap_err().code,
+        crate::rpc::ErrorCode::InvalidParams
+    );
+    assert!(manager.store.read().unwrap().runtimes.is_empty());
+}
+
+#[tokio::test]
+async fn warm_wsl_listener_rechecks_a_stalled_read_without_extending_the_deadline() {
+    use tokio::time::Instant;
+    let mut limits = Vec::new();
+    let code = inspect_listener(Some(Instant::now() + Duration::from_secs(60)), |limit| {
+        limits.push(limit.as_secs());
+        std::future::ready(Some(if limits.len() == 1 { -2 } else { 0 }))
+    })
+    .await;
+    assert_eq!(code, Some(0));
+    assert_eq!(limits, [3, 6]);
+
+    limits.clear();
+    let code = inspect_listener(Some(Instant::now() + Duration::from_secs(60)), |limit| {
+        limits.push(limit.as_secs());
+        std::future::ready(Some(-2))
+    })
+    .await;
+    assert_eq!(code, Some(-2));
+    assert_eq!(limits, [3, 6, 12, 15]);
+
+    let mut attempts = 0;
+    let short = Instant::now() + Duration::from_secs(1);
+    let code = inspect_listener(Some(short), |limit| {
+        assert!(limit <= Duration::from_secs(1));
+        attempts += 1;
+        std::future::ready(Some(-2))
+    })
+    .await;
+    assert_eq!(code, Some(-2));
+    assert_eq!(attempts, 1);
+    let code = inspect_listener(Some(Instant::now()), |_| {
+        attempts += 1;
+        std::future::ready(Some(0))
+    })
+    .await;
+    assert_eq!(code, Some(-2));
+    assert_eq!(attempts, 1);
+}
+
+#[tokio::test]
+async fn cold_checks_and_definitive_wsl_owner_results_are_never_retried() {
+    for (deadline, result) in std::iter::once((None, Some(-2))).chain(
+        [Some(0), Some(11), Some(20), Some(25), Some(-3), None].map(|code| {
+            (
+                Some(tokio::time::Instant::now() + Duration::from_secs(60)),
+                code,
+            )
+        }),
+    ) {
+        let mut calls = 0;
+        let code = inspect_listener(deadline, |limit| {
+            if deadline.is_none() {
+                assert_eq!(limit, WSL_PROBE_TIMEOUT);
+            }
+            calls += 1;
+            std::future::ready(result)
+        })
+        .await;
+        assert_eq!(code, result);
+        assert_eq!(calls, 1);
+    }
+}
+
+#[tokio::test]
+async fn wsl_stop_rechecks_a_timed_out_state_read_once() {
+    for confirmed in [Some(0), Some(10), Some(11), Some(12), Some(-2), None] {
+        let mut limits = Vec::new();
+        let result = stop_state_code(|limit| {
+            limits.push(limit);
+            std::future::ready(if limits.len() == 1 {
+                Some(-2)
+            } else {
+                confirmed
+            })
+        })
+        .await;
+        assert_eq!(result, confirmed);
+        assert_eq!(limits, [WSL_PROBE_TIMEOUT, Duration::from_secs(3)]);
+    }
+}
+
+#[tokio::test]
+async fn wsl_stop_preserves_a_definitive_or_unverified_state_without_retry() {
+    for status in [
+        Some(0),
+        Some(10),
+        Some(11),
+        Some(12),
+        Some(20),
+        Some(-3),
+        None,
+    ] {
+        let mut calls = 0;
+        let result = stop_state_code(|limit| {
+            calls += 1;
+            assert_eq!(limit, WSL_PROBE_TIMEOUT);
+            std::future::ready(status)
+        })
+        .await;
+        assert_eq!(result, status);
+        assert_eq!(calls, 1);
+    }
+}
+
+#[tokio::test]
+async fn wsl_waits_for_a_forwarding_hint_only_while_the_listener_is_missing() {
+    let mut hints = 0;
+    wait_for_wsl_probe(1, false, || {
+        hints += 1;
+        std::future::ready(hints == 2)
+    })
+    .await;
+    assert_eq!(hints, 2);
+    wait_for_wsl_probe(2, true, || {
+        hints += 1;
+        std::future::ready(true)
+    })
+    .await;
+    assert_eq!(hints, 2, "an established listener needs an MCP check");
+    wait_for_wsl_probe(3, false, || {
+        hints += 1;
+        std::future::ready(false)
+    })
+    .await;
+    assert!(
+        (3..=16).contains(&hints),
+        "missing forwarder still triggers a bounded owner recheck"
+    );
+}

@@ -171,11 +171,11 @@ impl Manager {
         self
     }
     fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks
-            .lock_or_recover()
-            .entry(id.into())
-            .or_default()
-            .clone()
+        let mut locks = self.locks.lock_or_recover();
+        if locks.len() > 64 {
+            locks.retain(|k, v| k == id || Arc::strong_count(v) > 1);
+        }
+        locks.entry(id.into()).or_default().clone()
     }
     fn reserve_port(
         &self,
@@ -402,7 +402,7 @@ impl Manager {
             );
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(&profile.id).cloned() {
-            let inspection = self.inspect(profile, &mut record).await?;
+            let inspection = self.inspect(profile, &mut record, None).await?;
             if inspection.listener {
                 if !self.overlay_current(&record) {
                     return Err(failure(
@@ -449,12 +449,25 @@ impl Manager {
             })?;
             self.remove_wsl_markers(&record);
         }
-        // A slow or failed version check is not a v1 answer: ask again, then fall back to what this profile's server reported last.
-        let probed = match probe_cli_version(profile).await {
-            Some(found) => Some(found),
-            None => probe_cli_version(profile).await,
-        }
-        .map(|(_, api)| api);
+        // The version query and WSL preflight are independent. Start the keeper
+        // only after preflight succeeds and the API options have been selected.
+        let prepare = || async {
+            if profile.kind != Kind::Wsl {
+                return Ok(None);
+            }
+            let instance = uuid::Uuid::new_v4().simple().to_string();
+            self.prepare_keeper(profile, &instance).await.map(Some)
+        };
+        let version = async {
+            // An unanswered query is not a v1 answer. Retry before using the last known API.
+            match probe_cli_version(profile).await {
+                Some(found) => Some(found),
+                None => probe_cli_version(profile).await,
+            }
+            .map(|(_, api)| api)
+        };
+        let (keeper, probed) = tokio::join!(prepare(), version);
+        let keeper = keeper?;
         let choice = choose_api(
             probed,
             self.store.read()?.api_versions.get(&profile.id).copied(),
@@ -462,10 +475,13 @@ impl Manager {
         if choice.guessed() {
             tracing::warn!(profile_id = %profile.id, choice = ?choice, "OpenCode version check did not answer; start options are guessed");
         }
-        match self.launch(profile, origin, choice, None).await? {
+        match self.launch(profile, origin, choice, None, keeper).await? {
             Started::Ready(value) => Ok(value),
             Started::Restart(restart) => {
-                match self.launch(profile, origin, choice, Some(restart)).await? {
+                match self
+                    .launch(profile, origin, choice, Some(restart), prepare().await?)
+                    .await?
+                {
                     Started::Ready(value) => Ok(value),
                     Started::Restart(_) => Err(failure(
                         "OpenCode did not start with either API version's options",
@@ -482,12 +498,16 @@ impl Manager {
         origin: &str,
         choice: ApiChoice,
         restart: Option<Restart>,
+        keeper: Option<interop::PendingOwner>,
     ) -> Result<Started, RpcError> {
         let api = restart.map_or(choice.api(), Restart::api);
         let may_restart = choice.guessed() && restart.is_none();
         let mut reservation = self.reserve_port(&profile.id, profile.port)?;
         let port = reservation.port;
-        let instance = uuid::Uuid::new_v4().simple().to_string();
+        let instance = keeper
+            .as_ref()
+            .map(|pending| pending.instance.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
         let password = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -524,10 +544,11 @@ impl Manager {
             serve_args.push("--pure".into());
         }
         let mut record = if profile.kind == Kind::Wsl {
+            let keeper = keeper.ok_or_else(|| failure("Missing WSL keeper preflight"))?;
             let mut command = vec![executable.into()];
             command.extend(serve_args);
             let mut launched = self
-                .launch_wsl(profile, port, instance, password, env, command)
+                .launch_wsl(profile, port, keeper, password, env, command)
                 .await?;
             launched.api_version = known_api;
             launched.api_guess = api_guess;
@@ -558,33 +579,29 @@ impl Manager {
         };
         // Recorded only when it is not the usual one, so a native launch writes the record it always did.
         record.mcp_server = (server_key != NATIVE_SERVER).then(|| server_key.to_string());
-        if profile.kind == Kind::Wsl {
-            if let Err(error) = self.persist(&record) {
-                self.terminate(profile, &record).await;
-                return Err(error);
+        // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
+        if let Err(error) = self.store.update(|config| {
+            config.reservations.remove(&profile.id);
+            if let Some(api) = record.api_version {
+                config.api_versions.insert(record.profile_id.clone(), api);
             }
-        } else {
-            // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
-            if let Err(error) = self.store.update(|config| {
-                config.reservations.remove(&profile.id);
-                config
-                    .runtimes
-                    .insert(record.profile_id.clone(), record.clone());
-                Ok(())
-            }) {
-                self.terminate(profile, &record).await;
-                return Err(error);
-            }
-            reservation.disarm();
+            config
+                .runtimes
+                .insert(record.profile_id.clone(), record.clone());
+            Ok(())
+        }) {
+            self.terminate(profile, &record).await;
+            return Err(error);
         }
+        reservation.disarm();
         drop(reservation);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        let (mut exited, mut ended_early) = (false, false);
         // The last readiness check that failed. Without it every start failure read the same.
         let mut last_check = LastCheck::default();
         let mut mcp = McpStartup::default();
-        loop {
-            let inspection = match self.inspect(profile, &mut record).await {
+        let mut polls = 0u32;
+        let ended_early = loop {
+            let inspection = match self.inspect(profile, &mut record, Some(deadline)).await {
                 Ok(value) => value,
                 Err(error) => {
                     let _ = self.stop_inner(profile).await;
@@ -646,26 +663,23 @@ impl Manager {
             if profile.kind == Kind::Wsl
                 && matches!(inspection.state, WslState::Stopped | WslState::NotStarted)
             {
-                ended_early = true;
-                break;
+                break true;
             }
             // A listener is only adopted through its live launcher, so once the launcher has
             // positively exited without a recorded server nothing can become ready any more.
             if profile.kind != Kind::Wsl && ended(&record) {
-                exited = true;
-                ended_early = true;
-                break;
+                break true;
             }
             if tokio::time::Instant::now() >= deadline {
-                break;
+                break false;
             }
-            tokio::time::sleep(Duration::from_millis(if profile.kind == Kind::Wsl {
-                1500
+            polls = polls.saturating_add(1);
+            if profile.kind == Kind::Wsl {
+                wait_for_wsl_probe(polls, inspection.listener, || wsl_forwarder(&record)).await;
             } else {
-                400
-            }))
-            .await;
-        }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        };
         let cleaned = self.stop_inner(profile).await.inspect_err(|err| tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed")).is_ok();
         // v2 refuses v1's `--pure` and exits at once, so a wrong guess may never answer the health check.
         if may_restart && ended_early && cleaned {
@@ -677,7 +691,7 @@ impl Manager {
             tracing::warn!(profile_id = %profile.id, started = ?api, "OpenCode exited with guessed start options; restarting once with the other API version's options");
             return Ok(Started::Restart(Restart::Exited(other)));
         }
-        if exited {
+        if ended_early {
             return Err(failure(with_last_check(
                 "OpenCode exited before its server became ready. Check the executable/version, port, directory, and environment.",
                 last_check.reason(),
@@ -821,13 +835,17 @@ impl Manager {
         &self,
         profile: &Profile,
         record: &mut RuntimeRecord,
+        start_deadline: Option<tokio::time::Instant>,
     ) -> Result<Inspection, RpcError> {
         if profile.kind == Kind::Wsl {
-            let code = wsl_control_status(profile, record, "inspect").await;
+            let code = inspect_listener(start_deadline, |limit| {
+                wsl_control_with_timeout(profile, record, "inspect", limit)
+            })
+            .await;
             let state = wsl_state_code(code, &record.launcher);
             return Ok(Inspection {
                 owned: matches!(code, Some(0 | 20)),
-                listener: code == Some(0) && wsl_forwarder(record),
+                listener: code == Some(0) && wsl_forwarder(record).await,
                 state,
                 probe_code: code,
             });
@@ -1040,10 +1058,21 @@ impl Manager {
     }
     /// Integration tests: store a profile and a runtime record owned by this test process.
     #[doc(hidden)]
-    pub fn record_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
+    pub fn record_runtime_for_tests(
+        &self,
+        profile: Value,
+        instance: &str,
+        base_url: &str,
+    ) -> Result<(), RpcError> {
         self.record_for_tests(profile, instance, base_url, None)
     }
-    pub fn record_v2_runtime_for_tests(&self, profile: Value, instance: &str, base_url: &str) {
+    #[doc(hidden)]
+    pub fn record_v2_runtime_for_tests(
+        &self,
+        profile: Value,
+        instance: &str,
+        base_url: &str,
+    ) -> Result<(), RpcError> {
         self.record_for_tests(profile, instance, base_url, Some(ApiVersion::V2))
     }
     fn record_for_tests(
@@ -1052,9 +1081,11 @@ impl Manager {
         instance: &str,
         base_url: &str,
         api_version: Option<ApiVersion>,
-    ) {
-        let profile: Profile = serde_json::from_value(profile).expect("test profile");
-        let identity = process::identity(std::process::id()).expect("test process identity");
+    ) -> Result<(), RpcError> {
+        let profile: Profile =
+            serde_json::from_value(profile).map_err(|_| invalid("Invalid test profile"))?;
+        let identity = process::identity(std::process::id())
+            .ok_or_else(|| failure("Cannot identify test process"))?;
         let record = RuntimeRecord {
             profile_id: profile.id.clone(),
             instance: instance.into(),
@@ -1073,13 +1104,11 @@ impl Manager {
             wsl_keeper: None,
             mcp_server: None,
         };
-        self.store
-            .update(|config| {
-                config.profiles.insert(profile.id.clone(), profile);
-                Ok(())
-            })
-            .expect("store test profile");
-        self.persist(&record).expect("store test runtime");
+        self.store.update(|config| {
+            config.profiles.insert(profile.id.clone(), profile);
+            Ok(())
+        })?;
+        self.persist(&record)
     }
 
     /// The runtime launched as `instance`, read from the store without any HTTP call.
@@ -1236,13 +1265,20 @@ impl Manager {
     }
 
     pub async fn status(&self, id: &str) -> Result<Value, RpcError> {
+        self.status_with_target(id).await.map(|(value, _)| value)
+    }
+
+    async fn status_with_target(
+        &self,
+        id: &str,
+    ) -> Result<(Value, Option<(String, Option<String>, Option<String>)>), RpcError> {
         let profile = self.profile(id)?;
         let lock = self.lock(id);
         let Ok(_guard) = lock.try_lock() else {
-            return Ok(starting(id, &profile));
+            return Ok((starting(id, &profile), None));
         };
         let Some(_operation) = self.try_operation_lock(id)? else {
-            return Ok(starting(id, &profile));
+            return Ok((starting(id, &profile), None));
         };
         let profile = self.profile(id)?; // Re-read under the cross-process lock before persisting ownership.
         if profile.kind == Kind::External {
@@ -1258,23 +1294,25 @@ impl Manager {
                 )
                 .await
                 {
-                    Ok(found) => {
-                        json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false})
-                    }
-                    Err(error) => {
-                        json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message})
-                    }
+                    Ok(found) => (
+                        json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
+                        Some((url, profile.username.clone(), profile.password.clone())),
+                    ),
+                    Err(error) => (
+                        json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
+                        None,
+                    ),
                 },
             );
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(id).cloned() {
-            let inspection = self.inspect(&profile, &mut record).await?;
+            let inspection = self.inspect(&profile, &mut record, None).await?;
             match inspection.state {
                 WslState::Starting => {
                     let mut value = info(&profile, &record, "starting", false, &self.home);
                     value["wslProbe"] =
                         json!({"reason":"WSL_START_PENDING","exitCode":inspection.probe_code});
-                    return Ok(value);
+                    return Ok((value, None));
                 }
                 WslState::Unknown => {
                     let mut value = info(&profile, &record, "error", false, &self.home);
@@ -1284,7 +1322,7 @@ impl Manager {
                         diagnostics::wsl_probe_reason(inspection.probe_code)
                     ));
                     value["wslProbe"] = json!({"reason":diagnostics::wsl_probe_reason(inspection.probe_code),"exitCode":inspection.probe_code});
-                    return Ok(value);
+                    return Ok((value, None));
                 }
                 _ => {}
             }
@@ -1295,7 +1333,7 @@ impl Manager {
                     value["error"] = json!(
                         "Bridge MCP configuration changed. Stop this profile in Options, then start it again; its existing runtime was left running."
                     );
-                    return Ok(value);
+                    return Ok((value, None));
                 }
                 if let Ok(found) = health(
                     &record.base_url,
@@ -1311,6 +1349,11 @@ impl Manager {
                     record.api_version = Some(found.api_version);
                     record.capabilities = Some(found.capabilities);
                     let _ = self.persist_changed(&record);
+                    let target = (
+                        record.base_url.clone(),
+                        Some(record.username.clone()),
+                        Some(record.password.clone()),
+                    );
                     // All state mutations are finished; drop both profile and cross-process locks before the
                     // read-only MCP HTTP probe so Stop/Save/CLI stop-all are never blocked behind a slow /mcp.
                     drop(_operation);
@@ -1319,31 +1362,37 @@ impl Manager {
                         .await
                         .is_ok()
                     {
-                        return Ok(info(&profile, &record, "ready", false, &self.home));
+                        return Ok((
+                            info(&profile, &record, "ready", false, &self.home),
+                            Some(target),
+                        ));
                     }
                     let mut value = info(&profile, &record, "error", false, &self.home);
                     value["httpReady"] = json!(true);
                     value["error"] =
                         json!("OpenCode HTTP is available but browser MCP is not ready");
-                    return Ok(value);
+                    return Ok((value, Some(target)));
                 }
                 let mut value = info(&profile, &record, "error", false, &self.home);
                 value["error"] = json!(
                     "Owned runtime failed its authenticated HTTP or browser MCP readiness check"
                 );
-                return Ok(value);
+                return Ok((value, None));
             }
             if inspection.owned {
                 let mut value = info(&profile, &record, "error", false, &self.home);
                 value["error"] = json!(
                     "Owned process is running, but its listener ownership cannot be verified"
                 );
-                return Ok(value);
+                return Ok((value, None));
             }
             self.forget_ended(&profile, &record, &inspection.state)
                 .await;
         }
-        Ok(json!({"profileId":id,"state":"stopped","directory":profile.directory,"owned":false}))
+        Ok((
+            json!({"profileId":id,"state":"stopped","directory":profile.directory,"owned":false}),
+            None,
+        ))
     }
     /// Drops a record once nothing it owns is left, so a reboot does not keep blocking profile
     /// edits. WSL only on a confirmed Stopped/NotStarted state (its keeper is stopped first);
@@ -1447,20 +1496,37 @@ impl Manager {
                     continue;
                 }
             };
-            if profile.kind == Kind::Wsl {
-                let owner =
-                    process::windows_to_wsl(&self.home.join("diagnostic-probe").to_string_lossy());
-                let code = if let Some(owner) = owner {
-                    interop::preflight_code(&profile, &owner, "", true).await
-                } else {
-                    None
-                };
-                checks.push(json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}));
-            }
-            if profile.kind != Kind::External {
-                checks.push(installation_check(&profile).await);
-            }
-            let status = self.status(&id).await.unwrap_or_else(|error| json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}));
+            // One WSL invocation checks the installation and interop. In parallel,
+            // inspect the live runtime once and reuse its verified target for HTTP.
+            let (installation, status_res) = tokio::join!(
+                async {
+                    match profile.kind {
+                        Kind::External => vec![],
+                        Kind::Windows => vec![installation_check(&profile).await],
+                        Kind::Wsl => {
+                            let owner = process::windows_to_wsl(
+                                &self.home.join("diagnostic-probe").to_string_lossy(),
+                            );
+                            let (code, version) = match owner {
+                                Some(owner) => interop::preflight(&profile, &owner, "", true).await,
+                                None => (None, None),
+                            };
+                            vec![
+                                json!({"id":"wslPrerequisites","profileId":id,"status":if code==Some(0) {"ok"} else {"error"},"reason":if code==Some(0) {"WSL_PREREQUISITES_AVAILABLE"} else {diagnostics::wsl_probe_reason(code)},"exitCode":code}),
+                                version_check(&profile, version),
+                            ]
+                        }
+                    }
+                },
+                self.status_with_target(&id),
+            );
+            checks.extend(installation);
+            let (status, verified_target) = status_res.unwrap_or_else(|error| {
+                (
+                    json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
+                    None,
+                )
+            });
             let mut check = json!({"id":"opencode","profileId":id,"status":if status["state"] == "ready" {"ok"} else if status["state"] == "stopped" || status["state"] == "starting" {"warning"} else {"error"},"message":status["error"].as_str().unwrap_or(status["state"].as_str().unwrap_or("unknown")),"runtime":status});
             if let Some(reason) = check["runtime"]["reason"].as_str() {
                 check["reason"] = json!(reason);
@@ -1471,9 +1537,12 @@ impl Manager {
             }
             if status["state"] == "ready" || status["httpReady"] == true {
                 let is_v2 = status["apiVersion"] == "v2";
-                let mcp = self
-                    .diagnostic_api(&profile, if is_v2 { "api/mcp" } else { "mcp" }, is_v2)
-                    .await;
+                // Reuse the single verified runtime target from status_with_target instead of re-running
+                // inspect() / wsl.exe three more times, and query diagnostic endpoints concurrently.
+                let target = match verified_target {
+                    Some(t) => Ok(t),
+                    None => self.diagnostic_target(&profile).await,
+                };
                 // A managed runtime is checked under the key it was started with; an external one under `browser`.
                 let server = self
                     .store
@@ -1487,57 +1556,107 @@ impl Manager {
                             .map(|record| record.mcp_key().to_string())
                     })
                     .unwrap_or_else(|| NATIVE_SERVER.into());
+                let (mcp, providers_ok, provider_count, model_count) = match target {
+                    Err(error) => (Err(error), false, 0, 0),
+                    Ok((ref base, ref username, ref password)) => {
+                        if is_v2 {
+                            let (mcp, providers, models) = tokio::join!(
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "api/mcp",
+                                    true
+                                ),
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "api/provider",
+                                    true
+                                ),
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "api/model",
+                                    true
+                                ),
+                            );
+                            let p_count = providers
+                                .as_ref()
+                                .ok()
+                                .and_then(|v| v["data"].as_array())
+                                .map_or(0, Vec::len);
+                            let m_count = models
+                                .as_ref()
+                                .ok()
+                                .and_then(|v| v["data"].as_array())
+                                .map_or(0, |items| {
+                                    items
+                                        .iter()
+                                        .filter(|m| {
+                                            m["enabled"] != false && m["status"] != "deprecated"
+                                        })
+                                        .count()
+                                });
+                            (mcp, providers.is_ok() || models.is_ok(), p_count, m_count)
+                        } else {
+                            let (mcp, providers) = tokio::join!(
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "mcp",
+                                    false
+                                ),
+                                diagnostic_http(
+                                    base,
+                                    username.as_deref(),
+                                    password.as_deref(),
+                                    &profile.directory,
+                                    "provider",
+                                    false
+                                ),
+                            );
+                            let (p_count, m_count) = providers
+                                .as_ref()
+                                .map(|value| {
+                                    let connected =
+                                        value["connected"].as_array().cloned().unwrap_or_default();
+                                    let count = value["all"]
+                                        .as_array()
+                                        .map(|providers| {
+                                            providers
+                                                .iter()
+                                                .filter(|provider| {
+                                                    connected.contains(&provider["id"])
+                                                })
+                                                .map(|provider| {
+                                                    provider["models"]
+                                                        .as_object()
+                                                        .map_or(0, |models| models.len())
+                                                })
+                                                .sum::<usize>()
+                                        })
+                                        .unwrap_or(0);
+                                    (connected.len(), count)
+                                })
+                                .unwrap_or((0, 0));
+                            (mcp, providers.is_ok(), p_count, m_count)
+                        }
+                    }
+                };
                 checks.push(diagnostics::mcp_check(
                     &id,
                     profile.kind != Kind::External,
                     &server,
                     mcp.as_ref(),
                 ));
-                let (providers_ok, provider_count, model_count) = if is_v2 {
-                    let providers = self.diagnostic_api(&profile, "api/provider", true).await;
-                    let models = self.diagnostic_api(&profile, "api/model", true).await;
-                    let p_count = providers
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v["data"].as_array())
-                        .map_or(0, Vec::len);
-                    let m_count = models
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v["data"].as_array())
-                        .map_or(0, |items| {
-                            items
-                                .iter()
-                                .filter(|m| m["enabled"] != false && m["status"] != "deprecated")
-                                .count()
-                        });
-                    (providers.is_ok() || models.is_ok(), p_count, m_count)
-                } else {
-                    let providers = self.diagnostic_api(&profile, "provider", false).await;
-                    let (p_count, m_count) = providers
-                        .as_ref()
-                        .map(|value| {
-                            let connected =
-                                value["connected"].as_array().cloned().unwrap_or_default();
-                            let count = value["all"]
-                                .as_array()
-                                .map(|providers| {
-                                    providers
-                                        .iter()
-                                        .filter(|provider| connected.contains(&provider["id"]))
-                                        .map(|provider| {
-                                            provider["models"]
-                                                .as_object()
-                                                .map_or(0, |models| models.len())
-                                        })
-                                        .sum::<usize>()
-                                })
-                                .unwrap_or(0);
-                            (connected.len(), count)
-                        })
-                        .unwrap_or((0, 0));
-                    (providers.is_ok(), p_count, m_count)
-                };
                 checks.push(json!({"id":"model","profileId":id,"status":"warning","message":if providers_ok {"Configured model metadata was read; inference is untested and delegated to the user after deployment"} else {"Provider metadata is unavailable; no inference or provider request was attempted"},"providerCount":provider_count,"modelCount":model_count,"inferenceTested":false}));
             } else {
                 checks.push(json!({"id":"mcp","profileId":id,"status":"warning","message":"MCP was not checked because OpenCode is not ready; doctor does not start it"}));
@@ -1547,18 +1666,16 @@ impl Manager {
         Ok(json!({"ok":checks.iter().all(|check| check["status"] != "error"),"checks":checks}))
     }
 
-    async fn diagnostic_api(
+    async fn diagnostic_target(
         &self,
         profile: &Profile,
-        path: &str,
-        v2: bool,
-    ) -> Result<Value, RpcError> {
-        let (base, username, password) = if profile.kind == Kind::External {
-            (
+    ) -> Result<(String, Option<String>, Option<String>), RpcError> {
+        if profile.kind == Kind::External {
+            Ok((
                 profile.external_url()?.to_string(),
                 profile.username.clone(),
                 profile.password.clone(),
-            )
+            ))
         } else {
             // Inspection can record the listener: never race Stop or a profile edit with that write.
             let lock = self.lock(&profile.id);
@@ -1575,41 +1692,34 @@ impl Manager {
                 .get(&profile.id)
                 .cloned()
                 .ok_or_else(|| failure("No managed runtime"))?;
-            if !self.inspect(profile, &mut record).await?.listener {
+            if !self.inspect(profile, &mut record, None).await?.listener {
                 return Err(failure("Runtime ownership cannot be verified"));
             }
-            (
+            Ok((
                 record.base_url,
                 Some(record.username),
                 Some(record.password),
-            )
-        };
-        let client = http_client(&base)?;
-        let mut url = reqwest::Url::parse(&format!("{}/{}", base.trim_end_matches('/'), path))
-            .map_err(|_| invalid("Invalid runtime API URL"))?;
-        if v2 {
-            url.query_pairs_mut()
-                .append_pair("location[directory]", &profile.directory);
-        } else {
-            url.query_pairs_mut()
-                .append_pair("directory", &profile.directory);
+            ))
         }
-        let mut request = client.get(url).timeout(Duration::from_secs(12));
-        if let Some(password) = password.filter(|value| !value.is_empty()) {
-            request = request.basic_auth(
-                username.unwrap_or_else(|| "opencode".into()),
-                Some(password),
-            );
-        }
-        let response = request.send().await.map_err(|error| {
-            failure("Runtime diagnostic API is unavailable")
-                .with_details(json!({"reason":if error.is_timeout() {"timeout"} else {"network"}}))
-        })?;
-        if !response.status().is_success() {
-            return Err(failure("Runtime diagnostic API returned an error")
-                .with_details(json!({"httpStatus":response.status().as_u16()})));
-        }
-        limited_json(response, 8 * 1024 * 1024).await
+    }
+
+    #[cfg(all(test, unix))]
+    async fn diagnostic_api(
+        &self,
+        profile: &Profile,
+        path: &str,
+        v2: bool,
+    ) -> Result<Value, RpcError> {
+        let (base, username, password) = self.diagnostic_target(profile).await?;
+        diagnostic_http(
+            &base,
+            username.as_deref(),
+            password.as_deref(),
+            &profile.directory,
+            path,
+            v2,
+        )
+        .await
     }
 
     pub async fn attach(&self, id: &str, origin: &str) -> Result<(), RpcError> {
@@ -1664,7 +1774,7 @@ impl Manager {
                     .current_dir(&profile.directory);
             }
             #[cfg(windows)]
-            if executable.to_ascii_lowercase().ends_with(".cmd") {
+            if is_batch_launcher(executable) {
                 use std::os::windows::process::CommandExt;
                 env.insert("AGENT_BROWSER_ATTACH_EXEC".into(), executable.into());
                 env.insert("AGENT_BROWSER_ATTACH_URL".into(), url.into());
@@ -1808,15 +1918,33 @@ fn choose_port(
     }
     Err(failure("Cannot reserve an unused OpenCode port"))
 }
+fn is_batch_launcher(executable: &str) -> bool {
+    let lower = executable.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
 fn native_command(executable: &str, args: Vec<String>) -> (String, Vec<String>) {
     #[cfg(windows)]
-    if executable.to_ascii_lowercase().ends_with(".cmd") {
+    if is_batch_launcher(executable) {
         let cmd = format!(
             "{}\\System32\\cmd.exe",
             std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
         );
-        let tail = format!("\"\"{executable}\" {}\"", args.join(" "));
-        return (cmd, vec!["/d".into(), "/s".into(), "/c".into(), tail]);
+        let quoted_args: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') || a.contains('\t') {
+                    format!("\"{a}\"")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        let tail = format!("\"\"{executable}\" {}\"", quoted_args.join(" "));
+        return (
+            cmd,
+            vec!["/d".into(), "/v:off".into(), "/s".into(), "/c".into(), tail],
+        );
     }
     (executable.into(), args)
 }
@@ -1882,6 +2010,38 @@ fn api_warning(choice: ApiChoice, restart: Option<Restart>) -> Option<String> {
         ),
     })
 }
+async fn diagnostic_http(
+    base: &str,
+    username: Option<&str>,
+    password: Option<&str>,
+    directory: &str,
+    path: &str,
+    v2: bool,
+) -> Result<Value, RpcError> {
+    let client = http_client(base)?;
+    let mut url = reqwest::Url::parse(&format!("{}/{}", base.trim_end_matches('/'), path))
+        .map_err(|_| invalid("Invalid runtime API URL"))?;
+    if v2 {
+        url.query_pairs_mut()
+            .append_pair("location[directory]", directory);
+    } else {
+        url.query_pairs_mut().append_pair("directory", directory);
+    }
+    let mut request = client.get(url).timeout(Duration::from_secs(12));
+    if let Some(password) = password.filter(|value| !value.is_empty()) {
+        request = request.basic_auth(username.unwrap_or("opencode"), Some(password));
+    }
+    let response = request.send().await.map_err(|error| {
+        failure("Runtime diagnostic API is unavailable")
+            .with_details(json!({"reason":if error.is_timeout() {"timeout"} else {"network"}}))
+    })?;
+    if !response.status().is_success() {
+        return Err(failure("Runtime diagnostic API returned an error")
+            .with_details(json!({"httpStatus":response.status().as_u16()})));
+    }
+    limited_json(response, 8 * 1024 * 1024).await
+}
+
 async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     let mut env = profile.env.clone().unwrap_or_default();
     let executable = profile.executable.as_deref().unwrap_or_default();
@@ -1912,9 +2072,9 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
         command = tokio::process::Command::new(program);
         #[cfg(windows)]
         {
-            if executable.to_ascii_lowercase().ends_with(".cmd") {
+            if is_batch_launcher(executable) {
                 use std::os::windows::process::CommandExt;
-                command.as_std_mut().args(&args[..3]).raw_arg(&args[3]);
+                command.as_std_mut().args(&args[..4]).raw_arg(&args[4]);
             } else {
                 command.args(args);
             }
@@ -1941,8 +2101,8 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
     } else {
         Duration::from_secs(8)
     };
-    match tokio::time::timeout(probe_timeout, limited_stdout(command, 4096)).await {
-        Ok(Some(output)) => parse_cli_version(&output),
+    match tokio::time::timeout(probe_timeout, limited_output(command, 4096)).await {
+        Ok(Some((Some(0), output))) => parse_cli_version(&output),
         _ => None,
     }
 }
@@ -1955,7 +2115,10 @@ async fn installation_check(profile: &Profile) -> Value {
             return json!({"id":"executable","profileId":profile.id,"status":"error","message":"The configured OpenCode executable or working directory does not exist"});
         }
     }
-    match probe_cli_version(profile).await {
+    version_check(profile, probe_cli_version(profile).await)
+}
+fn version_check(profile: &Profile, version: Option<(String, ApiVersion)>) -> Value {
+    match version {
         Some((version, api)) => {
             json!({"id":"executable","profileId":profile.id,"status":"ok","version":version,"apiVersion":api,"message":format!("Configured OpenCode {} executable and working directory are available", api.label())})
         }
@@ -1964,10 +2127,13 @@ async fn installation_check(profile: &Profile) -> Value {
         }
     }
 }
-/// Standard output of a successful run, refused beyond `limit` bytes: a version probe prints
+/// Exit code and standard output, refused beyond `limit` bytes: a version probe prints
 /// one short line, and whatever else the configured file writes is never buffered. The
 /// command must be kill-on-drop, which also ends it when the caller's deadline passes.
-async fn limited_stdout(mut command: tokio::process::Command, limit: u64) -> Option<String> {
+async fn limited_output(
+    mut command: tokio::process::Command,
+    limit: u64,
+) -> Option<(Option<i32>, String)> {
     use tokio::io::AsyncReadExt;
     let mut child = command.spawn().ok()?;
     let mut bytes = Vec::new();
@@ -1981,12 +2147,8 @@ async fn limited_stdout(mut command: tokio::process::Command, limit: u64) -> Opt
     if bytes.len() as u64 > limit {
         return None;
     }
-    child
-        .wait()
-        .await
-        .ok()?
-        .success()
-        .then(|| String::from_utf8(bytes).ok())?
+    let code = child.wait().await.ok()?.code();
+    Some((code, String::from_utf8(bytes).ok()?))
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Check {

@@ -153,3 +153,28 @@ test('count repeated covers within one attempt and distinguish a failed suggeste
   assert.equal(s.coveredControlCovered,1);
   assert.doesNotMatch(JSON.stringify(s),/e13|private-/);
 });
+
+test('counts an iframe cover and the suggested child ref independently of the error wording', async t => {
+  const { root, first } = await fixture(t);
+  const code = 'ELEMENT_NOT_INTERACTABLE';
+  const control = { role: 'button', ref: 's9f4e1', frameId: 4, frameRef: 's9f4' };
+  const details = { coveredBy: { tag: 'iframe', controls: [control] } };
+  await writeFile(join(root, 'ev-a', 'run-1.jsonl'), [
+    fail('browser_browser_click', code, 'Target is covered by an iframe. Inspect details.coveredBy.controls.', details),
+    good('browser_browser_click', { ref: control.ref }),
+    fail('browser_browser_click', code, 'Inspect the overlay.', { coveredBy: { tag: 'div' } }),
+    fail('browser_browser_click', code, 'Target is covered by another element.', {}),
+    fail('browser_browser_click', code, 'Target cannot be scrolled into view.', {}),
+    fail('browser_browser_click', 'STALE_ELEMENT', 'Document changed.', details),
+  ].join('\n'));
+  await writeFile(join(root, 'ev-b', 'run-1.jsonl'), '');
+  const arm = await summarizeArm(first, { root });
+  assert.equal(arm.calls, 6);
+  assert.equal(arm.failed, 5);
+  assert.equal(arm.byCategory.covered, 3);
+  assert.equal(arm.byCategory['not-interactable'], 1);
+  assert.equal(arm.byCategory['stale-ref'], 1);
+  assert.equal(arm.coveredWithControls, 1);
+  assert.equal(arm.coveredNextUsesControl, 1);
+  assert.doesNotMatch(JSON.stringify(arm), /s9f4/);
+});

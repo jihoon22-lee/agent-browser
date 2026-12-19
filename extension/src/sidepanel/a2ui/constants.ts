@@ -1,4 +1,4 @@
-import { MAX_GLOBAL_DEPTH } from "@a2ui/web_core";
+import { MAX_GLOBAL_DEPTH } from "@a2ui/web_core/validation";
 export { AGENT_BROWSER_CATALOG_ID } from "./action";
 
 export const STANDARD_V1_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -6,6 +6,10 @@ export const V09_BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9/catalog
 export const V09_LEGACY_CATALOG_ID = "https://a2ui.org/specification/v0_9/basic_catalog.json";
 
 export const MAX_PAYLOAD_BYTES = 120_000;
+// Opaque values and message arrays also pass through library validation.
+// Bound their width independently of the display limits on tables and lists.
+export const MAX_ARRAY_ITEMS = 1024;
+export const ARRAY_REJECTED_ERROR = `A2UI 배열의 항목 수가 상한(${MAX_ARRAY_ITEMS}개)을 넘어 카드를 표시하지 않습니다.`;
 export const MAX_COMPONENTS_PER_SURFACE = 120;
 export const MAX_TABLE_COLUMNS = 30;
 export const MAX_TABLE_ROWS = 200;

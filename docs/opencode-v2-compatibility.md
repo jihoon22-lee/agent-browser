@@ -4,6 +4,14 @@
 
 기존 OpenCode v1(1.18.29~1.19.x) 호환성은 [opencode-v1-compatibility.md](./opencode-v1-compatibility.md)를 그대로 유지하며, AgentBrowser는 런타임 버전과 API 프로브 결과에 따라 v1/v2 어댑터를 자동 선택한다.
 
+## 2.5.1과 2.6.3의 Windows·WSL 대조 (2026-12-19)
+
+두 버전을 각각 Windows와 WSL의 격리된 설정으로 실행했다. 버전별로 두 운영 체제의 `GET /openapi.json` 결과가 JSON 값 기준으로 같았고, 2.5.1은 [기존 명세](reference/opencode-2.5.1-openapi.json)와 일치했다.
+
+- 2.5.1의 171개 경로·212개 연산에서 2.6.3의 175개 경로·217개 연산으로 늘었다. 제거된 연산은 없다. 세션 자산 조회, 예약 작업 변경, 음성 생성·전사 및 임시 작업 위치 생성 연산이 추가됐다.
+- `GET /api/event`의 선택 인수 `types`에서 `session.asset.added`·`session.asset.updated`·`session.asset.removed`가 추가됐다. 기존 이벤트 형식은 목록에 남아 있다. `V2Event`의 선택지는 107개에서 110개로 늘었다. 전체 스키마는 626개에서 647개로 늘었다.
+- [실제 API 검사](../tests/integration/opencode-v2-api.mjs)에서 각 조합의 인증, 비활성 모델 제외, 세션 생성·검색·이름 변경·삭제, 이벤트 수신과 파일 조회를 확인했다. [스트림 검사](../tests/integration/opencode-v2-stream.mjs)에서 로컬 합성 응답이 끝나기 전에 첫 한글 조각이 패널 상태에 반영됐고 최종 텍스트가 서버에 저장된 응답과 일치했다. 외부 모델 호출은 없었다. 새 연산 자체의 동작은 검사하지 않았다.
+
 ## 확인된 서버 특성 (v2.4.5 실측)
 
 | 항목 | 확인 결과 | 비고 |

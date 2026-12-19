@@ -80,6 +80,18 @@ pub fn load_or_init(home: &Path) -> anyhow::Result<Config> {
     load_or_init_with_lock(home, |path| std::fs::create_dir(path))
 }
 
+/// Initial creation can wait on another process for up to two seconds.
+pub(crate) async fn load_or_init_async(home: &Path) -> anyhow::Result<Config> {
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || load_or_init(&home)).await?
+}
+
+/// Authentication retries may reload a token, but must never create one.
+pub(crate) async fn existing(home: &Path) -> anyhow::Result<Option<Config>> {
+    let path = home.join(FILE);
+    tokio::task::spawn_blocking(move || read_config(&path)).await?
+}
+
 fn load_or_init_with_lock(
     home: &Path,
     mut create_lock: impl FnMut(&Path) -> std::io::Result<()>,
@@ -158,6 +170,10 @@ impl Drop for TempConfig {
 }
 
 pub fn save(home: &Path, cfg: &Config) -> anyhow::Result<()> {
+    crate::blocking_io(|| save_inner(home, cfg))
+}
+
+fn save_inner(home: &Path, cfg: &Config) -> anyhow::Result<()> {
     std::fs::create_dir_all(home).with_context(|| format!("cannot create {}", home.display()))?;
     let tmp = TempConfig(home.join(format!("{FILE}.tmp-{}", uuid::Uuid::new_v4().simple())));
     write_private(&tmp.0, &serde_json::to_vec_pretty(cfg)?)?;
@@ -194,6 +210,31 @@ pub fn tokens_equal(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_busy_config_initializer_does_not_hold_up_an_async_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join(INIT_LOCK);
+        std::fs::create_dir(&lock).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            std::fs::remove_dir(lock).unwrap();
+        });
+        let started = std::time::Instant::now();
+        let (_, elapsed) = tokio::join!(
+            crate::mcp::client::probe_authenticated(dir.path(), 0),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                started.elapsed()
+            }
+        );
+        release.join().unwrap();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "timer delayed by {elapsed:?}"
+        );
+        assert!(dir.path().join(FILE).is_file());
+    }
 
     #[test]
     fn init_creates_token_and_reload_keeps_it() {

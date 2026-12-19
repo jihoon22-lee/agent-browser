@@ -2,7 +2,8 @@ import { visualTarget } from './visual-target';
 import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
 import { takeSnapshot } from "./snapshot";
-import { reaches, resetTyped, runAction, topAt } from "./actions";
+import { clearFrameHit, coveringFramePlace, frameHitFor, reaches, reachableOverlayRef, resetTyped, runAction, topAt } from "./actions";
+import { ownPlace } from "./frame-place";
 import { composedContains, deepActiveElement, isDisabled } from "./dom";
 import { ProtocolError } from "../protocol/errors";
 import { cancelCommands, withCommandCancellation } from "./cancellation";
@@ -17,7 +18,7 @@ if (!window.__agentBrowserContent) {
   window.__agentBrowserContent = true;
   const inputState = observeUserInput(window);
   // BFCache restores the same document and JS heap: old refs and pending change listeners must not revive.
-  window.addEventListener('pagehide', () => { resetRegistry(); resetTyped(); });
+  window.addEventListener('pagehide', () => { resetRegistry(); resetTyped(); clearFrameHit(); });
   // Commands that only read the page; any other is the agent's input, which no element pick may sit under.
   const READS = new Set(["snapshot", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
   let acting = 0;
@@ -25,6 +26,14 @@ if (!window.__agentBrowserContent) {
     if (sender.id !== chrome.runtime.id) return;
     if (msg?.kind === "input-state") {
       sendResponse(inputState());
+      return;
+    }
+    if (msg?.kind === "ready-state") {
+      sendResponse({ readyState: document.readyState });
+      return;
+    }
+    if (msg?.kind === "overlay-place") {
+      sendResponse(msg.frameHit === undefined ? ownPlace() : coveringFramePlace(msg.frameHit));
       return;
     }
     // The agent's own input checks or hits this page next: a pick here ends first.
@@ -67,12 +76,18 @@ if (!window.__agentBrowserContent) {
     const input = !READS.has(String(msg.method));
     if (input) { interruptPicker(); acting++; }
     (async () => {
-      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => takeSnapshot({ ...msg.params, checkLayout: true }));
+      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => {
+        if (msg.overlay && (!Number.isSafeInteger(msg.overlayIndex) || msg.overlayIndex < 0 || ownPlace() !== msg.overlayIndex)) return { elements: [] };
+        const snapshot = takeSnapshot({ ...msg.params, checkLayout: true });
+        if (!msg.overlay) return snapshot;
+        return { elements: snapshot.elements.filter(el => !el.disabled && ["button", "link", "clickable"].includes(el.role)
+          && reachableOverlayRef(el.ref)).map(({ ref, role, name }) => ({ ref, role, name })) };
+      });
       if (msg.method === "webmcp.list" || msg.method === "webmcp.call") return pageTools(msg.method, msg.params);
       return runAction(msg.method, msg.params);
     })().finally(() => { if (input) acting--; }).then(
       (result) => sendResponse({ ok: true, result }),
-      (e) => sendResponse({ ok: false, error: e instanceof ProtocolError ? e.toRpc() : { code: "INTERNAL", message: String(e), retry: "never" } }),
+      (e) => sendResponse({ ok: false, frameHit: frameHitFor(e), error: e instanceof ProtocolError ? e.toRpc() : { code: "INTERNAL", message: String(e), retry: "never" } }),
     );
     return true;
   });

@@ -43,6 +43,25 @@ describe("save as command or skill", () => {
   const chooseSkill = () => act(() => { [...container.querySelectorAll<HTMLInputElement>("input[type=radio]")].find(radio => radio.value === "skill")!.click(); });
   const preview = () => $("[aria-label='저장 미리 보기']");
 
+  it("seeds a picked control in a skill draft, keeps edits and invalidates the old preview", async () => {
+    const { api } = fakeApi();
+    const pickRef = { current: null as null | ((text: string) => void) };
+    render(props(api, {pickRef}));
+    open();
+    chooseSkill();
+    type("이름","find-invoices");
+    type("설명","청구서 확인");
+    await press("미리 보기");
+    expect(preview()).toBeTruthy();
+    act(() => { pickRef.current!("선택한 버튼 정보"); });
+    expect(field("내용").value).toBe("이번 주 변경을 정리해줘\n\n선택한 버튼 정보");
+    expect(preview()).toBeNull();
+    expect(api.writeProjectFile).not.toHaveBeenCalled();
+    await press("미리 보기");
+    expect(preview()!.textContent).toContain(".opencode/skill/find-invoices/SKILL.md");
+    expect(preview()!.textContent).toContain("선택한 버튼 정보");
+  });
+
   it("v2: previews the exact path and content, then writes exactly that after one more check", async () => {
     const { api } = fakeApi();
     render(props(api));

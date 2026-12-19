@@ -1,5 +1,5 @@
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedClosest, deepActiveElement, isDisabled, isRendered, walkDeep } from "./dom";
+import { accessibleName, composedClosest, composedContains, deepActiveElement, isDisabled, isRendered, walkDeep } from "./dom";
 import { bindTarget, resolveRef } from "./refs";
 import { clipText } from "./text";
 
@@ -94,7 +94,7 @@ export function preparePress(p: Record<string, unknown>, validate: (element: Ele
   if (p.ref) resolveRef(String(p.ref), false, 'dispatch');
   validate(target);
   if (edits && editableValue(target) && target.readOnly) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'The field became read-only during focus.');
-  if (p.ref && activeElement() !== target) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The referenced element cannot receive keyboard focus.");
+  if (p.ref && (!activeElement() || !composedContains(target, activeElement()!))) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The referenced element cannot receive keyboard focus.");
   return target;
 }
 
@@ -127,18 +127,21 @@ export function pressKey(p: Record<string, unknown>, validate: (element: Element
   const submitForm = key === 'Enter' && target instanceof HTMLInputElement && INPUT_TEXT.has(target.type) ? target.form : null;
   const submitter = submitForm ? defaultSubmitter(submitForm) : undefined;
   const boundSubmitter = submitter ? bindTarget(submitter) : undefined;
+  const dismissedOnEscape = () => key === "Escape" && (!target.isConnected || !isRendered(target, { checkLayout: document.documentElement.getClientRects().length > 0 }));
   const event = (type: string, checkAfter = true) => {
     const accepted = target.dispatchEvent(new KeyboardEvent(type, {
     key: key === "Space" ? " " : single ? (has("Shift") ? key.toUpperCase() : key.toLowerCase()) : key,
     code: single ? (/\d/.test(key) ? `Digit${key}` : `Key${key.toUpperCase()}`) : key,
     ctrlKey: has("Control"), shiftKey: has("Shift"), altKey: has("Alt"), metaKey: has("Meta"), bubbles: true, cancelable: true, composed: true }));
-    if (checkAfter) verifyTarget();
+    if (checkAfter && !(type === "keydown" && dismissedOnEscape())) verifyTarget();
     return accepted;
   };
-  const down = event("keydown"), printable = down && (modifiers.length > 0 || (key !== "Enter" && key !== "Space") || event("keypress"));
+  const down = event("keydown");
+  const dismissedOnDown = dismissedOnEscape();
+  const printable = !dismissedOnDown && down && (modifiers.length > 0 || (key !== "Enter" && key !== "Space") || event("keypress"));
   // A Space button action occurs on release. Honor cancellation of either phase.
-  const up = key === "Space" ? event("keyup") : true;
-  const allowed = down && printable && up;
+  const up = !dismissedOnDown && key === "Space" ? event("keyup") : true;
+  const allowed = !dismissedOnDown && down && printable && up;
   let defaultApplied = false, submitted = false, defaultAction = "event-only";
   if (allowed && target.isConnected && !isDisabled(target) && !(edits && editableValue(target) && target.readOnly)) {
     const button = target instanceof HTMLButtonElement || (target instanceof HTMLInputElement && ["button", "submit", "reset"].includes(target.type));
@@ -200,8 +203,8 @@ export function pressKey(p: Record<string, unknown>, validate: (element: Element
   }
   // The confirmed default action may replace its own control. Do not send a
   // cleanup keyup to that replacement or turn a known action into a replay.
-  let keyupSkipped = false;
-  if (key !== "Space") {
+  let keyupSkipped = dismissedOnDown;
+  if (!dismissedOnDown && key !== "Space") {
     try { bound(); } catch { keyupSkipped = true; }
     if (!keyupSkipped) event('keyup', false);
   }

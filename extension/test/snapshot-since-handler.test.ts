@@ -113,3 +113,65 @@ it("reuses an installed content script for reads of the same document and reinje
   expect(again.frames).toHaveLength(2);
   expect(send).toHaveBeenCalledTimes(3);
 });
+
+it.each(['read','injection'] as const)('rereads only a replaced child after its first %s, then binds only the new document', async (stage) => {
+  const w = world(), store = memorySessionStore(), handle = createHandlers(w.api, store);
+  const top = {frameId:0,documentId:'doc1',url:'https://example.test/1'};
+  const child = {frameId:4,documentId:'child1',url:'https://example.test/child'};
+  const replace = () => w.setFrames([top,{...child, documentId:'child2',url:'https://other.test/new'}]);
+  if (stage === 'injection') {
+    w.api.inject = async (_,frame) => {
+      if (frame.documentId === 'child1') { replace(); throw new Error('reloaded'); }
+      return frame;
+    };
+  } else {
+    const original = w.api.sendToFrame;
+    w.api.sendToFrame = async (id,frame,message) => {
+      const result = await original(id,frame,message);
+      if (frame.documentId === 'child1') replace();
+      return result;
+    };
+  }
+  await store.bind(81, [{...top,operationId:'op-1',tabId:1},{...child,operationId:'op-1',tabId:1}]);
+  const snapshot: any = await handle(request({since:81}));
+  expect(w.sent.filter(s => s.frameId === 0)).toHaveLength(1);
+  expect(w.sent.at(-1)?.params.since).toBeUndefined();
+  expect(snapshot.frameErrors).toEqual([]);
+  expect(snapshot.frames).toMatchObject([{documentId:'doc1',diff:{since:81}}, {documentId:'child2',since:{diff:false,reason:'document-changed'}}]);
+  expect(await store.binding(snapshot.snapshotId,4)).toMatchObject({documentId:'child2'});
+});
+
+it('keeps the top read and drops a repeatedly changing child without its bindings', async () => {
+  const w = world(), store = memorySessionStore(), handle = createHandlers(w.api,store);
+  const original = w.api.sendToFrame;
+  let attempts = 0;
+  w.api.sendToFrame = async (id,frame,message) => {
+    if (frame.frameId === 4) w.setFrames([{frameId:0,documentId:'doc1',url:'https://example.test/1'}, {...frame,documentId:'new-'+(++attempts)}]);
+    return original(id,frame,message);
+  };
+  const snapshot: any = await handle(request());
+  expect(attempts).toBe(2);
+  expect(w.sent.filter(s => s.frameId === 0)).toHaveLength(1);
+  expect(snapshot.frames).toMatchObject([{documentId:'doc1'}]);
+  expect(snapshot.frameErrors).toMatchObject([{frameId:4,code:'FRAME_UNAVAILABLE'}]);
+  expect(await store.binding(snapshot.snapshotId,4)).toBeUndefined();
+});
+
+it('revalidates the top document after a child retry before publishing any new bindings', async () => {
+  const w = world(), store = memorySessionStore(), handle = createHandlers(w.api,store);
+  const original = w.api.sendToFrame;
+  let initial: number | undefined;
+  w.api.sendToFrame = async (id,frame,message:any) => {
+    initial ??= message.params.snapshotId;
+    if (frame.frameId === 4) {
+      const top = {frameId:0,documentId:'doc1',url:'https://example.test/1'};
+      w.setFrames(frame.documentId === 'child1'
+        ? [top,{...frame,documentId:'child2'}] : [{...top,documentId:'doc2'}]);
+    }
+    return original(id,frame,message);
+  };
+  const snapshot: any = await handle(request());
+  expect(snapshot.frames).toMatchObject([{documentId:'doc2'}]);
+  expect(await store.binding(initial!,0)).toBeUndefined();
+  expect(await store.binding(initial!,4)).toBeUndefined();
+});

@@ -4,12 +4,13 @@ import { join } from 'node:path';
 
 /** OpenCode v1 releases this runner was verified against. v2 is accepted by minor line. */
 export const V1_VERSIONS = ['1.18.29', '1.19.3', '1.19.5', '1.19.6'];
-export const V2_MINORS = [4, 5];
+export const V2_MINORS = [4, 5, 6];
+export const V2_RANGE = `2.${V2_MINORS[0]}-2.${V2_MINORS.at(-1)}`;
 
 /** `opencode --version` prints `1.19.6` on v1 and `opencode v2.4.5` on v2. */
 export function detectVersion(output) {
   const match = /^(?:opencode\s+)?v?(\d+)\.(\d+)\.(\d+)$/.exec(String(output).trim());
-  if (!match) throw new Error('Unrecognised OpenCode version output; expected v1 1.18-1.19 or v2 2.4-2.5');
+  if (!match) throw new Error('Unrecognised OpenCode version output; expected v1 1.18-1.19 or v2 ' + V2_RANGE);
   const [major, minor] = [Number(match[1]), Number(match[2])];
   const version = match.slice(1).join('.');
   if (major === 1 && (minor === 18 || minor === 19)) {
@@ -17,7 +18,7 @@ export function detectVersion(output) {
     return { family: 'v1', version };
   }
   if (major === 2 && V2_MINORS.includes(minor)) return { family: 'v2', version };
-  throw new Error('Unsupported OpenCode version ' + version + '; this runner drives v1 1.18-1.19 or v2 2.4-2.5');
+  throw new Error('Unsupported OpenCode version ' + version + '; this runner drives v1 1.18-1.19 or v2 ' + V2_RANGE);
 }
 
 /** `provider/model`; v2 model ids may contain spaces and dots but never `#` (variant separator). */

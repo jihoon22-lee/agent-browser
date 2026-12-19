@@ -4,7 +4,7 @@ import type { Data } from "./workbench-state";
 
 export { awaitsConfirmation, confirmationHere, isBrowserConfirmation } from "./confirmation-request";
 
-/** Yes or no to the Bridge's question. The question is the Bridge's own text (it names only the site), shown as text. */
+/** Yes or no to the Bridge's question. Render the site and quoted control name as plain text. */
 export function ConfirmationCard({ request, onReplyForm }: { request: Data; onReplyForm: (request: Data, answer: Record<string, unknown> | null) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const answer = async (confirm: boolean) => { if (busy) return; setBusy(true); try { await onReplyForm(request, { confirm }); } finally { setBusy(false); } };

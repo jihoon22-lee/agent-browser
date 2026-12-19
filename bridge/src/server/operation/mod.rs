@@ -819,7 +819,13 @@ impl OperationGate {
     pub(crate) fn add_tab(&self, id: &str, tab: i64) -> Result<(), RpcError> {
         let mut g = self.inner.lock_or_recover();
         Self::active(&g, id)?;
-        let op = g.op_mut(id).unwrap();
+        let op = g.op_mut(id).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::Internal,
+                Retry::Never,
+                format!("Operation {id} not found"),
+            )
+        })?;
         if op.closed_tabs.contains(&tab) {
             return Err(RpcError::new(
                 ErrorCode::TabClosed,
@@ -841,7 +847,13 @@ impl OperationGate {
         if let Some(other) = g.held_elsewhere(Some(id), tab) {
             return Err(Self::tab_taken(other));
         }
-        let op = g.op_mut(id).unwrap();
+        let op = g.op_mut(id).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::Internal,
+                Retry::Never,
+                format!("Operation {id} not found"),
+            )
+        })?;
         if op.closed_tabs.contains(&tab) {
             return Err(RpcError::new(
                 ErrorCode::TabClosed,
@@ -879,7 +891,13 @@ impl OperationGate {
             .copied()
             .filter(|tab| g.held_elsewhere(Some(id), *tab).is_some())
             .collect();
-        let op = g.op_mut(id).unwrap();
+        let op = g.op_mut(id).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::Internal,
+                Retry::Never,
+                format!("Operation {id} not found"),
+            )
+        })?;
         if op.generation != generation || op.client_id != client || !op.owned_tabs.contains(&source)
         {
             return Err(RpcError::new(
@@ -948,7 +966,13 @@ impl OperationGate {
         if let Some(other) = g.held_elsewhere(Some(id), tab) {
             return Err(Self::tab_taken(other));
         }
-        let op = g.op_mut(id).unwrap();
+        let op = g.op_mut(id).ok_or_else(|| {
+            RpcError::new(
+                ErrorCode::Internal,
+                Retry::Never,
+                format!("Operation {id} not found"),
+            )
+        })?;
         if op.closed_tabs.contains(&tab) {
             return Err(RpcError::new(
                 ErrorCode::TabClosed,
@@ -1087,6 +1111,9 @@ impl OperationGate {
             }
             if op.current_tab == removed {
                 op.current_tab = added;
+                // A replacement invalidates captures. It is still the same tab, so keep any
+                // existing observation requirement (restore or hand-back) and its reason.
+                op.target_epoch += 1;
             }
         }
         changed
@@ -1309,5 +1336,6 @@ mod concurrent_tests;
 mod input_owner_tests;
 #[cfg(test)]
 mod issue8_tests;
+
 #[cfg(test)]
 mod tests;

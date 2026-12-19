@@ -228,7 +228,7 @@ test('a web-component button is named by the label slotted into it',async()=>{
   await world.ok('browser_click',{operationId,find:'Accept All'});
   expect(await page.evaluate(()=>(window as any).pressed)).toEqual(['ok']);
 });
-test('F11 pointer side effects are never reported as unexecuted',async()=>{
+test('F11 a menu opened on mousedown completes without a second click',async()=>{
   const page=await world.open('board.html');
   await page.evaluate(()=>{
     document.body.innerHTML='<button>Menu</button><div id="overlay" hidden>Open</div>';
@@ -237,8 +237,7 @@ test('F11 pointer side effects are never reported as unexecuted',async()=>{
   const operationId=await world.attach(page),snap=await world.ok('browser_snapshot',{operationId});
   const ref=snap.data.frames[0].elements.find((el:any)=>el.name==='Menu').ref;
   const outcome=await world.mcp.call('browser_click',{operationId,ref});
-  expect(outcome.error).toMatchObject({code:'EXECUTION_UNKNOWN',retry:'unsafe'});
-  expect(outcome.executed).toBe('unknown');
+  expect(outcome).toMatchObject({ok:true,executed:'yes',verified:{clickSkipped:true,endedAt:'mousedown'}});
   await expect(page.locator('#overlay')).toBeVisible();
 });
 test('R6 textarea fills keep refs but authored default replacement invalidates them',async()=>{

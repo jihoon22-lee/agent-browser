@@ -1,6 +1,6 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MessageCard } from "../src/sidepanel/MessageCards";
+import { MessageCard, PermissionCard, QuestionCard, permissionOrigin } from "../src/sidepanel/MessageCards";
 import { CopyButton } from "../src/sidepanel/CopyButton";
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
@@ -160,4 +160,100 @@ it("renders a rejected batch with malformed step arguments",async()=>{
   const state={status:"completed",input:{steps:[null,{tool:"fill"}]},output:{ok:false,tool:"browser_batch",error:{code:"INVALID_PARAMS",message:"invalid step"}}};
   await act(async()=>root.render(createElement(MessageCard,{message:{info:{id:"a",role:"assistant"},parts:[{id:"b",type:"tool",tool:"browser_batch",state}]},onFork:vi.fn(),onRevert:vi.fn()})));
   expect(host.querySelectorAll(".batch-steps li.skipped")).toHaveLength(2);
+});
+
+it("collapses only recovered errors without copying each suffix of a long tool history", async () => {
+  const parts = Array.from({length:32}, (_, index) => ({
+    type: "tool", id: String(index), tool: "browser_browser_click",
+    state: index === 30 ? {status:"completed",output:"OK"} : {status:"error",error:"retry failed"},
+  }));
+  const copies = vi.spyOn(parts, "slice");
+  await act(async () => root.render(createElement(MessageCard, {
+    message:{info:{id:"long",role:"assistant"}, parts}, onFork:vi.fn(), onRevert:vi.fn(),
+  })));
+  const cards = host.querySelectorAll<HTMLDetailsElement>(".tool-card");
+  expect(cards).toHaveLength(parts.length);
+  expect([...cards].filter(card => card.open)).toEqual([cards[31]]);
+  expect(copies).not.toHaveBeenCalled();
+});
+
+it("keeps single answers exclusive, appends custom multiple answers and blocks repeat replies", async () => {
+  const request = {id:"q",questions:[
+    {header:"목표", options:[{label:"A",description:"첫 번째"},{label:"B"}]},
+    {header:"항목", multiple:true, options:[{label:"C"},{label:"D"}]},
+    {header:"기타"},
+  ]};
+  let done!: () => void;
+  const onReply = vi.fn(() => new Promise<void>(resolve => { done = resolve; }));
+  await act(async () => root.render(createElement(QuestionCard,{request,onReply})));
+  const [submit,cancel] = buttons();
+  const input = (selector:string) => [...host.querySelectorAll<HTMLInputElement>(selector)];
+  const custom = async (i:number, text:string) => act(async () => {
+    const field = input("input:not([type])")[i]!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,text);
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  expect(submit!.disabled).toBe(true);
+  await act(async () => input("input[type=radio]")[0]!.click());
+  await custom(0,"사용자 응답");
+  expect(input("input[type=radio]")[0]!.checked).toBe(false);
+  await act(async () => input("input[type=radio]")[1]!.click());
+  expect(input("input:not([type])")[0]!.value).toBe("");
+  for (const i of [0,1,0]) await act(async () => input("input[type=checkbox]")[i]!.click());
+  await custom(1," E ");
+  await custom(2,"  ");
+  expect(submit!.disabled).toBe(true);
+  await custom(2," F ");
+  await act(async () => submit!.click());
+  expect(onReply).toHaveBeenCalledWith(request,[["B"],["D","E"],["F"]]);
+  expect(cancel!.disabled).toBe(true);
+  await act(async () => cancel!.click());
+  expect(onReply).toHaveBeenCalledTimes(1);
+  await act(async () => done());
+  await act(async () => cancel!.click());
+  expect(onReply).toHaveBeenLastCalledWith(request,undefined);
+  await act(async () => done());
+});
+
+it("shows the source of an unloaded permission call and sends only the chosen scope", async () => {
+  const request = {id:"p",permission:"read",source:{type:"tool",messageID:"m",id:"read-1"},patterns:["docs/*"],always:["docs/*"],message:"문서 읽기"};
+  const origin = permissionOrigin(request,[]);
+  const onReply = vi.fn(async () => {});
+  await act(async () => root.render(createElement(PermissionCard,{request,onReply,origin})));
+  expect(host.querySelector(".permission-origin")!.textContent).toContain("read-1");
+  expect(host.querySelector(".permission-message")!.textContent).toBe("문서 읽기");
+  for (const [i,reply] of ["once","always","reject"].entries()) {
+    await act(async () => buttons()[i]!.click());
+    expect(onReply).toHaveBeenLastCalledWith(request,reply);
+  }
+  expect(onReply).toHaveBeenCalledTimes(3);
+});
+
+it("keeps server files behind an explicit action and renders downloads, notices and first token timing", async () => {
+  const onOpenFile = vi.fn();
+  const serverFile = {type:"file",url:"file:///fixture/report.txt",filename:"report.txt"};
+  const parts = [
+    serverFile, {type:"file",url:"javascript:blocked"}, {type:"file",url:"https://example.test/file"},
+    {type:"file",url:"data:text/plain;base64,SGk=",filename:"file:/report.txt"},
+    {type:"file",url:"data:image/png;base64,AA=="},
+    {type:"subtask",agent:"agent",description:"점검"}, {type:"skill",skillId:"check"}, {type:"agent",name:"review"},
+    {type:"compaction",auto:true,status:"running"}, {type:"compaction",status:"failed"}, {type:"compaction",status:"completed"},
+    {type:"patch",files:["sample"]}, {type:"retry",attempt:3,error:{data:{message:"다시 시도"}}},
+    {type:"retry",attempt:4,error:{message:"잠시 후"}}, {type:"internal"},
+  ];
+  await act(async () => root.render(createElement(MessageCard, {
+    message:{info:{id:"show",role:"assistant",time:{created:100,firstToken:1300,completed:2150}},parts},
+    onOpenFile,onRevert:vi.fn(),onFork:vi.fn(),
+  })));
+  expect(host.querySelector(".message-timing")!.textContent).toContain("첫 토큰 1.2초");
+  expect(host.querySelector("a[href^='javascript:'], a[href^='file:']")).toBeNull();
+  expect(host.querySelector("a[href^='https:']")!.getAttribute("rel")).toContain("noopener");
+  expect(host.querySelector("a[href^='data:text/']")!.getAttribute("download")).toBe("file_report.txt");
+  expect(host.textContent).toContain("컨텍스트 압축 · 자동 · 진행 중");
+  expect(host.textContent).toContain("컨텍스트 압축 · 실패");
+  expect(host.textContent).toContain("재시도 4: 잠시 후");
+  expect(host.textContent).toContain("스킬 · check");
+  expect(onOpenFile).not.toHaveBeenCalled();
+  await act(async () => buttons().find(button => button.textContent === "서버 파일 열기")!.click());
+  expect(onOpenFile).toHaveBeenCalledWith(serverFile);
 });

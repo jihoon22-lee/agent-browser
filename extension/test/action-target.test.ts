@@ -182,3 +182,12 @@ it.each(['unkeyed', 'rekeyed', 'relinked'])('a changed record still invalidates 
   await expect(runAction('click', { ref, waitFor: { text: 'x' } })).rejects.toMatchObject({ code: 'STALE_ELEMENT' });
   expect(clicked).not.toHaveBeenCalled();
 });
+
+it('completes cleanly when Escape keydown removes the modal', async () => {
+  document.body.innerHTML = '<div id="modal"><button>Close modal</button></div>';
+  const button = document.querySelector('button')!, ref = refOf('Close modal'), keyup = vi.fn();
+  button.addEventListener('keydown', () => { document.getElementById('modal')!.remove(); });
+  button.addEventListener('keyup', keyup);
+  await expect(runAction('press', { ref, key: 'Escape' })).resolves.toMatchObject({ executed: true, verified: { keyupSkipped: true } });
+  expect(keyup).not.toHaveBeenCalled();
+});

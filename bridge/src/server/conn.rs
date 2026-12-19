@@ -266,8 +266,13 @@ fn raw_id(text: &str) -> String {
         .unwrap_or_default()
 }
 
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
 async fn send(ws: &mut Ws, env: &Envelope) -> bool {
-    ws.send(Message::text(env.to_text())).await.is_ok()
+    matches!(
+        tokio::time::timeout(WS_SEND_TIMEOUT, ws.send(Message::text(env.to_text()))).await,
+        Ok(Ok(()))
+    )
 }
 
 async fn send_err_and_close(ws: &mut Ws, id: &str, code: ErrorCode, message: &str) {
@@ -493,11 +498,8 @@ fn open_pairing(state: &ServerState, params: &Value) -> Result<Value, RpcError> 
         ));
     }
     // Six digits from the OS CSPRNG; at most PAIRING_MAX_FAILURES guesses per window.
-    let random = u32::from_le_bytes(
-        uuid::Uuid::new_v4().as_bytes()[..4]
-            .try_into()
-            .expect("four bytes"),
-    );
+    let [b0, b1, b2, b3, ..] = *uuid::Uuid::new_v4().as_bytes();
+    let random = u32::from_le_bytes([b0, b1, b2, b3]);
     let code = format!("{:06}", random % 1_000_000);
     *state.pairing.lock_or_recover() = Some(PairingWindow {
         extension_id: extension_id.into(),
@@ -882,8 +884,11 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                     attached.push((id.clone(), op.clone()));
                     if attached.len() > 64 { attached.remove(0); }
                 }
-                let reply = Envelope::ok(id.clone(), serde_json::to_value(outcome).expect("tool outcome serializes"));
-                if !send(ws, &reply).await {
+                let delivered = match serde_json::to_value(outcome) {
+                    Ok(value) => send(ws, &Envelope::ok(id.clone(), value)).await,
+                    Err(_) => false,
+                };
+                if !delivered {
                     if let Some(op) = created_op {
                         attached.retain(|(req_id, _)| req_id != &id);
                         abort_created_operation(state, &op);
@@ -906,17 +911,12 @@ impl PendingBegins {
         Self(Arc::new(StdMutex::new(std::collections::HashMap::new())))
     }
     fn reserve(&self, request_id: String, rpc_id: String) {
-        if let Some((_, Some(prev))) = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(request_id, (rpc_id, None))
-        {
+        if let Some((_, Some(prev))) = self.0.lock_or_recover().insert(request_id, (rpc_id, None)) {
             prev.abort();
         }
     }
     fn attach_handle(&self, request_id: &str, rpc_id: &str, handle: tokio::task::AbortHandle) {
-        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.0.lock_or_recover();
         if let Some((stored, slot)) = map.get_mut(request_id)
             && stored == rpc_id
         {
@@ -925,10 +925,24 @@ impl PendingBegins {
             handle.abort();
         }
     }
+    fn is_current(&self, request_id: &str, rpc_id: &str) -> bool {
+        self.0
+            .lock_or_recover()
+            .get(request_id)
+            .is_some_and(|(stored, _)| stored == rpc_id)
+    }
+    fn finish(&self, request_id: &str, rpc_id: &str) {
+        let mut map = self.0.lock_or_recover();
+        if map
+            .get(request_id)
+            .is_some_and(|(stored, _)| stored == rpc_id)
+        {
+            map.remove(request_id);
+        }
+    }
     fn cancel_one(&self, request_id: &str) -> Option<String> {
         self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .lock_or_recover()
             .remove(request_id)
             .map(|(rpc_id, handle)| {
                 if let Some(handle) = handle {
@@ -939,8 +953,7 @@ impl PendingBegins {
     }
     fn cancel_all(&self) -> Vec<String> {
         self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .lock_or_recover()
             .drain()
             .map(|(_, (rpc_id, handle))| {
                 if let Some(handle) = handle {
@@ -978,7 +991,7 @@ async fn serve_extension(
             Some(reply) = pending.recv() => { if !send(ws,&reply).await { break; } }
             out = outbound.recv() => {
                 let Some(text) = out else { break };
-                if ws.send(Message::text(text)).await.is_err() { break; }
+                if !matches!(tokio::time::timeout(WS_SEND_TIMEOUT, ws.send(Message::text(text))).await, Ok(Ok(()))) { break; }
             }
             frame = ws.next() => {
                 idle.as_mut().reset(tokio::time::Instant::now() + EXTENSION_IDLE_TIMEOUT);
@@ -1018,9 +1031,14 @@ async fn serve_extension(
                             continue;
                         }
                         if method == "request.begin" && super::abandoned::has_idle_candidates(state, None) {
+                            let Ok(permit) = mgmt_slots.clone().try_acquire_owned() else {
+                                let reply = Envelope::err(id, RpcError::new(ErrorCode::BrowserBusy, Retry::Safe, "Too many concurrent panel requests."));
+                                if !send(ws, &reply).await { break; }
+                                continue;
+                            };
                             let state = state.clone();
                             let replies = replies.clone();
-                            let begins = pending_begins.0.clone();
+                            let begins = PendingBegins(pending_begins.0.clone());
                             let req_key = params["requestId"].as_str().map(str::to_string);
                             let rpc_id = id.clone();
                             if let Some(ref key) = req_key {
@@ -1029,15 +1047,24 @@ async fn serve_extension(
                             let task_key = req_key.clone();
                             let task_rpc = rpc_id.clone();
                             let handle = tokio::spawn(async move {
+                                let _permit = permit;
                                 super::abandoned::release_idle(&state, None).await;
-                                if let Some(ref key) = task_key {
-                                    let mut map = begins.lock().unwrap_or_else(|e| e.into_inner());
-                                    if !map.get(key).is_some_and(|(stored, _)| stored == &task_rpc) { return; }
-                                    map.remove(key);
+                                if let Some(ref key) = task_key
+                                    && !begins.is_current(key, &task_rpc)
+                                {
+                                    return;
                                 }
-                                if state.registry.client_id_of(conn).is_none() { return; }
+                                if state.registry.client_id_of(conn).is_none() {
+                                    if let Some(ref key) = task_key {
+                                        begins.finish(key, &task_rpc);
+                                    }
+                                    return;
+                                }
                                 let reply = extension_request(&state, id, &method, &params, auth_client.as_deref()).await;
                                 let _ = replies.send(reply);
+                                if let Some(ref key) = task_key {
+                                    begins.finish(key, &task_rpc);
+                                }
                             });
                             if let Some(ref key) = req_key {
                                 pending_begins.attach_handle(key, &rpc_id, handle.abort_handle());

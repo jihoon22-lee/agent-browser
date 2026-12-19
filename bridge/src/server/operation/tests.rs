@@ -159,6 +159,37 @@ fn a_scoped_request_reports_its_scope_and_current_operation() {
     );
 }
 #[test]
+fn replace_tab_invalidates_captures_and_preserves_observation_requirements() {
+    let gate = OperationGate::default();
+    let op = gate.attach(10, "A").unwrap();
+    assert!(gate.replace_tab_for_client("A", 10, 20));
+    let replaced = gate.check_active(&op.id).unwrap();
+    assert_eq!(replaced.current_tab, 20);
+    assert!(replaced.target_epoch > op.target_epoch);
+    assert!(!replaced.needs_observation, "a discarded tab can navigate");
+
+    gate.add_and_switch_tab(&op.id, 30).unwrap();
+    gate.remove_tab(30);
+    let restored = gate.check_active(&op.id).unwrap();
+    assert!(gate.replace_tab_for_client("A", 20, 21));
+    assert!(gate.replace_tab_for_client("A", 21, 20));
+    gate.observe_target(&restored);
+    let current = gate.check_active(&op.id).unwrap();
+    assert!(current.needs_observation && !current.handed_back);
+    gate.observe_target(&current);
+    assert!(!gate.check_active(&op.id).unwrap().needs_observation);
+
+    gate.pause(&op.id, "A").unwrap();
+    let returned = gate.resume(&op.id, "A").unwrap();
+    assert!(gate.replace_tab_for_client("A", 20, 40));
+    gate.observe_target(&returned);
+    let current = gate.check_active(&op.id).unwrap();
+    assert!(current.needs_observation && current.handed_back);
+    gate.observe_target(&current);
+    assert!(!gate.check_active(&op.id).unwrap().needs_observation);
+}
+
+#[test]
 fn a_tab_chrome_gave_a_new_id_stays_with_its_operation_and_request() {
     let g = OperationGate::with_limit(2);
     g.begin_request("req", "A", Some(11)).unwrap();

@@ -3,8 +3,9 @@
 // (OSU-NLP-Group/Online-Mind2Web, commit 0e00e251cd32ac8f6aa9d08d9e3474b63bd02330, MIT License).
 // The one difference is ATTACH_LIMIT below.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { mkdir, mkdtemp, writeFile, copyFile, rm, readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, copyFile, rm, readFile, readdir, stat } from 'node:fs/promises';
 import { rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { join, extname, basename, resolve } from 'node:path';
@@ -206,10 +207,11 @@ async function askOnce({ opencode, root, name, config, prompt, files = [], timeo
 
 async function verify({ opencode, root, config, timeoutMs }) {
   const { env, work, configPath } = await prepare(root, 'verify', config, []);
-  const { family } = detectVersion((await opencodeCommand(opencode, ['--version'], env, work, timeoutMs)).stdout);
+  const { family, version } = detectVersion((await opencodeCommand(opencode, ['--version'], env, work, timeoutMs)).stdout);
   if (family !== 'v2') throw new Error('The judge needs OpenCode v2');
   assertResolvedConfigV2(JSON.parse((await opencodeCommand(opencode, ['debug', 'config', '--standalone'], env, work, timeoutMs)).stdout), config, { configPath, configDir: env.OPENCODE_CONFIG_DIR });
-  return judgePermissions(JSON.parse((await opencodeCommand(opencode, ['debug', 'agents', '--standalone'], env, work, timeoutMs)).stdout));
+  judgePermissions(JSON.parse((await opencodeCommand(opencode, ['debug', 'agents', '--standalone'], env, work, timeoutMs)).stdout));
+  return version;
 }
 
 /** Bounded concurrency. After the first failure no new item starts, and it rethrows only once
@@ -233,7 +235,7 @@ const scrubDeep = (value, scrub) => typeof value === 'string' ? scrub(value) : A
  * Judges one trajectory. `screenshots` are file paths in trajectory order; `actions` are strings.
  * Returns `{ status: 'success'|'failure'|'error', thoughts, keyPoints, images, used, ... }`, scrubbed.
  */
-export async function judgeTask({ task, actions, answer, screenshots = [], includeAnswer = true, opencode, globalConfig = join(homedir(), '.config', 'opencode', 'opencode.json'), model, permittedProvider, concurrency = 4, timeoutMs = 300000, threshold = SCORE_THRESHOLD, maxImages = MAX_IMAGE, attachLimit = ATTACH_LIMIT, tmp = tmpdir(), retryDelaysMs }) {
+export async function judgeTask({ task, actions, answer, screenshots = [], includeAnswer = true, opencode, globalConfig = join(homedir(), '.config', 'opencode', 'opencode.json'), model, permittedProvider, concurrency = 4, timeoutMs = 300000, threshold = SCORE_THRESHOLD, maxImages = MAX_IMAGE, attachLimit = ATTACH_LIMIT, tmp = tmpdir(), retryDelaysMs, resumeSteps }) {
   if (typeof task !== 'string' || !task.trim()) throw new Error('task must be a non-empty string');
   const history = actionHistory(actions, answer, includeAnswer);
   if (!opencode) throw new Error('Pass the OpenCode v2 executable');
@@ -245,6 +247,7 @@ export async function judgeTask({ task, actions, answer, screenshots = [], inclu
   // Neutral names keep trajectory file names (and their folders) out of the request.
   const files = screenshots.map((source, i) => ({ source, file: basename(source), name: 'image-' + (i + 1) + (extname(source).toLowerCase() || '.png') }));
   const result = { status: 'error', thoughts: '', keyPoints: '', images: [], used: [], includeAnswer, answerIncluded: history.length > actions.length, model: ALIAS, threshold, maxImages, attachLimit, passed: 0, judge: SOURCE, calls: [] };
+  const partial = [];
   install();
   const root = await mkdtemp(join(tmp, 'judge-'));
   roots.add(root);
@@ -253,18 +256,42 @@ export async function judgeTask({ task, actions, answer, screenshots = [], inclu
     assertNeutralPath(root, [userInfo().username, homedir(), 'agent-browser', 'agentbrowser', fileURLToPath(new URL('../../..', import.meta.url))]);
     const config = system => buildJudgeConfig({ model, permitted, system });
     const common = { opencode, root, timeoutMs, ...(retryDelaysMs ? { retryDelaysMs } : {}) };
-    await verify({ ...common, config: config(KEY_POINTS_SYSTEM) });
+    const version = await verify({ ...common, config: config(KEY_POINTS_SYSTEM) });
     const record = (step, ms) => result.calls.push({ step, ms });
+    // A lost image request should not force a second judgement of every
+    // earlier image. Bind each saved reply to its own complete input. Keep
+    // credentials out of the fingerprint and always request a fresh verdict.
+    const cfg = resumeSteps && await stat(globalConfig);
+    const intermediate = async (name, system, prompt, file) => {
+      const step = file?.name ?? name;
+      let fingerprint;
+      if (cfg) {
+        const image = file && await readFile(file.source);
+        const hash = createHash('sha256').update(JSON.stringify([
+          version, model, cfg.dev, cfg.ino, cfg.ctimeMs, cfg.mtimeMs, cfg.size, step, system, prompt, image?.length,
+        ]));
+        if (image) hash.update(image);
+        fingerprint = text => hash.copy().update(JSON.stringify(text)).digest('hex');
+        const prior = resumeSteps.find(r => r?.step === step && typeof r.text === 'string'
+          && r.digest === fingerprint(r.text) && scrub(r.text) === r.text);
+        if (prior) {
+          (result.reused ??= []).push(step);
+          partial.push({ step, text: prior.text, digest: prior.digest });
+          return prior.text;
+        }
+      }
+      const reply = await ask({ ...common, name, config: config(system), prompt, files: file ? [file] : [] });
+      record(step, reply.ms);
+      if (fingerprint && scrub(reply.text) === reply.text) partial.push({ step, text: reply.text, digest: fingerprint(reply.text) });
+      return reply.text;
+    };
 
-    const keyReply = await ask({ ...common, name: 'key-points', config: config(KEY_POINTS_SYSTEM), prompt: keyPointsPrompt(task) });
-    record('key-points', keyReply.ms);
-    result.keyPoints = parseKeyPoints(keyReply.text);
+    result.keyPoints = parseKeyPoints(await intermediate('key-points', KEY_POINTS_SYSTEM, keyPointsPrompt(task)));
 
     const prompt = imagePrompt(task, result.keyPoints);
     result.images = await pool(files, concurrency, async (file, i) => {
-      const reply = await ask({ ...common, name: 'image-' + (i + 1), config: config(IMAGE_SYSTEM), prompt, files: [file] });
-      record(file.name, reply.ms);
-      return { file: file.file, ...parseImageReply(reply.text), name: file.name, reply: reply.text };
+      const reply = await intermediate('image-' + (i + 1), IMAGE_SYSTEM, prompt, file);
+      return { file: file.file, ...parseImageReply(reply), name: file.name, reply };
     });
     const { used, thoughts, passed } = selectImages(result.images, { threshold, max: maxImages, attach: attachLimit });
     result.used = used.map(image => image.file);
@@ -284,6 +311,7 @@ export async function judgeTask({ task, actions, answer, screenshots = [], inclu
     roots.delete(root);
   }
   for (const image of result.images) delete image.name;
+  if (result.status === 'error' && partial.length) result.partial = partial;
   return scrubDeep(result, scrub);
 }
 
@@ -292,6 +320,23 @@ export function writeJudgeFile(path, value, scrub) {
 }
 
 const IMAGE = /\.(png|jpe?g)$/i;
+async function trajectoryNames(folder, screenshots) {
+  const files = await readdir(folder, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const available = new Set(files.filter(f => f.isFile() && IMAGE.test(f.name)).map(f => f.name));
+  // Older result files have no capture log. A new, shorter attempt may leave
+  // images from an interrupted attempt in the folder, even when it took none.
+  if (screenshots === undefined) return [...available].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  if (!Array.isArray(screenshots)) throw new Error('Invalid trajectory capture log');
+  return screenshots.map(shot => {
+    const name = typeof shot === 'string' ? shot : shot?.file;
+    if (!available.delete(name)) throw new Error('Invalid trajectory image, missing file or duplicate');
+    return name;
+  });
+}
+
 let scrubMain = text => String(text);
 async function main() {
   const { values } = parseArgs({ options: {
@@ -299,15 +344,20 @@ async function main() {
     'global-config': { type: 'string', default: join(homedir(), '.config', 'opencode', 'opencode.json') },
     'permitted-provider': { type: 'string', default: process.env.AB_PERMITTED_PROVIDER },
     concurrency: { type: 'string', default: '4' }, 'timeout-ms': { type: 'string', default: '300000' },
-    'no-answer': { type: 'boolean', default: false },
+    'no-answer': { type: 'boolean', default: false }, 'resume-steps': { type: 'boolean', default: false },
   } });
-  if (!values.run || !values.opencode || !process.env.AB_MODEL) throw new Error('Usage: AB_MODEL=<provider>/<model> AB_PERMITTED_PROVIDER=<provider> node tests/agent/live/judge.mjs --run <result folder> --opencode <OpenCode v2> [--concurrency 4] [--no-answer]');
+  if (!values.run || !values.opencode || !process.env.AB_MODEL) throw new Error('Usage: AB_MODEL=<provider>/<model> AB_PERMITTED_PROVIDER=<provider> node tests/agent/live/judge.mjs --run <result folder> --opencode <OpenCode v2> [--concurrency 4] [--no-answer] [--resume-steps]');
   const model = process.env.AB_MODEL;
   const scrub = scrubMain = createScrubber(secretsFor(readPermittedProvider(values['global-config'], model), model));
   const dir = resolve(values.run);
   const run = JSON.parse(await readFile(join(dir, 'result.json'), 'utf8'));
-  const names = (await readdir(join(dir, 'trajectory')).catch(() => [])).filter(name => IMAGE.test(name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  const result = await judgeTask({ task: run.task, actions: run.actions ?? [], answer: run.answer, includeAnswer: !values['no-answer'], screenshots: names.map(name => join(dir, 'trajectory', name)), opencode: values.opencode, globalConfig: values['global-config'], model, permittedProvider: values['permitted-provider'], concurrency: Number(values.concurrency), timeoutMs: Number(values['timeout-ms']) });
+  const names = await trajectoryNames(join(dir, 'trajectory'), run.screenshots);
+  let resumeSteps;
+  if (values['resume-steps']) {
+    const previous = await readFile(join(dir, 'judge.json'), 'utf8').then(JSON.parse).catch(() => null);
+    resumeSteps = previous?.taskId === run.taskId && previous?.status === 'error' && Array.isArray(previous.partial) ? previous.partial : [];
+  }
+  const result = await judgeTask({ task: run.task, actions: run.actions ?? [], answer: run.answer, includeAnswer: !values['no-answer'], screenshots: names.map(name => join(dir, 'trajectory', name)), opencode: values.opencode, globalConfig: values['global-config'], model, permittedProvider: values['permitted-provider'], concurrency: Number(values.concurrency), timeoutMs: Number(values['timeout-ms']), resumeSteps });
   writeJudgeFile(join(dir, 'judge.json'), { taskId: run.taskId, judgedAt: new Date().toISOString(), ...result }, scrub);
   console.log(scrub(JSON.stringify({ taskId: run.taskId, status: result.status, images: result.images.length, used: result.used.length, calls: result.calls, ...(result.error ? { error: result.error } : {}) })));
   if (result.status === 'error') process.exitCode = 1;

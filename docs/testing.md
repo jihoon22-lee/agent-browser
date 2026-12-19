@@ -5,6 +5,13 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.9.5 회귀 확인
+
+- 로컬에서 OpenCode 2.6 실행기 감지와 실제 WSL 서버 시작을 검증하더라도 버전 간 공개 웹 비교는 OpenCode 2.5.1과 같은 허용 모델, Code Mode 끔으로 고정한다. 운영 설치와 전역 설정을 바꾸지 않는다.
+- `action-guards.spec.ts`의 G13~G15는 다른 출처의 iframe, ARIA 선택지의 범위, 누르는 순간 교체되는 대상의 실제 이벤트를 센다. G16은 가린 프레임의 원래 주소가 다른 프레임과 일치할 때의 오인 방지, G17은 `src` 없이 이동한 프레임의 후보를 확인한다. `user-confirmation.spec.ts`의 U03은 대상에 묶인 일회성 클릭 승인을 확인한다. Windows에서 `AB_GUARD_SAMPLES=100`으로 함께 실행하고, U01·U02는 별도 단건으로 기록한다.
+- CI에서 단위 검사와 브라우저용 빌드를 병행한다. Linux 빌드는 세 Chromium 작업에, Windows 빌드는 두 Chrome 작업과 PowerShell 설치 검사에 전달한다. GUI 검사는 같은 빌드의 ZIP에서 실행한다. 운영체제별 최종 검사는 필수 작업이 하나라도 실패하거나 건너뛰면 실패한다. Windows Rust 검사에 `user_confirmation.rs`를 포함한다. 설치기 테스트는 자체 복사로 실행하는 사례도 있어 공통 소스를 한 번 컴파일한 독립 실행 파일을 각 검사에 사용한다.
+- 대형 페이지는 5천 행 전체 읽기와 검색 불일치를 따로 측정한다. Windows release 빌드에서 각 50회씩 세 번 구한 p95의 중앙값으로 비교하고, 탐색·조작 오류와 실제 DOM 대조 결과를 함께 확인한다.
+
 ## 계층과 실행
 
 ```bash
@@ -138,7 +145,7 @@ Windows Node가 실제 설치된 Google Chrome과 MSVC exe를 실행하며, Linu
 Zen의 명시적 무료 가격·현재 가용성·설치본 cost/toolcall metadata를 확인한 뒤 호출한다.
 모델 ID는 실행 인자 또는 환경 변수(`AB_MODEL`)로만 받는다. 소스 코드에 테스트 모델을 고정하지 않는다.
 
-OpenCode 계열은 `--version`으로 판별한다. v1은 검증한 1.18.29·1.19.3·1.19.5·1.19.6만, v2는 2.4.x·2.5.x를 받고 그 밖의 버전은 거부한다.
+OpenCode 계열은 `--version`으로 판별한다. v1은 검증한 1.18.29·1.19.3·1.19.5·1.19.6만, v2는 2.4.x·2.5.x·2.6.x를 받고 그 밖의 버전은 거부한다.
 OpenCode는 저장소 밖 중립 임시 폴더(`$TMPDIR/run-*`, 작업 폴더·HOME·TMPDIR·XDG 포함)에서 실행하며,
 그 폴더는 성공·실패·SIGINT/SIGTERM 모두에서 삭제한다. 시스템 프롬프트에 작업 폴더와 임시 폴더 경로가 들어가므로
 허용된 공급자 실행은 사용자·프로젝트 이름이 든 경로를 거부한다(`TMPDIR`, Windows는 `TEMP`를 중립 폴더로 지정).
@@ -275,7 +282,7 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 ```
 
 결과 폴더는 `result.json`(`taskId`, `task`, `actions`: 문자열 목록, `answer`)과 `trajectory/*.png|jpg`(이름의 숫자 순서가 궤적 순서)로 되어 있고,
-판정은 같은 폴더의 `judge.json`에 쓴다. 모델 호출은 각각 별도의 `opencode run --standalone`이다. 위 격리 방식을 그대로 쓰되
+실행기가 `result.json`에 `screenshots`를 남긴 경우에는 그 목록에 기록된 파일만 촬영 순서로 판정한다. 중단된 실행의 이미지가 더 남아 있어도 제외한다. 목록에 누락된 파일이나 중복이 있으면 판정 요청을 보내지 않는다. 판정은 같은 폴더의 `judge.json`에 쓴다. 모델 호출은 각각 별도의 `opencode run --standalone`이다. 위 격리 방식을 그대로 쓰되
 `judge` 에이전트 하나만 두고 MCP 서버 없이 모든 권한을 거부한다. 판정 모델은 벤치마크 공식 판정 모델이 아니라
 허용된 모델이다. 그래서 이 수치는 공개 leaderboard 수치와 직접 비교할 수 없다.
 
@@ -316,6 +323,18 @@ node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<st
 
 과제당 모델 제한 시간은 600초다(`AB_MODEL_TIMEOUT_MS`). 제한 시간에 걸린 실행도 남은 기록으로 판정한다.
 판정은 과제 2개씩, 과제마다 이미지 2장씩 동시에 부르고, 공급자 rate limit(HTTP 429)은 30·60·120초 뒤 새 격리 폴더로 다시 시도한다.
+모델 실행기 시작 실패, 접근 거부, 할당량·비용 제한이 발생하면 이미 시작한 과제를 마친 뒤 중간 집계를 저장하고 종료 코드 1로 멈춘다.
+모델의 HTTP 5xx 응답, 상태 코드 없는 요청 실패, 스트림 오류가 섞여 나와도 두 번 연속이면 같은 방식으로 멈춘다. 재개할 때 건너뛴 기존 결과는 연속 오류 수에 영향을 주지 않는다.
+판정의 요청 제한에는 위 재시도를 먼저 적용한다. 사이트 자체의 차단이나 개별 과제 시간 초과는 다음 과제를 막지 않는다.
+서비스가 복구되면 같은 빌드에서 `--resume`으로 남은 과제를 실행한다. 기존 실행 결과는 유지하며, `--judge-only`는 판정이 없거나 오류인 경우만 다시 판정한다.
+
+새 실행은 첫 과제 전에 `run.json`에 Bridge와 확장 파일의 SHA-256, Code Mode, 과제당 제한 시간을 기록한다. 확장은 하위 파일의 상대 경로와 내용을 함께 확인한다. `AB_OPENCODE`에 절대 경로를 지정하면 해당 실행 파일의 SHA-256도 대조한다. 남은 과제를 재개할 때 위 항목이나 과제 목록의 원본 커밋이 달라지면 새 과제를 시작하기 전에 멈춘다. 다른 빌드를 시험하려면 같은 과제 집합에 새 `--label`을 쓴다.
+
+`--judge-only`는 기존 실행의 빌드와 Code Mode를 유지한다. 해시를 기록하기 전의 실행은 `live.json`에 남은 경로·버전과 Code Mode만 대조할 수 있다. 중단 전에 완료한 과제가 있지만 빌드 정보가 없는 경우에는 실행 당시 빌드를 미상으로 표시한다.
+
+`run-live.mjs`는 판정기에 `--resume-steps`를 전달한다. 판정 도중 오류가 나면 마스킹이 필요 없었던 핵심 조건·개별 이미지 응답을 같은 과제의 `judge.json`에 보관한다.
+재개할 때도 OpenCode의 격리와 권한을 다시 확인한다. 버전·모델·설정 파일 정보, 해당 단계의 프롬프트와 첨부 이미지 바이트, 저장된 응답의 지문이 맞아야 그 단계만 재사용한다.
+재사용한 단계는 `reused`, 새 요청은 `calls`로 구분한다. 최종 판정은 항상 새로 요청하며, 정상 판정이 끝나면 중간 보관 항목은 남지 않는다.
 `live.json`에는 실제로 쓴 빌드(`builds`: Bridge 경로와 `--version`, extension 경로와 manifest 버전)가 남는다.
 표에는 level별 성공·실패·`blockedDuringRun`·`notExecutable`·판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
 같은 과제에 대해 aside가 공개한 자체 결과(성공 수, 시간 중앙값)도 비교 열로 붙인다.
@@ -336,9 +355,11 @@ node tests/agent/live/paired.mjs \
 
 보조 지표 `pairedMetrics`는 같은 과제·회차에서 양쪽 모두 값이 있는 쌍만 비교한다. `eligible`은 유효한 짝 전체, `bothSucceeded`는 둘 다 성공한 짝에 한정한다. `medianDelta`는 각 짝에서 변경값에서 기존값을 뺀 뒤 그 차이의 중앙값을 구한다. 양쪽 중앙값의 차이와 다를 수 있다. `lower`·`equal`·`higher`는 측정값이 각각 감소·유지·증가한 횟수다. 둘 다 성공한 짝은 과제 구성이 달라지므로 전체 목표 판정에 쓰지 않는다.
 
+`ELEMENT_NOT_INTERACTABLE`에서 `details.coveredBy`가 있으면 가림으로 센다. 자식 프레임의 후보를 찾으면 안내 문구가 바뀌어도 집계에 포함한다. 이전 기록의 `covered by another element` 문구도 인정한다.
+
 가림 오류가 소수 과제에 집중될 수 있다. `coveredAttempts`는 가림을 한 번 이상 겪은 실행 수, `coveredMaxPerAttempt`는 한 실행에서 나온 최대 가림 횟수다. `coveredConsecutive`는 한 실행 안에서 직전 브라우저 호출도 가림이었던 횟수다. 후보를 직접 사용한 다음 호출 중 오류로 끝난 횟수는 `coveredControlFailed`, 그중 다시 가린 횟수는 `coveredControlCovered`다. 다음 호출이 묶음이면 묶음의 최종 결과로 세므로 후보 자체가 원인이라고 단정할 수 없다.
 
-기존 도구 실패율은 실패와 성공 응답 속 미충족 기대 조건을 더해 전체 브라우저 도구 호출 수로 나눈 값이다. 가림 후보 사용률은 후보가 있는 오류 다음 호출에서 대상 ref가 정확히 일치하는 경우만 센다. 건너뛴 묶음 단계와 본문 안에 같은 글자가 들어간 경우는 제외한다. 후보 사용은 성공이나 동의 권한의 근거가 될 수 없다.
+기존 도구 실패율은 실패와 성공 응답 속 미충족 기대 조건을 더해 전체 브라우저 도구 호출 수로 나눈 값이다. 가림 오류율(`coveredPct`)은 전체 도구 호출 중 가림 오류가 난 비율이고, 후보 제시율(`controlsOfferedPct`)은 가림 오류 가운데 하나 이상의 후보를 돌려준 비율이다. 분모가 0이면 `null`로 둔다. 가림 후보 사용률(`recoveryPct`)은 후보가 있는 오류 다음 호출에서 대상 ref가 정확히 일치하는 경우만 센다. 건너뛴 묶음 단계와 본문 안에 같은 글자가 들어간 경우는 제외한다. 후보 사용은 성공이나 동의 권한의 근거가 될 수 없다.
 
 ### 조작 안전성과 패널 회귀
 
@@ -384,21 +405,24 @@ node --experimental-transform-types tests/integration/opencode-v1-api.mjs
   --opencode 'C:\Users\USER\AppData\Local\AgentBrowser-dev\opencode\1.18.29\opencode.exe'
 ```
 
-Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다.
+Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다. `RUNTIME_KIND=wsl`과 `RUNTIME_SCENARIO=wsl-early-exit`를 함께 지정하면 버전만 답하고 바로 종료하는 합성 실행기로 검사한다. 버전 조회 중 WSL 사전 검사 표시가 있고 아직 실행 허가가 없는지, 포트 충돌 뒤 사용하지 않은 표시가 사라지는지, 조기 종료 메시지와 실패 후 정리가 올바른지 확인한다.
 파일 상단에 명시된 exe/WSL 경로 환경변수와 RUNTIME_KIND(native/cmd/wsl)를 사용한다.
 서버와 설정을 격리하고 ensure 동시성·Bridge 재시작 복구·인증·overlay 보존·소유 프로세스 종료를 검사한다.
 attach는 fixture wrapper의 argv/env 및 실제 backend 인증까지 검사하며 대화형 TUI/모델 실행은 하지 않는다.
 
 설치 검증은 Windows PowerShell 5.1에서 수행한다. 각 테스트는 고유 임시 설치/Startup/설정 위치를 사용한다.
 
+저장소 루트에서 실행한다. 다른 위치에 빌드했다면 `$bridgeExe`를 해당 Windows 실행 파일의 경로로 바꾼다.
+
 ```powershell
-.\tests\install\jsonc.tests.ps1
-.\tests\install\install.tests.ps1 -BridgeExe <built-windows-exe> -WslDistribution Ubuntu
-.\tests\install\runtime-cleanup.tests.ps1 -BridgeExe <built-windows-exe>
-.\tests\install\package.tests.ps1 -BridgeExe <built-windows-exe>
+$bridgeExe = (Resolve-Path -LiteralPath '.\target\x86_64-pc-windows-msvc\release\browser-bridge.exe').Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\jsonc.tests.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\install.tests.ps1 -BridgeExe $bridgeExe -WslDistribution Ubuntu
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\runtime-cleanup.tests.ps1 -BridgeExe $bridgeExe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\package.tests.ps1 -BridgeExe $bridgeExe
 ```
 
-패키징은 `bash scripts/build-release-wsl.sh` 또는 Windows의 `scripts/build-release.ps1`로 수행한다.
+패키징은 `bash scripts/build-release-wsl.sh` 또는 Windows에서 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1`로 수행한다.
 출력은 ignored `release/`에 있고 배포 zip/manifest/SHA256/제3자 고지를 검사한다.
 실행 시 개발 도구·패키지 다운로드를 요구하지 않는다. 수동 Chrome 확장 로딩은 사용자 최초 1회 절차다.
 

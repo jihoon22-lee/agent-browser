@@ -61,10 +61,18 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const outsideProject = (path: string) => path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..");
+
+function fileSuggestion(path: unknown): string {
+  if (typeof path !== "string") return "";
+  const normalized = path.replaceAll("\\", "/");
+  return outsideProject(normalized) ? "" : normalized;
+}
+
 /** A plain path inside the panel's folder. The server takes absolute paths and `..` too (it does not keep writes inside
  * the location), so the panel never sends one. */
 function relativePath(path: string): string {
-  if (!path || path.startsWith("/") || path.includes("\\") || /^[A-Za-z]:/.test(path) || path.split("/").some(part => part === ".." || part === ""))
+  if (!path || outsideProject(path) || path.includes("\\") || path.split("/").includes(""))
     throw new Error("작업 폴더 안의 상대 경로만 쓸 수 있습니다.");
   return path;
 }
@@ -464,14 +472,26 @@ export class OpenCodeV2Adapter implements AgentClient {
   async listMessages(sessionId: string, opts?: { limit?: number; timeoutMs?: number }): Promise<UiMessage[]> {
     // Request newest-first (`order=desc`) and reverse to ascending chronological order so long
     // sessions (>200 raw entries including synthetic/idle/switch markers) never lose recent turns.
-    const requestLimit = opts?.limit !== undefined ? Math.max(opts.limit, opts.limit === 1 ? 5 : opts.limit) : 200;
-    const res = await this.request<{ data: V2SessionMessage[] }>("GET", `/api/session/${encodeURIComponent(sessionId)}/message`, {
+    const limit = Math.min(200, Math.floor(opts?.limit ?? 200));
+    if (!(limit > 0)) return [];
+    const requestLimit = Math.min(200, Math.max(limit * 3, 20));
+    const path = `/api/session/${encodeURIComponent(sessionId)}/message`;
+    const res = await this.request<{ data: V2SessionMessage[]; cursor?: { next?: string | null } }>("GET", path, {
       query: { order: "desc", limit: requestLimit },
       timeoutMs: opts?.timeoutMs,
     });
     const items = [...(res?.data ?? [])].reverse();
-    const normalized = normalizeMessages(sessionId, items);
-    return opts?.limit !== undefined ? normalized.slice(-opts.limit) : normalized;
+    let normalized = normalizeMessages(sessionId, items);
+    // A poll asking for one visible message can hit a full page of idle or internal
+    // markers. Keep them for turn settlement, then fill from at most one older page.
+    const cursor = res?.cursor?.next;
+    if (cursor && requestLimit < 200 && items.length === requestLimit && normalized.length < limit) {
+      const older = await this.request<{ data: V2SessionMessage[] }>("GET", path, {
+        query: { cursor, limit: 200 - requestLimit }, timeoutMs: opts?.timeoutMs,
+      });
+      normalized = normalizeMessages(sessionId, [...(older?.data ?? [])].reverse().concat(items));
+    }
+    return normalized.slice(-limit);
   }
 
   /**
@@ -613,16 +633,19 @@ export class OpenCodeV2Adapter implements AgentClient {
   }
 
   async findFiles(query: string, limit = 12): Promise<string[]> {
-    const res = await this.request<{ data: Array<{ path?: string; name?: string; type?: string }> }>("GET", "/api/fs/find", {
+    const normalized = query.replaceAll("\\", "/");
+    // An empty search falls back to listing the current directory. Keep both
+    // requests inside the project even if the server accepts arbitrary paths.
+    if (outsideProject(normalized) || !Number.isFinite(limit) || limit < 1) return [];
+    limit = Math.floor(limit);
+    const res = await this.request<{ data: Array<string | { path?: string; name?: string; type?: string }> }>("GET", "/api/fs/find", {
       includeLocation: true,
       query: { query, limit },
     });
-    const matches = (res?.data ?? [])
-      .map(item => (typeof item === "string" ? item : item.path ?? item.name ?? ""))
-      .filter(Boolean)
-      .map(item => item.replaceAll("\\", "/"));
+    const matches = (Array.isArray(res?.data) ? res.data : [])
+      .map(item => fileSuggestion(typeof item === "string" ? item : item?.path ?? item?.name))
+      .filter(Boolean);
     if (matches.length) return matches.slice(0, limit);
-    const normalized = query.replaceAll("\\", "/");
     const slash = normalized.lastIndexOf("/");
     const dir = slash < 0 ? "" : normalized.slice(0, slash + 1);
     const term = normalized.slice(slash + 1).toLocaleLowerCase();
@@ -630,9 +653,12 @@ export class OpenCodeV2Adapter implements AgentClient {
       includeLocation: true,
       query: dir ? { path: dir } : undefined,
     });
-    return (listed?.data ?? [])
-      .filter(entry => !entry.ignored && entry.name.toLocaleLowerCase().includes(term))
-      .map(entry => entry.path.replaceAll("\\", "/").replace(/\/$/, "") + (entry.type === "directory" ? "/" : ""))
+    return (Array.isArray(listed?.data) ? listed.data : [])
+      .flatMap(entry => {
+        if (entry?.ignored || typeof entry?.name !== "string" || !entry.name.toLocaleLowerCase().includes(term)) return [];
+        const path = fileSuggestion(entry.path).replace(/\/$/, "");
+        return path ? [path + (entry.type === "directory" ? "/" : "")] : [];
+      })
       .sort((a, b) => a.localeCompare(b, "ko"))
       .slice(0, limit);
   }

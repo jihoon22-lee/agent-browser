@@ -97,3 +97,21 @@ it.each([
   expect(result).toMatchObject({ error: { code: 'STALE_ELEMENT' } });
   expect((document.querySelector('input') as HTMLInputElement).value).toBe('');
 });
+
+it("does not bind an unkeyed layout of more than 500 characters as a single record", () => {
+  document.body.innerHTML = '<article><p>' + 'x'.repeat(504) + '</p><span>news</span><button>Filter</button></article>';
+  const ref = snapshot().elements.find(e => e.name === "Filter")!.ref;
+  document.querySelector("span")!.textContent = "unrelated update";
+  expect(resolveRef(ref)).toBe(document.querySelector("button"));
+  document.querySelector("article")!.setAttribute("data-key","record-a");
+  const bound = snapshot().elements.find(e => e.name === "Filter")!.ref;
+  document.querySelector("article")!.setAttribute("data-key","record-b");
+  expect(() => resolveRef(bound)).toThrowError(expect.objectContaining({code:"STALE_ELEMENT"}));
+});
+
+it("does not reuse an oversized ARIA row as a generic unkeyed div", () => {
+  document.body.innerHTML = '<div role="row"><span>news</span><button>Filter</button>' + '<button>X</button>'.repeat(20) + '</div>';
+  const ref = snapshot().elements.find(e => e.name === "Filter")!.ref;
+  document.querySelector("span")!.textContent = "ticker";
+  expect(resolveRef(ref)).toBe(document.querySelector("button"));
+});

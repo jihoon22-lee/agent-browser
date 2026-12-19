@@ -82,6 +82,53 @@ try {
     }
     $package1 = New-TestPackage 'package 1' '0.1.0'
     $package2 = New-TestPackage 'package 2' '0.2.0'
+    Case 'migrating an owned v1 registration to v2 preserves other settings and survives upgrades' {
+        $dir = Join-Path $testRoot 'migrate v2'
+        $cfg = Join-Path $testRoot 'migrate.jsonc'
+        $activeInstalls.Add($dir)
+        Write-Utf8Atomic $cfg ('{ // keep' + "`r`n" + '"model":"fixture/model"}')
+        $null = & (Join-Path $package1 'setup.ps1') -InstallDir $dir -OpenCodeConfig $cfg -Port (Free-Port) -NoStart -NoStartup -Quiet
+        $v1 = Read-InstallState $dir
+        $before = Get-FileSha256 $cfg
+        if (-not $SkipProcessTests) {
+            $busy = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0)
+            $busy.Start()
+            try {
+                $portInUse = $busy.LocalEndpoint.Port
+                Assert-Throws { & (Join-Path $package2 'setup.ps1') -InstallDir $dir -V2 -Port $portInUse -NoStartup -Quiet } 'Port conflict was treated as success during migration'
+                Assert ((Get-FileSha256 $cfg) -eq $before) 'Failed v2 migration changed v1 settings'
+                Assert ((Read-InstallState $dir).CurrentExe -eq $v1.CurrentExe) 'Failed migration did not restore the original installation'
+            } finally { $busy.Stop() }
+        }
+        $null = & (Join-Path $package2 'setup.ps1') -InstallDir $dir -V2 -NoStart -NoStartup -Quiet
+        $state = Read-InstallState $dir
+        $changed = Read-Utf8Text $cfg
+        $config = ConvertFrom-Json (Get-JsonMinified $changed)
+        Assert ($null -eq $config.mcp.browser -and $config.mcp.servers.browser.command[0] -eq $state.CurrentExe) 'Owned legacy server was not migrated'
+        Assert ($state.Mcp.Schema -eq 'v2' -and $state.InstallId -eq $v1.InstallId) 'Wrong schema or changed identity'
+        Assert ($config.mcp.servers.browser.codemode -eq $false -and $config.mcp.servers.browser.disabled -eq $false) 'V2 tools must be offered natively'
+        Assert ($config.model -eq 'fixture/model' -and $changed.Contains('// keep')) 'Migration changed unrelated settings'
+        Assert ((Get-FileSha256 $state.Mcp.Backups[-1]) -eq $before) 'Missing pre-migration backup'
+        $null = & (Join-Path $package2 'setup.ps1') -InstallDir $dir -NoStart -NoStartup -Quiet
+        Assert ((Read-Utf8Text $cfg) -ceq $changed) 'Repeat installation rewrote v2 settings'
+        $null = & (Join-Path $package2 'uninstall.ps1') -InstallDir $dir -Quiet
+        $after = ConvertFrom-Json (Get-JsonMinified (Read-Utf8Text $cfg))
+        Assert ($null -eq $after.mcp -and $after.model -eq 'fixture/model') 'Removal failed to clean the migrated entry'
+        Assert (@(Get-ChildItem -LiteralPath (Join-Path $dir 'data\settings-backups') -Filter 'opencode-uninstall-*.bak').Count -eq 1) 'Removal backup was not saved under data'
+    }
+    Case 'detected v2 settings also select v2 for the examples and installation record' {
+        $dir = Join-Path $testRoot 'auto v2'
+        $cfg = Join-Path $testRoot 'auto.jsonc'
+        $activeInstalls.Add($dir)
+        Write-Utf8Atomic $cfg '{"mcp":{"servers":{"other":{"type":"local","command":["fixture"]}}}}'
+        $null = & (Join-Path $package1 'setup.ps1') -InstallDir $dir -OpenCodeConfig $cfg -NoStart -NoStartup -Quiet
+        $state = Read-InstallState $dir
+        $example = ConvertFrom-Json (Read-Utf8Text (Join-Path $dir 'examples\mcp-windows.json'))
+        Assert ($state.Mcp.Schema -eq 'v2' -and $example.mcp.servers.browser.command[0] -eq $state.CurrentExe) 'Auto-detected v2 schema inconsistent'
+        $null = & (Join-Path $package1 'uninstall.ps1') -InstallDir $dir -RemoveData -Quiet
+        $kept = (ConvertFrom-Json (Get-JsonMinified (Read-Utf8Text $cfg))).mcp.servers
+        Assert ($null -eq $kept.browser -and $kept.other.command[0] -eq 'fixture') 'Sibling server lost'
+    }
     Case 'new installation preserves managed directory inheritance' {
         $parent=Join-Path $testRoot 'inherited-write-parent'
         $null=New-Item -ItemType Directory $parent

@@ -196,15 +196,17 @@ it('F8 still rejects renamed noneditable buttons',async()=>{
   const ref=refOf('Before');document.querySelector('button')!.textContent='After';
   await expect(runAction('click',{ref})).rejects.toMatchObject({code:'STALE_ELEMENT'});
 });
-it.each(['hidden','renamed','removed'])('F11 reports unsafe execution after mousedown (%s)',async change=>{
+it.each(['pointerdown','mousedown','pointerup'].flatMap(event => ['hidden','renamed','removed'].map(change => ({event,change}))))('F11 stops delivery after $event ($change)',async ({event,change})=>{
   document.body.innerHTML='<button>Menu</button><div id="overlay" hidden>Open</div>';
   const el=document.querySelector('button')!, ref=refOf('Menu'), click=vi.fn();
   el.addEventListener('click',click);
-  el.addEventListener('mousedown',()=>{
+  el.addEventListener(event,()=>{
     document.getElementById('overlay')!.hidden=false;
     if(change==='hidden')el.hidden=true;else if(change==='renamed')el.textContent='Changed';else el.remove();
   });
-  await expect(runAction('click',{ref})).rejects.toMatchObject({code:'EXECUTION_UNKNOWN',retry:'unsafe'});
+  const result = runAction('click',{ref,waitFor:{text:'Open'}});
+  if(change==='renamed' || event==='pointerup') await expect(result).rejects.toMatchObject({code:'EXECUTION_UNKNOWN',retry:'unsafe'});
+  else await expect(result).resolves.toMatchObject({executed:true,verified:{clickSkipped:true,endedAt:event}});
   expect(document.getElementById('overlay')!.hidden).toBe(false);
   expect(click).not.toHaveBeenCalled();
 });

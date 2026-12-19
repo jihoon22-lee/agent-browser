@@ -91,12 +91,49 @@ pub(super) fn wsl_state_code(code: Option<i32>, launcher: &Identity) -> WslState
     }
 }
 pub(super) async fn wsl_state(profile: &Profile, record: &RuntimeRecord) -> WslState {
-    wsl_state_code(
-        wsl_control_status(profile, record, "state").await,
-        &record.launcher,
-    )
+    let code =
+        stop_state_code(|limit| wsl_control_with_timeout(profile, record, "state", limit)).await;
+    wsl_state_code(code, &record.launcher)
 }
-pub(super) fn wsl_forwarder(record: &RuntimeRecord) -> bool {
+
+/// A stalled WSL transport can time out both a stop and the following state
+/// read. Only retry the read. A signal still needs fresh proof of ownership.
+pub(super) async fn stop_state_code<F>(mut read: impl FnMut(Duration) -> F) -> Option<i32>
+where
+    F: std::future::Future<Output = Option<i32>>,
+{
+    let code = read(WSL_PROBE_TIMEOUT).await;
+    if code != Some(-2) {
+        return code;
+    }
+    tracing::debug!("Retrying a timed out WSL stop state inspection");
+    read(Duration::from_secs(3)).await
+}
+/// While the server boots, wait for a cheap local hint before starting another
+/// wsl.exe inspection. A forwarded port never proves identity or readiness. The
+/// caller must still recheck the process group, socket, HTTP and MCP status.
+pub(super) async fn wait_for_wsl_probe<F, Fut>(poll: u32, listening: bool, mut forwarded: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    if poll > 6 {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    } else if listening {
+        // HTTP is up. Give the proxy time to connect without a full boot delay.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    } else {
+        // Recheck the owner even if the server exits before binding its port.
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if forwarded().await {
+                break;
+            }
+        }
+    }
+}
+
+pub(super) async fn wsl_forwarder(record: &RuntimeRecord) -> bool {
     #[cfg(windows)]
     {
         let Some(port) = reqwest::Url::parse(&record.base_url)
@@ -105,14 +142,18 @@ pub(super) fn wsl_forwarder(record: &RuntimeRecord) -> bool {
         else {
             return false;
         };
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        // A 32-bit view would name "Program Files (x86)"; WSL is installed in the native one.
-        let programs = std::env::var("ProgramW6432")
-            .or_else(|_| std::env::var("ProgramFiles"))
-            .unwrap_or_else(|_| "C:\\Program Files".into());
-        process::listeners(port)
-            .iter()
-            .any(|listener| wsl_relay_image(&listener.image, &root, &programs))
+        tokio::task::spawn_blocking(move || {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            // A 32-bit view would name "Program Files (x86)"; WSL is installed in the native one.
+            let programs = std::env::var("ProgramW6432")
+                .or_else(|_| std::env::var("ProgramFiles"))
+                .unwrap_or_else(|_| "C:\\Program Files".into());
+            process::listeners(port)
+                .iter()
+                .any(|listener| wsl_relay_image(&listener.image, &root, &programs))
+        })
+        .await
+        .unwrap_or(false)
     }
     #[cfg(not(windows))]
     {
@@ -152,18 +193,30 @@ pub(super) async fn wsl_control(profile: &Profile, record: &RuntimeRecord, mode:
     wsl_control_status(profile, record, mode).await == Some(0)
 }
 pub(super) const WSL_CONTROL: &str = r#"set -eu
+# Read stat in this shell: a wrapper may own the listener in a child and
+# discovering that child must not fork a utility for every process in WSL.
+# A comm can span lines and contain parentheses. Use the last closing delimiter.
+read_proc_fields() {
+  {
+    IFS= read -r proc_text || return 1
+    while IFS= read -r proc_line; do proc_text="$proc_text $proc_line"; done
+  } 2>/dev/null < "$1" || return 1
+  proc_fields=${proc_text##*) }
+  [ "$proc_fields" != "$proc_text" ]
+}
 inspect_orphan_group() {
   wanted_group=$1; wanted_nonce=$2; found_live=0
   for member_stat in /proc/[0-9]*/stat; do
-    member_text=$(cat "$member_stat" 2>/dev/null) || continue
-    member_rest=${member_text##*) }; set -- $member_rest
+    read_proc_fields "$member_stat" || continue
+    set -- $proc_fields
     [ "$3" = "$wanted_group" ] && [ "$1" != Z ] || continue
     found_live=1; member_ticks=${20}
     member_pid=${member_stat#/proc/}; member_pid=${member_pid%/stat}
-    tr '\000' '\n' </proc/$member_pid/environ 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$wanted_nonce" || continue
+    [ -r "/proc/$member_pid/environ" ] || continue
+    tr '\000' '\n' <"/proc/$member_pid/environ" 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$wanted_nonce" || continue
     # Recheck after reading the nonce: never adopt a reused/moved member PID.
-    member_text=$(cat "$member_stat" 2>/dev/null) || continue
-    member_rest=${member_text##*) }; set -- $member_rest
+    read_proc_fields "$member_stat" || continue
+    set -- $proc_fields
     [ "$3" = "$wanted_group" ] && [ "${20}" = "$member_ticks" ] && [ "$1" != Z ] && return 0
   done
   [ "$found_live" = 0 ] && return 11
@@ -188,7 +241,8 @@ validate_owner() {
     [ "$owner_mode" != leader ] || return 11
     inspect_orphan_group "$pid" "$owner_instance"; return $?
   fi
-  stat=$(cat /proc/$pid/stat) || return 12; rest=${stat##*) }; set -- $rest
+  read_proc_fields "/proc/$pid/stat" || return 12
+  set -- $proc_fields
   state=$1; group=$3; actual=${20}
   [ "$actual" = "$ticks" ] || return 11
   if [ "$state" = Z ]; then
@@ -196,7 +250,8 @@ validate_owner() {
     inspect_orphan_group "$pid" "$owner_instance"; return $?
   fi
   [ "$group" = "$pid" ] || return 12
-  tr '\000' '\n' </proc/$pid/environ | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$owner_instance" || return 12
+  [ -r "/proc/$pid/environ" ] || return 11
+  tr '\000' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -Fqx "AGENT_BROWSER_RUNTIME_ID=$owner_instance" || return 12
 }
 stat_group() { set -- $1; procgroup=$3; }
 if validate_owner "$1" "$2"; then code=0; else code=$?; fi
@@ -213,19 +268,31 @@ if [ "$3" = inspect ]; then
   missing=20
   inode=$(awk -v addr="0100007F:$4" '$2 == addr && $4 == "0A" {print $10; exit}' /proc/net/tcp)
   [ -n "$inode" ] || exit "$missing"
-  for fd in /proc/$pid/fd/*; do
-    link=$(readlink "$fd" 2>/dev/null) || continue
-    [ "$link" = "socket:[$inode]" ] && exit 0
-  done
+  # One readlink per process, including runtimes with many open files.
+  # Match whole NUL-delimited targets so newlines in filenames are harmless.
+  # Retain the portable path for older utilities and very large argument lists.
+  zero=false
+  if readlink -z -- /proc/self/exe /proc/self/cwd 2>/dev/null | grep -zq .; then zero=true; fi
+  owns_socket() {
+    set -- /proc/"$1"/fd/*
+    if [ "$zero" = true ] && [ "$#" -le 4096 ]; then
+      readlink -z -- "$@" 2>/dev/null | grep -Fzxq "socket:[$inode]"
+      return $?
+    fi
+    for fd do
+      link=$(readlink "$fd" 2>/dev/null) || continue
+      [ "$link" = "socket:[$inode]" ] && return 0
+    done
+    return 1
+  }
+  owns_socket "$pid" && exit 0
   for statfile in /proc/[0-9]*/stat; do
-    procstat=$(cat "$statfile" 2>/dev/null) || continue
-    procrest=${procstat##*) }; stat_group "$procrest"
+    read_proc_fields "$statfile" || continue
+    stat_group "$proc_fields"
     [ "$procgroup" = "$pid" ] || continue
     procpid=${statfile#/proc/}; procpid=${procpid%/stat}
-    for fd in /proc/$procpid/fd/*; do
-      link=$(readlink "$fd" 2>/dev/null) || continue
-      [ "$link" = "socket:[$inode]" ] && exit 0
-    done
+    [ "$procpid" = "$pid" ] && continue
+    owns_socket "$procpid" && exit 0
   done
   exit "$missing"
 fi
@@ -320,6 +387,45 @@ pub(super) async fn wsl_control_status(
     record: &RuntimeRecord,
     mode: &str,
 ) -> Option<i32> {
+    wsl_control_with_timeout(profile, record, mode, WSL_PROBE_TIMEOUT).await
+}
+
+/// A new managed launch already booted WSL and verified the keeper. A stalled
+/// read-only inspection can be retried early. Allow slower installations the
+/// full probe interval on subsequent attempts, within the original deadline.
+pub(super) async fn inspect_listener<F>(
+    start_deadline: Option<tokio::time::Instant>,
+    mut probe: impl FnMut(Duration) -> F,
+) -> Option<i32>
+where
+    F: std::future::Future<Output = Option<i32>>,
+{
+    let Some(deadline) = start_deadline else {
+        return probe(WSL_PROBE_TIMEOUT).await;
+    };
+    let mut limit = Duration::from_secs(3);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Some(-2);
+        }
+        let code = probe(limit.min(left)).await;
+        // Only a timeout is inconclusive here. Pass every ownership result,
+        // including a stopped or unverified process, back to the launch loop.
+        if code != Some(-2) || left <= limit || limit >= WSL_PROBE_TIMEOUT {
+            return code;
+        }
+        tracing::debug!(?limit, "Retrying a timed out WSL startup inspection");
+        limit = (limit * 2).min(WSL_PROBE_TIMEOUT);
+    }
+}
+
+pub(super) async fn wsl_control_with_timeout(
+    profile: &Profile,
+    record: &RuntimeRecord,
+    mode: &str,
+    limit: Duration,
+) -> Option<i32> {
     tracing::debug!(profile_id = %profile.id, mode, "WSL control probe");
     let Some(owner) = &record.wsl_owner_file else {
         return None;
@@ -364,7 +470,7 @@ pub(super) async fn wsl_control_status(
     {
         command.creation_flags(0x08000000);
     }
-    match tokio::time::timeout(WSL_PROBE_TIMEOUT, command.status()).await {
+    match tokio::time::timeout(limit, command.status()).await {
         Err(_) => Some(-2),
         Ok(Err(_)) => Some(-3),
         Ok(Ok(status)) => status.code(),

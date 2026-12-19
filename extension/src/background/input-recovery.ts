@@ -14,13 +14,23 @@ export interface InputRecovery {
  status(tabId:number):Promise<{required:boolean;message?:string;pending?:boolean}>;
  removeTab(tabId:number):Promise<void>;
 }
+const storageCache = new WeakMap<Storage, Entry[]>();
+const cloneEntries = (entries: Entry[]) => entries.map(e => ({ ...e, pending: [...e.pending] }));
+
 export function inputRecovery(storage:Storage,frames:(tabId:number)=>Promise<FrameInfo[]>):InputRecovery {
  let queue:Promise<unknown>=Promise.resolve();
  const active=new Set<string>(),memoryBlocked=new Set<string>(),removedTabs=new Set<number>();
  const serial=<T>(work:()=>Promise<T>)=>{const p=queue.then(work);queue=p.catch(()=>{});return p;};
  const key=(d:InputDocument)=>`${d.tabId}:${d.documentId}`;
- const read=async()=>{const value=(await storage.get(KEY))[KEY];return Array.isArray(value)?value as Entry[]:[];};
- const write=(entries:Entry[])=>storage.set({[KEY]:entries});
+ const read=async()=>{
+  const cached = storageCache.get(storage);
+  if(cached!==undefined)return cloneEntries(cached);
+  const value=(await storage.get(KEY))[KEY];
+  const entries=Array.isArray(value)?cloneEntries(value as Entry[]):[];
+  storageCache.set(storage,entries);
+  return cloneEntries(entries);
+ };
+ const write=async(entries:Entry[])=>{const snap=cloneEntries(entries);await storage.set({[KEY]:snap});storageCache.set(storage,snap);};
  const failure=()=>new ProtocolError('ELEMENT_NOT_INTERACTABLE',recoveryMessage,'never',{inputRecoveryRequired:true});
  const blocked=(d:InputDocument,entries:Entry[])=>memoryBlocked.has(key(d))||entries.some(e=>e.tabId===d.tabId&&e.documentId===d.documentId&&(e.blocked||e.pending.some(id=>!active.has(id))));
  const capture=async(tabId:number,sourceDocumentId?:string)=>{const live=await frames(tabId),top=live.find(f=>f.frameId===0);if(!top||sourceDocumentId&&!live.some(f=>f.documentId===sourceDocumentId))throw new ProtocolError('STALE_ELEMENT','The input document changed. Observe the page again.');return {tabId,documentId:top.documentId,...(sourceDocumentId?{sourceDocumentId}:{})};};

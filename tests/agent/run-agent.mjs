@@ -8,7 +8,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildConfig, isolatedEnvironment, assertResolvedConfig, parseModelCatalog, verifyFreeModel, verifyPricedModel, runCost, scoreRun, stopReason, verifyOfficialPricing, parseOutcome, extractCalls, observedCodeMode } from './runner-lib.mjs';
-import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, catalogueLists, serverName, ALIAS } from './runner-v2.mjs';
+import { detectVersion, splitModel, buildConfigV2, readPermittedProvider, secretsFor, createScrubber, isolatedEnvironmentV2, assertNeutralPath, assertResolvedConfigV2, effectivePermissions, verifyFreeModelV2, verifyPermittedModelV2, catalogueLists, serverName, ALIAS, V2_RANGE } from './runner-v2.mjs';
 import { McpProbe } from './mcp-probe.mjs';
 import { collectModelMetrics, scoreGoalRun, scoreTaskRun, renderModelHtml } from './metrics.mjs';
 import { fetchOfficialPricing } from './pricing.mjs';
@@ -30,7 +30,7 @@ const usage = `Usage: run-agent.sh <provider>/<model> <runs> --exe <Bridge execu
   --live-task <json file>  One live Online-Mind2Web task ({taskId, level, task, website}) on the tab --tab-id.
                 No fixture steps and no scoring (the judge decides later). Needs v2 and the permitted provider; 1 run.
   --check-only   Verify isolated config and model evidence; do not start MCP or call an LLM.
-OpenCode v1 (1.18-1.19) or v2 (2.4-2.5) is detected from --version.
+OpenCode v1 (1.18-1.19) or v2 (${V2_RANGE}) is detected from --version.
   v2 only:
   --codemode on|off            v2 only. on: Code Mode as a Bridge-started runtime has it (server agentbrowser, AGENT_BROWSER_CODEMODE=1); off (default): native browser tools, as the installers configure v2
   --permitted-provider <id>    Copy this one provider block from the global v2 config (or AB_PERMITTED_PROVIDER)

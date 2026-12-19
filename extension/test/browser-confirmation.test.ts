@@ -30,7 +30,7 @@ describe("which forms are the Bridge's confirmations", () => {
     expect(confirmationHere(form({ location: { directory: "/work/A" } }), "/work/a")).toBe(false);
     expect(confirmationHere(form({ metadata: { kind: "mcp-elicitation", server: "probe" } }), "/work/a")).toBe(false);
   });
-  it("is asked only in a conversation whose close or dialog-accept call is still in flight", () => {
+  it("is asked only in a conversation whose confirmable call is still in flight", () => {
     const call = (tool: string, input: unknown, status = "running") => [{ info: { id: "m1", role: "assistant" }, parts: [{ type: "text", text: "x" }, { type: "tool", tool, state: { status, input } }] }];
     expect(awaitsConfirmation(call("browser_browser_tabs", { action: "close" }))).toBe(true);
     expect(awaitsConfirmation(call("browser_tabs", { action: "close", tabId: 3 }))).toBe(true);
@@ -40,7 +40,10 @@ describe("which forms are the Bridge's confirmations", () => {
     expect(awaitsConfirmation(call("browser_browser_tabs", { action: "close" }, "error"))).toBe(false);
     expect(awaitsConfirmation(call("browser_browser_tabs", { action: "switch", tabId: 3 }))).toBe(false);
     expect(awaitsConfirmation(call("browser_browser_dialog", { action: "respond", dialogId: "d", accept: false }))).toBe(false);
-    expect(awaitsConfirmation(call("browser_browser_click", { ref: "e1" }))).toBe(false);
+    expect(awaitsConfirmation(call("browser_browser_click", { ref: "e1" }))).toBe(true);
+    expect(awaitsConfirmation(call("browser_click", { find: "Delete" }))).toBe(true);
+    expect(awaitsConfirmation(call("browser_click", { ref: "e1", mode: "hover" }))).toBe(false);
+    expect(awaitsConfirmation(call("browser_click", { ref: "e1", newTab: true }))).toBe(false);
     expect(awaitsConfirmation(call("other_browser_tabs", { action: "close" }))).toBe(false);
     expect(awaitsConfirmation([])).toBe(false);
     expect(awaitsConfirmation([{ info: { id: "m0", role: "user" } }])).toBe(false);

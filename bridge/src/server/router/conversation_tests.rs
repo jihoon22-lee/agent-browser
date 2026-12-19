@@ -332,7 +332,7 @@ async fn v1_runtime(state: &ServerState) -> Caller {
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
         }
     });
-    state.runtime.record_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-now", &base);
+    state.runtime.record_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-now", &base).unwrap();
     Caller {
         runtime_id: Some("rid-now".into()),
         cwd: Some(DIR.into()),

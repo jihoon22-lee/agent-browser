@@ -1,16 +1,70 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, writeFile, readFile, readdir, rm, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, writeFile, readFile, readdir, rm, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { TOOL_NAMES } from './runner-lib.mjs';
+import { SOURCE } from './live/tasks.mjs';
 
 const exec = promisify(execFile);
 const posix = process.platform !== 'win32';
+
+test('runner help includes the supported 2.6 line', async () => {
+  const { stdout } = await exec(process.execPath, ['tests/agent/run-agent.mjs', '--help']);
+  assert.match(stdout, /v2 \(2\.4-2\.6\)/);
+});
+
+test('live CLI refuses mixed actor builds and preserves actor metadata when only judging', { skip: !posix }, async t => {
+  // Empty synthetic set exercises the real driver without a browser, model or downloaded tasks.
+  const root = await mkdtemp(join(tmpdir(), 'live-cli-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agent = join(root, 'tests/agent'), results = join(agent, 'results');
+  await mkdir(join(results, 'live'), { recursive: true });
+  for (const item of ['live', 'tasks', 'runner-lib.mjs', 'runner-v2.mjs', 'suite-lib.mjs', '../fixtures/bench-data.mjs']) {
+    await cp(join('tests/agent', item), join(agent, item), { recursive: true });
+  }
+  const set = join(results, 'live/tasks.json');
+  await writeFile(set, JSON.stringify({ source: SOURCE, tasks: [] }));
+  const bridge = join(root, 'bridge'), extension = join(root, 'extension');
+  await writeFile(bridge, '#!/bin/sh\necho "browser-bridge 1"\n', { mode: 0o700 });
+  await mkdir(extension);
+  await writeFile(join(extension, 'manifest.json'), '{"version":"1"}');
+  const env = { ...process.env, TMPDIR: root, AB_BRIDGE_EXE: bridge, AB_EXTENSION_DIR: extension, AB_OPENCODE: bridge,
+    AB_MODEL: 'synthetic/sha256', AB_PERMITTED_PROVIDER: 'synthetic', AB_CODEMODE: 'off', AB_MODEL_TIMEOUT_MS: '600000' };
+  const run = (args, extra) => exec(process.execPath, [join(agent, 'live/run-live.mjs'), ...args], { cwd: root, env: { ...env, ...extra } });
+  await run(['--label', 'trial', '--set', set]);
+  const dir = join(results, (await readdir(results)).find(name => name.startsWith('live-trial-')));
+  const plan = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8'));
+  assert.match(plan.actor.builds.extension.sha256, /^[a-f0-9]{64}$/);
+  await run(['--resume', dir]);
+  const before = await readFile(join(dir, 'live.json'), 'utf8');
+  await writeFile(join(extension, 'content.js'), 'changed');
+  await assert.rejects(run(['--resume', dir]), error => error.code === 2 && /extension changed/.test(error.stderr));
+  assert.equal(await readFile(join(dir, 'live.json'), 'utf8'), before);
+  await run(['--resume', dir, '--judge-only'], { AB_BRIDGE_EXE: join(root, 'missing'), AB_CODEMODE: 'on' });
+  const judged = JSON.parse(await readFile(join(dir, 'live.json'), 'utf8'));
+  assert.deepEqual(judged.builds, plan.actor.builds);
+  assert.equal(judged.codemode, 'off');
+
+  // A pre-hash run can have a completed task but no summary if it was interrupted.
+  delete plan.actor;
+  plan.tasks = [{ taskId: 'old', level: 'easy' }];
+  await writeFile(set, JSON.stringify({ source: SOURCE, tasks: plan.tasks }));
+  await writeFile(join(dir, 'run.json'), JSON.stringify(plan));
+  await rm(join(dir, 'live.json'));
+  await mkdir(join(dir, 'old'));
+  await writeFile(join(dir, 'old/result.json'), JSON.stringify({ ...plan.tasks[0], notExecutable: 'blocked' }));
+  await run(['--resume', dir]);
+  const legacy = JSON.parse(await readFile(join(dir, 'live.json'), 'utf8'));
+  assert.equal(legacy.builds, null);
+  assert.equal(legacy.tasks.length, 1);
+  await writeFile(join(dir, 'run.json'), JSON.stringify({ ...plan, source: { commit: 'other' } }));
+  await assert.rejects(run(['--resume', dir]), error => error.code === 2 && /task revision/.test(error.stderr));
+});
 
 // Synthetic stand-ins for the permitted provider. None of these is a real value.
 const SECRET = { id: 'synthvendor', model: 'Synth Model 7', name: 'Synthetic Vendor', modelName: 'Synth Seven', host: 'llm.synthetic-vendor.test', baseURL: 'https://llm.synthetic-vendor.test/v1', key: 'sk-synthetic-0123456789abcdef' };

@@ -225,13 +225,16 @@ export const MessageCard = memo(function MessageCard({ message, continued, enabl
   const user = message.info.role === "user";
   const [confirmRevert, setConfirmRevert] = useState(false);
   const rendered: Array<{ key: string | number; type: string; node: ReactNode }> = [];
+  // Only the last completed tool or visible answer can distinguish recovered
+  // errors from ones still requiring attention. Compute that boundary once.
+  let lastRecovery = message.parts.length - 1;
+  for (; lastRecovery >= 0; lastRecovery--) {
+    const part = message.parts[lastRecovery]!;
+    if ((part.type === "tool" && part.state?.status === "completed") || (part.type === "text" && hasText(part))) break;
+  }
   for (let index = 0; index < message.parts.length; index++) {
     const part = message.parts[index]!;
-    // If a later completed tool or visible text exists in this message, keep earlier recovered tool errors collapsed.
-    const hasLaterRecovery = part.type === "tool" && message.parts.slice(index + 1).some(later =>
-      (later.type === "tool" && later.state?.status === "completed") || (later.type === "text" && hasText(later)),
-    );
-    const node = renderPart(part, { user, enableA2ui, isStreaming, autoExpandError: !hasLaterRecovery, onOpenFile, onA2uiAction });
+    const node = renderPart(part, { user, enableA2ui, isStreaming, autoExpandError: index >= lastRecovery, onOpenFile, onA2uiAction });
     if (node !== null) rendered.push({ key: part.id ?? index, type: part.type, node });
   }
   // Group consecutive tool parts visually into a connected step rail.

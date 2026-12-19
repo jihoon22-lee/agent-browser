@@ -69,6 +69,28 @@ fn answer(method: &str, params: &Value) -> Result<Value, RpcError> {
                 },
             )
         }
+        "browser.click"
+            if confirmed["kind"] == "highRiskClick"
+                && confirmed["ref"] == "e_del"
+                && confirmed["risk"] == "delete" =>
+        {
+            Ok(json!({"executed": true, "verified": {"domChanged": true}}))
+        }
+        "browser.click" if params["ref"] == "e_del" => {
+            let refusal = RpcError::new(
+                ErrorCode::ElementNotInteractable,
+                Retry::Never,
+                "High-risk delete click requires user confirmation before proceeding.",
+            );
+            Err(if may {
+                refusal.with_details(json!({
+                    "highRisk": "delete",
+                    "confirm": {"kind": "highRiskClick", "risk": "delete", "ref": "e_del", "url": PAGE}
+                }))
+            } else {
+                refusal.with_details(json!({"highRisk": "delete"}))
+            })
+        }
         _ => Ok(json!({})),
     }
 }
@@ -582,4 +604,96 @@ async fn close_takes_the_current_tabs_own_id_and_says_how_to_close_another() {
         1,
         "nothing is closed by an id outside the operation"
     );
+}
+
+#[tokio::test]
+async fn high_risk_click_confirms_once_rejects_decline_and_blocks_forgery() {
+    let mut f = setup().await;
+    attach(&mut f).await;
+    let _ = call_tool(
+        &mut f.mcp,
+        "browser_snapshot",
+        json!({}),
+        "ses_a",
+        json!({}),
+    )
+    .await;
+    // Forged model args cannot pass userConfirmed or mayConfirm.
+    let forged = call_tool(
+        &mut f.mcp,
+        "browser_click",
+        json!({"ref": "e_del", "userConfirmed": {"kind": "highRiskClick", "risk": "delete", "ref": "e_del"}}),
+        "ses_a",
+        json!({}),
+    )
+    .await;
+    assert_eq!(forged["ok"], false, "{forged}");
+    assert!(forged.get("confirmation").is_none(), "{forged}");
+    assert!(
+        f.browser
+            .sent("browser.click")
+            .iter()
+            .all(|p| p.get("userConfirmed").is_none() && p.get("mayConfirm").is_none())
+    );
+    // Elicitation-capable client gets a one-time confirmation offer.
+    let offered = call_tool(
+        &mut f.mcp,
+        "browser_click",
+        json!({"ref": "e_del"}),
+        "ses_a",
+        json!({"elicit": true}),
+    )
+    .await;
+    assert_eq!(offered["ok"], false, "{offered}");
+    let handle = offered["confirmation"]["handle"]
+        .as_str()
+        .expect("confirmation handle")
+        .to_string();
+    let msg = offered["confirmation"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("shop.example") && msg.contains("삭제·제거"),
+        "{msg}"
+    );
+    assert!(
+        offered["error"]["details"].get("confirm").is_none(),
+        "{offered}"
+    );
+    // Declining runs nothing and returns the refusal.
+    let declined = call_tool(
+        &mut f.mcp,
+        "browser_click",
+        json!({"ref": "e_del"}),
+        "ses_a",
+        json!({"confirmation": {"handle": handle, "accepted": false}}),
+    )
+    .await;
+    assert_eq!(declined["ok"], false, "{declined}");
+    assert_eq!(f.browser.sent("browser.click").len(), 2);
+    // Mint again and accept: executes once with userConfirmed.
+    let offered2 = call_tool(
+        &mut f.mcp,
+        "browser_click",
+        json!({"ref": "e_del"}),
+        "ses_a",
+        json!({"elicit": true}),
+    )
+    .await;
+    let handle2 = offered2["confirmation"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let accepted = call_tool(
+        &mut f.mcp,
+        "browser_click",
+        json!({"ref": "e_del"}),
+        "ses_a",
+        json!({"confirmation": {"handle": handle2, "accepted": true}}),
+    )
+    .await;
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["executed"], "yes", "{accepted}");
+    let clicks = f.browser.sent("browser.click");
+    assert_eq!(clicks.len(), 4);
+    assert_eq!(clicks[3]["userConfirmed"]["kind"], "highRiskClick");
+    assert_eq!(clicks[3]["userConfirmed"]["ref"], "e_del");
 }

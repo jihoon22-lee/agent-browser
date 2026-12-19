@@ -47,7 +47,9 @@ export function classify(call) {
   const unmet = message.includes('conditions were not met');
   if (code === 'STALE_ELEMENT' && message.includes('had no browser operation')) return 'first-call-held';
   if (code === 'OPERATION_REQUIRED' || code === 'OPERATION_INVALID') return 'operation-id';
-  if (code === 'ELEMENT_NOT_INTERACTABLE' && message.includes('covered by another element')) return 'covered';
+  // The child-frame handler changes the message after finding controls. Use
+  // the same structured signal as the panel, retaining the old text fallback.
+  if (code === 'ELEMENT_NOT_INTERACTABLE' && (details.coveredBy || message.includes('covered by another element'))) return 'covered';
   if (code === 'STALE_ELEMENT') return details.unlisted === true ? 'unlisted-ref' : 'stale-ref';
   if (code === 'TIMEOUT' && unmet && details.executed === true) return 'wait-unmet-after-action';
   if (code === 'TIMEOUT' && (unmet || message.includes('Condition not met'))) return 'wait-unmet';

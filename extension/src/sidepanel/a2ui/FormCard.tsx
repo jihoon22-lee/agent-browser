@@ -344,7 +344,7 @@ export function FormCard({
                       placeholder="직접 입력 후 추가"
                       value={customMulti[field.key] ?? ""}
                       onChange={e => setCustomMulti(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addCustomMultiItem(field.key); } }}
+                      onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) { e.preventDefault(); addCustomMultiItem(field.key); } }}
                     />
                     <button type="button" className="quiet" onClick={() => addCustomMultiItem(field.key)}>추가</button>
                   </div>

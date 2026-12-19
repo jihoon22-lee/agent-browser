@@ -10,6 +10,7 @@ import { AdvancedSetting } from "./AdvancedSetting";
 import { WebMcpSetting } from "./WebMcpSetting";
 import { CodeModeSetting } from "./CodeModeSetting";
 import { TrustedInputSetting } from "./TrustedInputSetting";
+import { ConfirmHighRiskSetting } from "./ConfirmHighRiskSetting";
 import { ConcurrentSetting } from "./ConcurrentSetting";
 import { TabGroupsPermission } from "./TabGroupsPermission";
 import { THEMES, themeNames, useTheme } from "../theme/themes";
@@ -30,15 +31,17 @@ export function App() {
   const runtimeChanged = (profileId: string, runtime: "started" | "stopped") => chrome.runtime.sendMessage({ kind: "profiles-changed", profileId, runtime }).catch(() => {});
   const refresh = async () => { const data = await bridgeRequest("profile.list"); setProfiles(data.profiles ?? []); setDefaultId(data.defaultProfileId ?? ""); };
   useEffect(() => {
-    let active = true;
+    let active = true, connectionRevision = 0;
     void chrome.storage.local.get("bridgeUrl").then(value => { if (active && typeof value.bridgeUrl === "string") setUrl(value.bridgeUrl); }).catch(error => { if (active) setError(String(error)); });
-    void chrome.runtime.sendMessage({ kind: "get-conn-status" }).then((value: ConnStatus | undefined) => { if (active && value) setStatus(value); }).catch(() => {});
-    const listener = (message: { kind?: string; status?: ConnStatus }) => { if (message.kind === "conn-status" && message.status) setStatus(message.status); };
+    const initialRevision = connectionRevision;
+    void chrome.runtime.sendMessage({ kind: "get-conn-status" }).then((value: ConnStatus | undefined) => { if (active && value && connectionRevision === initialRevision) setStatus(value); }).catch(() => {});
+    const listener = (message: { kind?: string; status?: ConnStatus }) => { if (message.kind === "conn-status" && message.status) { connectionRevision++; setStatus(message.status); } };
     chrome.runtime.onMessage.addListener(listener); return () => { active = false; chrome.runtime.onMessage.removeListener(listener); };
   }, []);
   useEffect(() => {
     let active = true;
     if (status.state === "connected") void refresh().catch(error => { if (active) setError(error instanceof Error ? error.message : String(error), codeOf(error)); });
+    else { setProfiles([]); setDefaultId(""); setDeletingId(null); }
     return () => { active = false; };
   }, [status.state]);
   // Pairing is the only thing an unpaired page can do, so the code field takes the cursor.
@@ -79,10 +82,10 @@ export function App() {
         const envCount = Array.isArray(profile.envKeys) ? profile.envKeys.length : 0;
         const meta = [profile.kind, profile.id === defaultId ? "기본" : "", profile.hasPassword ? "비밀번호 저장됨" : "", envCount ? `환경변수 ${envCount}개` : ""].filter(Boolean).join(" · ");
         return <li key={profile.id}><div><strong>{profile.name}</strong> <span>{meta}</span><small>{profile.directory}</small></div><div className="row profile-actions">
-        <button type="button" disabled={busy} onClick={() => { setForm(formFromProfile(blank, profile as unknown as Record<string, unknown>)); setEditing(true); setMakeDefault(profile.id === defaultId); focusProfileForm(); }}>편집</button>
-        <button type="button" disabled={busy} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.ensure", { profileId: profile.id }); if (info.state !== "ready") throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다."); await runtimeChanged(profile.id, "started"); setNotice(`${profile.name}: 준비됨 · OpenCode ${info.version ?? "버전 정보 없음"}`); })}>시작·연결 확인</button>
-        <button type="button" disabled={busy} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.stop", { profileId: profile.id }); if (info.stopped) await runtimeChanged(profile.id, "stopped"); setNotice(info.stopped ? "Bridge가 시작한 서버를 종료했습니다." : "종료할 소유 서버가 없습니다. 기존 외부 서버는 유지됩니다."); })}>서버 중지</button>
-        <button type="button" disabled={busy} onClick={() => setDeletingId(profile.id)}>삭제</button>
+        <button type="button" disabled={busy || !connected} onClick={() => { setForm(formFromProfile(blank, profile as unknown as Record<string, unknown>)); setEditing(true); setMakeDefault(profile.id === defaultId); focusProfileForm(); }}>편집</button>
+        <button type="button" disabled={busy || !connected} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.ensure", { profileId: profile.id }); if (info.state !== "ready") throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다."); await runtimeChanged(profile.id, "started"); setNotice(`${profile.name}: 준비됨 · OpenCode ${info.version ?? "버전 정보 없음"}`); })}>시작·연결 확인</button>
+        <button type="button" disabled={busy || !connected} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.stop", { profileId: profile.id }); if (info.stopped) await runtimeChanged(profile.id, "stopped"); setNotice(info.stopped ? "Bridge가 시작한 서버를 종료했습니다." : "종료할 소유 서버가 없습니다. 기존 외부 서버는 유지됩니다."); })}>서버 중지</button>
+        <button type="button" disabled={busy || !connected} onClick={() => setDeletingId(profile.id)}>삭제</button>
       </div>
       {deletingId === profile.id && <div className="inline-confirm" role="group" aria-label="프로필 삭제 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDeletingId(null); } }}><p>프로필 '{profile.name}'을 삭제할까요? 기존 OpenCode 설정·대화는 유지됩니다.</p><div className="row profile-actions"><button type="button" className="stop" disabled={busy} onClick={() => { setDeletingId(null); void run(async () => { await bridgeRequest("profile.delete", { profileId: profile.id }); if (editing && form.id === profile.id) { setForm(blank); setEditing(false); } await chrome.runtime.sendMessage({ kind: "profiles-changed", profileId: profile.id }).catch(() => {}); await refresh(); setNotice("프로필을 삭제했습니다."); }); }}>삭제 확인</button><button type="button" autoFocus onClick={() => setDeletingId(null)}>취소</button></div></div>}
       </li>;
@@ -103,6 +106,7 @@ export function App() {
     <BookmarksPermission />
     <ConcurrentSetting />
     <TrustedInputSetting />
+    <ConfirmHighRiskSetting />
     <AdvancedSetting />
     <WebMcpSetting />
     <CodeModeSetting connected={connected} />

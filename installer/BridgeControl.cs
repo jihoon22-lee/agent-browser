@@ -186,29 +186,57 @@ namespace AgentBrowser.Installer {
                     var request=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(new Uri(uri,isV2?"/api/session/active":"/session/status"));
                     request.Proxy=null;request.AllowAutoRedirect=false;request.Timeout=5000;request.ReadWriteTimeout=5000;
                     request.Headers["Authorization"]="Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(username+":"+password));
-                    using(var response=(System.Net.HttpWebResponse)request.GetResponse())
-                    using(var reader=new StreamReader(response.GetResponseStream())) {
-                        if(response.StatusCode!=System.Net.HttpStatusCode.OK)throw new IOException();
-                        var root=NativeIO.Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string,object>;
-                        if(root==null)throw new IOException();
-                        Dictionary<string,object> statuses;
-                        if(isV2) {
-                            object dataObj;
-                            if(!root.TryGetValue("data",out dataObj)||!(dataObj is Dictionary<string,object>))throw new IOException();
-                            statuses=(Dictionary<string,object>)dataObj;
-                        } else {
-                            statuses=root;
+                    try {
+                        using(var response=(System.Net.HttpWebResponse)request.GetResponse())
+                        using(var reader=new StreamReader(response.GetResponseStream())) {
+                            if(response.StatusCode!=System.Net.HttpStatusCode.OK)throw new IOException();
+                            var root=NativeIO.Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string,object>;
+                            if(root==null)throw new IOException();
+                            Dictionary<string,object> statuses;
+                            if(isV2) {
+                                object dataObj;
+                                if(!root.TryGetValue("data",out dataObj)||!(dataObj is Dictionary<string,object>))throw new IOException();
+                                statuses=(Dictionary<string,object>)dataObj;
+                            } else {
+                                statuses=root;
+                            }
+                            foreach(var status in statuses.Values) {
+                                var value=status as Dictionary<string,object>;object type;
+                                if(value==null||!value.TryGetValue("type",out type)||!(type is string)||(string)type!="idle")throw new IOException();
+                            }
                         }
-                        foreach(var status in statuses.Values) {
-                            var value=status as Dictionary<string,object>;object type;
-                            if(value==null||!value.TryGetValue("type",out type)||!(type is string)||(string)type!="idle")throw new IOException();
-                        }
+                    } catch(System.Net.WebException ex) {
+                        if(ex.Status==System.Net.WebExceptionStatus.ConnectFailure&&IsRecordedLauncherDead(record,profile))continue;
+                        throw;
                     }
                 }
             } catch(Exception) {
                 // Do not include URLs, server payloads or credentials in UI errors.
                 throw new IOException("OpenCode 작업이 진행 중이거나 유휴 상태를 확인할 수 없습니다. 작업을 마친 뒤 다시 시도하거나 관리 프로필을 중지하세요. 업데이트와 런타임 중지를 시작하지 않았습니다.");
             }
+        }
+        static bool IsRecordedLauncherDead(Dictionary<string,object> record,Dictionary<string,object> profile) {
+            if(!String.Equals(profile["kind"] as string,"windows",StringComparison.OrdinalIgnoreCase))return false;
+            object launcherObj;
+            if(!record.TryGetValue("launcher",out launcherObj)||!(launcherObj is Dictionary<string,object>))return false;
+            var launcher=(Dictionary<string,object>)launcherObj;
+            object pidObj;
+            if(!launcher.TryGetValue("pid",out pidObj)||pidObj==null)return false;
+            int pid;
+            try{pid=Convert.ToInt32(pidObj);}catch{return false;}
+            if(pid<=0)return false;
+            try {
+                using(var proc=Process.GetProcessById(pid)) {
+                    if(proc.HasExited)return true;
+                    object createdObj;
+                    if(launcher.TryGetValue("created",out createdObj)&&createdObj!=null) {
+                        long expectedTicks=Convert.ToInt64(createdObj);
+                        if(expectedTicks>0&&proc.StartTime.ToFileTimeUtc()!=expectedTicks)return true;
+                    }
+                    return false;
+                }
+            } catch(ArgumentException) { return true; }
+            catch { return false; }
         }
         public static List<string> StopRuntimes(InstallState state,List<string> stopped=null) {
             NativeIO.PlainPath(state.DataDir);

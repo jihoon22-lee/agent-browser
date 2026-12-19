@@ -1,3 +1,4 @@
+import { frameSource } from '../protocol/overlay';
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
 import { isDebugKind } from './debug-reads';
@@ -7,7 +8,7 @@ import type { SessionStore, Outcome } from './dedupe';
 import type { ChromeApi, FrameInfo } from './chrome-api';
 import { frameRouter } from './frames';
 import { elementPicker } from './element-picker';
-import { RefTable } from '../content/refs';
+import { RefTable, snapshotToken } from '../content/refs';
 import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
@@ -115,7 +116,7 @@ function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
     return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
 }
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean,confirmHighRisk?:()=>boolean) {
     const frames = frameRouter(api, store), running = new Map<string, Running>();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -126,17 +127,28 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     const writes=new Map<number,Promise<unknown>>();
     /** A link click may still be committing the next document; read the page it produced. Wait for
      * the commit, then give subresources only a short grace: slow ads must not delay a readable DOM. */
-    async function settled(tabId: number, ms: number, signal: AbortSignal) {
-        const deadline = Date.now() + Math.min(ms, 6000);
+    async function settled(tabId: number, ms: number, run: Running) {
+        const signal = run.controller.signal;
+        const deadline = Date.now() + within(run, Math.min(ms, 6000));
         let committedAt: number | undefined;
         while (Date.now() < deadline) {
             const tab = await getTab(api, tabId);
             if (tab.status === 'complete' && !tab.pendingUrl) return;
-            if (!tab.pendingUrl && (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).some(f => f.frameId === 0)) {
+            const topFrame = !tab.pendingUrl ? (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0) : undefined;
+            if (topFrame) {
+                if (frames.installed(tabId, topFrame)) {
+                    const remaining = deadline - Date.now();
+                    if (remaining <= 0) return;
+                    const probe = await onPage(run, () => api.sendToFrame(tabId, topFrame, { kind: 'ready-state' }), false, Math.min(200, remaining))
+                        .catch(() => { aborted(signal); return undefined; }) as { readyState?: unknown } | undefined;
+                    // An unresponsive frame must not accumulate outstanding readiness messages.
+                    if (!probe) return;
+                    if (probe?.readyState === 'interactive' || probe?.readyState === 'complete') return;
+                }
                 committedAt ??= Date.now();
                 if (Date.now() - committedAt >= 1500) return;
             } else committedAt = undefined;
-            await interruptible(new Promise(r => setTimeout(r, 100)), signal);
+            await interruptible(new Promise(r => setTimeout(r, Math.min(100, deadline - Date.now()))), signal);
         }
     }
     /** Hard navigation destroys the document before it can reply. A replaced document right after
@@ -165,6 +177,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     async function send(tabId: number, frame: FrameInfo, method: string, params: Record<string, unknown>, run: Running) {
         await check(run.req, run.controller.signal);
         const tracksTabs = ['browser.click','browser.press'].includes(run.req.method);
+        const mayNavigate = tracksTabs || ['browser.upload', 'browser.select', 'browser.fill'].includes(run.req.method);
         const inputState = async (before: boolean) => {
             try {
                 const value = await interruptible(onPage(run, () => api.sendToFrame(tabId,frame,{kind:'input-state'})),run.controller.signal) as { document?: unknown; epoch?: unknown } | undefined;
@@ -179,7 +192,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         };
         const inputBefore = tracksTabs ? await inputState(true) : null;
         const startUrl = tracksTabs ? (await api.tabsGet(tabId).catch(() => undefined))?.url : undefined;
-        if(tracksTabs && frame.frameId!==0)
+        if (mayNavigate && frame.frameId !== 0)
             run.sourceTopDocument=(await interruptible(frames.list(tabId),run.controller.signal)).find(f=>f.frameId===0)?.documentId;
         // Off by default: only an enabled, attached debugger turns the content command into trusted input.
         if ((tracksTabs || (advanced?.enabled() && WRITE.has(run.req.method))) && (frame.frameId === 0 || advanced?.enabled()) && trusted && await trusted.ensure(tabId).catch(() => false)) params = { ...params, trusted: true, ...(advanced?.enabled()?{trustedFrames:true}:{}) };
@@ -190,7 +203,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (WRITE.has(run.req.method)) { advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true; }
         const dispatchTime = Date.now();
         const tabs = tracksTabs ? trackCreatedTabs(api,tabId,frame.frameId,run.controller.signal) : undefined;
-        let response: { ok?: boolean; result?: ActionResult; error?: RpcError } | undefined;
+        let response: { ok?: boolean; result?: ActionResult; error?: RpcError; frameHit?: number } | undefined;
         run.frame=frame;
         try {
             // A page blocked by alert/confirm/prompt never answers. Give up after the request's own wait
@@ -219,8 +232,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // navigation seen now was not caused by it (a lost reply after delivery is a different error).
             if (!(e instanceof ProtocolError) && undelivered(e))
                 throw new ProtocolError('STALE_ELEMENT', 'The page changed before the command reached it; nothing was done. Take a fresh snapshot.', 'safe', { executed: false });
-            // An upload's change handler may submit or navigate too.
-            if ((tracksTabs || run.req.method === 'browser.upload') && await navigatedAway(tabId, frame, run.sourceTopDocument))
+            // An upload, select or fill change handler may submit or navigate too.
+            if (mayNavigate && await navigatedAway(tabId, frame, run.sourceTopDocument))
                 return { executed: true, verified: { navigated: true, urlChanged: true } };
             if (e instanceof ProtocolError)
                 throw e;
@@ -231,41 +244,129 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (!response?.ok) {
             tabs?.dispose();
             const e = response?.error as RpcError | undefined;
-            if (e)
-                throw new ProtocolError(e.code, e.message, e.retry, e.details);
+            if (e) {
+                const enriched = await enrichIframeOverlay(e, tabId, frame, run, response?.frameHit);
+                throw new ProtocolError(enriched.code, enriched.message, enriched.retry, enriched.details);
+            }
             throw new ProtocolError('INTERNAL', 'Invalid content response.');
         }
-        if(response?.result?.verified?.dialogPending||response?.result?.verified?.incomplete||response?.result?.verified?.inputRecoveryRequired){tabs?.dispose();return response.result;}
+        const stripInternal = (value: ActionResult | undefined): ActionResult | undefined => {
+            if (!value) return value;
+            const { observedMs: _o, quietChanged: _q, ...clean } = value;
+            return clean;
+        };
+        if(response?.result?.verified?.dialogPending||response?.result?.verified?.incomplete||response?.result?.verified?.inputRecoveryRequired){tabs?.dispose();return stripInternal(response.result);}
         if (tabs) {
             // Only Chrome lifecycle metadata may claim a new tab; content replies
             // cannot nominate arbitrary user tabs as an action's descendants.
-            const {openedTabs:_ignored,openedTabWarnings:_warnings,...result} = response.result ?? {};
-            const children = await tabs.finish();
+            const rawObserved = typeof response.result?.observedMs === 'number' && Number.isFinite(response.result.observedMs) ? response.result.observedMs : undefined;
+            const {openedTabs:_ignored,openedTabWarnings:_warnings,observedMs:_obs,...result} = response.result ?? {};
+            const graceMs = rawObserved !== undefined ? Math.max(0, 100 - rawObserved) : 100;
+            const finishStart = Date.now();
+            const children = await tabs.finish(graceMs);
+            const finishElapsed = Math.max(0, Date.now() - finishStart);
             if (children.openedTabs?.length) {
                 // Check through the entire observation/load interval, even after
                 // the action response. A user action in this frame is ambiguous.
                 const inputAfter = await inputState(false);
                 aborted(run.controller.signal);
-                if (!inputBefore || inputBefore !== inputAfter) return {...effective(result),openedTabWarnings:[
+                if (!inputBefore || inputBefore !== inputAfter) return stripInternal({...effective(result),openedTabWarnings:[
                     ...(children.openedTabWarnings ?? []),
                     ...children.openedTabs.map(tab => ({tabId:tab.tabId,reason:inputBefore && inputAfter ? 'user-intervention' : 'source-unavailable'})),
-                ]};
+                ]});
             }
             const confirmed = children.openedTabs?.length ? {...effective(result),...children} : {...result,...children};
-            if (tracksTabs) run.confirmed = confirmed;
-            return run.req.params.waitFor ? confirmed : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined).then(withEffect);
+            if (tracksTabs) run.confirmed = stripInternal(confirmed);
+            const observedPostDelivery = rawObserved !== undefined ? rawObserved + finishElapsed : undefined;
+            return run.req.params.waitFor ? stripInternal(confirmed) : lateNavigation(tabId, startUrl, confirmed, run.controller.signal, method === "click" ? dispatchTime : undefined, observedPostDelivery).then(r => stripInternal(withEffect(r)));
         }
-        return run.req.params.waitFor ? response.result : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(withEffect);
+        return run.req.params.waitFor ? stripInternal(response.result) : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(r => stripInternal(withEffect(r)));
+    }
+    /** The original src can now belong to a sibling. Check the actual hit in the
+     * parent and the child's place among its siblings on both sides of the read. */
+    async function enrichIframeOverlay(error: RpcError, tabId: number, parent: FrameInfo, run: Running, frameHit?: number): Promise<RpcError> {
+        if (error.code !== 'ELEMENT_NOT_INTERACTABLE' || run.controller.signal.aborted || frameHit === undefined) return error;
+        const details = error.details as Record<string, unknown> | undefined;
+        const cover = details?.coveredBy as Record<string, unknown> | undefined;
+        if (!cover || (Array.isArray(cover.controls) && cover.controls.length)) return error;
+        const src = typeof cover.iframeSrc === 'string' ? frameSource(cover.iframeSrc) : undefined;
+        const place = (frame: FrameInfo, hit?: number): Promise<number> => onPage(run,
+            () => api.sendToFrame(tabId, frame, { kind: 'overlay-place', frameHit: hit }), false, 1500);
+        const currentChild = async (index: number, expected?: FrameInfo) => {
+            const live = await onPage(run, () => frames.list(tabId), false, 1500);
+            if (!live.some(f => f.frameId === parent.frameId && f.documentId === parent.documentId)) return;
+            const matches = live.filter(f => f.parentFrameId === parent.frameId &&
+                (src ? frameSource(f.url) === src : isWeb(f.url) || f.url === 'about:blank' || f.url === 'about:srcdoc'));
+            if (src && matches.length !== 1) return;
+            if (expected) {
+                const same = matches.find(f => f.frameId === expected.frameId && f.documentId === expected.documentId);
+                if (same && !same.errorOccurred && await place(same) === index && await place(parent, frameHit) === index) return same;
+                return;
+            }
+            // A single candidate may need injection. For pages with many children,
+            // ask only existing receivers for their position, in bounded groups.
+            const single = matches.length === 1 ? matches[0] : undefined;
+            if (single && !single.errorOccurred && !frames.installed(tabId, single))
+                await onPage(run, () => frames.inject(tabId, single), false, 1500);
+            const receivers = matches.filter(f => !f.errorOccurred && frames.installed(tabId, f));
+            let found: FrameInfo | undefined;
+            for (let offset = 0; offset < receivers.length; offset += 16) {
+                const group = receivers.slice(offset, offset + 16);
+                const positions = await Promise.all(group.map(f => place(f)));
+                for (const [i, frame] of group.entries()) {
+                    if (positions[i] !== index) continue;
+                    if (found) return;
+                    found = frame;
+                }
+            }
+            return found;
+        };
+        try {
+            const index = await place(parent, frameHit);
+            if (!Number.isSafeInteger(index) || index < 0) return error;
+            const child = await currentChild(index);
+            if (!child) return error;
+            const snapshotId = await store.nextSnapshotId();
+            const operationId = String(run.req.params.operationId);
+            const snap = await onPage(run, () => api.sendToFrame(tabId, child, {
+                kind: 'cmd', method: 'snapshot', overlay: true, overlayIndex: index,
+                params: { operationId, generation: run.req.params.generation, requestId: run.req.id, snapshotId,
+                    frameId: child.frameId, includeText: false, maxChars: 200, maxElements: 48, offset: 0 },
+            }), false, 1500);
+            if (!snap?.ok || !Array.isArray(snap.result?.elements)) return error;
+            const elements: {ref: string; role: string; name: string; disabled?: boolean}[] = snap.result.elements;
+            const frameRef = `s${snapshotToken(snapshotId)}f${child.frameId}`;
+            const controls = elements.filter(el => {
+                const parsed = typeof el?.ref === 'string' && RefTable.parse(el.ref);
+                return parsed && parsed.snapshotId === snapshotId && parsed.frameId === child.frameId
+                    && !el.disabled && ['button', 'clickable', 'link'].includes(el.role);
+            }).sort((a, b) => Number(b.role === 'button') - Number(a.role === 'button')).slice(0, 8)
+                .map(({ref, role, name}) => ({ ref, role, name: name ?? '', frameId: child.frameId, frameRef }));
+            if (!controls.length || !await currentChild(index, child)) return error;
+            await check(run.req, run.controller.signal);
+            await store.bind(snapshotId, [{ ...child, tabId, operationId }]);
+            return {
+                ...error,
+                message: "Target is covered by an iframe. Inspect details.coveredBy.controls. Only dismiss if authorized. Do not assume consent. Then snapshot to verify the target.",
+                details: { ...details, recovery: 'inspect-controls', coveredBy: { ...cover, controls } },
+            };
+        } catch {
+            aborted(run.controller.signal);
+            return error;
+        }
     }
     /** A script may navigate a moment after the click's own observation window closed. Only a
      * reply that saw no change at all is checked, and only for this observable tab condition. */
-    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal, dispatchedAt?: number): Promise<ActionResult | undefined> {
+    async function lateNavigation(tabId: number, startUrl: string | undefined, result: ActionResult | undefined, signal: AbortSignal, dispatchedAt?: number, observedPostDelivery?: number): Promise<ActionResult | undefined> {
         const verified = result?.verified;
         if (startUrl === undefined || !watchesLateNavigation(result)) return result;
-        // Include the DOM observation and new-tab grace in the click window. Do
-        // not deduct debugger transit, or time spent waiting on a page dialog.
-        const overlap = dispatchedAt !== undefined && !verified?.trusted
-            ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0;
+        // Include the post-delivery DOM observation and new-tab grace in the click window.
+        // Using observedPostDelivery applies accurately to both DOM and trusted clicks
+        // without ever deducting debugger transit or time spent waiting on a page dialog.
+        const overlap = observedPostDelivery !== undefined
+            ? Math.min(500, Math.max(0, observedPostDelivery))
+            : (dispatchedAt !== undefined && !verified?.trusted
+                ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0);
         const deadline = Date.now() + LATE_NAVIGATION_MS - overlap;
         while (!signal.aborted) {
             const tab = await api.tabsGet(tabId).catch(() => undefined);
@@ -578,7 +679,11 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 run.confirmed = opened;
                 return waitInOpenedTab(created.id, expected, run, opened);
             }
-            const result = await send(tabId, frame, req.method.slice('browser.'.length), file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl } : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS } : p, run);
+            const baseParams = file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl }
+                : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS }
+                : p;
+            const clickParams = req.method === 'browser.click' && confirmHighRisk?.() ? { ...baseParams, confirmHighRisk: true } : baseParams;
+            const result = await send(tabId, frame, req.method.slice('browser.'.length), clickParams, run);
             if(result?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;
             return expected ? waitForConditions(tabId,frame,expected,run,result,tab.url) : result;
@@ -631,7 +736,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 claimed = true;
             }
             if (req.method === 'browser.snapshot' && typeof req.params.settleMs === 'number')
-                await settled(Number(req.params.tabId), req.params.settleMs, controller.signal);
+                await settled(Number(req.params.tabId), req.params.settleMs, run);
             const result = await interruptible(dispatch(run), controller.signal);
             if (claimed)
                 await store.saveResult(req.id, { ok: true, result });

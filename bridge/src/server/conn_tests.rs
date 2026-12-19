@@ -115,3 +115,16 @@ async fn abort_notifies_the_operation_owner_after_selection_has_changed() {
         );
     }
 }
+
+#[tokio::test]
+async fn pending_begins_does_not_abort_live_task_before_finish() {
+    let pending = PendingBegins::new();
+    pending.reserve("req-1".into(), "rpc-1".into());
+    assert!(pending.is_current("req-1", "rpc-1"));
+    let task = tokio::spawn(async { tokio::time::sleep(Duration::from_secs(5)).await });
+    pending.attach_handle("req-1", "rpc-1", task.abort_handle());
+    assert!(!task.is_finished());
+    pending.finish("req-1", "rpc-1");
+    assert!(!pending.is_current("req-1", "rpc-1"));
+    task.abort();
+}
