@@ -136,12 +136,14 @@ const files = args.flatMap((a, i) => a === '-f' ? [args[i + 1]] : []);
 for (const file of files) if (!fs.existsSync(file)) process.exit(3);
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 if (args[0] === 'run' && mode === 'hang') sleep(60000);
+if (mode === 'partial' && files[0] === 'image-3.png') process.exit(1);
 if (mode === 'image-fail' && files[0] === 'image-1.png') process.exit(1);
 if (mode === 'image-fail' && files.length) sleep(300);
 const limited = path.join(__dirname, 'limited');
 if ((mode === 'rate-always' || (mode === 'rate-once' && !fs.existsSync(limited))) && files.length) { fs.writeFileSync(limited, '1'); console.log(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { statusCode: 429, message: 'rate limit' } } })); process.exit(fs.existsSync(path.join(__dirname, 'exit-1')) ? 1 : 0); }
 let text;
 if (system.startsWith('You are an expert tasked')) text = '**Key Points**:\\n1. Open the item\\n2. Read the price';
+else if (system.startsWith('You are an expert evaluator') && mode === 'partial') text = '**Reasoning**: original image\\n**Score**: 4';
 else if (system.startsWith('You are an expert evaluator')) text = '**Reasoning**: Image ' + files.join(',') + ' via ' + config.model + '\\n**Score**: ' + (prompt.includes('Task') ? (files[0].endsWith('-2.png') ? 2 : 5) : 1);
 else {
   if (mode === 'crash') { console.error('boom from ' + config.providers.synthvendor.settings.baseURL); process.exit(1); }
@@ -322,5 +324,51 @@ test('a resumed run submits only images recorded by the completed attempt, in ca
   for (const invalid of [[{ file: 'missing.jpg' }], [{ file: '../step-1.jpg' }], [{ file: 'step-1.jpg' }, { file: 'step-1.jpg' }], [null]]) {
     await assert.rejects(judge(invalid), /Invalid trajectory/);
   }
+  assert.deepEqual(readdirSync(f.tmp), []);
+});
+
+test('resuming a failed judgement reuses only intact replies to identical requests and always asks for a verdict', async t => {
+  const f = fixture(t);
+  const cli = fileURLToPath(new URL('./judge.mjs', import.meta.url));
+  const output = join(f.runDir, 'judge.json');
+  const attempt = async (mode, task = 'Find X.') => {
+    writeFileSync(join(f.bin, 'mode'), mode);
+    writeFileSync(join(f.runDir, 'result.json'), JSON.stringify({ taskId: 't1', task, actions: ['Open'] }));
+    const args = [cli, '--run', f.runDir, '--opencode', f.opencode, '--global-config', f.globalConfig, '--concurrency', '1', '--resume-steps'];
+    const env = { PATH: process.env.PATH, TMPDIR: f.tmp, AB_MODEL: model, AB_PERMITTED_PROVIDER: 'synthvendor' };
+    const start = existsSync(join(f.bin, 'calls.log')) ? f.calls().length : 0;
+    const result = await run(process.execPath, args, { env }).catch(error => error);
+    assert.equal(result.code ?? 0, mode === 'ok' ? 0 : 1);
+    assertClean(result.stdout);
+    const text = readFileSync(output, 'utf8');
+    assertClean(text);
+    const calls = f.calls().slice(start);
+    assert.equal(calls.filter(c => c.args[0] === 'debug').length, 2, 'isolation checked even on resume');
+    return { result: JSON.parse(text), runs: calls.filter(c => c.args[0] === 'run').length };
+  };
+  const first = await attempt('partial');
+  assert.equal(first.result.status, 'error');
+  assert.equal(first.runs, 4);
+  // The second image changed since the failed attempt, under its original name.
+  writeFileSync(f.screenshots[1], 'changed synthetic image');
+  const second = await attempt('ok');
+  assert.equal(second.result.status, 'success');
+  assert.equal(second.runs, 3, 'replaced image, missing image, final verdict');
+  assert.deepEqual(second.result.reused, ['key-points', 'image-1.jpg']);
+  assert.deepEqual(second.result.images.map(i => i.score), [4, 2, 5]);
+  assert.equal(second.result.partial, undefined);
+
+  const next = await attempt('partial');
+  assert.equal(next.runs, 4, 'a completed verdict is not a checkpoint');
+  next.result.partial.find(step => step.step === 'image-1.jpg').text = 'unexpected edit';
+  writeFileSync(output, JSON.stringify(next.result));
+  assert.equal((await attempt('partial')).runs, 2, 'edited reply and missing image');
+  assert.equal((await attempt('ok', 'Find Y.')).runs, 5, 'a different prompt invalidates every step');
+  await attempt('partial');
+  writeFileSync(f.globalConfig, readFileSync(f.globalConfig, 'utf8') + '\n');
+  assert.equal((await attempt('ok')).runs, 5, 'changing the model configuration invalidates every step');
+  const redacted = await attempt('crash');
+  assert.deepEqual(redacted.result.partial.map(r => r.step), ['key-points'], 'do not reuse replies that needed redaction');
+  assert.equal((await attempt('ok')).runs, 4);
   assert.deepEqual(readdirSync(f.tmp), []);
 });

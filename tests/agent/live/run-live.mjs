@@ -162,7 +162,7 @@ async function judgeTask({ taskId }) {
   const judged = await readJson(join(taskDir, 'judge.json'));
   if (judged && judged.status !== 'error') return;
   // Two images at a time per task, two tasks at a time: the permitted model is shared with other measurements.
-  const args = [join(ROOT, 'tests/agent/live/judge.mjs'), '--run', taskDir, '--opencode', process.env.AB_OPENCODE, '--concurrency', '2', ...(process.env.AB_GLOBAL_CONFIG ? ['--global-config', process.env.AB_GLOBAL_CONFIG] : [])];
+  const args = [join(ROOT, 'tests/agent/live/judge.mjs'), '--run', taskDir, '--resume-steps', '--opencode', process.env.AB_OPENCODE, '--concurrency', '2', ...(process.env.AB_GLOBAL_CONFIG ? ['--global-config', process.env.AB_GLOBAL_CONFIG] : [])];
   await spawnLogged(args, process.env, join(taskDir, 'judge.log'));
   const verdict = await readJson(join(taskDir, 'judge.json'));
   console.log(`judge ${taskId}: ${verdict?.status ?? 'no judge.json (see judge.log)'}`);
