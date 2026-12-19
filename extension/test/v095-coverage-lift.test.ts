@@ -415,3 +415,139 @@ describe("OpenCodeV2Adapter and DoctorChecks coverage lift", () => {
     expect(rows[1]).toMatchObject({ label: "OpenCode API 버전 · 기본 환경", status: "warning" });
   });
 });
+
+describe("advanced capture and dialog recovery", () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  function fixture() {
+    const h = makeAdvancedHarness();
+    const active = {id:"op1",generation:1,tabs:[1]};
+    const input = vi.fn(async () => ({required:false,pending:false}));
+    const adv = advancedBrowser(h.api,h.debug,h.trusted,() => true,async () => true,async () => true,() => active,input);
+    const params = {tabId:1,operationId:"op1",generation:1};
+    const signal = new AbortController().signal;
+    const handle = (method:string, more:Record<string,unknown> = {}) =>
+      adv.handle(req(method,{...params,...more}),signal,vi.fn());
+    const ask = async (type:string) => {
+      let finish!: () => void;
+      const waiting = adv.race(req("browser.click",params,"click"),() => new Promise(resolve => { finish = () => resolve({}); }));
+      h.emit(1,"Page.javascriptDialogOpening",{type});
+      await waiting;
+      finish();
+      return adv.pending(1)!.dialogId;
+    };
+    return {h,adv,input,handle,ask};
+  }
+
+  it.each(["width","height"])("retries a read once the debugger stops changing %s", async dimension => {
+    vi.useFakeTimers();
+    const {h,handle} = fixture();
+    let shots = 0;
+    h.debugSend.mockImplementation(async (_tab,method) => {
+      if (method !== "Page.captureScreenshot") return {};
+      if (++shots === 1) h.setGeom({[dimension]:525});
+      return {data:"AAAA"};
+    });
+    const result = handle("browser.screenshot");
+    await vi.advanceTimersByTimeAsync(1200);
+    await expect(result).resolves.toMatchObject({scope:"viewport",geometry:{[dimension]:525}});
+    expect(shots).toBe(2);
+  });
+
+  it("bounds resize retries, rejects scrolling and never stores a continuously moving viewport", async () => {
+    vi.useFakeTimers();
+    const {h,handle} = fixture();
+    let shots = 0;
+    h.debugSend.mockImplementation(async (_tab,method) => {
+      if (method !== "Page.captureScreenshot") return {};
+      h.setGeom({width:800+(++shots)});
+      return {data:"AAAA"};
+    });
+    const unstable = expect(handle("browser.screenshot")).rejects.toMatchObject({code:"STALE_ELEMENT"});
+    await vi.advanceTimersByTimeAsync(2200);
+    await unstable;
+    expect(shots).toBe(4);
+    h.debugSend.mockImplementation(async (_tab,method) => {
+      if (method === "Page.captureScreenshot") { h.setGeom({scrollX:22}); shots++; }
+      return {data:"AAAA"};
+    });
+    const moved = expect(handle("browser.screenshot")).rejects.toMatchObject({code:"STALE_ELEMENT"});
+    await vi.advanceTimersByTimeAsync(600);
+    await moved;
+    expect(shots).toBe(5);
+    let width = 500;
+    const interval = setInterval(() => h.setGeom({width:width++}),30);
+    const resizing = expect(handle("browser.screenshot")).rejects.toThrow(/resizing/);
+    await vi.advanceTimersByTimeAsync(1700);
+    clearInterval(interval);
+    await resizing;
+    expect(shots).toBe(5);
+  });
+
+  it("checks dimensions before capture and closes a decoded image that exceeds its declared bounds", async () => {
+    vi.useFakeTimers();
+    const {h,handle} = fixture();
+    h.setGeom({dpr:5});
+    const huge = expect(handle("browser.screenshot")).rejects.toMatchObject({code:"INVALID_PARAMS"});
+    await vi.advanceTimersByTimeAsync(600);
+    await huge;
+    expect(h.debugSend.mock.calls.some(c => c[1] === "Page.captureScreenshot")).toBe(false);
+    h.setGeom({dpr:1});
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap",vi.fn(async () => ({width:4000,height:3000,close})));
+    const decoded = expect(handle("browser.screenshot")).rejects.toThrow(/8 million/);
+    await vi.advanceTimersByTimeAsync(600);
+    await decoded;
+    expect(close).toHaveBeenCalledOnce();
+    await expect(handle("browser.other")).rejects.toMatchObject({code:"INVALID_PARAMS"});
+  });
+
+  it("refuses a second response to uncertain dialog input and clears an already closed dialog", async () => {
+    const {h,adv,ask,handle} = fixture();
+    const first = await ask("confirm");
+    await expect(handle("browser.dialog",{dialogId:first,accept:true,text:"unexpected"})).rejects.toMatchObject({code:"INVALID_PARAMS"});
+    h.debugSend.mockRejectedValueOnce(Error("No dialog open"));
+    await expect(handle("browser.dialog",{dialogId:first,accept:false})).rejects.toMatchObject({code:"STALE_ELEMENT"});
+    expect(adv.pending(1)).toBeUndefined();
+    const dialogId = await ask("prompt");
+    await expect(handle("browser.dialog",{dialogId,accept:true,text:"x".repeat(4001)})).rejects.toMatchObject({code:"INVALID_PARAMS"});
+    h.debugSend.mockRejectedValueOnce(Error("Connection lost"));
+    await expect(handle("browser.dialog",{dialogId,accept:true,text:"답변"})).rejects.toMatchObject({code:"EXECUTION_UNKNOWN"});
+    expect(adv.pending(1)?.state).toBe("uncertain");
+    await expect(handle("browser.dialog",{dialogId,accept:true})).rejects.toMatchObject({code:"BROWSER_BUSY"});
+    expect(h.debugSend).toHaveBeenCalledTimes(2);
+    h.emit(1,"Page.javascriptDialogClosed");
+    expect(await adv.recover(1)).toBe(true);
+  });
+
+  it("surfaces lost automatic alert replies and keeps manual responses scoped to their owner", async () => {
+    const {h,adv,ask,handle} = fixture();
+    h.debugSend.mockRejectedValueOnce(Error("Connection lost"));
+    await ask("alert");
+    expect(adv.pending(1)?.state).toBe("uncertain");
+    await expect(handle("browser.screenshot")).rejects.toMatchObject({code:"BROWSER_BUSY"});
+    await expect(handle("browser.dialog",{operationId:"other",action:"list"})).resolves.toEqual({dialogs:[]});
+    adv.forgetOperation("op1");
+    expect(adv.pending(1)).toBeUndefined();
+    h.emit(2,"Page.javascriptDialogOpening",{type:"prompt"});
+    expect(adv.pending(2)).toBeUndefined();
+    h.emit(1,"Page.javascriptDialogOpening",{type:"prompt"});
+    const dialogId = adv.pending(1)!.dialogId;
+    await expect(handle("browser.dialog",{dialogId,accept:true})).rejects.toMatchObject({code:"FORBIDDEN_METHOD"});
+  });
+
+  it("reports outstanding input cleanup instead of inferring it from the dialog response", async () => {
+    const {h,ask,input,handle} = fixture();
+    input.mockResolvedValueOnce({required:true,pending:true}).mockRejectedValueOnce(Error("unavailable"));
+    const dialogId = await ask("prompt");
+    await expect(handle("browser.dialog",{dialogId,accept:true,text:"ok"})).resolves.toMatchObject({
+      verified:{dialogAnswered:true,inputRecoveryRequired:true,inputCleanupPending:true,gestureIncomplete:true},
+    });
+    expect(h.debugSend).toHaveBeenCalledWith(1,"Page.handleJavaScriptDialog",{accept:true,promptText:"ok"});
+    h.emit(1,"Page.javascriptDialogClosed");
+    const other = await ask("confirm");
+    await expect(handle("browser.dialog",{dialogId:other,accept:false})).resolves.toMatchObject({
+      verified:{dialogAnswered:true,inputRecoveryUnknown:true},
+    });
+  });
+});
