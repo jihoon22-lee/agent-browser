@@ -127,8 +127,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     const writes=new Map<number,Promise<unknown>>();
     /** A link click may still be committing the next document; read the page it produced. Wait for
      * the commit, then give subresources only a short grace: slow ads must not delay a readable DOM. */
-    async function settled(tabId: number, ms: number, signal: AbortSignal) {
-        const deadline = Date.now() + Math.min(ms, 6000);
+    async function settled(tabId: number, ms: number, run: Running) {
+        const signal = run.controller.signal;
+        const deadline = Date.now() + within(run, Math.min(ms, 6000));
         let committedAt: number | undefined;
         while (Date.now() < deadline) {
             const tab = await getTab(api, tabId);
@@ -136,13 +137,18 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const topFrame = !tab.pendingUrl ? (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0) : undefined;
             if (topFrame) {
                 if (frames.installed(tabId, topFrame)) {
-                    const probe = await api.sendToFrame(tabId, topFrame, { kind: 'ready-state' }).catch(() => undefined) as { readyState?: unknown } | undefined;
+                    const remaining = deadline - Date.now();
+                    if (remaining <= 0) return;
+                    const probe = await onPage(run, () => api.sendToFrame(tabId, topFrame, { kind: 'ready-state' }), false, Math.min(200, remaining))
+                        .catch(() => { aborted(signal); return undefined; }) as { readyState?: unknown } | undefined;
+                    // An unresponsive frame must not accumulate outstanding readiness messages.
+                    if (!probe) return;
                     if (probe?.readyState === 'interactive' || probe?.readyState === 'complete') return;
                 }
                 committedAt ??= Date.now();
                 if (Date.now() - committedAt >= 1500) return;
             } else committedAt = undefined;
-            await interruptible(new Promise(r => setTimeout(r, 100)), signal);
+            await interruptible(new Promise(r => setTimeout(r, Math.min(100, deadline - Date.now()))), signal);
         }
     }
     /** Hard navigation destroys the document before it can reply. A replaced document right after
@@ -704,7 +710,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 claimed = true;
             }
             if (req.method === 'browser.snapshot' && typeof req.params.settleMs === 'number')
-                await settled(Number(req.params.tabId), req.params.settleMs, controller.signal);
+                await settled(Number(req.params.tabId), req.params.settleMs, run);
             const result = await interruptible(dispatch(run), controller.signal);
             if (claimed)
                 await store.saveResult(req.id, { ok: true, result });

@@ -1137,6 +1137,22 @@ describe('a page that stops answering', () => {
     expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive' } });
     expect(outcome().error.message).toContain('dialog');
   });
+  it('bounds an unanswered ready-state probe and proceeds once a committed page is readable', async () => {
+    const w = world(), h = createHandlers(w.api, memorySessionStore());
+    await h(request('browser.snapshot'));
+    w.tabs.get(1)!.status = 'loading';
+    const base = w.api.sendToFrame;
+    let probes = 0;
+    w.api.sendToFrame = (id, frame, msg: any) => {
+      if (msg.kind === 'ready-state') { probes++; return new Promise(() => {}); }
+      return base(id, frame, msg);
+    };
+    const outcome = await settle(h(request('browser.snapshot', { settleMs: 350, replyWithinMs: 1000 })));
+    await vi.advanceTimersByTimeAsync(410);
+    expect(probes).toBe(1);
+    expect(outcome().value).toMatchObject({loading:true});
+  });
+
   it('answers a follow-up snapshot inside the Bridge budget, settle wait included', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     stuck(w, 'snapshot');
