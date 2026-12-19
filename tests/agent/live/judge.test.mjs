@@ -306,3 +306,21 @@ test('the CLI judges one result folder and writes a scrubbed judge.json next to 
   assert.deepEqual(judged.images.map(image => image.file), ['step-1.jpg', 'step-2.png', 'step-10.png'], 'natural order');
   assert.deepEqual(readdirSync(f.tmp), []);
 });
+
+test('a resumed run submits only images recorded by the completed attempt, in capture order', async t => {
+  const f = fixture(t);
+  const cli = fileURLToPath(new URL('./judge.mjs', import.meta.url));
+  const judge = async screenshots => {
+    writeFileSync(join(f.runDir, 'result.json'), JSON.stringify({ taskId: 't1', task: 'Find X.', actions: ['Open'], screenshots }));
+    await run(process.execPath, [cli, '--run', f.runDir, '--opencode', f.opencode, '--global-config', f.globalConfig],
+      { env: { PATH: process.env.PATH, TMPDIR: f.tmp, AB_MODEL: model, AB_PERMITTED_PROVIDER: 'synthvendor' } });
+    return JSON.parse(readFileSync(join(f.runDir, 'judge.json'), 'utf8')).images.map(i => i.file);
+  };
+  // The interrupted attempt left an extra frame in the same trajectory folder.
+  assert.deepEqual(await judge([{ file: 'step-10.png' }, { file: 'step-1.jpg' }]), ['step-10.png', 'step-1.jpg']);
+  assert.deepEqual(await judge([]), []);
+  for (const invalid of [[{ file: 'missing.jpg' }], [{ file: '../step-1.jpg' }], [{ file: 'step-1.jpg' }, { file: 'step-1.jpg' }], [null]]) {
+    await assert.rejects(judge(invalid), /Invalid trajectory/);
+  }
+  assert.deepEqual(readdirSync(f.tmp), []);
+});

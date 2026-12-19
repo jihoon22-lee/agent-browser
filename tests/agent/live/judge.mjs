@@ -292,6 +292,23 @@ export function writeJudgeFile(path, value, scrub) {
 }
 
 const IMAGE = /\.(png|jpe?g)$/i;
+async function trajectoryNames(folder, screenshots) {
+  const files = await readdir(folder, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const available = new Set(files.filter(f => f.isFile() && IMAGE.test(f.name)).map(f => f.name));
+  // Older result files have no capture log. A new, shorter attempt may leave
+  // images from an interrupted attempt in the folder, even when it took none.
+  if (screenshots === undefined) return [...available].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  if (!Array.isArray(screenshots)) throw new Error('Invalid trajectory capture log');
+  return screenshots.map(shot => {
+    const name = typeof shot === 'string' ? shot : shot?.file;
+    if (!available.delete(name)) throw new Error('Invalid trajectory image, missing file or duplicate');
+    return name;
+  });
+}
+
 let scrubMain = text => String(text);
 async function main() {
   const { values } = parseArgs({ options: {
@@ -306,7 +323,7 @@ async function main() {
   const scrub = scrubMain = createScrubber(secretsFor(readPermittedProvider(values['global-config'], model), model));
   const dir = resolve(values.run);
   const run = JSON.parse(await readFile(join(dir, 'result.json'), 'utf8'));
-  const names = (await readdir(join(dir, 'trajectory')).catch(() => [])).filter(name => IMAGE.test(name)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const names = await trajectoryNames(join(dir, 'trajectory'), run.screenshots);
   const result = await judgeTask({ task: run.task, actions: run.actions ?? [], answer: run.answer, includeAnswer: !values['no-answer'], screenshots: names.map(name => join(dir, 'trajectory', name)), opencode: values.opencode, globalConfig: values['global-config'], model, permittedProvider: values['permitted-provider'], concurrency: Number(values.concurrency), timeoutMs: Number(values['timeout-ms']) });
   writeJudgeFile(join(dir, 'judge.json'), { taskId: run.taskId, judgedAt: new Date().toISOString(), ...result }, scrub);
   console.log(scrub(JSON.stringify({ taskId: run.taskId, status: result.status, images: result.images.length, used: result.used.length, calls: result.calls, ...(result.error ? { error: result.error } : {}) })));

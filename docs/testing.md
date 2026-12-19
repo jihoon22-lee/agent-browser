@@ -282,7 +282,7 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 ```
 
 결과 폴더는 `result.json`(`taskId`, `task`, `actions`: 문자열 목록, `answer`)과 `trajectory/*.png|jpg`(이름의 숫자 순서가 궤적 순서)로 되어 있고,
-판정은 같은 폴더의 `judge.json`에 쓴다. 모델 호출은 각각 별도의 `opencode run --standalone`이다. 위 격리 방식을 그대로 쓰되
+실행기가 `result.json`에 `screenshots`를 남긴 경우에는 그 목록에 기록된 파일만 촬영 순서로 판정한다. 중단된 실행의 이미지가 더 남아 있어도 제외한다. 목록에 누락된 파일이나 중복이 있으면 판정 요청을 보내지 않는다. 판정은 같은 폴더의 `judge.json`에 쓴다. 모델 호출은 각각 별도의 `opencode run --standalone`이다. 위 격리 방식을 그대로 쓰되
 `judge` 에이전트 하나만 두고 MCP 서버 없이 모든 권한을 거부한다. 판정 모델은 벤치마크 공식 판정 모델이 아니라
 허용된 모델이다. 그래서 이 수치는 공개 leaderboard 수치와 직접 비교할 수 없다.
 
