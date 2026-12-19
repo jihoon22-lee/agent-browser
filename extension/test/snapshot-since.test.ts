@@ -1,5 +1,5 @@
 import { takeSnapshot, type FrameSnapshot } from "../src/content/snapshot";
-import { resetRegistry, resolveRef } from "../src/content/refs";
+import { baselineOf, resetRegistry, resolveRef } from "../src/content/refs";
 
 const opts = { frameId: 0, maxChars: 4000, offset: 0, checkLayout: false };
 let next = 100;
@@ -179,4 +179,35 @@ it("reads and tracks the displayed option label in a snapshot, query and diff", 
   expect(snap({query:"South"}).elements).toHaveLength(1);
   document.querySelectorAll("option")[1]!.label = "North-east";
   expect(snap({since:first.snapshotId}).elements).toMatchObject([{change:"changed",options:["South","North-east"]}]);
+});
+
+it("keeps detailed baseline records only for published or carried refs on a long page", () => {
+  document.body.innerHTML = Array.from({ length: 80 }, (_, i) => `<button>Action ${i}</button>`).join("");
+  const first = snap({ maxElements: 3 });
+  expect(baselineOf(first.snapshotId, 0)?.entries).toHaveLength(3);
+  const next = snap({ since: first.snapshotId, maxElements: 2 });
+  expect(next.diff).toMatchObject({ added: 77, unchanged: 3, removedTotal: 0 });
+  expect(next.limits).toContain("since-unshown-added");
+  expect(baselineOf(next.snapshotId, 0)?.entries).toHaveLength(5);
+  const controls = document.querySelectorAll("button");
+  controls[0]!.remove();
+  controls[4]!.remove();
+  controls[60]!.remove();
+  const last = snap({ since: next.snapshotId });
+  expect(last.diff).toMatchObject({ added: 74, unchanged: 3, removedTotal: 2 });
+  expect(last.diff?.removed.map(item => item.name)).toEqual(["Action 0", "Action 4"]);
+});
+
+it("reads nested shadow text without allocating a list of all document elements", () => {
+  document.body.innerHTML = '<section></section>';
+  const root = document.querySelector("section")!.attachShadow({ mode: "open" });
+  root.innerHTML = "<div>Outer</div>";
+  root.querySelector("div")!.attachShadow({ mode: "open" }).innerHTML = "<button>Deep</button>";
+  const query = vi.spyOn(document, "querySelectorAll");
+  try {
+    const page = snap();
+    expect(page.text.content).toContain("Deep");
+    expect(page.elements).toMatchObject([{ name: "Deep", inShadow: true }]);
+    expect(query).not.toHaveBeenCalledWith("*");
+  } finally { query.mockRestore(); }
 });

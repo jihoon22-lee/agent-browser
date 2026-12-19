@@ -112,7 +112,9 @@ function readPage(doc: Document) {
     // Normalized once per root, and only if it holds a shadow host: not once per chunk per host.
     let padded: string | undefined;
     const ancestors = () => padded ??= ` ${normalize(ancestorText)} `;
-    for (const host of root.querySelectorAll("*")) {
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const host = node as Element;
       if (!host.shadowRoot) continue;
       hasShadow = true;
       if (!isRendered(host, { checkLayout: false })) continue;
@@ -264,10 +266,11 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     : base ? (base.text === null ? page : diffLines(base.text, page))
     : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
     : page;
-  // Every element this snapshot counts, whatever page of them it returns, for a later `since`.
-  // `shown` holds the entries of the listed elements, in the order of `nodes`.
-  const entries: BaselineEntry[] = [], shown: BaselineEntry[] = [];
-  const before = base ? new Map(base.entries.flatMap(entry => { const node = entry.node.deref(); return node ? [[node, entry] as const] : []; })) : undefined;
+  // Null marks counted but unpublished controls. Keep removal metadata only
+  // for refs the model received, without retaining or dereferencing DOM nodes.
+  const known = new WeakMap<Element, BaselineEntry | null>();
+  const entries = new Set<BaselineEntry>(), shown: BaselineEntry[] = [];
+  let visible = 0;
   const seen = new Set<BaselineEntry>(), carried = new Set<string>();
   const counts = { added: 0, changed: 0, unchanged: 0 };
   const focused = deepActiveElement(document);
@@ -318,27 +321,23 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       ? el.checkVisibility({ checkVisibilityCSS: true })
       : isRendered(el, { checkLayout: o.checkLayout, cache: styleCache });
     if (!shownInLayout) return;
-    // Hidden-by-budget and filtered entries have no ref. A later diff can
-    // only report them as added, so only fingerprint a shown or compared ref.
-    const entry: BaselineEntry = { node: new WeakRef(el), print: 0 };
-    const print = () => fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
-    if (entries.length < BASELINE_ELEMENTS) entries.push(entry);
-    let change: SnapElement["change"];
-    if (before) {
-      const was = before.get(el);
-      if (was) seen.add(was);
-      // Unchanged means it looks the same and the ref the model holds for it still resolves. An element
-      // that snapshot counted but did not list (past a limit or offset, outside a query, cut for size)
-      // has no ref: the model has not seen it, so it is added.
-      if (was?.ref) entry.print = print();
-      if (was?.ref && was.print === entry.print && refResolves(was.ref)) {
-        Object.assign(entry, { ref: was.ref, role: was.role, name: was.name });
-        carried.add(was.ref);
-        counts.unchanged++;
-        return;
+    if (++visible < BASELINE_ELEMENTS) known.set(el, null);
+    let change: SnapElement["change"], print: number | undefined;
+    if (base) {
+      const was = base.known.get(el);
+      if (was) {
+        seen.add(was);
+        print = fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
+        if (was.print === print && refResolves(was.ref)) {
+          known.set(el, was);
+          entries.add(was);
+          carried.add(was.ref);
+          counts.unchanged++;
+          return;
+        }
       }
-      change = was?.ref ? "changed" : "added";
-      if (was && !was.ref) limits.add("since-unshown-added");
+      change = was ? "changed" : "added";
+      if (was === null) limits.add("since-unshown-added");
       counts[change]++;
     }
     // Match only what a snapshot would show: a password value must not become a search oracle.
@@ -392,15 +391,17 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       budgetFull = true; limits.add("snapshot-size-limited"); return;
     }
     usedChars += encoded.length + 24; usedBytes += itemBytes;
-    if (change !== "changed") entry.print = print();
+    print ??= fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
     e.ref = table.add(el, records, names);
-    Object.assign(entry, { ref: e.ref, role: e.role, name: e.name });
+    const entry = { print, ref: e.ref, role: e.role, name: e.name };
+    known.set(el, entry);
+    entries.add(entry);
     elements.push(e); nodes.push(el); shown.push(entry);
   }, false, skipSubtree);
-  if (base && before) {
-    const removed = base.entries.filter(entry => entry.ref && !seen.has(entry));
+  if (base) {
+    const removed = base.entries.filter(entry => !seen.has(entry));
     result.diff = { since: o.since!, ...counts, removedTotal: removed.length,
-      removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref!, role: entry.role ?? "", name: entry.name ?? "" })) };
+      removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref, role: entry.role, name: entry.name })) };
     // Refs reported as still valid stay resolvable while this snapshot is kept.
     for (const ref of carried) { const owner = tableOfRef(ref); if (owner) table.carried.add(owner); }
     if (table.carried.size) result.carried = [...table.carried].map(owner => owner.snapshotId);
@@ -462,7 +463,10 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       lo = 1;
     }
     // Refs cut here were never shown: a later diff must not treat them as known.
-    for (const entry of shown.slice(lo)) Object.assign(entry, { ref: undefined, role: undefined, name: undefined });
+    for (let i = lo; i < shown.length; i++) {
+      known.set(nodes[i]!, null);
+      entries.delete(shown[i]!);
+    }
     elements.length = lo;
     nodes.length = lo;
     shown.length = lo;
@@ -474,7 +478,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   result.elementsNextOffset = result.elementsTruncated ? next : null;
   if (!query && !base) table.nextOffset = result.elementsNextOffset;
   result.limits = [...limits];
-  if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: !skipText && page.length <= BASELINE_TEXT ? page : null };
+  if (visible < BASELINE_ELEMENTS) table.baseline = { known, entries: [...entries], text: !skipText && page.length <= BASELINE_TEXT ? page : null };
   registerTable(table);
   return result;
 }
