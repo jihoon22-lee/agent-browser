@@ -436,22 +436,21 @@ pub(super) const IGNORED_REF: &str = "ignoredRef";
 
 /// The form of an element ref a snapshot gives: `s<snapshot id, base 36>f<frame>e<element>`.
 pub(super) fn element_ref(text: &str) -> bool {
+    element_frame(text).is_some()
+}
+
+/// The snapshot token is base 36, so the final delimiters identify the frame and element.
+pub(super) fn element_frame(text: &str) -> Option<&str> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let Some((rest, element)) = text
-        .strip_prefix('s')
-        .and_then(|rest| rest.rsplit_once('e'))
-    else {
-        return false;
-    };
-    let Some((snapshot, frame)) = rest.rsplit_once('f') else {
-        return false;
-    };
-    digits(element)
+    let (rest, element) = text.strip_prefix('s')?.rsplit_once('e')?;
+    let (snapshot, frame) = rest.rsplit_once('f')?;
+    (digits(element)
         && digits(frame)
         && !snapshot.is_empty()
         && snapshot
             .bytes()
-            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
+    .then_some(frame)
 }
 
 /// Arguments whose meaning is plain are read that way instead of refused: a refusal costs the model a

@@ -32,7 +32,15 @@ impl Listing {
                     .as_array()
                     .is_some_and(|limits| limits.iter().any(|l| l == "snapshot-size-limited"))
         };
-        let top_complete = data["framesTruncated"] != true
+        let child_errors_only = match &data["frameErrors"] {
+            Value::Null => true,
+            Value::Array(errors) => errors
+                .iter()
+                .all(|error| error["frameId"].as_u64().is_some_and(|id| id > 0)),
+            _ => false,
+        };
+        let top_complete = child_errors_only
+            && data["framesTruncated"] != true
             && !frames.iter().any(cut)
             && frames.iter().any(|f| f["frameId"] == 0);
         let complete = top_complete && data["frameErrors"].as_array().is_none_or(Vec::is_empty);
@@ -104,7 +112,8 @@ pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, R
         .copied()
         .filter(|e| name(e).contains(&wanted))
         .collect();
-    let is_top_frame = |e: &Value| e["ref"].as_str().is_some_and(|r| r.contains("f0e"));
+    let is_top_frame =
+        |e: &Value| e["ref"].as_str().and_then(super::validate::element_frame) == Some("0");
     match (exact.as_slice(), containing.as_slice()) {
         ([one], _) if listing.complete || (listing.top_complete && is_top_frame(one)) => {
             Ok((*one).clone())
@@ -598,6 +607,25 @@ mod tests {
             "{}",
             none.message
         );
+    }
+
+    #[test]
+    fn the_top_frame_exception_requires_an_actual_top_frame_ref_and_only_child_errors() {
+        // "f0e" can be part of the base-36 snapshot id, before the real frame separator.
+        let mut snapshot = json!({
+            "frames": [
+                {"frameId": 0, "elements": [{"ref":"sf0e1f0e1", "name":"Main"}]},
+                {"frameId": 4, "elements": [{"ref":"sf0e1f4e1", "name":"Other"}]}
+            ],
+            "frameErrors": [{"frameId": 7}]
+        });
+        let listing = Listing::from_snapshot(&snapshot);
+        assert!(pick(&listing, "browser_click", "Main").is_ok());
+        assert!(pick(&listing, "browser_click", "Other").is_err());
+        snapshot["frameErrors"] = json!([{"frameId": 0}]);
+        assert!(pick(&Listing::from_snapshot(&snapshot), "browser_click", "Main").is_err());
+        snapshot["frameErrors"] = json!([{}]);
+        assert!(pick(&Listing::from_snapshot(&snapshot), "browser_click", "Main").is_err());
     }
 
     #[test]
