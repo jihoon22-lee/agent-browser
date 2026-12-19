@@ -10,7 +10,7 @@ using System.Windows.Forms;
 namespace AgentBrowser.Installer {
     internal sealed partial class SetupForm {
         async Task DetectExtension(){
-            if(page!=4||detecting||IsDisposed||Disposing)return;detecting=true;bool advance=false;
+            if(page!=4||detecting||IsDisposed||Disposing||!detect.Enabled)return;detecting=true;bool advance=false;
             try{
                 // Never hash every installed file on the UI thread per tick: the page verified the
                 // installation when it opened. Without that result, verify once in the background.
@@ -27,8 +27,13 @@ namespace AgentBrowser.Installer {
                     detectionBridgeStarted=true;
                     try{await Task.Run(()=>BridgeControl.Start(state));}
                     catch(Exception startError){
-                        if(page==4&&!IsDisposed&&!Disposing&&extensionDetected.ForeColor!=Notice.Good)
-                            extensionDetected.Text="자동 감지용 Bridge 시작을 확인하지 못했습니다("+Friendly.Message(startError)+"). [다음]을 눌러 직접 연결할 수 있습니다.";
+                        if(page==4&&!IsDisposed&&!Disposing&&Object.ReferenceEquals(detectionState,state)){
+                            // A later status command could hold the executable open while waiting
+                            // on an occupied port. Next retries explicitly, and reentry restarts the timer.
+                            detect.Stop();
+                            if(extensionDetected.ForeColor!=Notice.Good)
+                                extensionDetected.Text="자동 감지용 Bridge 시작을 확인하지 못했습니다("+Friendly.Message(startError)+"). [다음]을 눌러 직접 연결할 수 있습니다.";
+                        }
                         return;
                     }
                     if(page!=4||IsDisposed||Disposing)return;

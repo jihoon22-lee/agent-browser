@@ -262,8 +262,15 @@ namespace AgentBrowser.Installer {
      try{using(var form=new SetupForm(new[]{"--no-discover","--no-browser-launch","--install-dir",root})){
       form.Show();Invoke(form,"OpenSetup");
       Assert(Field<Panel>(form,"ConnectionPanel").Visible,"the Chrome step did not open after a failed Bridge start");
+      int statusCalls=0;var status=form.BridgeStatus;
+      form.BridgeStatus=state=>{Interlocked.Increment(ref statusCalls);return status(state);};
       int before=BridgeControl.Starts;for(int tick=0;tick<3;tick++)Invoke(form,"DetectExtension");
       Assert(BridgeControl.Starts==before+1,"each detection tick started the Bridge again: "+(BridgeControl.Starts-before));
+      Assert(statusCalls==0,"a later detection tick polled the occupied port after startup failed");
+      Assert(Field<Label>(form,"ExtensionDetected").Text.Contains("다음"),"the manual retry was not explained");
+      blocker.Stop();Invoke(form,"PreparePairing");
+      Assert(Field<Panel>(form,"PairingPanel").Visible,"explicit retry did not reopen pairing after the port was freed");
+      Until(()=>Field<Label>(form,"PairingCode").Text!="",30,"explicit retry did not issue a code");
       form.Close();
      }}finally{blocker.Stop();}
     }finally{Uninstall(root);}
