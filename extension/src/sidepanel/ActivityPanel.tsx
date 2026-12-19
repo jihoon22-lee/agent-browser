@@ -57,8 +57,13 @@ export function ActivityPanel({
       <div><dt>조건 대기 합계</dt><dd>{a.waits ? duration(a.waitMs,a.measuredWaits) : "대기 없음"}</dd></div>
       <div><dt>실패 후 재확인</dt><dd>{display(a.rechecked)}회</dd></div>
       <div><dt>{wholeSession ? "전체 세션" : "불러온 기록"} 토큰</dt><dd>{display(tokens)}</dd></div>
+      {a.latency.calls.measured > 0 && <div><dt>호출 중앙값</dt><dd>{duration(a.latency.calls.p50Ms!,1)}</dd></div>}
+      {a.latency.calls.measured > 0 && <div><dt>호출 p95</dt><dd>{duration(a.latency.calls.p95Ms!,1)}</dd></div>}
+      {a.latency.waits.measured > 0 && <div><dt>대기 중앙값</dt><dd>{duration(a.latency.waits.p50Ms!,1)}</dd></div>}
+      {a.latency.waits.measured > 0 && <div><dt>대기 p95</dt><dd>{duration(a.latency.waits.p95Ms!,1)}</dd></div>}
     </dl>
     <p className="muted">{a.calls ? "시간 기록이 있는 호출 " + a.measured + "/" + a.calls + "회" + (a.waits ? "와 개별 대기 " + a.measuredWaits + "/" + a.waits + "회" : "") + "를 합산했습니다." : "아직 집계할 브라우저 호출이 없습니다."} 코드 내부 호출은 보고된 상태만 집계합니다.</p>
+    {a.measured > 0 && <p className="muted">p95는 측정한 시간의 95%가 이 값 이하라는 뜻입니다.</p>}
     <p className="muted">재확인은 같은 요청의 같은 작업에서 실패 후 다시 읽거나 조건을 확인한 횟수입니다. 최종 완료 여부는 별도로 확인하세요.</p>
     {causes.length > 0 && <ul aria-label="실패 병목 분류">{causes.map(([name, n]) => <li key={name}>{name} · {n}회</li>)}</ul>}
     {errors.length > 0 && <ul aria-label="실패 원인별 횟수">{errors.map(([name,n])=><li key={name}>{name} · {n}회</li>)}</ul>}

@@ -160,3 +160,20 @@ it("includes every table in one tool result and escapes markup and command-like 
   expect(tablesToMarkdown(tables)).toContain("&lt;img src=x&gt;");
   expect(tablesToMarkdown(tables)).not.toMatch(/<b>|item\rorder|A\nB/);
 });
+
+it("reports nearest-rank latency percentiles, filters unknown sessions and keeps credentials out", () => {
+  const messages = [1,2,3,4,500].map((ms,i) => makeToolMsg("c"+i,"secret-session","browser_click",
+    {ok:true, tool:"browser_click",data:{text:"do not copy page data"}}, 1000, 1000+ms));
+  messages.push(makeToolMsg("w","secret-session","browser_wait",{ok:true, tool:"browser_wait"}, 10, 410));
+  messages.push(makeToolMsg("missing","secret-session","browser_wait",{ok:true, tool:"browser_wait"}, 30, 10));
+  const a = sessionActivity(messages,"secret-session");
+  const opts = {sessionId:"secret-session",apiVersion:"v2",wholeSession:false};
+  const bundle = maskedDiagnosticBundle(a,opts);
+  expect(bundle.summary.latency).toEqual({
+    calls:{measured:6,p50Ms:3,p95Ms:500},waits:{measured:1,p50Ms:400,p95Ms:400},
+  });
+  expect(bundle.byTool.find(t=>t.tool==="browser_click")).toMatchObject({p50Ms:3,p95Ms:500});
+  expect(JSON.stringify(bundle)).not.toMatch(/secret|do not copy/);
+  expect(formatDiagnosticMarkdown(a,opts)).toContain("p95");
+  expect(maskedDiagnosticBundle(sessionActivity([],"s"),opts).summary.latency.waits).toEqual({measured:0,p50Ms:null,p95Ms:null});
+});
