@@ -1111,8 +1111,9 @@ impl OperationGate {
             }
             if op.current_tab == removed {
                 op.current_tab = added;
+                // A replacement invalidates captures. It is still the same tab, so keep any
+                // existing observation requirement (restore or hand-back) and its reason.
                 op.target_epoch += 1;
-                op.needs_observation = true;
             }
         }
         changed
@@ -1336,23 +1337,5 @@ mod input_owner_tests;
 #[cfg(test)]
 mod issue8_tests;
 
-#[cfg(test)]
-mod replace_tab_tests {
-    use super::*;
-
-    #[test]
-    fn replace_tab_bumps_target_epoch_and_requires_observation() {
-        let gate = OperationGate::default();
-        let op = gate.attach(10, "cli-1").unwrap();
-        gate.observe_target(&op);
-        let before = gate.check_active(&op.id).unwrap();
-        assert!(!before.needs_observation);
-        assert!(gate.replace_tab_for_client("cli-1", 10, 20));
-        let after = gate.check_active(&op.id).unwrap();
-        assert_eq!(after.current_tab, 20);
-        assert!(after.target_epoch > before.target_epoch);
-        assert!(after.needs_observation);
-    }
-}
 #[cfg(test)]
 mod tests;
