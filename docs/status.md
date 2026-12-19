@@ -20,6 +20,8 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - Linux Chromium 156.0.8078.4에서 `564f619`의 기본 E2E 358건을 통과했다. 건너뛴 9건은 별도 프로필에서 다운로드·PDF 3건, 북마크 2건, BFCache 4건을 모두 통과했다. 뒤의 두 묶음은 `fc01245`로 실행했다. 두 빌드의 확장 파일은 모두 동일하다. `fc01245`에서 합성 과제의 정답·오답과 탭 준비 상태를 대조하는 검사 7건도 통과했다.
 - [PR #101 첫 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50466173530)에서 R26이 분리 전 저장소 키를 조회해 두 운영 체제에서 실패했다. 테스트가 실제 요청 저장 위치를 보도록 수정하고, 빌드와 단위 검사 및 Windows 설치 검사를 나눴다. [재검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50467988472)의 `0f3a1d3`에서 13개 작업이 모두 통과했다. 실행 생성부터 운영 체제별 필수 검사 완료까지 Linux 6분 36초, Windows 11분 35초였다. WSL 수정 뒤 [`18bd78a` 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50470141510)도 13개 모두 통과했고 Linux 5분 58초, Windows 13분 29초였다.
 - `f360c65`에서 스타일 캐시와 도구 대상 관련 테스트 189건, Chromium 6건을 통과했다. 대형 표의 지문 계산 테스트가 빌드·공개 웹 실행과 동시에 진행한 첫 전체 커버리지 검사에서 5초를 넘겼다. 같은 제한으로 관련 19건을 따로 실행하고 전체 검사를 워커 2개로 다시 실행해 모두 통과했다.
+- [모델 오류 처리와 판정 재개를 반영한 CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/50486182390)는 `eba0876`에서 13개 작업을 통과했다. Linux 6분 3초, Windows 12분 35초였다. 실행 기록에 GitHub가 Node 20용 작업을 Node 24로 바꿔 실행한다는 경고가 있었다.
+- [GitHub 전환 안내](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/)에 맞춰 외부 작업 7개를 Node 24를 지원하는 커밋에 고정했다. 각 릴리스와 일치하는 커밋과 `action.yml`을 확인하고 별칭을 포함한 35개 단계의 인수를 대조했다. [`ac1e914` 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50487480669)는 13개 작업이 모두 통과했고 해당 경고가 사라졌다. Linux 6분 27초, Windows 12분 21초였으며 Windows 패키지의 41개 파일 해시가 매니페스트와 일치했다. 확장 파일 18개는 로컬 검증본과 동일하다.
 
 ### 빌드 도구와 카드 입력 한도
 

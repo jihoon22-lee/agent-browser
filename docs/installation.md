@@ -68,11 +68,14 @@ GitHub Actions 없이 실행할 수 있다. 기본 출력은 `release/agent-brow
 
 ## 검증 명령
 
+저장소 루트에서 실행한다. 다른 위치에 빌드했다면 `$bridgeExe`를 해당 Windows 실행 파일의 경로로 바꾼다.
+
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\install\jsonc.tests.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\install\install.tests.ps1 -BridgeExe <Windows x64 exe> -WslDistribution Ubuntu
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\install\runtime-cleanup.tests.ps1 -BridgeExe <Windows x64 exe>
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\install\package.tests.ps1 -BridgeExe <Windows x64 exe>
+$bridgeExe = (Resolve-Path -LiteralPath '.\target\x86_64-pc-windows-msvc\release\browser-bridge.exe').Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\jsonc.tests.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\install.tests.ps1 -BridgeExe $bridgeExe -WslDistribution Ubuntu
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\runtime-cleanup.tests.ps1 -BridgeExe $bridgeExe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\package.tests.ps1 -BridgeExe $bridgeExe
 ```
 
 테스트는 고유한 임시 설치 위치·임시 Startup 디렉터리·합성 OpenCode 설정을 사용한다. 실제 사용자 Startup 및 전역 OpenCode 설정은 테스트 대상이 아니다. 설치·중복 실행·업데이트·제거·주석과 Unicode 경로·충돌·누락 파일·실패 rollback을 검증한다. 실행 결과는 상태 문서에서 별도로 기록한다.

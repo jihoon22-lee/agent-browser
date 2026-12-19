@@ -407,14 +407,17 @@ attach는 fixture wrapper의 argv/env 및 실제 backend 인증까지 검사하�
 
 설치 검증은 Windows PowerShell 5.1에서 수행한다. 각 테스트는 고유 임시 설치/Startup/설정 위치를 사용한다.
 
+저장소 루트에서 실행한다. 다른 위치에 빌드했다면 `$bridgeExe`를 해당 Windows 실행 파일의 경로로 바꾼다.
+
 ```powershell
-.\tests\install\jsonc.tests.ps1
-.\tests\install\install.tests.ps1 -BridgeExe <built-windows-exe> -WslDistribution Ubuntu
-.\tests\install\runtime-cleanup.tests.ps1 -BridgeExe <built-windows-exe>
-.\tests\install\package.tests.ps1 -BridgeExe <built-windows-exe>
+$bridgeExe = (Resolve-Path -LiteralPath '.\target\x86_64-pc-windows-msvc\release\browser-bridge.exe').Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\jsonc.tests.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\install.tests.ps1 -BridgeExe $bridgeExe -WslDistribution Ubuntu
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\runtime-cleanup.tests.ps1 -BridgeExe $bridgeExe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\package.tests.ps1 -BridgeExe $bridgeExe
 ```
 
-패키징은 `bash scripts/build-release-wsl.sh` 또는 Windows의 `scripts/build-release.ps1`로 수행한다.
+패키징은 `bash scripts/build-release-wsl.sh` 또는 Windows에서 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1`로 수행한다.
 출력은 ignored `release/`에 있고 배포 zip/manifest/SHA256/제3자 고지를 검사한다.
 실행 시 개발 도구·패키지 다운로드를 요구하지 않는다. 수동 Chrome 확장 로딩은 사용자 최초 1회 절차다.
 
