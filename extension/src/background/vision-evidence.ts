@@ -1,4 +1,4 @@
-import { nestedToolCalls } from '../sidepanel/tool-names';
+import { nestedToolCalls } from '../sidepanel/tool-names.ts';
 import type { UiMessage } from '../agents/types';
 /**
  * v1 MCP calls share a proxy. Correlate the exact running root tool row, not merely the selected model.
