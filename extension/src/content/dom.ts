@@ -78,12 +78,12 @@ function isStyleRendered(el: Element, cache?: StyleCache): boolean {
 
 /** Frameworks attach click handlers at the root, so a pointer cursor is often the only DOM
  * signal. Count only the outermost pointer region outside an existing control. */
-export function isPointerTarget(el: Element, cache?: StyleCache): boolean {
+export function isPointerTarget(el: Element, cache?: StyleCache, style?: CSSStyleDeclaration): boolean {
   const doc = el.ownerDocument;
   if (!(el instanceof HTMLElement || el instanceof SVGSVGElement) || el === doc.body || el === doc.documentElement) return false;
   // Reuse a style from subtree pruning without retaining the computed style
   // of every text leaf for the duration of a large snapshot.
-  if ((cache?.style.get(el) ?? getComputedStyle(el)).cursor !== "pointer") return false;
+  if ((style ?? cache?.style.get(el) ?? getComputedStyle(el)).cursor !== "pointer") return false;
   const parent = composedParent(el);
   if (parent && styleOf(parent, cache).cursor === "pointer") return false;
   // A card that holds its own button or link is acted on through that control.

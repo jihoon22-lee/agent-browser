@@ -161,3 +161,19 @@ it("does not let adjacent row text change case folding at a word boundary", () =
   document.body.innerHTML = '<ul><li><span>ΟΣ</span><div><button>Open</button></div></li></ul>';
   expect(takeSnapshot({...opts, query:"ΟΣ"}).elements.map(e => e.name)).toEqual(["Open"]);
 });
+
+it("reuses a container's style without retaining a style for every row in a native layout scan", async () => {
+  const dom = await import("../src/content/dom");
+  const cache = dom.createStyleCache();
+  vi.spyOn(dom, "createStyleCache").mockReturnValue(cache);
+  document.body.innerHTML = '<main>' + '<div><span>Row</span><button>Action</button></div>'.repeat(40)
+    + '<section style="cursor:pointer"><span>Details</span></section><span>Plain</span>'
+    + '<div style="display:none"><button>Hidden</button></div></main>';
+  for (const el of document.querySelectorAll("*")) el.checkVisibility = () => true;
+  const rows = [...document.querySelectorAll("main > div")];
+  const read = vi.spyOn(window, "getComputedStyle");
+  const result = takeSnapshot({ ...opts, checkLayout: true, maxElements: 2, includeText: false });
+  expect(result.elementsTotal).toBe(41);
+  expect(rows.slice(2).every(row => read.mock.calls.filter(([el]) => el === row).length === 1)).toBe(true);
+  expect(rows.slice(2).filter(row => cache.style.has(row))).toHaveLength(0);
+});

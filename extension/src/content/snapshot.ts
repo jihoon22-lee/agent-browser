@@ -230,31 +230,36 @@ function aroundMatch(line: string, query: string): string {
  * pass then needs only body.innerText, without another full document walk. */
 function snapshotControls(checkLayout: boolean, limits: Set<string>) {
   const styleCache = createStyleCache();
+  const visibility = { checkVisibilityCSS: true };
   const controls: { el: Element; pointer: boolean; inShadow: boolean }[] = [];
   let encounteredShadow = false;
+  // A style read for pruning is needed by the immediately following
+  // pointer check. Retain only the current row while traversing a large list.
+  let currentStyle: CSSStyleDeclaration | undefined;
   const skipSubtree = (el: Element) => {
+    currentStyle = undefined;
     if ((el as HTMLElement).hidden) return true;
     // Leaf visibility is checked at the point of use. A leaf has no subtree to prune.
     if (!el.firstElementChild && !el.shadowRoot) {
       const tag = el.tagName;
       if (tag !== "CANVAS" && tag !== "EMBED" && tag !== "OBJECT") return false;
     }
-    let cs = styleCache.style.get(el);
-    if (!cs) { cs = getComputedStyle(el); styleCache.style.set(el, cs); }
-    return cs.display === "none";
+    currentStyle = getComputedStyle(el);
+    return currentStyle.display === "none";
   };
   walkDeep(document, (el, inShadow) => {
     if (!encounteredShadow && el.shadowRoot) encounteredShadow = true;
-    if (el.tagName === "CANVAS") limits.add("canvas-content-not-readable");
-    if ((el.tagName === "EMBED" || el.tagName === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
+    const tag = el.tagName;
+    if (tag === "CANVAS") limits.add("canvas-content-not-readable");
+    if ((tag === "EMBED" || tag === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
     const interactive = isInteractive(el);
-    const isTable = !interactive && (el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
-    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
+    const isTable = !interactive && (tag === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
+    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache, currentStyle);
     if (!interactive && !isTable && !pointer) return;
     // Chrome checks both box generation and CSS visibility in one operation. Avoid
     // materializing DOMRectLists and retaining styles for every unlisted control.
     const shownInLayout = checkLayout && typeof el.checkVisibility === "function"
-      ? el.checkVisibility({ checkVisibilityCSS: true })
+      ? el.checkVisibility(visibility)
       : isRendered(el, { checkLayout, cache: styleCache });
     if (!shownInLayout) return;
     controls.push({ el, inShadow, pointer });
