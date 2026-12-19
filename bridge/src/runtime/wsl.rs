@@ -96,7 +96,31 @@ pub(super) async fn wsl_state(profile: &Profile, record: &RuntimeRecord) -> WslS
         &record.launcher,
     )
 }
-pub(super) fn wsl_forwarder(record: &RuntimeRecord) -> bool {
+/// While the server boots, wait for a cheap local hint before starting another
+/// wsl.exe inspection. A forwarded port never proves identity or readiness. The
+/// caller must still recheck the process group, socket, HTTP and MCP status.
+pub(super) async fn wait_for_wsl_probe<F, Fut>(poll: u32, listening: bool, mut forwarded: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    if poll > 6 {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    } else if listening {
+        // HTTP is up. Give the proxy time to connect without a full boot delay.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    } else {
+        // Recheck the owner even if the server exits before binding its port.
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if forwarded().await {
+                break;
+            }
+        }
+    }
+}
+
+pub(super) async fn wsl_forwarder(record: &RuntimeRecord) -> bool {
     #[cfg(windows)]
     {
         let Some(port) = reqwest::Url::parse(&record.base_url)
@@ -105,14 +129,18 @@ pub(super) fn wsl_forwarder(record: &RuntimeRecord) -> bool {
         else {
             return false;
         };
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        // A 32-bit view would name "Program Files (x86)"; WSL is installed in the native one.
-        let programs = std::env::var("ProgramW6432")
-            .or_else(|_| std::env::var("ProgramFiles"))
-            .unwrap_or_else(|_| "C:\\Program Files".into());
-        process::listeners(port)
-            .iter()
-            .any(|listener| wsl_relay_image(&listener.image, &root, &programs))
+        tokio::task::spawn_blocking(move || {
+            let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            // A 32-bit view would name "Program Files (x86)"; WSL is installed in the native one.
+            let programs = std::env::var("ProgramW6432")
+                .or_else(|_| std::env::var("ProgramFiles"))
+                .unwrap_or_else(|_| "C:\\Program Files".into());
+            process::listeners(port)
+                .iter()
+                .any(|listener| wsl_relay_image(&listener.image, &root, &programs))
+        })
+        .await
+        .unwrap_or(false)
     }
     #[cfg(not(windows))]
     {

@@ -653,12 +653,11 @@ impl Manager {
                 break false;
             }
             polls = polls.saturating_add(1);
-            tokio::time::sleep(Duration::from_millis(if profile.kind == Kind::Wsl {
-                if polls <= 6 { 350 } else { 800 }
+            if profile.kind == Kind::Wsl {
+                wait_for_wsl_probe(polls, inspection.listener, || wsl_forwarder(&record)).await;
             } else {
-                400
-            }))
-            .await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
         };
         let cleaned = self.stop_inner(profile).await.inspect_err(|err| tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed")).is_ok();
         // v2 refuses v1's `--pure` and exits at once, so a wrong guess may never answer the health check.
@@ -821,7 +820,7 @@ impl Manager {
             let state = wsl_state_code(code, &record.launcher);
             return Ok(Inspection {
                 owned: matches!(code, Some(0 | 20)),
-                listener: code == Some(0) && wsl_forwarder(record),
+                listener: code == Some(0) && wsl_forwarder(record).await,
                 state,
                 probe_code: code,
             });

@@ -1052,3 +1052,29 @@ fn invalid_test_profile_does_not_panic_or_persist_a_runtime() {
     );
     assert!(manager.store.read().unwrap().runtimes.is_empty());
 }
+
+#[tokio::test]
+async fn wsl_waits_for_a_forwarding_hint_only_while_the_listener_is_missing() {
+    let mut hints = 0;
+    wait_for_wsl_probe(1, false, || {
+        hints += 1;
+        std::future::ready(hints == 2)
+    })
+    .await;
+    assert_eq!(hints, 2);
+    wait_for_wsl_probe(2, true, || {
+        hints += 1;
+        std::future::ready(true)
+    })
+    .await;
+    assert_eq!(hints, 2, "an established listener needs an MCP check");
+    wait_for_wsl_probe(3, false, || {
+        hints += 1;
+        std::future::ready(false)
+    })
+    .await;
+    assert!(
+        (3..=16).contains(&hints),
+        "missing forwarder still triggers a bounded owner recheck"
+    );
+}
