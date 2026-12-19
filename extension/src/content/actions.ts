@@ -4,6 +4,7 @@ import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
 import { frameSource } from "../protocol/overlay";
+import { childPlace } from "./frame-place";
 import { accessibleName, composedClosest, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions, textCount } from "./wait";
@@ -54,6 +55,21 @@ function clickPoint(el:Element) {
 }
 
 type Point = { clientX: number; clientY: number };
+
+// A declarative src can be absent or left behind after a navigation. Correlate
+// only the last failed hit, in this document, without keeping detached DOM alive.
+let frameHitId = 0;
+let frameHit: { error: WeakRef<ProtocolError>; frame: WeakRef<HTMLIFrameElement>; point: Point; place: number } | undefined;
+export function frameHitFor(error: unknown): number | undefined {
+  return frameHit && error instanceof ProtocolError && frameHit.error.deref() === error ? frameHitId : undefined;
+}
+export function clearFrameHit() { frameHit = undefined; }
+export function coveringFramePlace(id: number): number {
+  if (!frameHit || id !== frameHitId) return -1;
+  const frame = frameHit.frame.deref();
+  if (!frame?.isConnected || topAt(frameHit.point) !== frame || childPlace(frame) !== frameHit.place) return -1;
+  return frameHit.place;
+}
 /** Several points per visible fragment: a badge or sticky bar over the center must not block the click. */
 function candidatePoints(el: Element): Point[] {
   const rects = [...el.getClientRects()].filter(r => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight);
@@ -145,8 +161,9 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
   points = candidatePoints(el);
   const centred = pick(points, () => true) ?? pick(labelPoints(), () => true);
   if (centred) return centred;
-  const top = points.map(point => topAt(point)).find((hit): hit is Element => hit !== null) ?? null;
-  if (top) {
+  for (const point of points) {
+    const top = topAt(point);
+    if (!top) continue;
     const coveringRef = findRef(top);
     // What covers a target is most often a consent banner or a dialog. Its own controls are what
     // gets it out of the way, and a snapshot may list them far from the target or past its limit.
@@ -158,7 +175,7 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     const iframeEl = top instanceof HTMLIFrameElement ? top : layer instanceof HTMLIFrameElement ? layer : null;
     const rect = iframeEl?.getBoundingClientRect();
     const iframeMeta = iframeEl && rect ? {
-      iframeSrc: frameSource(iframeEl.src),
+      iframeSrc: !iframeEl.hasAttribute("srcdoc") && iframeEl.getAttribute("src")?.trim() ? frameSource(iframeEl.src) : undefined,
       iframeRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       ...(iframeEl.title ? { iframeTitle: clipText(iframeEl.title, 80) } : {}),
     } : {};
@@ -167,9 +184,14 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
       : iframeEl
         ? "Covering element is an iframe. Check details.coveredBy.controls or child frames in browser_snapshot for dismiss controls."
         : "Inspect the layer and viewport in a fresh snapshot before acting.";
-    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
+    const error = new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
       { target, recovery:listed.length ? "inspect-controls" : "inspect-viewport",
         coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...iframeMeta, ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
+    if (top instanceof HTMLIFrameElement && !listed.length) {
+      frameHitId++;
+      frameHit = { error: new WeakRef(error), frame: new WeakRef(top), point, place: childPlace(top) };
+    }
+    throw error;
   }
   // Nothing is hit outside the viewport: the element could not be scrolled into it (fixed or
   // clipped off screen). A visually hidden native control is used through its label instead.

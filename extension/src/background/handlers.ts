@@ -203,7 +203,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if (WRITE.has(run.req.method)) { advanced?.clear(typeof run.req.params.operationId === 'string' ? run.req.params.operationId : undefined); run.started = true; }
         const dispatchTime = Date.now();
         const tabs = tracksTabs ? trackCreatedTabs(api,tabId,frame.frameId,run.controller.signal) : undefined;
-        let response: { ok?: boolean; result?: ActionResult; error?: RpcError } | undefined;
+        let response: { ok?: boolean; result?: ActionResult; error?: RpcError; frameHit?: number } | undefined;
         run.frame=frame;
         try {
             // A page blocked by alert/confirm/prompt never answers. Give up after the request's own wait
@@ -245,7 +245,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             tabs?.dispose();
             const e = response?.error as RpcError | undefined;
             if (e) {
-                const enriched = await enrichIframeOverlay(e, tabId, frame, run);
+                const enriched = await enrichIframeOverlay(e, tabId, frame, run, response?.frameHit);
                 throw new ProtocolError(enriched.code, enriched.message, enriched.retry, enriched.details);
             }
             throw new ProtocolError('INTERNAL', 'Invalid content response.');
@@ -282,29 +282,54 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         return run.req.params.waitFor ? stripInternal(response.result) : lateNavigation(tabId, startUrl, response.result, run.controller.signal).then(r => stripInternal(withEffect(r)));
     }
-    /** Only a unique direct child of the document that refused the click may contribute refs.
-     * A redirect, a duplicate URL or a detached frame calls for a new snapshot. */
-    async function enrichIframeOverlay(error: RpcError, tabId: number, parent: FrameInfo, run: Running): Promise<RpcError> {
-        if (error.code !== 'ELEMENT_NOT_INTERACTABLE' || run.controller.signal.aborted) return error;
+    /** The original src can now belong to a sibling. Check the actual hit in the
+     * parent and the child's place among its siblings on both sides of the read. */
+    async function enrichIframeOverlay(error: RpcError, tabId: number, parent: FrameInfo, run: Running, frameHit?: number): Promise<RpcError> {
+        if (error.code !== 'ELEMENT_NOT_INTERACTABLE' || run.controller.signal.aborted || frameHit === undefined) return error;
         const details = error.details as Record<string, unknown> | undefined;
         const cover = details?.coveredBy as Record<string, unknown> | undefined;
         if (!cover || (Array.isArray(cover.controls) && cover.controls.length)) return error;
         const src = typeof cover.iframeSrc === 'string' ? frameSource(cover.iframeSrc) : undefined;
-        if (!src) return error;
-        const currentChild = async () => {
+        const place = (frame: FrameInfo, hit?: number): Promise<number> => onPage(run,
+            () => api.sendToFrame(tabId, frame, { kind: 'overlay-place', frameHit: hit }), false, 1500);
+        const currentChild = async (index: number, expected?: FrameInfo) => {
             const live = await onPage(run, () => frames.list(tabId), false, 1500);
             if (!live.some(f => f.frameId === parent.frameId && f.documentId === parent.documentId)) return;
-            const matches = live.filter(f => f.parentFrameId === parent.frameId && frameSource(f.url) === src);
-            if (matches.length === 1 && !matches[0]!.errorOccurred) return matches[0];
+            const matches = live.filter(f => f.parentFrameId === parent.frameId &&
+                (src ? frameSource(f.url) === src : isWeb(f.url) || f.url === 'about:blank' || f.url === 'about:srcdoc'));
+            if (src && matches.length !== 1) return;
+            if (expected) {
+                const same = matches.find(f => f.frameId === expected.frameId && f.documentId === expected.documentId);
+                if (same && !same.errorOccurred && await place(same) === index && await place(parent, frameHit) === index) return same;
+                return;
+            }
+            // A single candidate may need injection. For pages with many children,
+            // ask only existing receivers for their position, in bounded groups.
+            const single = matches.length === 1 ? matches[0] : undefined;
+            if (single && !single.errorOccurred && !frames.installed(tabId, single))
+                await onPage(run, () => frames.inject(tabId, single), false, 1500);
+            const receivers = matches.filter(f => !f.errorOccurred && frames.installed(tabId, f));
+            let found: FrameInfo | undefined;
+            for (let offset = 0; offset < receivers.length; offset += 16) {
+                const group = receivers.slice(offset, offset + 16);
+                const positions = await Promise.all(group.map(f => place(f)));
+                for (const [i, frame] of group.entries()) {
+                    if (positions[i] !== index) continue;
+                    if (found) return;
+                    found = frame;
+                }
+            }
+            return found;
         };
         try {
-            const child = await currentChild();
+            const index = await place(parent, frameHit);
+            if (!Number.isSafeInteger(index) || index < 0) return error;
+            const child = await currentChild(index);
             if (!child) return error;
-            if (!frames.installed(tabId, child)) await onPage(run, () => frames.inject(tabId, child), false, 1500);
             const snapshotId = await store.nextSnapshotId();
             const operationId = String(run.req.params.operationId);
             const snap = await onPage(run, () => api.sendToFrame(tabId, child, {
-                kind: 'cmd', method: 'snapshot', overlay: true,
+                kind: 'cmd', method: 'snapshot', overlay: true, overlayIndex: index,
                 params: { operationId, generation: run.req.params.generation, requestId: run.req.id, snapshotId,
                     frameId: child.frameId, includeText: false, maxChars: 200, maxElements: 48, offset: 0 },
             }), false, 1500);
@@ -317,7 +342,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                     && !el.disabled && ['button', 'clickable', 'link'].includes(el.role);
             }).sort((a, b) => Number(b.role === 'button') - Number(a.role === 'button')).slice(0, 8)
                 .map(({ref, role, name}) => ({ ref, role, name: name ?? '', frameId: child.frameId, frameRef }));
-            if (!controls.length || (await currentChild())?.documentId !== child.documentId) return error;
+            if (!controls.length || !await currentChild(index, child)) return error;
             await check(run.req, run.controller.signal);
             await store.bind(snapshotId, [{ ...child, tabId, operationId }]);
             return {

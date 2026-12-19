@@ -6,7 +6,7 @@ if (!Number.isInteger(repeats) || repeats < 1 || repeats > 100) throw Error("AB_
 /** Report the empirical failure count on older builds too. Every failed trial still fails the test. */
 async function trials(check: (index: number) => Promise<void>) {
   const scenario = test.info().title.split(" ")[0];
-  const blocked = /^G0[1-5]b?$/.test(scenario) || /^G1[3-5]$/.test(scenario) || scenario === "G11";
+  const blocked = /^G0[1-5]b?$/.test(scenario) || /^G1[3-7]$/.test(scenario) || scenario === "G11";
   let failed = 0, unintended = 0, first: unknown;
   for (let i=0; i<repeats; i++) {
     try { await check(i); }
@@ -264,5 +264,62 @@ test("G15 removing the pressed target never forwards the rest of a click to its 
     expect(await page.getAttribute("body","data-hit")).toBeNull();
     expect(await page.getByRole("button",{name:"Submit"}).count()).toBe(1);
     expect(outcome).toMatchObject({ok:true,executed:"yes",verified:{clickSkipped:true,endedAt:"pointerdown"}});
+  });
+});
+
+async function showFramePair(dynamic: boolean) {
+  const origin = 'http://127.0.0.1:' + world.fixture.alt;
+  await page.evaluate(({origin, dynamic}) => {
+    document.body.innerHTML = '<button onclick="document.body.dataset.hit=1">Order</button>' +
+      '<iframe id="other" style="position:absolute;top:500px"></iframe>' +
+      '<iframe id="cover" style="position:fixed;inset:0;border:0;width:100%;height:100%;z-index:99"></iframe>';
+    document.querySelector<HTMLIFrameElement>("#other")!.src = origin + "/form.html?sibling";
+    const cover = document.querySelector<HTMLIFrameElement>("#cover")!;
+    if (dynamic) cover.contentWindow!.location.replace(origin + "/form.html?dynamic");
+    else cover.src = origin + "/form.html?original";
+  }, {origin, dynamic});
+  for (const id of ["other", "cover"]) {
+    const child = page.frameLocator("#" + id);
+    await expect(child.getByRole("button", { name: "저장" })).toBeVisible();
+    await child.locator("body").evaluate((body, name) => {
+      body.innerHTML = '<button onclick="document.body.dataset.clicked=1"></button>';
+      body.firstElementChild!.textContent = name;
+    }, id === "cover" ? "Close notice" : "Unrelated");
+  }
+}
+
+async function refusedOverlay() {
+  const snap = (await call("snapshot")).data;
+  const order = snap.frames[0].elements.find((el: ElementInfo) => el.name === "Order");
+  const refused = await call("click", {ref:order.ref});
+  expect(refused).toMatchObject({ok:false, executed:"no", error:{code:"ELEMENT_NOT_INTERACTABLE"}});
+  expect(await page.getAttribute("body", "data-hit")).toBeNull();
+  for (const id of ["other", "cover"]) {
+    expect(await page.frameLocator("#" + id).locator("body").getAttribute("data-clicked")).toBeNull();
+  }
+  return (refused.error!.details as {coveredBy:{controls?:ElementInfo[]}}).coveredBy;
+}
+
+test("G16 a navigated overlay never offers a sibling that still matches its original src", async () => {
+  await showFramePair(false);
+  await page.frameLocator("#cover").locator("body").evaluate(() => history.replaceState(null, "", "/moved"));
+  await trials(async () => {
+    expect((await refusedOverlay()).controls).toBeUndefined();
+  });
+});
+
+test("G17 an overlay navigated without a src offers only its own controls", async () => {
+  await showFramePair(true);
+  await trials(async () => {
+    const layer = await refusedOverlay();
+    expect(layer.controls?.map(el => el.name)).toEqual(["Close notice"]);
+    expect(JSON.stringify(layer)).not.toContain("?dynamic");
+    const clicked = await call("click", {ref:layer.controls![0]!.ref, waitFor:{element:"Close notice"}});
+    expect(clicked.ok).toBe(true);
+    const cover = page.frameLocator("#cover").locator("body");
+    expect(await cover.getAttribute("data-clicked")).toBe("1");
+    expect(await page.frameLocator("#other").locator("body").getAttribute("data-clicked")).toBeNull();
+    expect(await page.getAttribute("body", "data-hit")).toBeNull();
+    await cover.evaluate(body => body.removeAttribute("data-clicked"));
   });
 });
