@@ -23,7 +23,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir 
 - `data/logs/serve.log`: 상주 Bridge 진단 로그. 사용자 데이터 디렉터리는 ACL 상속을 끊고 현재 사용자·SYSTEM·Administrators 접근으로 제한한다. Windows가 이 변경을 거부하면 상속된 권한을 그대로 쓴다.
 - `examples/mcp-windows.json`: 설치된 실제 실행 경로로 만든 MCP 조각. WSL을 명시하면 `mcp-wsl.json`도 생성한다.
 
-기본 설치는 OpenCode 전역 설정을 수정하지 않는다. `-OpenCodeConfig`로 지정한 JSON/JSONC 파일만 `mcp.browser`를 병합한다. 주석과 다른 설정을 원문 그대로 유지하고, 수정 전 전체 원본을 같은 디렉터리에 백업한다. 다른 설치나 사용자가 만든 browser 항목에는 새로 등록하지 않는다. 이 설치가 등록한 뒤 사용자가 고친 항목은 업데이트·제거가 그 파일을 건드리지 않고 건너뛴다. 사용자가 지운 항목도 다시 만들지 않고 건너뛰며, GUI에서 그 파일을 다시 추가하거나 스크립트에 `-RegisterMissing`을 주면 다시 등록한다. 제거도 소유 항목만 지우며 백업은 남긴다.
+기본 설치는 OpenCode 전역 설정을 수정하지 않는다. 일반 CLI에 등록할 때만 지정한 JSON/JSONC 파일을 수정한다. v1은 `mcp.browser`, v2는 `mcp.servers.browser`에 등록한다. PowerShell에서 v2 설정을 새로 만들거나 기존 소유 항목을 v2로 옮길 때는 `-OpenCodeConfig`와 `-V2`를 함께 준다. 기존 v2 형식도 인식한다. 두 형식이 충돌하면 임의로 고르지 않는다. 주석과 다른 설정을 유지하고, 수정 전 원본을 설치 폴더의 `data/settings-backups`에 백업한다. 백업에 인증 정보가 있을 수 있으므로 공유하지 않는다. 다른 설치나 사용자가 만든 browser 항목에는 새로 등록하지 않는다. 이 설치가 등록한 뒤 사용자가 고친 항목은 업데이트·제거가 그 파일을 건드리지 않고 건너뛴다. 사용자가 지운 항목도 다시 만들지 않고 건너뛰며, GUI에서 그 파일을 다시 추가하거나 스크립트에 `-RegisterMissing`을 주면 다시 등록한다. 제거도 소유 항목만 지우며 백업은 남긴다.
 
 ### 사용자가 고친 파일
 
@@ -37,7 +37,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir 
 
 ## 실행 환경과 진단
 
-Options에서 기존 Windows OpenCode의 절대 실행 경로와 작업 디렉터리, 또는 WSL 배포판·Linux 절대 경로를 저장한다. Windows `.cmd` 런처도 지원한다. 외부 서버 주소는 path가 없는 origin으로 지정하고, 원격 서버에는 HTTPS를 사용한다. 관리 서버에는 프로세스별 인증과 브라우저 MCP overlay를 제공하며, 외부 서버는 기존 인증·MCP 등록을 사용한다.
+Options에서 기존 Windows OpenCode의 절대 실행 경로와 작업 디렉터리, 또는 WSL 배포판·Linux 절대 경로를 저장한다. Windows `.cmd`와 `.bat` 런처도 지원한다. 외부 서버 주소는 path가 없는 origin으로 지정하고, 원격 서버에는 HTTPS를 사용한다. 관리 서버에는 프로세스별 인증과 브라우저 MCP overlay를 제공하며, 외부 서버는 기존 인증·MCP 등록을 사용한다.
 
 패널에서 프로필을 선택하면 Bridge가 서버를 시작하거나 검증된 기존 서버를 재사용한다. 표시된 CLI 연결 명령은 동일한 서버에 attach하며 비밀번호를 명령 문자열에 넣지 않는다. 관리 프로필 수정 전에는 Options에서 해당 런타임을 중지한다. 사용 중인 OpenCode를 강제로 재설치하거나 다른 버전으로 전환하지 않는다.
 

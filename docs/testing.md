@@ -5,6 +5,13 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.9.5 회귀 확인
+
+- 로컬에서 OpenCode 2.6 실행기 감지와 실제 WSL 서버 시작을 검증하더라도 버전 간 공개 웹 비교는 OpenCode 2.5.1과 같은 허용 모델, Code Mode 끔으로 고정한다. 운영 설치와 전역 설정을 바꾸지 않는다.
+- `action-guards.spec.ts`의 G13~G15는 다른 출처의 iframe, ARIA 선택지의 범위, 누르는 순간 교체되는 대상의 실제 이벤트를 센다. `user-confirmation.spec.ts`의 U03은 대상에 묶인 일회성 클릭 승인을 확인한다. Windows에서 `AB_GUARD_SAMPLES=100`으로 함께 실행하고, U01·U02는 별도 단건으로 기록한다.
+- CI에서 Linux 빌드를 세 Chromium 작업에, Windows 빌드를 두 Chrome 작업과 설치 테스트에 전달한다. Windows Rust 검사에 `user_confirmation.rs`를 포함한다. 설치기 테스트는 자체 복사로 실행하는 사례도 있어 공통 소스를 한 번 컴파일한 독립 실행 파일을 각 검사에 사용한다.
+- 대형 페이지는 5천 행 전체 읽기와 검색 불일치를 따로 측정한다. Windows release 빌드에서 각 50회씩 세 번 구한 p95의 중앙값으로 비교하고, 탐색·조작 오류와 실제 DOM 대조 결과를 함께 확인한다.
+
 ## 계층과 실행
 
 ```bash
