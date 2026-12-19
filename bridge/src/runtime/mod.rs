@@ -1893,7 +1893,6 @@ fn choose_port(
     }
     Err(failure("Cannot reserve an unused OpenCode port"))
 }
-#[cfg(windows)]
 fn is_batch_launcher(executable: &str) -> bool {
     let lower = executable.to_ascii_lowercase();
     lower.ends_with(".cmd") || lower.ends_with(".bat")

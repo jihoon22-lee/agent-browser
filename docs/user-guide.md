@@ -68,7 +68,7 @@ Windows x64, Chrome 116 이상, 기존 OpenCode(v1 또는 v2) 설치가 필요�
 
 ### Windows 네이티브
 
-**OpenCode 실행 파일의 절대 경로**에 설치된 `opencode.exe` 또는 지원되는 `.cmd` 실행기의 전체 경로를 입력합니다. 예를 들어 `C:\Tools\OpenCode\opencode.exe`와 `C:\Work\project`를 사용할 수 있습니다. 예시 경로를 그대로 복사하지 말고 실제 파일과 폴더를 지정하세요. `opencode serve`처럼 명령과 인수를 한 필드에 넣지 않습니다.
+**OpenCode 실행 파일의 절대 경로**에 설치된 `opencode.exe`, `.cmd` 또는 `.bat` 실행기의 전체 경로를 입력합니다. 설치 마법사는 Windows 경로(`PATH`)에서 `opencode.exe`, `opencode.cmd`, `opencode.bat`를 찾습니다. 예를 들어 `C:\Tools\OpenCode\opencode.exe`와 `C:\Work\project`를 사용할 수 있습니다. 예시 경로를 그대로 복사하지 말고 실제 파일과 폴더를 지정하세요. `opencode serve`처럼 명령과 인수를 한 필드에 넣지 않습니다.
 
 ### WSL
 

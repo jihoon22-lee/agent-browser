@@ -23,6 +23,9 @@ namespace AgentBrowser.Installer {
     }
     internal static class Discovery {
         static bool Same(string a,string b) { return String.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
+        internal static bool IsBatchLauncher(string path) {
+            return path!=null&&(path.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase)||path.EndsWith(".bat",StringComparison.OrdinalIgnoreCase));
+        }
         public static bool IsLocalCandidatePath(string path) {
             if(String.IsNullOrWhiteSpace(path)||path.StartsWith(@"\\")||path.StartsWith("//"))return false;
             try {string root=Path.GetPathRoot(path);if(root==null||root.Length!=3||root[1]!=':'||root[2]!='\\')return false;var type=new DriveInfo(root).DriveType;return type==DriveType.Fixed||type==DriveType.Removable||type==DriveType.CDRom||type==DriveType.Ram;}
@@ -71,7 +74,7 @@ namespace AgentBrowser.Installer {
             candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Programs\opencode\opencode.exe"));
             foreach(var directory in (Environment.GetEnvironmentVariable("PATH")??"").Split(';')) {
                 if(String.IsNullOrWhiteSpace(directory)) continue;
-                try { foreach(var name in new [] {"opencode.exe","opencode.cmd"}) candidates.Add(Path.Combine(directory.Trim('"'),name)); } catch(ArgumentException) { }
+                try { foreach(var name in new [] {"opencode.exe","opencode.cmd","opencode.bat"}) candidates.Add(Path.Combine(directory.Trim('"'),name)); } catch(ArgumentException) { }
             }
             foreach(var executable in candidates) if(IsPlainLocalPath(executable,false)) {
                 var candidate=new OpenCodeCandidate { Kind="windows",Home=home,Executable=Path.GetFullPath(executable) };
@@ -122,7 +125,7 @@ namespace AgentBrowser.Installer {
                 if(!String.IsNullOrEmpty(candidate.User)) args.AddRange(new [] {"--user",candidate.User});
                 args.AddRange(new [] {"--exec",candidate.Executable,"--version"});
                 version=NativeIO.RunChecked(NativeIO.WslExe,args,timeout:15000);
-            } else if(candidate.Executable.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase)) {
+            } else if(IsBatchLauncher(candidate.Executable)) {
                 // A fixed shell command uses an environment variable, never interpolates
                 // a user path into shell syntax, and disables delayed expansion.
                 version=NativeIO.CmdVersion(candidate.Executable);

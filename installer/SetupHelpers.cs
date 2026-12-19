@@ -104,7 +104,7 @@ namespace AgentBrowser.Installer {
             new KeyValuePair<string,string>("A symbolic link or junction is not supported","심볼릭 링크나 정션 폴더는 지원하지 않습니다. 실제 로컬 폴더를 선택하세요."),
             new KeyValuePair<string,string>("Settings are being edited; no settings were overwritten","OpenCode 설정 파일이 다른 프로그램에서 편집 중이어서 덮어쓰지 않았습니다. 닫은 뒤 다시 시도하세요."),
             new KeyValuePair<string,string>("The selected command did not finish","실행한 명령이 제한 시간 안에 끝나지 않았습니다. WSL 또는 OpenCode 상태를 확인하세요."),
-            new KeyValuePair<string,string>("A .cmd launcher path cannot contain cmd metacharacters","실행 파일 경로에 특수문자(&, |, <, >, ^, %, ! 등)가 포함되어 실행할 수 없습니다."),
+            new KeyValuePair<string,string>("launcher path cannot contain cmd metacharacters",".cmd 또는 .bat 실행기 경로에 특수문자가 있습니다. OpenCode의 .exe 파일을 선택하세요."),
             new KeyValuePair<string,string>("The selected WSL settings path and distribution do not match","선택한 WSL 설정 파일 경로와 WSL 배포판 이름이 일치하지 않습니다."),
         };
         public static string Message(Exception error) {

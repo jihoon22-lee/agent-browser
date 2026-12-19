@@ -16,8 +16,8 @@ namespace AgentBrowser.Installer {
             else throw new IOException("Windows 또는 WSL을 선택하세요.");
             var existing=NativeIO.Json.Deserialize<Dictionary<string,object>>(BridgeControl.Invoke(state,new []{"profile","list","--json"}));
             if(!replace)foreach(var item in (System.Collections.IEnumerable)existing["profiles"])if((string)((Dictionary<string,object>)item)["id"]==id)throw new IOException("같은 ID의 프로필이 있습니다. 새 ID를 선택하세요.");
-            if(candidate.Kind=="windows"&&candidate.Executable!=null&&candidate.Executable.EndsWith(".cmd",StringComparison.OrdinalIgnoreCase)&&candidate.Executable.IndexOfAny(new[]{'%','!','&','|','<','>','^','"'})>=0)
-                throw new IOException("A .cmd launcher path cannot contain cmd metacharacters; select its underlying .exe instead");
+            if(candidate.Kind=="windows"&&Discovery.IsBatchLauncher(candidate.Executable)&&candidate.Executable.IndexOfAny(new[]{'%','!','&','|','<','>','^','"'})>=0)
+                throw new IOException("A .cmd or .bat launcher path cannot contain cmd metacharacters. Select the underlying .exe instead.");
             Discovery.Version(candidate);
             if(candidate.Kind=="wsl") {
                 var args=new List<string>{"--distribution",candidate.Distribution};if(!String.IsNullOrWhiteSpace(candidate.User))args.AddRange(new []{"--user",candidate.User});args.AddRange(new []{"--exec","/usr/bin/test","-d",directory});NativeIO.RunChecked(NativeIO.WslExe,args);
