@@ -374,6 +374,45 @@ pub(super) async fn wsl_control_status(
     record: &RuntimeRecord,
     mode: &str,
 ) -> Option<i32> {
+    wsl_control_with_timeout(profile, record, mode, WSL_PROBE_TIMEOUT).await
+}
+
+/// A new managed launch already booted WSL and verified the keeper. A stalled
+/// read-only inspection can be retried early. Allow slower installations the
+/// full probe interval on subsequent attempts, within the original deadline.
+pub(super) async fn inspect_listener<F>(
+    start_deadline: Option<tokio::time::Instant>,
+    mut probe: impl FnMut(Duration) -> F,
+) -> Option<i32>
+where
+    F: std::future::Future<Output = Option<i32>>,
+{
+    let Some(deadline) = start_deadline else {
+        return probe(WSL_PROBE_TIMEOUT).await;
+    };
+    let mut limit = Duration::from_secs(3);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Some(-2);
+        }
+        let code = probe(limit.min(left)).await;
+        // Only a timeout is inconclusive here. Pass every ownership result,
+        // including a stopped or unverified process, back to the launch loop.
+        if code != Some(-2) || left <= limit || limit >= WSL_PROBE_TIMEOUT {
+            return code;
+        }
+        tracing::debug!(?limit, "Retrying a timed out WSL startup inspection");
+        limit = (limit * 2).min(WSL_PROBE_TIMEOUT);
+    }
+}
+
+pub(super) async fn wsl_control_with_timeout(
+    profile: &Profile,
+    record: &RuntimeRecord,
+    mode: &str,
+    limit: Duration,
+) -> Option<i32> {
     tracing::debug!(profile_id = %profile.id, mode, "WSL control probe");
     let Some(owner) = &record.wsl_owner_file else {
         return None;
@@ -418,7 +457,7 @@ pub(super) async fn wsl_control_status(
     {
         command.creation_flags(0x08000000);
     }
-    match tokio::time::timeout(WSL_PROBE_TIMEOUT, command.status()).await {
+    match tokio::time::timeout(limit, command.status()).await {
         Err(_) => Some(-2),
         Ok(Err(_)) => Some(-3),
         Ok(Ok(status)) => status.code(),

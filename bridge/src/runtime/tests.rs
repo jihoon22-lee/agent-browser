@@ -1054,6 +1054,70 @@ fn invalid_test_profile_does_not_panic_or_persist_a_runtime() {
 }
 
 #[tokio::test]
+async fn warm_wsl_listener_rechecks_a_stalled_read_without_extending_the_deadline() {
+    use tokio::time::Instant;
+    let mut limits = Vec::new();
+    let code = inspect_listener(Some(Instant::now() + Duration::from_secs(60)), |limit| {
+        limits.push(limit.as_secs());
+        std::future::ready(Some(if limits.len() == 1 { -2 } else { 0 }))
+    })
+    .await;
+    assert_eq!(code, Some(0));
+    assert_eq!(limits, [3, 6]);
+
+    limits.clear();
+    let code = inspect_listener(Some(Instant::now() + Duration::from_secs(60)), |limit| {
+        limits.push(limit.as_secs());
+        std::future::ready(Some(-2))
+    })
+    .await;
+    assert_eq!(code, Some(-2));
+    assert_eq!(limits, [3, 6, 12, 15]);
+
+    let mut attempts = 0;
+    let short = Instant::now() + Duration::from_secs(1);
+    let code = inspect_listener(Some(short), |limit| {
+        assert!(limit <= Duration::from_secs(1));
+        attempts += 1;
+        std::future::ready(Some(-2))
+    })
+    .await;
+    assert_eq!(code, Some(-2));
+    assert_eq!(attempts, 1);
+    let code = inspect_listener(Some(Instant::now()), |_| {
+        attempts += 1;
+        std::future::ready(Some(0))
+    })
+    .await;
+    assert_eq!(code, Some(-2));
+    assert_eq!(attempts, 1);
+}
+
+#[tokio::test]
+async fn cold_checks_and_definitive_wsl_owner_results_are_never_retried() {
+    for (deadline, result) in std::iter::once((None, Some(-2))).chain(
+        [Some(0), Some(11), Some(20), Some(25), Some(-3), None].map(|code| {
+            (
+                Some(tokio::time::Instant::now() + Duration::from_secs(60)),
+                code,
+            )
+        }),
+    ) {
+        let mut calls = 0;
+        let code = inspect_listener(deadline, |limit| {
+            if deadline.is_none() {
+                assert_eq!(limit, WSL_PROBE_TIMEOUT);
+            }
+            calls += 1;
+            std::future::ready(result)
+        })
+        .await;
+        assert_eq!(code, result);
+        assert_eq!(calls, 1);
+    }
+}
+
+#[tokio::test]
 async fn wsl_waits_for_a_forwarding_hint_only_while_the_listener_is_missing() {
     let mut hints = 0;
     wait_for_wsl_probe(1, false, || {

@@ -402,7 +402,7 @@ impl Manager {
             );
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(&profile.id).cloned() {
-            let inspection = self.inspect(profile, &mut record).await?;
+            let inspection = self.inspect(profile, &mut record, None).await?;
             if inspection.listener {
                 if !self.overlay_current(&record) {
                     return Err(failure(
@@ -580,7 +580,7 @@ impl Manager {
         let mut mcp = McpStartup::default();
         let mut polls = 0u32;
         let ended_early = loop {
-            let inspection = match self.inspect(profile, &mut record).await {
+            let inspection = match self.inspect(profile, &mut record, Some(deadline)).await {
                 Ok(value) => value,
                 Err(error) => {
                     let _ = self.stop_inner(profile).await;
@@ -814,9 +814,13 @@ impl Manager {
         &self,
         profile: &Profile,
         record: &mut RuntimeRecord,
+        start_deadline: Option<tokio::time::Instant>,
     ) -> Result<Inspection, RpcError> {
         if profile.kind == Kind::Wsl {
-            let code = wsl_control_status(profile, record, "inspect").await;
+            let code = inspect_listener(start_deadline, |limit| {
+                wsl_control_with_timeout(profile, record, "inspect", limit)
+            })
+            .await;
             let state = wsl_state_code(code, &record.launcher);
             return Ok(Inspection {
                 owned: matches!(code, Some(0 | 20)),
@@ -1281,7 +1285,7 @@ impl Manager {
             );
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(id).cloned() {
-            let inspection = self.inspect(&profile, &mut record).await?;
+            let inspection = self.inspect(&profile, &mut record, None).await?;
             match inspection.state {
                 WslState::Starting => {
                     let mut value = info(&profile, &record, "starting", false, &self.home);
@@ -1667,7 +1671,7 @@ impl Manager {
                 .get(&profile.id)
                 .cloned()
                 .ok_or_else(|| failure("No managed runtime"))?;
-            if !self.inspect(profile, &mut record).await?.listener {
+            if !self.inspect(profile, &mut record, None).await?.listener {
                 return Err(failure("Runtime ownership cannot be verified"));
             }
             Ok((
