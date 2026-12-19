@@ -165,6 +165,53 @@ function upsertPart(parts: Data[], id: string, create: () => Data, update: (part
   return parts;
 }
 
+const toolEvents = new Set([
+  "session.tool.input.started", "session.tool.input.delta", "session.tool.input.ended",
+  "session.tool.called", "session.tool.progress", "session.tool.success", "session.tool.failed",
+]);
+
+/** Both the global stream and the session log may report the same call. A
+ * replayed input fragment must never reopen a finished call or undo progress. */
+function reduceToolPart(part: Data, type: string, p: Data, ts: number): Data {
+  const previous = part.state ?? {};
+  const start = previous.time?.start ?? ts;
+  if (type === "session.tool.input.started") {
+    return part.tool || !p.name ? part : { ...part, tool: String(p.name) };
+  }
+  if (previous.status === "completed" || previous.status === "error") return part;
+  if (type === "session.tool.input.delta" || type === "session.tool.input.ended") {
+    if (previous.status === "running") return part;
+    const streaming = type === "session.tool.input.delta";
+    const raw = streaming
+      ? String(previous.raw ?? "") + String(p.delta ?? "")
+      : String(p.text ?? previous.raw ?? "");
+    return { ...part, state: { ...previous, status: "pending", streaming, raw, input: parsePartialToolInput(raw) } };
+  }
+  if (type === "session.tool.called") {
+    return { ...part, state: { ...previous, status: "running", streaming: false, input: p.input ?? previous.input ?? {}, time: { start } } };
+  }
+  const metadata = { ...(previous.metadata ?? {}), ...(p.metadata ?? {}) };
+  const title = typeof p.metadata?.title === "string" ? { title: p.metadata.title } : {};
+  if (type === "session.tool.progress") {
+    return { ...part, state: { ...previous, status:"running", streaming:false, metadata, progress:p.metadata ?? previous.progress ?? {}, ...title } };
+  }
+  const failed = type === "session.tool.failed";
+  const attachments = extractToolFiles(p.content);
+  return {
+    ...part,
+    state: {
+      ...previous,
+      status: failed ? "error" : "completed",
+      streaming: false,
+      output: extractToolText(p.content),
+      metadata, ...title,
+      ...(failed ? { error: p.error?.message ?? "도구 실행에 실패했습니다." } : {}),
+      ...(attachments.length ? { attachments } : {}),
+      time: { start, end: ts },
+    },
+  };
+}
+
 export function workbenchReducer(state: WorkbenchState, action: Data): WorkbenchState {
   if (action.type === "events") {
     let next = state;
@@ -472,110 +519,17 @@ export function workbenchReducer(state: WorkbenchState, action: Data): Workbench
         );
       });
     }
-    if (event.type === "session.tool.input.started" && typeof p.id === "string") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
+    if (toolEvents.has(event.type) && typeof p.id === "string") {
+      return upsertAssistant(next, v2Sid, v2Mid, message => {
         upsertPart(
-          m.parts,
+          message.parts,
           p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: String(p.name ?? ""), state: { status: "pending", streaming: true, raw: "", input: {}, time: { start: ts } } }),
-          part => ({ ...part, tool: String(p.name ?? part.tool ?? "") }),
-        );
-      });
-    }
-    if (event.type === "session.tool.input.delta" && typeof p.id === "string") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
-        upsertPart(
-          m.parts,
-          p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "pending", streaming: true, raw: "", input: {}, time: { start: ts } } }),
-          part => {
-            const raw = String(part.state?.raw ?? "") + String(p.delta ?? "");
-            return { ...part, state: { ...(part.state ?? {}), status: "pending", streaming: true, raw, input: parsePartialToolInput(raw) } };
-          },
-        );
-      });
-    }
-    if (event.type === "session.tool.input.ended" && typeof p.id === "string") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
-        upsertPart(
-          m.parts,
-          p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "pending", streaming: false, raw: String(p.text ?? ""), input: parsePartialToolInput(String(p.text ?? "")), time: { start: ts } } }),
-          part => ({ ...part, state: { ...(part.state ?? {}), streaming: false, raw: String(p.text ?? part.state?.raw ?? ""), input: parsePartialToolInput(String(p.text ?? part.state?.raw ?? "")) } }),
-        );
-      });
-    }
-    if (event.type === "session.tool.called" && typeof p.id === "string") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
-        upsertPart(
-          m.parts,
-          p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "running", input: p.input ?? {}, metadata: {}, time: { start: ts } } }),
-          part => ({ ...part, state: { ...(part.state ?? {}), status: "running", streaming: false, input: p.input ?? part.state?.input ?? {}, time: { start: part.state?.time?.start ?? ts } } }),
-        );
-      });
-    }
-    if (event.type === "session.tool.progress" && typeof p.id === "string") {
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
-        upsertPart(
-          m.parts,
-          p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "running", input: {}, metadata: p.metadata ?? {}, progress: p.metadata ?? {}, time: { start: ts } } }),
-          part => ({
-            ...part,
-            state: {
-              ...(part.state ?? {}),
-              metadata: { ...(part.state?.metadata ?? {}), ...(p.metadata ?? {}) },
-              progress: p.metadata ?? part.state?.progress,
-              ...(typeof p.metadata?.title === "string" ? { title: p.metadata.title } : {}),
-            },
+          () => ({
+            id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool",
+            tool: String(p.name ?? ""),
+            state: { status: "pending", streaming: true, input: {}, raw: "", time: { start: ts } },
           }),
-        );
-      });
-    }
-    if (event.type === "session.tool.success" && typeof p.id === "string") {
-      const attachments = extractToolFiles(p.content);
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
-        upsertPart(
-          m.parts,
-          p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "completed", input: {}, output: extractToolText(p.content), metadata: p.metadata ?? {}, ...(attachments.length ? { attachments } : {}), time: { start: ts, end: ts } } }),
-          part => ({
-            ...part,
-            state: {
-              ...(part.state ?? {}),
-              status: "completed",
-              streaming: false,
-              output: extractToolText(p.content),
-              metadata: { ...(part.state?.metadata ?? {}), ...(p.metadata ?? {}) },
-              ...(typeof p.metadata?.title === "string" ? { title: p.metadata.title } : {}),
-              ...(attachments.length ? { attachments } : {}),
-              time: { start: part.state?.time?.start ?? ts, end: ts },
-            },
-          }),
-        );
-      });
-    }
-    if (event.type === "session.tool.failed" && typeof p.id === "string") {
-      const attachments = extractToolFiles(p.content);
-      return upsertAssistant(next, v2Sid, v2Mid, m => {
-        upsertPart(
-          m.parts,
-          p.id,
-          () => ({ id: p.id, callID: p.id, sessionID: v2Sid, messageID: v2Mid, type: "tool", tool: "", state: { status: "error", input: {}, error: p.error?.message ?? "도구 실행에 실패했습니다.", output: extractToolText(p.content), metadata: p.metadata ?? {}, ...(attachments.length ? { attachments } : {}), time: { start: ts, end: ts } } }),
-          part => ({
-            ...part,
-            state: {
-              ...(part.state ?? {}),
-              status: "error",
-              streaming: false,
-              error: p.error?.message ?? "도구 실행에 실패했습니다.",
-              output: extractToolText(p.content),
-              metadata: { ...(part.state?.metadata ?? {}), ...(p.metadata ?? {}) },
-              ...(attachments.length ? { attachments } : {}),
-              time: { start: part.state?.time?.start ?? ts, end: ts },
-            },
-          }),
+          part => reduceToolPart(part, event.type, p, ts),
         );
       });
     }
