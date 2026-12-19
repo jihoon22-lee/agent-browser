@@ -177,6 +177,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     async function send(tabId: number, frame: FrameInfo, method: string, params: Record<string, unknown>, run: Running) {
         await check(run.req, run.controller.signal);
         const tracksTabs = ['browser.click','browser.press'].includes(run.req.method);
+        const mayNavigate = tracksTabs || ['browser.upload', 'browser.select', 'browser.fill'].includes(run.req.method);
         const inputState = async (before: boolean) => {
             try {
                 const value = await interruptible(onPage(run, () => api.sendToFrame(tabId,frame,{kind:'input-state'})),run.controller.signal) as { document?: unknown; epoch?: unknown } | undefined;
@@ -191,7 +192,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         };
         const inputBefore = tracksTabs ? await inputState(true) : null;
         const startUrl = tracksTabs ? (await api.tabsGet(tabId).catch(() => undefined))?.url : undefined;
-        if(tracksTabs && frame.frameId!==0)
+        if (mayNavigate && frame.frameId !== 0)
             run.sourceTopDocument=(await interruptible(frames.list(tabId),run.controller.signal)).find(f=>f.frameId===0)?.documentId;
         // Off by default: only an enabled, attached debugger turns the content command into trusted input.
         if ((tracksTabs || (advanced?.enabled() && WRITE.has(run.req.method))) && (frame.frameId === 0 || advanced?.enabled()) && trusted && await trusted.ensure(tabId).catch(() => false)) params = { ...params, trusted: true, ...(advanced?.enabled()?{trustedFrames:true}:{}) };
@@ -232,7 +233,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             if (!(e instanceof ProtocolError) && undelivered(e))
                 throw new ProtocolError('STALE_ELEMENT', 'The page changed before the command reached it; nothing was done. Take a fresh snapshot.', 'safe', { executed: false });
             // An upload, select or fill change handler may submit or navigate too.
-            if ((tracksTabs || run.req.method === 'browser.upload' || run.req.method === 'browser.select' || run.req.method === 'browser.fill') && await navigatedAway(tabId, frame, run.sourceTopDocument))
+            if (mayNavigate && await navigatedAway(tabId, frame, run.sourceTopDocument))
                 return { executed: true, verified: { navigated: true, urlChanged: true } };
             if (e instanceof ProtocolError)
                 throw e;

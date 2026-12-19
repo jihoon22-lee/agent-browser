@@ -20,7 +20,7 @@ export function recordRoot(el: Element): Element | null {
     // unrelated badge or carousel updates inside them must not invalidate every ref on the page.
     if (!keyed) {
       const len = (node.textContent ?? '').length;
-      if (len > 600 || node.querySelectorAll(INTERACTIVE_COUNT_SELECTOR).length > 20) continue;
+      if (len > 500 || node.querySelectorAll(INTERACTIVE_COUNT_SELECTOR).length > 20) continue;
     }
     return node;
   }
@@ -28,7 +28,8 @@ export function recordRoot(el: Element): Element | null {
   // beyond this control, never an entire page/form or an arbitrary distant ancestor.
   let depth = 0;
   for (let node = composedParent(el); node && node !== el.ownerDocument.body && depth++ < 3; node = composedParent(node)) {
-    if (!node.matches('div,section')) break;
+    // A record skipped above for size is not a small generic card either.
+    if (!node.matches('div,section') || node.matches(RECORD)) break;
     // A label with its one field and helper text is that field, not a record: its helper text is
     // feedback to the field's own input and must not make the field stale. A title or id before the
     // field (a card holding one field) still makes it a record.

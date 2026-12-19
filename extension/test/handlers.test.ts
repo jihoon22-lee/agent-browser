@@ -1389,3 +1389,22 @@ it.each(['browser.select', 'browser.fill'] as const)("%s recovers cleanly via na
   await expect(h(request(method, { ref, ...(method === 'browser.fill' ? { text: 'abc' } : { option: 'A' }) })))
     .resolves.toMatchObject({ executed: true, verified: { navigated: true, urlChanged: true } });
 });
+
+it.each(["fill", "select"])("recognizes a top-level navigation caused by a child %s that lost its reply", async method => {
+  const w = world(), h = createHandlers(w.api,memorySessionStore());
+  const top = w.frames.get(1)![0]!;
+  w.frames.get(1)!.push({frameId:8,documentId:"editor",url:"https://child.test/field"});
+  const snapshot: any = await h(request("browser.snapshot"));
+  const base = w.api.sendToFrame;
+  let sends = 0;
+  w.api.sendToFrame = async (tab,frame,msg:any) => {
+    if (msg.method !== method) return base(tab,frame,msg);
+    sends++;
+    w.frames.set(1,[{...top,documentId:"result"}]);
+    throw new Error("The message port closed before a response was received.");
+  };
+  const input = method === "fill" ? {text:"search"} : {option:"item"};
+  await expect(h(request("browser."+method,{ref:snapshot.frames[1].elements[0].ref,...input})))
+    .resolves.toMatchObject({executed:true,verified:{navigated:true}});
+  expect(sends).toBe(1);
+});
