@@ -1,5 +1,5 @@
 /** Files the person attached to one panel request. Only these can reach a page's file input, and only
- * while that request runs: the model never names a local path. Kept in memory, never in storage. */
+ * while that request runs: the model never names a local path. Small uploads may survive a worker restart in Chrome's in-memory session area. */
 export type Attachment = { name: string; mime: string; dataUrl: string };
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -50,47 +50,63 @@ type SessionArea = {
 export function attachmentRegistry(session?: () => SessionArea | undefined) {
   const byRequest = new Map<string, Attachment[]>();
   const key = (requestId: string) => `${SESSION_PREFIX}${requestId}`;
+  const writes = new Map<string, Promise<void>>();
+  const reads = new Map<string, Promise<Attachment[]>>();
+
+  function replace(requestId: string, files: Attachment[]) {
+    // Stop and replacement revoke a pending restoration immediately.
+    reads.delete(requestId);
+    if (files.length) byRequest.set(requestId, files);
+    else byRequest.delete(requestId);
+    const area = session?.();
+    if (!area) return;
+    const store = async () => {
+      const total = files.reduce((sum, f) => sum + f.dataUrl.length, 0);
+      if (files.length && total <= MAX_SESSION_BYTES) {
+        try { await area.set({ [key(requestId)]: files }); return; }
+        catch { /* Quota exhausted. Drop any old copy and rely on memory. */ }
+      }
+      await area.remove(key(requestId)).catch(() => {});
+    };
+    // A late set must never undo a remove. Other requests can proceed independently.
+    const previous = writes.get(requestId);
+    const write = (previous ? previous.then(store) : store()).catch(() => {});
+    writes.set(requestId, write);
+    void write.then(() => { if (writes.get(requestId) === write) writes.delete(requestId); });
+  }
+
+  const find = (files: Attachment[] | undefined, name: string) => {
+    const file = files?.find(f => f.name === name);
+    return file && { ...file };
+  };
   return {
     register(requestId: string, files: unknown): { accepted: string[]; skipped: string[] } {
       const { accepted, skipped } = selectAttachments(files);
-      const area = session?.();
-      if (accepted.length) {
-        byRequest.set(requestId, accepted);
-        const total = accepted.reduce((sum, f) => sum + f.dataUrl.length, 0);
-        if (area && total <= MAX_SESSION_BYTES) {
-          void area.set({ [key(requestId)]: accepted }).catch(() => {});
-        }
-      } else {
-        byRequest.delete(requestId);
-        if (area) void area.remove(key(requestId)).catch(() => {});
-      }
+      replace(requestId, accepted);
       return { accepted: accepted.map(f => f.name), skipped };
     },
     take(requestId: string, name: string): Attachment | undefined {
-      const file = byRequest.get(requestId)?.find(f => f.name === name);
-      return file && { ...file };
+      return find(byRequest.get(requestId), name);
     },
     async takeOrRestore(requestId: string, name: string): Promise<Attachment | undefined> {
-      const cached = byRequest.get(requestId)?.find(f => f.name === name);
-      if (cached) return { ...cached };
+      const cached = byRequest.get(requestId);
+      if (cached) return find(cached, name);
       const area = session?.();
-      if (!area) return undefined;
-      try {
-        const stored = (await area.get(key(requestId)))[key(requestId)];
-        if (!Array.isArray(stored)) return undefined;
-        const { accepted } = selectAttachments(stored);
-        if (accepted.length) byRequest.set(requestId, accepted);
-        const found = accepted.find(f => f.name === name);
-        return found && { ...found };
-      } catch {
-        return undefined;
+      if (!area || writes.has(requestId)) return undefined;
+      let read = reads.get(requestId);
+      if (!read) {
+        const id = key(requestId);
+        read = area.get(id).then(stored => selectAttachments(stored[id]).accepted).catch(() => []);
+        reads.set(requestId, read);
       }
+      const files = await read;
+      if (reads.get(requestId) === read) {
+        reads.delete(requestId);
+        if (files.length) byRequest.set(requestId, files);
+      }
+      return byRequest.get(requestId) === files ? find(files, name) : undefined;
     },
-    forget(requestId: string) {
-      byRequest.delete(requestId);
-      const area = session?.();
-      if (area) void area.remove(key(requestId)).catch(() => {});
-    },
+    forget(requestId: string) { replace(requestId, []); },
   };
 }
 export const uploads = attachmentRegistry(() => typeof chrome !== "undefined" ? chrome.storage?.session : undefined);
