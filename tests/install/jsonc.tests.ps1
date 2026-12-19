@@ -84,3 +84,18 @@ $v2MergedRemoved = Edit-BrowserMcp -Text $v2Merged.Text -Remove -ExpectedEntryHa
 $v2MergedAfter = ConvertFrom-Json (Get-JsonMinified $v2MergedRemoved.Text)
 Assert ($null -eq $v2MergedAfter.mcp.servers.browser -and $v2MergedAfter.mcp.servers.other.command[0] -eq 'other.exe') 'v2 removal damaged sibling server'
 Write-Output 'PASS v2 mcp.servers.browser merge and removal'
+
+# An upgrade can move only the entry owned by this installation.
+$owned = Edit-BrowserMcp -Text '{}' -Entry $entry
+$migrated = Edit-BrowserMcp -Text $owned.Text -Entry $entry -V2 -ExpectedEntryHash $owned.EntryHash
+$shape = ConvertFrom-Json (Get-JsonMinified $migrated.Text)
+Assert ($null -eq $shape.mcp.browser -and $shape.mcp.servers.browser.command[0] -eq $entry.command[0]) 'PowerShell must move the v1 server to mcp.servers.browser'
+Assert ($null -eq $shape.mcp.servers.browser.PSObject.Properties['enabled']) 'Migrated server retained enabled'
+Assert-Throws { Edit-BrowserMcp -Text $owned.Text -Entry $entry -V2 -ExpectedEntryHash 'not-owned' } 'Modified legacy server must not migrate'
+$mixed = $owned.Text.Replace('"browser":','"servers":{"browser":{"type":"local","command":["other"]}},"browser":')
+Assert-Throws { Edit-BrowserMcp -Text $mixed -Entry $entry -V2 -ExpectedEntryHash $owned.EntryHash } 'Simultaneous browser registrations must conflict'
+$other = $owned.Text.Replace('"browser":','"servers":{"other":{"type":"local","command":["other"]}},"browser":')
+$withOther = Edit-BrowserMcp -Text $other -Entry $entry -V2 -ExpectedEntryHash $owned.EntryHash
+$servers = (ConvertFrom-Json (Get-JsonMinified $withOther.Text)).mcp.servers
+Assert ($servers.browser.codemode -eq $false -and $servers.other.command[0] -eq 'other') 'Migration damaged sibling server'
+Write-Output 'PASS owned v1 to v2 migration and conflict preservation'

@@ -77,6 +77,14 @@ namespace AgentBrowser.Installer {
                 Assert(v2Edit.Text.Contains("\"servers\"")&&v2Edit.Text.Contains("\"browser\"")&&v2Edit.Text.Contains("\"other\""),"C# v2 Jsonc merge failed");
                 var v2Remove=Jsonc.Edit(v2Edit.Text,null,v2Edit.EntryHash,true,false);
                 Assert(!v2Remove.Text.Contains("\"browser\"")&&v2Remove.Text.Contains("\"other\""),"C# v2 Jsonc removal failed");
+                var oldEdit=Jsonc.Edit("{}",new {type="local",command=new[]{"legacy","mcp"},enabled=true});
+                var migrated=Jsonc.Edit(oldEdit.Text,new {type="local",command=new[]{"current","mcp"},disabled=false,codemode=false},oldEdit.EntryHash,v2:true);
+                Assert(Jsonc.UsesV2Schema(migrated.Text)&&!migrated.Text.Contains("legacy"),"C# migration retained the legacy entry");
+                string mixed=oldEdit.Text.Replace("\"browser\":","\"servers\":{\"browser\":{}},\"browser\":");
+                bool conflicted=false;
+                try { Jsonc.Edit(mixed,new {type="local",command=new[]{"current","mcp"}},oldEdit.EntryHash,v2:true); }
+                catch(McpConflictException) { conflicted=true; }
+                Assert(conflicted,"C# migration accepted simultaneous browser entries");
                 Console.WriteLine("PASS native cmd v1/v2 probe and Jsonc v2 merge/remove");
                 // In Code Mode, OpenCode v2 describes a server named `browser` as its own desktop-app browser.
                 var entry=typeof(InstallerEngine).GetMethod("Entry",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static);

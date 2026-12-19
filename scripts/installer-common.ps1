@@ -266,6 +266,9 @@ function Edit-BrowserMcp {
             $v2Browser = @($serverEntries | Where-Object { $_.Name -ceq 'browser' })
         }
     }
+    if ($legacyBrowser.Count -and $v2Browser.Count) {
+        throw (New-McpConflict 'modified' 'Both legacy and v2 browser registrations exist. The settings were left unchanged.')
+    }
     $useV2 = (-not $legacyBrowser.Count) -and ($v2Browser.Count -or $servers.Count -or $V2)
     if ($useV2) { $browser = $v2Browser } else { $browser = $legacyBrowser }
     if ($browser.Count) {
@@ -287,6 +290,12 @@ function Edit-BrowserMcp {
         $null = Get-JsonMinified $edited
         return [pscustomobject]@{ Text=$edited; Changed=($edited -ne $Text); EntryHash=$null; CreatedMcp=$false; ReRegistered=$false }
     }
+    if ($V2 -and $legacyBrowser.Count) {
+        # The old value passed the ownership check. Re-tokenize the edited copy
+        # before inserting under servers, then commit the combined edit once.
+        $remaining = Remove-JsonProperty $Text $tokens $legacyBrowser[0]
+        return Edit-BrowserMcp -Text $remaining -Entry $Entry -V2
+    }
     if ($useV2) { $Entry = ConvertTo-BrowserMcpV2 $Entry }
     $value = ConvertTo-Json $Entry -Depth 30 -Compress
     if ($browser.Count) {
@@ -299,7 +308,7 @@ function Edit-BrowserMcp {
     } elseif ($mcp.Count) { $edited = Insert-JsonProperty $Text $tokens $mcp[0].First 'browser' $value }
     else { $edited = Insert-JsonProperty $Text $tokens 0 'mcp' ('{"browser":' + $value + '}'); $createdMcp = $true }
     $null = Get-JsonMinified $edited
-    return [pscustomobject]@{ Text=$edited; Changed=($edited -ne $Text); EntryHash=(Get-TextHash (Get-JsonMinified $value)); CreatedMcp=$createdMcp; ReRegistered=((-not $browser.Count) -and [bool]$ExpectedEntryHash -and [bool]$RegisterMissing) }
+    return [pscustomobject]@{ Text=$edited; UseV2=$useV2; Changed=($edited -ne $Text); EntryHash=(Get-TextHash (Get-JsonMinified $value)); CreatedMcp=$createdMcp; ReRegistered=((-not $browser.Count) -and [bool]$ExpectedEntryHash -and [bool]$RegisterMissing) }
 }
 
 function Read-VerifiedPackage([string]$Root) {

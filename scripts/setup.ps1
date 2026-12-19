@@ -88,31 +88,8 @@ if ($old -and $old.Mcp) {
     if ($old.Mcp.PSObject.Properties['Schema'] -and $old.Mcp.Schema -eq 'v2') { $useV2 = $true }
 }
 $nativeEntry = New-BrowserMcpEntry $state 'windows' -V2:$useV2
-$nativeFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$nativeEntry } } } } else { @{ mcp=@{ browser=$nativeEntry } } }
-$fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json $nativeFrag -Depth 30) }
 $selectedEntry = $nativeEntry
-if ($OpenCodeKind -eq 'wsl') {
-    $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution -V2:$useV2
-    $wslFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$selectedEntry } } } } else { @{ mcp=@{ browser=$selectedEntry } } }
-    $fragments['examples/mcp-wsl.json'] = ConvertTo-Json $wslFrag -Depth 30
-}
-foreach ($relative in $fragments.Keys) {
-    $target = Join-SafePath $root $relative
-    if ((Test-Path -LiteralPath $target) -and -not $owned.Contains($relative)) { throw "An unowned generated fragment already exists: $target" }
-    $owned[$relative] = Get-TextHash $fragments[$relative]
-    if ($modifiedPaths.Contains($target)) { $current = Get-FileSha256 $target; if ($current -ne $owned[$relative]) { $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=$current; Directory='' }) } }
-    $null = $writtenPaths.Add($target)
-}
-# A modified owned file this package does not write again is kept too and is no longer owned: its name
-# stays free, and a later update or uninstall never touches the kept copy.
-if ($old) {
-    foreach ($file in $old.OwnedFiles) {
-        $target = Join-SafePath $root $file.Path
-        if (-not $modifiedPaths.Contains($target) -or $writtenPaths.Contains($target)) { continue }
-        $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=(Get-FileSha256 $target); Directory='' })
-        $owned.Remove([string]$file.Path)
-    }
-}
+if ($OpenCodeKind -eq 'wsl') { $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution -V2:$useV2 }
 $mcpPlan = $null
 if ($OpenCodeConfig) {
     $settingsPath = [IO.Path]::GetFullPath($OpenCodeConfig)
@@ -134,6 +111,13 @@ if ($OpenCodeConfig) {
         $state.Mcp = $old.Mcp
     }
     if ($edit) {
+        # The target may already contain mcp.servers without an explicit -V2.
+        # The record and both examples must agree with the schema actually written.
+        if ($edit.UseV2 -and -not $useV2) {
+            $useV2 = $true
+            $nativeEntry = ConvertTo-BrowserMcpV2 $nativeEntry
+            $selectedEntry = ConvertTo-BrowserMcpV2 $selectedEntry
+        }
         $backups = @(); if ($old -and $old.Mcp) { $backups = @($old.Mcp.Backups) }
         $backupPath = $null
         if ($edit.Changed -and $existed) {
@@ -143,6 +127,29 @@ if ($OpenCodeConfig) {
         $retainCreation = ($old -and $old.Mcp -and -not $edit.ReRegistered)
         $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; Schema=$(if ($useV2) { 'v2' } else { $null }); EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
         $mcpPlan = [pscustomobject]@{ Path=$settingsPath; Existed=$existed; OriginalHash=$originalHash; Edit=$edit; Backup=$backupPath }
+    }
+}
+$nativeFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$nativeEntry } } } } else { @{ mcp=@{ browser=$nativeEntry } } }
+$fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json $nativeFrag -Depth 30) }
+if ($OpenCodeKind -eq 'wsl') {
+    $wslFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$selectedEntry } } } } else { @{ mcp=@{ browser=$selectedEntry } } }
+    $fragments['examples/mcp-wsl.json'] = ConvertTo-Json $wslFrag -Depth 30
+}
+foreach ($relative in $fragments.Keys) {
+    $target = Join-SafePath $root $relative
+    if ((Test-Path -LiteralPath $target) -and -not $owned.Contains($relative)) { throw "An unowned generated fragment already exists: $target" }
+    $owned[$relative] = Get-TextHash $fragments[$relative]
+    if ($modifiedPaths.Contains($target)) { $current = Get-FileSha256 $target; if ($current -ne $owned[$relative]) { $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=$current; Directory='' }) } }
+    $null = $writtenPaths.Add($target)
+}
+# A modified owned file this package does not write again is kept too and is no longer owned: its name
+# stays free, and a later update or uninstall never touches the kept copy.
+if ($old) {
+    foreach ($file in $old.OwnedFiles) {
+        $target = Join-SafePath $root $file.Path
+        if (-not $modifiedPaths.Contains($target) -or $writtenPaths.Contains($target)) { continue }
+        $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=(Get-FileSha256 $target); Directory='' })
+        $owned.Remove([string]$file.Path)
     }
 }
 # Owned files the new package no longer ships are removed inside the transaction

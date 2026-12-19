@@ -94,7 +94,9 @@ namespace AgentBrowser.Installer {
             if(servers!=null&&t[servers.First].Kind!="{") throw new FormatException("OpenCode mcp.servers must be an object.");
             var serverEntries=servers==null?new List<Property>():Properties(t,servers.First);
             var v2Browser=serverEntries.FirstOrDefault(p=>p.Name=="browser");
-            bool migrateToV2=!remove&&v2&&legacyBrowser!=null&&v2Browser==null;
+            if(legacyBrowser!=null&&v2Browser!=null)
+                throw new McpConflictException(false,"Both legacy and v2 browser registrations exist. The settings were left unchanged.");
+            bool migrateToV2=!remove&&v2&&legacyBrowser!=null;
             bool useV2=migrateToV2||(legacyBrowser==null&&(v2Browser!=null||servers!=null||v2));
             var browser=migrateToV2?legacyBrowser:(useV2?v2Browser:legacyBrowser);string oldHash=null;
             if(browser!=null) {
