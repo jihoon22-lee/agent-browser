@@ -61,10 +61,18 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const outsideProject = (path: string) => path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..");
+
+function fileSuggestion(path: unknown): string {
+  if (typeof path !== "string") return "";
+  const normalized = path.replaceAll("\\", "/");
+  return outsideProject(normalized) ? "" : normalized;
+}
+
 /** A plain path inside the panel's folder. The server takes absolute paths and `..` too (it does not keep writes inside
  * the location), so the panel never sends one. */
 function relativePath(path: string): string {
-  if (!path || path.startsWith("/") || path.includes("\\") || /^[A-Za-z]:/.test(path) || path.split("/").some(part => part === ".." || part === ""))
+  if (!path || outsideProject(path) || path.includes("\\") || path.split("/").includes(""))
     throw new Error("작업 폴더 안의 상대 경로만 쓸 수 있습니다.");
   return path;
 }
@@ -628,15 +636,15 @@ export class OpenCodeV2Adapter implements AgentClient {
     const normalized = query.replaceAll("\\", "/");
     // An empty search falls back to listing the current directory. Keep both
     // requests inside the project even if the server accepts arbitrary paths.
-    if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized) || normalized.split("/").includes("..")) return [];
-    const res = await this.request<{ data: Array<{ path?: string; name?: string; type?: string }> }>("GET", "/api/fs/find", {
+    if (outsideProject(normalized) || !Number.isFinite(limit) || limit < 1) return [];
+    limit = Math.floor(limit);
+    const res = await this.request<{ data: Array<string | { path?: string; name?: string; type?: string }> }>("GET", "/api/fs/find", {
       includeLocation: true,
       query: { query, limit },
     });
-    const matches = (res?.data ?? [])
-      .map(item => (typeof item === "string" ? item : item.path ?? item.name ?? ""))
-      .filter(Boolean)
-      .map(item => item.replaceAll("\\", "/"));
+    const matches = (Array.isArray(res?.data) ? res.data : [])
+      .map(item => fileSuggestion(typeof item === "string" ? item : item?.path ?? item?.name))
+      .filter(Boolean);
     if (matches.length) return matches.slice(0, limit);
     const slash = normalized.lastIndexOf("/");
     const dir = slash < 0 ? "" : normalized.slice(0, slash + 1);
@@ -645,9 +653,12 @@ export class OpenCodeV2Adapter implements AgentClient {
       includeLocation: true,
       query: dir ? { path: dir } : undefined,
     });
-    return (listed?.data ?? [])
-      .filter(entry => !entry.ignored && entry.name.toLocaleLowerCase().includes(term))
-      .map(entry => entry.path.replaceAll("\\", "/").replace(/\/$/, "") + (entry.type === "directory" ? "/" : ""))
+    return (Array.isArray(listed?.data) ? listed.data : [])
+      .flatMap(entry => {
+        if (entry?.ignored || typeof entry?.name !== "string" || !entry.name.toLocaleLowerCase().includes(term)) return [];
+        const path = fileSuggestion(entry.path).replace(/\/$/, "");
+        return path ? [path + (entry.type === "directory" ? "/" : "")] : [];
+      })
       .sort((a, b) => a.localeCompare(b, "ko"))
       .slice(0, limit);
   }

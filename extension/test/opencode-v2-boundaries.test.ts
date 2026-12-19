@@ -315,3 +315,41 @@ describe("v2 history and catalog conversion", () => {
       .toMatchObject({properties:{},created:0,location:{directory:"/here"},durable:{seq:5}});
   });
 });
+
+it("keeps mixed file matches relative to the workspace and limits only usable entries", async () => {
+  const fetcher = vi.fn(async () => Response.json({data:[
+    null, {}, {path:20}, "../other", {path:"D:\\outside.txt"}, "/absolute", "src\\one.txt",
+    {name:"two.txt"}, {path:"src/three.txt"}, {path:"src/four.txt"},
+  ]}));
+  const api = new OpenCodeV2Adapter(connection, fetcher);
+  expect(await api.findFiles("src", 0)).toEqual([]);
+  expect(await api.findFiles("src", -1)).toEqual([]);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(await api.findFiles("src", 3)).toEqual(["src/one.txt", "two.txt", "src/three.txt"]);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("ignores malformed and out-of-project fallback file entries", async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({data:null}))
+    .mockResolvedValueOnce(Response.json({data:[
+      null, {path:"src/missing"}, {name:"escape",path:"dir/../../outside"},
+      {name:"entry",path:"src/entry",type:"directory"},
+    ]}));
+  const api = new OpenCodeV2Adapter(connection, fetcher);
+  expect(await api.findFiles("e")).toEqual(["src/entry/"]);
+});
+
+it("probes capabilities lazily and sends a single request instruction before the prompt", async () => {
+  const calls: {path:string; body?:unknown}[] = [];
+  const api = new OpenCodeV2Adapter(connection, async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    calls.push({path, body:init?.body ? JSON.parse(String(init.body)) : undefined});
+    if (path === "/openapi.json") throw new Error("offline");
+    return new Response(null,{status:204});
+  });
+  await api.sendPrompt("s", {messageID:"m", text:"continue", system:"scoped request", instructions:[{key:"unused",value:" "}]});
+  expect(calls.map(call => call.path)).toEqual(["/openapi.json","/api/session/s/synthetic","/api/session/s/prompt"]);
+  expect(calls[1]?.body).toMatchObject({text:"scoped request",description:"agent-browser-request",resume:false});
+  expect(calls[2]?.body).toEqual({id:"m",text:"continue"});
+});
