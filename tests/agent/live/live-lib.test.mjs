@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { identifyActor, resumeActor } from './run-identity.mjs';
 import { LIVE_RULES, LIVE_SYSTEM, livePrompt, readLiveTask, finalAnswer, actionHistory, isBlocked, summarizeLive, renderLive, parseLiveArgs, liveEntry, runLivePool } from './live-lib.mjs';
 
 // Synthetic OpenCode events only; no benchmark text.
@@ -8,6 +12,45 @@ let n = 0;
 const native = (tool, input, result, status = 'completed') => ({ type: 'tool_use', part: { partID: 'p' + (++n), tool, state: { status, input, output: result === undefined ? 'Error: invalid arguments' : JSON.stringify(result) } } });
 const snap = (...elements) => ({ snapshot: { tabId: 1, url: 'https://shop.example.test/', frames: [{ elements }] } });
 const text = t => ({ type: 'text', part: { text: t } });
+
+test('resume detects changes to either executable or the unpacked extension even at the same version', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'live-build-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const extension = join(root, 'extension'), bridge = join(root, 'bridge'), runtime = join(root, 'opencode');
+  const chunk = join(extension, 'chunks', 'client.js');
+  await mkdir(join(extension, 'chunks'), { recursive: true });
+  await writeFile(join(extension, 'manifest.json'), '{"version":"1"}');
+  const builds = { bridge: { path: bridge, version: '1' }, extension: { path: extension, version: '1' } };
+  const env = { AB_OPENCODE: runtime, AB_CODEMODE: 'off', AB_MODEL: 'synthetic/private', AB_PERMITTED_PROVIDER: 'synthetic' };
+  const identify = () => identifyActor(builds, env);
+  for (const file of [bridge, runtime, chunk]) await writeFile(file, 'first');
+  const original = await identify();
+  assert.doesNotMatch(JSON.stringify(original), /synthetic|private/);
+  assert.equal(original.timeoutMs, 600_000);
+  for (const file of [bridge, runtime, chunk]) {
+    await writeFile(file, 'other');
+    const changed = await identify();
+    assert.throws(() => resumeActor(original, changed), /changed/);
+    await writeFile(file, 'first');
+  }
+  assert.deepEqual(resumeActor(original, await identify()), original);
+  await rename(chunk, join(extension, 'chunks', 'renamed.js'));
+  const renamed = await identify();
+  assert.throws(() => resumeActor(original, renamed), /extension/);
+  assert.throws(() => resumeActor(original, { ...original, codemode: 'on' }), /Code Mode/);
+  assert.throws(() => resumeActor(original, { ...original, timeoutMs: 5000 }), /timeout/);
+});
+
+test('judge-only keeps original actor attribution, including legacy summaries without hashes', () => {
+  const builds = { bridge: { version: '1', path: 'b' }, extension: { version: '1', path: 'e' } };
+  const saved = { builds, codemode: 'off' };
+  const summary = { ...saved, tasks: [], label: 'old' };
+  assert.deepEqual(resumeActor(summary, null), saved);
+  assert.deepEqual(resumeActor(null, null), { builds: null, codemode: null });
+  assert.deepEqual(resumeActor(summary, { ...saved, timeoutMs: 600_000 }), saved);
+  const changed = { ...builds, bridge: { ...builds.bridge, version: '2' } };
+  assert.throws(() => resumeActor(summary, { ...saved, builds: changed }), /bridge/);
+});
 
 test('the live prompt is the task, the open tab and the fixed rules, in English', () => {
   const prompt = livePrompt({ task: 'Find the cheapest synthetic widget.', website: 'https://shop.example.test/', tabId: 7 });

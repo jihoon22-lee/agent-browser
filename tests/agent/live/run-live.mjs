@@ -18,6 +18,7 @@ import { probeList, classifyVisit, buildSet } from './probe-lib.mjs';
 import { redactor } from '../suite-lib.mjs';
 import { assertNeutralPath } from '../runner-v2.mjs';
 import { ATTACH_LIMIT } from './judge.mjs';
+import { identifyActor, resumeActor } from './run-identity.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests/agent/live/sample-100.json] [--reserve N] [--reuse <earlier probe dir>]   (model-free; writes probe.json and set.json)
@@ -27,6 +28,13 @@ const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests
 let options;
 try { options = parseLiveArgs(process.argv.slice(2)); } catch (error) { console.error(error.message + '\n' + usage); process.exit(2); }
 const redact = redactor(process.env);
+// A configured name can coincide with a JSON key or part of a digest. Keep
+// machine identifiers intact and redact string values before encoding them.
+const recordJson = record => JSON.stringify(record, (key, value) => {
+  if (typeof value !== 'string') return value;
+  if (['taskId', 'replaces', 'level', 'codemode', 'sha256', 'opencodeSha256', 'commit'].includes(key)) return value;
+  return redact(value);
+}, 2) + '\n';
 const children = new Set();
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.on(signal, () => { for (const child of children) try { process.kill(-child.pid, 'SIGTERM'); } catch {} process.exit(code); });
 
@@ -40,7 +48,8 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid
 
 /** Which builds ran: the paths the harness uses (runtime.ts defaults when unset), the manifest version and `--version`. */
 async function builds() {
-  const bridge = process.env.AB_BRIDGE_EXE || join(ROOT, 'target/debug/browser-bridge');
+  const bridge = process.env.AB_BRIDGE_EXE || join(ROOT, process.platform === 'win32'
+    ? 'target/x86_64-pc-windows-msvc/release/browser-bridge.exe' : 'target/debug/browser-bridge');
   const extension = process.env.AB_EXTENSION_DIR || join(ROOT, 'extension/dist');
   let version;
   try { version = execFileSync(bridge, ['--version'], { encoding: 'utf8', timeout: 15000 }).trim(); } catch (error) { version = 'unavailable: ' + (error.code ?? String(error.message).split('\n')[0]); }
@@ -115,11 +124,24 @@ if (options.probe) { await probe(); process.exit(0); }
 for (const name of ['AB_OPENCODE', 'AB_MODEL', 'AB_PERMITTED_PROVIDER']) if (!process.env[name]) fail(name + ' is required (live tasks run only on the permitted model)');
 try { assertNeutralPath(tmpdir(), [userInfo().username, homedir(), 'agent-browser', 'agentbrowser', ROOT]); } catch (error) { fail(error.message); }
 
-let dir, plan;
+async function currentActor() {
+  try { return await identifyActor(await builds(), process.env); }
+  catch (error) { fail(redact(error.message)); }
+}
+
+let dir, plan, actor;
 if (options.resume) {
   dir = resolve(options.resume);
   plan = await readJson(join(dir, 'run.json'));
   if (!plan) fail('No run.json in ' + dir);
+  if (plan.source?.commit !== SOURCE.commit) fail('Cannot resume a run from a different task revision.');
+  const saved = plan.actor ?? await readJson(join(dir, 'live.json'));
+  if (!saved?.builds?.bridge?.sha256) console.warn('Legacy run without build hashes. Only previously recorded fields can be checked.');
+  // A legacy interruption may have left task results but no aggregate. Do not
+  // retroactively identify those tasks as having used today's executables.
+  const unknown = !saved?.builds && plan.tasks.some(t => existsSync(join(dir, t.taskId, 'result.json')));
+  const current = options.judgeOnly || unknown ? null : await currentActor();
+  try { actor = resumeActor(saved, current); } catch (error) { fail(error.message); }
 } else {
   dir = join(ROOT, 'tests/agent/results', `live-${options.label}-${stamp}`);
   // A probed task set (--set) fixes the tasks for every measurement arm; a plain sample manifest is also accepted.
@@ -127,16 +149,17 @@ if (options.resume) {
   const list = await readJson(file);
   if (!Array.isArray(list?.tasks) || list.source?.commit !== SOURCE.commit) fail('Not a task set or sample manifest of the pinned task list: ' + file);
   const tasks = list.tasks.slice(0, options.limit ?? undefined).map(({ taskId, level, replaces }) => ({ taskId, level, ...(replaces ? { replaces } : {}) }));
-  plan = { label: options.label, source: SOURCE, ...(options.set ? { set: file } : { sample: basename(file) }), seed: list.seed ?? null, limit: options.limit, startedAt: new Date().toISOString(), tasks,
+  actor = await currentActor();
+  plan = { label: options.label, source: SOURCE, actor, ...(options.set ? { set: file } : { sample: basename(file) }), seed: list.seed ?? null, limit: options.limit, startedAt: new Date().toISOString(), tasks,
     // Originals the probe found blocked or unreachable: reported apart, never as model failures.
     replaced: (list.replaced ?? []).filter(r => !options.limit || tasks.some(t => t.replaces === r.taskId)), shortfall: options.limit ? {} : list.shortfall ?? {} };
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await writeFile(join(dir, 'run.json'), JSON.stringify(plan, null, 2) + '\n', { mode: 0o600 });
+  await writeFile(join(dir, 'run.json'), recordJson(plan), { mode: 0o600 });
 }
 for (const { taskId } of plan.tasks) if (!byId.has(taskId)) fail('Task ' + taskId + ' is not in the fetched task list');
-const ran = await builds();
+const ran = actor.builds;
 console.log('Live run: ' + dir);
-console.log(`Builds: bridge ${ran.bridge.version} (${ran.bridge.path}); extension ${ran.extension.version} (${ran.extension.path})`);
+if (ran) console.log(redact(`Builds: bridge ${ran.bridge.version} (${ran.bridge.path}); extension ${ran.extension.version} (${ran.extension.path})`));
 
 async function runTask({ taskId, level }) {
   const taskDir = join(dir, taskId);
@@ -182,9 +205,9 @@ for (const { taskId } of plan.tasks) {
 const replaced = plan.replaced ?? [];
 const summary = summarizeLive(entries, replaced);
 const live = { label: plan.label, source: plan.source, set: plan.set ?? null, sample: plan.sample ?? null, seed: plan.seed, limit: plan.limit, startedAt: plan.startedAt, writtenAt: new Date().toISOString(),
-  judge: { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true, attachLimit: ATTACH_LIMIT }, codemode: process.env.AB_CODEMODE ?? null, builds: ran,
+  judge: { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true, attachLimit: ATTACH_LIMIT }, ...actor,
   replaced, shortfall: plan.shortfall ?? {}, missing, summary, tasks: entries };
-await writeFile(join(dir, 'live.json'), redact(JSON.stringify(live, null, 2)) + '\n', { mode: 0o600 });
+await writeFile(join(dir, 'live.json'), recordJson(live), { mode: 0o600 });
 console.log(redact(renderLive(summary)));
 if (missing.length) console.log('Without result.json (rerun with --resume): ' + missing.join(', '));
 console.log('Summary: ' + join(dir, 'live.json'));
