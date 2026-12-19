@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runtimeConfig } from "./runtime.ts";
+import { waitForResponsiveFrames } from "./soak-readiness.ts";
 
 test("Linux defaults remain the test bridge and Playwright Chromium", () => {
   const config = runtimeConfig({}, "linux", "/repo");
@@ -39,4 +40,32 @@ test("external fixture stays loopback and uses both configured origins", () => {
   assert.deepEqual(config.externalFixture, { base: "http://127.0.0.1:8790", alt: 8791 });
   assert.throws(() => runtimeConfig({ AB_FIXTURE_BASE: "https://example.com", AB_FIXTURE_ALT: "8791" }), /loopback/);
   assert.throws(() => runtimeConfig({ AB_FIXTURE_BASE: "http://127.0.0.1:8790" }), /together/);
+});
+
+test("the rendered-page diagnostic reports a long frame separately and waits for a fresh quiet interval", async () => {
+  const durations = [90, 90, 90, 90, 90, 15_723, 100, 100, 100, 100, 100];
+  let time = 1000;
+  const report = await waitForResponsiveFrames(async () => {
+    const duration = durations.shift();
+    assert.ok(duration !== undefined);
+    time += duration;
+  }, () => time);
+  assert.deepEqual(report, { elapsedMs: 16_673, longestFrameMs: 15_723 });
+  assert.deepEqual(durations, []);
+});
+
+test("an unresponsive or closed page cannot produce a successful readiness sample", async () => {
+  let time = 0;
+  await assert.rejects(waitForResponsiveFrames(async () => {
+    time += 60_000;
+  }, () => time), /did not become responsive/);
+  assert.equal(time, 180_000);
+  await assert.rejects(waitForResponsiveFrames(async () => { throw new Error("page closed"); }), /page closed/);
+});
+
+test("a frame that never returns is also bounded by the diagnostic deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = waitForResponsiveFrames(() => new Promise<void>(() => {}));
+  t.mock.timers.tick(180_000);
+  await assert.rejects(result, /did not become responsive/);
 });

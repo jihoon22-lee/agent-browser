@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { startWorld } from "./harness";
 import { distribution } from "./metrics-report.mjs";
+import { waitForResponsiveFrames } from "./soak-readiness";
 
 test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker recoveries", async () => {
   const world = await startWorld();
@@ -14,6 +15,9 @@ test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker 
   try {
     const page = await world.open("quality.html");
     const operationId = await world.attach(page);
+    const rendered = process.env.AB_SOAK_RENDERED === "1";
+    const waitForFrames = () => waitForResponsiveFrames(() =>
+      page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))));
     const samples = async (fn:(n:number)=>Promise<number>) => {
       await fn(1);
       const values:number[] = [];
@@ -41,11 +45,15 @@ test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker 
       return Math.round(performance.now()-start);
     });
     console.log("Layout",layout);
+    const afterLayout = rendered ? await waitForFrames() : undefined;
+    if (rendered) console.log("After layout", afterLayout);
     const snapshot = await samples(async()=> (await checked("browser_snapshot",{operationId})).ms);
     console.log("Snapshot",snapshot);
     const miss = await samples(async()=> (await checked("browser_snapshot",{operationId,query:"missing-record"})).ms);
     console.log("Query",miss);
     await page.reload();
+    const afterReload = rendered ? await waitForFrames() : undefined;
+    if (rendered) console.log("After reload", afterReload);
     await checked("browser_snapshot",{operationId});
     const before = world.relay.disconnects, started = performance.now();
     let failed = 0;
@@ -64,7 +72,8 @@ test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker 
       await checked("browser_tabs",{action:"list"});
       recovery.push(performance.now()-start);
     }
-    const results = {platform:process.platform,browser:world.runtime.browserVersion,layout,completion,snapshot,miss,steady,recovery:distribution(recovery)};
+    const results = {platform:process.platform,browser:world.runtime.browserVersion,layout,completion,snapshot,miss,steady,recovery:distribution(recovery),
+      ...(rendered ? { afterLayout, afterReload } : {})};
     console.log("SOAK "+JSON.stringify(results));
     expect(steady.failed).toBe(0);
     expect(steady.disconnects).toBe(0);

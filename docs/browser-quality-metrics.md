@@ -49,6 +49,16 @@ bash scripts/test-windows.sh -- --config soak.config.ts
 
 `SOAK` 행에 수치만 기록한다. 지연 비교는 같은 버전의 Chrome과 같은 조건에서 각 시나리오의 최근접 순위 p95를 사용한다. 기본 측정은 50회씩 세 세트의 p95 중앙값이고 위 추가 시험은 한 세트다. 처음 DOM을 생성하는 시간은 별도로 기록한다. 컴퓨터 부하와 렌더링 직후의 작업은 결과에 영향을 준다.
 
+기본 장시간 검사는 레이아웃 계산이 끝나면 즉시 첫 읽기를 시도한다. 이때 브라우저가 응답하지 않으면 원래 실패 기록을 보존한다. 별도로 `AB_SOAK_RENDERED=1`을 지정하면 레이아웃 계산과 새로고침 직후 각각 브라우저의 응답이 안정될 때까지 걸린 시간을 잰다.
+
+```bash
+AB_SOAK_RENDERED=1 pnpm --filter agent-browser-e2e exec playwright test --config soak.config.ts
+# WSL에서 Windows Node로 진단 옵션 전달
+WSLENV="${WSLENV:+$WSLENV:}AB_SOAK_RENDERED/w" AB_SOAK_RENDERED=1 bash scripts/test-windows.sh -- --config soak.config.ts
+```
+
+진단에서는 시험 프로세스가 브라우저에 한 프레임씩 요청한다. 왕복이 100ms 이하인 구간이 500ms 이어지면 읽기를 시작한다. 180초 안에 안정되지 않거나 페이지가 닫히면 검사를 중단한다. `SOAK`의 `afterLayout`과 `afterReload`에는 각각 총 대기 시간과 가장 긴 왕복 시간을 ms로 기록한다. 도구 요청의 시간 제한과 반복 횟수는 동일하다. 대기 후 측정한 수치는 즉시 읽기의 결과와 구분하고, 위의 고정 비교에도 포함하지 않는다.
+
 ## 드래그 완료 조건 반복 측정
 
 빌드 후 `AB_ACTION_SAMPLES`로 P06의 포인터 정렬·HTML5 drop 반복 수를 지정한다(1~50, 기본 1). 각 입력 방식은 독립된 시험이며 한 번 예열한 뒤 측정한다.
