@@ -44,7 +44,7 @@ export function ActivityPanel({
     else download(`agent-browser-tables-${stamp}.md`, tablesToMarkdown(tables), "text/markdown;charset=utf-8");
   };
   return <details className="workspace-section browser-activity">
-    <summary>브라우저 작업 성과 · 진단</summary>
+    <summary>브라우저 작업 성과</summary>
     <p className="muted">이 세션에서 불러온 기록만 이 패널에서 집계합니다. 묶음은 한 호출이며 검증은 단계별로 셉니다.</p>
     <dl className="activity-grid">
       <div><dt>브라우저 호출</dt><dd>{display(a.calls)}회</dd></div>
