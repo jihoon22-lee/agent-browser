@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareRounds, describeRounds, stopKind } from './paired.mjs';
+import { compareRounds, describeRounds, stopKind, toolRates } from './paired.mjs';
 
 const row=(taskId,won,patch={})=>({taskId,level:taskId==='private-a'?'easy':'hard',status:won?'success':'failure',
   blocked:false,metrics:{tokens:won?15:35,modelSteps:won?1:3,bridgeCalls:2,elapsedSec:1},...patch});
@@ -75,4 +75,19 @@ test('compares cost only on matching finite observations and separates shared su
   assert.deepEqual(eligible.modelSteps,{n:0,baseMedian:null,candidateMedian:null,medianDelta:null,lower:0,equal:0,higher:0});
   assert.deepEqual(compareRounds([base],[[...next].reverse()]).pairedMetrics,report.pairedMetrics);
   assert.doesNotMatch(JSON.stringify(report),/private-/);
+});
+
+test('occlusion per call, offers per occlusion and subsequent use per offer have separate denominators', () => {
+  const arm = { calls: 300, failed: 25, unmetButOk: 2, byCategory: { covered: 7 },
+    coveredAttempts: 2, coveredWithControls: 6, coveredNextUsesControl: 3 };
+  assert.deepEqual(toolRates(arm), {
+    failurePct: 9, coveredPct: 2.33, controlsOfferedPct: 85.71, recoveryPct: 50,
+  });
+  assert.deepEqual(toolRates({ ...arm, calls: 0, failed: 0, unmetButOk: 0, byCategory: { covered: 0 },
+    coveredAttempts: 0, coveredWithControls: 0, coveredNextUsesControl: 0 }), {
+    failurePct: null, coveredPct: null, controlsOfferedPct: null, recoveryPct: null,
+  });
+  const noOffers = toolRates({ ...arm, coveredWithControls: 0, coveredNextUsesControl: 0 });
+  assert.equal(noOffers.controlsOfferedPct, 0);
+  assert.equal(noOffers.recoveryPct, null);
 });

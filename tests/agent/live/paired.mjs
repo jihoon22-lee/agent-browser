@@ -131,6 +131,16 @@ async function json(file) {
   catch(error) { if(error.code==='ENOENT') return null; throw error; }
 }
 
+/** Use totals across all rounds. One task can have multiple covered clicks. */
+export function toolRates({ calls, failed, unmetButOk, byCategory, coveredWithControls, coveredNextUsesControl }) {
+  return {
+    failurePct: pct(failed + unmetButOk, calls),
+    coveredPct: pct(byCategory.covered, calls),
+    controlsOfferedPct: pct(coveredWithControls, byCategory.covered),
+    recoveryPct: pct(coveredNextUsesControl, coveredWithControls),
+  };
+}
+
 async function readArm(dirs) {
   const rounds=[], tools={tasks:0,tasksWithoutRecord:0,calls:0,failed:0,unmetButOk:0,
     coveredAttempts:0,coveredConsecutive:0,coveredWithControls:0,coveredNextUsesControl:0,
@@ -156,8 +166,8 @@ async function readArm(dirs) {
     coveredMaxPerAttempt=Math.max(coveredMaxPerAttempt,summary.coveredMaxPerAttempt);
     for(const k of CATEGORIES) byCategory[k]+=summary.byCategory[k];
   }
-  return {rounds,tools:{...tools,coveredMaxPerAttempt,byCategory,failurePct:pct(tools.failed+tools.unmetButOk,tools.calls),
-    recoveryPct:pct(tools.coveredNextUsesControl,tools.coveredWithControls)}};
+  const totals = { ...tools, coveredMaxPerAttempt, byCategory };
+  return { rounds, tools: { ...totals, ...toolRates(totals) } };
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
