@@ -81,29 +81,41 @@ describe("v0.9.5 panel and adapter regressions", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
+    const reply = vi.fn().mockResolvedValue(undefined);
     try {
       await act(async () => {
         root.render(createElement(FormCard, {
           request: {
             id: "f1",
             title: "테스트",
-            fields: [{ key: "tags", type: "multiselect", label: "태그", options: ["기본"], custom: true }],
+            fields: [{ key: "tags", type: "multiselect", title: "태그", options: [{ value: "default", label: "기본" }], custom: true }],
           },
-          onReplyForm: vi.fn(),
+          onReplyForm: reply,
         }));
       });
       const input = host.querySelector<HTMLInputElement>("input.a2ui-field-input")!;
-      expect(input).toBeTruthy();
+      expect(input.getAttribute("aria-label")).toBe("태그 직접 추가");
+      expect(host.querySelector(".choice")?.textContent).toContain("기본");
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
         setter.call(input, "한글");
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      await act(async () => {
-        const ev = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true });
-        input.dispatchEvent(ev);
+      const enter = async (options: KeyboardEventInit) => act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options }));
       });
-      expect(input.value).toBe("한글");
+      for (const state of [{ isComposing: true }, { keyCode: 229 }]) {
+        await enter(state);
+        expect(input.value).toBe("한글");
+        expect(host.querySelectorAll(".choice")).toHaveLength(1);
+      }
+      await enter({});
+      expect(input.value).toBe("");
+      expect(host.querySelectorAll(".choice")).toHaveLength(2);
+      expect(reply).not.toHaveBeenCalled();
+      const submit = [...host.querySelectorAll("button")].find(button => button.textContent === "답변 제출")!;
+      await act(async () => submit.click());
+      expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "f1" }), { tags: ["한글"] });
     } finally {
       await act(async () => { root.unmount(); });
       host.remove();
