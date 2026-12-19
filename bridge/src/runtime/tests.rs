@@ -1118,6 +1118,47 @@ async fn cold_checks_and_definitive_wsl_owner_results_are_never_retried() {
 }
 
 #[tokio::test]
+async fn wsl_stop_rechecks_a_timed_out_state_read_once() {
+    for confirmed in [Some(0), Some(10), Some(11), Some(12), Some(-2), None] {
+        let mut limits = Vec::new();
+        let result = stop_state_code(|limit| {
+            limits.push(limit);
+            std::future::ready(if limits.len() == 1 {
+                Some(-2)
+            } else {
+                confirmed
+            })
+        })
+        .await;
+        assert_eq!(result, confirmed);
+        assert_eq!(limits, [WSL_PROBE_TIMEOUT, Duration::from_secs(3)]);
+    }
+}
+
+#[tokio::test]
+async fn wsl_stop_preserves_a_definitive_or_unverified_state_without_retry() {
+    for status in [
+        Some(0),
+        Some(10),
+        Some(11),
+        Some(12),
+        Some(20),
+        Some(-3),
+        None,
+    ] {
+        let mut calls = 0;
+        let result = stop_state_code(|limit| {
+            calls += 1;
+            assert_eq!(limit, WSL_PROBE_TIMEOUT);
+            std::future::ready(status)
+        })
+        .await;
+        assert_eq!(result, status);
+        assert_eq!(calls, 1);
+    }
+}
+
+#[tokio::test]
 async fn wsl_waits_for_a_forwarding_hint_only_while_the_listener_is_missing() {
     let mut hints = 0;
     wait_for_wsl_probe(1, false, || {

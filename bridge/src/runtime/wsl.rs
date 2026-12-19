@@ -91,10 +91,23 @@ pub(super) fn wsl_state_code(code: Option<i32>, launcher: &Identity) -> WslState
     }
 }
 pub(super) async fn wsl_state(profile: &Profile, record: &RuntimeRecord) -> WslState {
-    wsl_state_code(
-        wsl_control_status(profile, record, "state").await,
-        &record.launcher,
-    )
+    let code =
+        stop_state_code(|limit| wsl_control_with_timeout(profile, record, "state", limit)).await;
+    wsl_state_code(code, &record.launcher)
+}
+
+/// A stalled WSL transport can time out both a stop and the following state
+/// read. Only retry the read. A signal still needs fresh proof of ownership.
+pub(super) async fn stop_state_code<F>(mut read: impl FnMut(Duration) -> F) -> Option<i32>
+where
+    F: std::future::Future<Output = Option<i32>>,
+{
+    let code = read(WSL_PROBE_TIMEOUT).await;
+    if code != Some(-2) {
+        return code;
+    }
+    tracing::debug!("Retrying a timed out WSL stop state inspection");
+    read(Duration::from_secs(3)).await
 }
 /// While the server boots, wait for a cheap local hint before starting another
 /// wsl.exe inspection. A forwarded port never proves identity or readiness. The

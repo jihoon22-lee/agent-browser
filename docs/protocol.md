@@ -127,7 +127,7 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 | 메서드 | params | 동작 |
 |---|---|---|
-| `runtime.ensure` | `{profileId:string}` | 소유권·인증·v1 API를 확인해 재사용하거나 관리 서버 시작. 외부 서버는 연결만 확인 |
+| `runtime.ensure` | `{profileId:string}` | 소유권·인증·버전별 API를 확인해 재사용하거나 관리 서버 시작. 외부 서버는 연결만 확인 |
 | `runtime.status` | `{profileId:string, includeConnection?:boolean}` | 서버를 시작하지 않고 현재 상태 확인. 인증된 Extension이 includeConnection을 요청한 ready 응답만 HTTP 인증정보 포함 |
 | `runtime.stop` | `{profileId:string}` | 소유권이 확인된 관리 서버만 종료. `{stopped:boolean}` 반환 |
 | `doctor.run` | `{profileId?:string}` | 지정 프로필 또는 모든 프로필의 실행 파일·연결·MCP·모델 메타데이터 진단 |
@@ -138,7 +138,9 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 `runtime.ensure`의 `ready` 결과에는 HTTP 클라이언트가 사용할 `username`, `password`가 포함될 수 있다. 이는 인증된 Extension에만 전달하며 URL·화면·로그·클립보드·브라우저 영구 저장에 넣지 않는다. `runtime.status` 기본 응답, 프로필 요약, 진단에는 비밀번호를 넣지 않는다. managed 서버의 HTTP health는 통과했으나 MCP가 실패하면 state:error/httpReady:true로 구분하고 doctor는 MCP 세부 진단을 계속한다. background 완료 확인은 `runtime.status {includeConnection:true}`로 실행 중 연결만 조회하며 인증정보는 메모리에서만 사용한다. `attachCommand`는 비밀번호 대신 Bridge의 `--home ... attach --profile ...` 호출을 표시한다. CLI는 저장된 인증정보를 자식 OpenCode의 환경변수로 전달한다.
 
-관리 서버는 인증 없는 health 요청이 401이고 인증된 `/global/health`가 v1 정상 상태이며 `/doc`에 필요한 v1 경로가 있을 때 사용한다. 프로세스가 남아 있지만 listener 소유권을 검증할 수 없으면 중복 서버를 시작하지 않고 오류를 반환한다. 관리 작업은 프로필별 프로세스 잠금으로 중복 실행을 막는다. 종료 확인 실패 시 소유권 기록을 유지한다.
+관리 서버는 인증 없는 상태 조회가 401을 반환하고 인증된 조회와 필요한 API 경로 검증을 통과해야 한다. v1은 `/global/health`와 `/doc`, v2는 `/api/info`와 `/openapi.json`을 사용한다. 프로세스가 남아 있지만 리스너 소유권을 검증할 수 없으면 중복 서버를 시작하지 않고 오류를 반환한다. 관리 작업은 프로필별 프로세스 잠금으로 중복 실행을 막는다.
+
+`runtime.stop`과 `profile.delete`는 관리 서버와 전용 WSL 프로세스의 종료 확인을 기다린다. WSL 중지 중 상태 조회가 15초를 넘기면 그 조회만 3초 한도로 한 번 더 시도한다. 종료 신호를 보내려면 소유권을 다시 확인해야 한다. 종료를 확인할 수 없으면 기록을 유지한다. 확장은 두 요청의 응답을 최대 60초 기다리며 시간 초과로 같은 요청을 다시 보내지 않는다.
 
 `doctor.run` 결과는 `{ok:boolean, checks:[...]}`다. 각 check는 `id`, `status`(`ok`/`warning`/`error`), `message`와 필요하면 `profileId`를 가진다. `ok`는 오류가 없다는 뜻이며 경고까지 모두 해소되었다는 뜻은 아니다. 진단은 OpenCode 서버를 새로 시작하거나 모델 요청을 보내지 않는다. 모델 목록 조회와 추론 성공을 구분하며 `inferenceTested:false`를 표시한다.
 

@@ -536,14 +536,37 @@ describe("BridgeConnection mutual authentication", () => {
 
 describe("management request deadlines", () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
-  it.each([["runtime.status", 60000], ["runtime.ensure", 150000], ["doctor.run", 120000], ["runtime.stop", 30000], ["profile.save", 30000], ["profile.delete", 30000]] as const)("allows %s its startup/management deadline", async (method, deadline) => {
-    const { conn } = setup(); const ws = await authenticated(conn);
+  async function withHeartbeat() {
+    const { conn } = setup();
+    const ws = await authenticated(conn);
     const original = ws.send.bind(ws);
-    ws.send = text => { original(text); const message = parseEnvelope(text); if (message.type === "req" && message.method === "heartbeat") ws.reply(makeOk(message.id, {})); };
+    ws.send = text => {
+      original(text);
+      const message = parseEnvelope(text);
+      if (message.type === "req" && message.method === "heartbeat") ws.reply(makeOk(message.id, {}));
+    };
+    return { conn, ws };
+  }
+  it.each([["runtime.status", 60000], ["runtime.ensure", 150000], ["doctor.run", 120000], ["runtime.stop", 60000], ["profile.save", 30000], ["profile.delete", 60000]] as const)("allows %s its startup/management deadline", async (method, deadline) => {
+    const { conn } = await withHeartbeat();
     let outcome: unknown;
     const pending = conn.request(method, { profileId: "fixture" }).then(value => { outcome = value; }, error => { outcome = error; });
     await vi.advanceTimersByTimeAsync(deadline - 1); expect(outcome).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1); await pending; expect(outcome).toMatchObject({ code: "TIMEOUT" }); conn.stop();
+  });
+  it.each(["runtime.stop", "profile.delete"])("accepts a late %s result without repeating the request", async method => {
+    const { conn, ws } = await withHeartbeat();
+    const result = method === "runtime.stop" ? { stopped: true } : { deleted: true };
+    const pending = conn.request(method, { profileId: "fixture" }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(35_000);
+    const requests = ws.sent.map(text => parseEnvelope(text)).filter(r => r.type === "req" && r.method === method);
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    if (request.type !== "req") throw new Error("Expected management request");
+    ws.reply(makeOk(request.id, result));
+    expect(await pending).toEqual(result);
+    conn.stop();
+    expect(vi.getTimerCount()).toBe(0);
   });
   it("rejects a pending runtime startup immediately when its transport closes", async () => {
     const { conn } = setup(); const ws = await authenticated(conn);
