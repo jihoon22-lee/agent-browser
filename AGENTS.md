@@ -1,6 +1,6 @@
 # AGENTS.md
 
-AgentBrowser(가칭)는 기존 OpenCode v1의 에이전트로 사용자의 Windows Chrome을 읽고 조작하고,
+AgentBrowser(가칭)는 기존 OpenCode v1·v2, Pi, OMP의 에이전트로 사용자의 Windows Chrome을 읽고 조작하고,
 그 작업을 Chrome 안에서 지시·확인·관리하는 도구다. 산출물은 Chrome Extension과
 Windows용 Browser Bridge(`browser-bridge.exe`) 두 가지다.
 원격은 `https://github.com/jihoon22-lee/agent-browser`(public)다.
@@ -15,8 +15,9 @@ Windows용 Browser Bridge(`browser-bridge.exe`) 두 가지다.
 ## 범위 규칙
 
 - 최우선은 실제 브라우저 제어(M1)다. 채팅 UI로 이를 대체하거나 미루지 않는다.
-- 제외 범위(handoff §2): 자체 에이전트 하네스, ACP/Native Messaging/Windows 서비스/Named Pipe,
-  Linux·macOS Bridge, 다중 하네스 어댑터, SSO·RBAC·DLP, 자동 업데이트, 원격 telemetry.
+- 제외 범위(handoff §2): 자체 에이전트 하네스, 별도 ACP Gateway/Native Messaging/Windows 서비스/Named Pipe,
+  Linux·macOS Bridge, SSO·RBAC·DLP, 자동 업데이트, 원격 telemetry.
+- v0.10.0부터 Pi RPC와 OMP 전용 ACP를 기존 Bridge에서 직접 지원한다(2026-12-21 사용자 결정). OpenCode v1은 유지보수한다. Pi·OMP의 기존 모델·인증은 하네스에서 사용하고 전역 설정과 외부 대화는 수정하지 않는다.
 - OpenCode는 설치본 버전에 따라 v1(non-`/api`) 또는 v2(`/api/*`) 어댑터를 자동 선택한다(사용자 결정, 2026-12-06). v1.18~1.19 서버에는 v1 경로만, v2.4+ 서버에는 v2 경로만 사용한다.
 - 사용자의 전역 OpenCode 설정(`~/.config/opencode/opencode.json`)을 개발·테스트 때문에 수정하지 않는다.
   테스트는 프로젝트 단위 설정 또는 `OPENCODE_CONFIG`로 격리한다.
