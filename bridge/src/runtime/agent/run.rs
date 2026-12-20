@@ -1,0 +1,675 @@
+//! A Pi worker carries one conversation. OMP multiplexes sessions over ACP, but
+//! each gets its own Bridge launch identifier in session/new and session/load.
+use super::*;
+use crate::rpc::{ErrorCode, Retry};
+use crate::server::operation::OperationGate;
+
+fn busy() -> RpcError {
+    RpcError::new(
+        ErrorCode::BrowserBusy,
+        Retry::Never,
+        "This session is still busy",
+    )
+}
+const START: Duration = Duration::from_secs(15);
+
+impl Agent {
+    fn mcp(&self, launch: &str) -> Result<Value> {
+        let exe =
+            std::env::current_exe().map_err(|_| failure("Cannot locate the Bridge executable"))?;
+        let command = local_path(&self.profile, &exe)?;
+        let extra = self
+            .profile
+            .env
+            .iter()
+            .flatten()
+            .map(|(key, _)| key.as_str())
+            .filter(|key| std::env::var_os(key).is_none())
+            .collect::<Vec<_>>();
+        let env = super::super::mcp_environment(
+            &self.home,
+            self.port,
+            Some(launch),
+            &extra,
+            self.profile.kind == Kind::Wsl,
+            false,
+        );
+        if self.pi() {
+            Ok(json!({"command":command,"args":["mcp"],"env":env}))
+        } else {
+            let vars: Vec<_> = env
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, value)| json!({"name":name,"value":value}))
+                .collect();
+            Ok(json!({"name":"agentbrowser","command":command,"args":["mcp"],"env":vars}))
+        }
+    }
+
+    fn linked(&self, launch: &str) -> bool {
+        self.links.as_ref().is_none_or(|l| l.has(launch))
+    }
+    async fn wait_link(&self, launch: &str) -> Result<()> {
+        let start = Instant::now();
+        while !self.linked(launch) {
+            if start.elapsed() > START || self.stopped.load(Ordering::Acquire) {
+                return Err(failure(
+                    "The session's agentbrowser MCP server did not connect. Check the MCP name and WSL interop.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    async fn omp_wire(self: &Arc<Self>) -> Result<Arc<Wire>> {
+        if let Some(w) = self.state.lock_or_recover().omp.clone() {
+            return if w.alive() {
+                Ok(w)
+            } else {
+                Err(failure(
+                    "OMP stopped. Reconnect before sending a new request.",
+                ))
+            };
+        }
+        let args = vec![
+            "acp".into(),
+            "--config".into(),
+            local_path(&self.profile, &self.config)?,
+        ];
+        let w = Wire::spawn(self, key(), args, None)?;
+        let init=w.request("initialize",json!({"protocolVersion":1,"clientInfo":{"name":"AgentBrowser","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{"elicitation":{"form":{}}}})).await?;
+        if init["agentInfo"]["name"] != "omp"
+            || init["agentCapabilities"]["loadSession"] != true
+            || init["protocolVersion"] != 1
+        {
+            w.stop();
+            return Err(failure("OMP must support ACP v1 and session/load"));
+        }
+        self.state.lock_or_recover().omp = Some(w.clone());
+        Ok(w)
+    }
+
+    async fn connect_pi(
+        self: &Arc<Self>,
+        id: &str,
+        entry: Option<&Entry>,
+        launch: &str,
+    ) -> Result<Value> {
+        let mut args = vec![
+            "--mode".into(),
+            "rpc".into(),
+            "--session-dir".into(),
+            local_path(&self.profile, &self.root.join("pi"))?,
+            "-e".into(),
+            local_path(&self.profile, &self.config)?,
+        ];
+        if let Some(entry) = entry {
+            args.push(
+                if entry.started {
+                    "--session"
+                } else {
+                    "--session-id"
+                }
+                .into(),
+            );
+            args.push(entry.native.clone());
+        }
+        let w = Wire::spawn(self, launch.into(), args, Some(&self.mcp(launch)?))?;
+        let info = w.request("get_state", json!({})).await?;
+        let native = string(&info, "sessionId")?;
+        if !crate::server::binding::session_id(native) || entry.is_some_and(|e| e.native != native)
+        {
+            return Err(failure("Pi returned a different session"));
+        }
+        let mut models = catalog::pi(&w.request("get_available_models", json!({})).await?);
+        let current = &info["model"];
+        let levels = w
+            .request("get_available_thinking_levels", json!({}))
+            .await?;
+        for m in models.as_array_mut().into_iter().flatten() {
+            if m["providerID"] == current["provider"] && m["modelID"] == current["id"] {
+                m["variants"] = levels["levels"].clone();
+            }
+        }
+        let mut live = Session::new(w.clone(), id, launch.into(), native.into());
+        if entry.is_some_and(|e| e.started) {
+            live.history
+                .pi_history(&w.request("get_messages", json!({})).await?["messages"]);
+        }
+        self.state.lock_or_recover().live.insert(id.into(), live);
+        Ok(
+            json!({"models":models,"current":format!("{}/{}",current["provider"].as_str().unwrap_or_default(),current["id"].as_str().unwrap_or_default()),"modes":[]}),
+        )
+    }
+    async fn connect_omp(
+        self: &Arc<Self>,
+        id: &str,
+        entry: Option<&Entry>,
+        launch: &str,
+    ) -> Result<Value> {
+        let wire = self.omp_wire().await?;
+        let mut params = json!({"cwd":self.profile.directory,"mcpServers":[self.mcp(launch)?]});
+        let info = if let Some(entry) = entry {
+            params["sessionId"] = json!(entry.native);
+            // ACP replays messages *before* returning session/load.
+            self.state.lock_or_recover().live.insert(
+                id.into(),
+                Session::new(wire.clone(), id, launch.into(), entry.native.clone()),
+            );
+            wire.request("session/load", params).await?
+        } else {
+            let info = wire.request("session/new", params).await?;
+            let native = string(&info, "sessionId")?;
+            if !crate::server::binding::session_id(native) {
+                return Err(failure("Invalid OMP session identifier"));
+            }
+            let mut state = self.state.lock_or_recover();
+            if state.entries.values().any(|e| e.native == native) {
+                return Err(failure("OMP reused an existing session"));
+            }
+            state.live.insert(
+                id.into(),
+                Session::new(wire, id, launch.into(), native.into()),
+            );
+            info
+        };
+        Ok(catalog::omp(&info))
+    }
+    pub(super) async fn connect(self: &Arc<Self>, id: &str, entry: Option<&Entry>) -> Result<()> {
+        let launch = format!("{PREFIX}{}", Uuid::new_v4().simple());
+        let start = async {
+            let catalog = if self.pi() {
+                self.connect_pi(id, entry, &launch).await?
+            } else {
+                self.connect_omp(id, entry, &launch).await?
+            };
+            if !catalog["models"]
+                .as_array()
+                .is_some_and(|models| !models.is_empty())
+            {
+                return Err(failure("No configured models available in this harness"));
+            }
+            self.wait_link(&launch).await?;
+            let mut state = self.state.lock_or_recover();
+            let session = state
+                .live
+                .get_mut(id)
+                .ok_or_else(|| failure("The worker stopped during startup"))?;
+            if !session.wire.alive() {
+                return Err(failure("The worker stopped during startup"));
+            }
+            session.loading = false;
+            session.history.finish(None);
+            state.catalog = catalog;
+            Ok(())
+        };
+        let result = tokio::time::timeout(Duration::from_secs(80), start)
+            .await
+            .unwrap_or_else(|_| Err(failure("Harness startup timed out")));
+        if result.is_err() {
+            self.detach(id).await;
+        }
+        result
+    }
+
+    async fn detach(&self, id: &str) {
+        let old = self.state.lock_or_recover().live.remove(id);
+        if let Some(s) = old {
+            if self.pi() {
+                s.wire.close().await;
+            } else {
+                let _ = s
+                    .wire
+                    .request("session/close", json!({"sessionId":s.native}))
+                    .await;
+            }
+        }
+    }
+    async fn load(self: &Arc<Self>, id: &str) -> Result<()> {
+        let entry = {
+            let mut state = self.state.lock_or_recover();
+            let entry = state.session(id)?.clone();
+            if let Some(s) = state.live.get_mut(id)
+                && s.wire.alive()
+                && !s.loading
+            {
+                s.last = Instant::now();
+                return Ok(());
+            }
+            entry
+        };
+        self.detach(id).await;
+        self.connect(id, Some(&entry)).await
+    }
+    async fn create(self: &Arc<Self>, args: &Value) -> Result<Value> {
+        let spare = {
+            let mut state = self.state.lock_or_recover();
+            state
+                .spare
+                .take()
+                .filter(|id| state.live.get(id).is_some_and(|s| s.wire.alive()))
+        };
+        let id = if let Some(spare) = spare {
+            spare
+        } else {
+            let id = key();
+            self.connect(&id, None).await?;
+            id
+        };
+        let now = now_ms();
+        let mut state = self.state.lock_or_recover();
+        let catalog = &state.catalog;
+        let model = catalog["models"].as_array().and_then(|models| {
+            models
+                .iter()
+                .find(|m| {
+                    format!(
+                        "{}/{}",
+                        m["providerID"].as_str().unwrap_or_default(),
+                        m["modelID"].as_str().unwrap_or_default()
+                    ) == catalog["current"]
+                })
+                .or_else(|| models.first())
+        });
+        let title = args["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("새 대화")
+            .chars()
+            .take(200)
+            .collect();
+        let e = Entry {
+            native: state.live[&id].native.clone(),
+            title,
+            created: now,
+            updated: now,
+            model: model
+                .map(|m| json!({"providerID":m["providerID"],"modelID":m["modelID"]}))
+                .unwrap_or_default(),
+            mode: catalog["mode"].as_str().unwrap_or_default().into(),
+            started: false,
+        };
+        let summary = e.summary(&id, &self.profile.directory);
+        self.update(&mut state, &id, Some(e))?;
+        Ok(summary)
+    }
+
+    async fn select(&self, id: &str, args: &Value) -> Result<()> {
+        let (mut entry, wire) = {
+            let mut state = self.state.lock_or_recover();
+            let entry = state.session(id)?.clone();
+            let s = state.ready(id)?;
+            if s.run.is_some() {
+                return Err(busy());
+            }
+            (entry, s.wire.clone())
+        };
+        let model = &args["model"];
+        if !model.is_null() {
+            let provider = string(model, "providerID")?;
+            let name = string(model, "modelID")?;
+            if !self.state.lock_or_recover().catalog["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|m| m["providerID"] == provider && m["modelID"] == name)
+            {
+                return Err(invalid("Choose an available model"));
+            }
+            if self.pi() {
+                wire.request("set_model", json!({"provider":provider,"modelId":name}))
+                    .await?;
+                if let Some(level) = model["variant"].as_str() {
+                    let levels = wire
+                        .request("get_available_thinking_levels", json!({}))
+                        .await?;
+                    if !levels["levels"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(|v| v == level))
+                    {
+                        return Err(invalid(
+                            "This Pi model does not support that thinking level",
+                        ));
+                    }
+                    wire.request("set_thinking_level", json!({"level":level}))
+                        .await?;
+                }
+            } else {
+                let set = |key: &str, value: &str| json!({"sessionId":entry.native,"configId":key,"value":value});
+                let info = wire
+                    .request(
+                        "session/set_config_option",
+                        set("model", &format!("{provider}/{name}")),
+                    )
+                    .await?;
+                self.state.lock_or_recover().catalog = catalog::omp(&info);
+                if let Some(level) = model["variant"].as_str() {
+                    wire.request("session/set_config_option", set("thinking", level))
+                        .await?;
+                }
+            }
+            entry.model = json!({"providerID":provider,"modelID":name});
+            if let Some(v) = model["variant"].as_str() {
+                entry.model["variant"] = json!(v);
+            }
+        }
+        if let Some(agent) = args["agent"].as_str().filter(|v| !v.is_empty())
+            && !self.pi()
+        {
+            wire.request(
+                "session/set_config_option",
+                json!({"sessionId":entry.native,"configId":"mode","value":agent}),
+            )
+            .await?;
+            entry.mode = agent.into();
+        }
+        self.update(&mut self.state.lock_or_recover(), id, Some(entry))
+    }
+}
+
+impl Agent {
+    pub(crate) async fn request(
+        self: &Arc<Self>,
+        method: &str,
+        args: &Value,
+        client: &str,
+        ops: &OperationGate,
+    ) -> Result<Value> {
+        if args["instance"] != self.instance || self.stopped.load(Ordering::Acquire) {
+            return Err(invalid(
+                "Stale harness connection. Reconnect before continuing.",
+            ));
+        }
+        let id = args["sessionId"].as_str().unwrap_or_default();
+        match method {
+            "agent.catalog" => return Ok(self.state.lock_or_recover().catalog.clone()),
+            "agent.sessions" => {
+                let state = self.state.lock_or_recover();
+                let mut list = state.entries.iter().collect::<Vec<_>>();
+                list.sort_by_key(|(_, e)| std::cmp::Reverse(e.updated));
+                return Ok(Value::Array(
+                    list.into_iter()
+                        .map(|(key, e)| e.summary(key, &self.profile.directory))
+                        .collect(),
+                ));
+            }
+            "agent.state" | "agent.events" => {
+                let mut rx = self.change.subscribe();
+                if method == "agent.events"
+                    && args["after"].as_u64() == Some(*rx.borrow_and_update())
+                {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), rx.changed()).await;
+                }
+                if self.stopped.load(Ordering::Acquire) {
+                    return Err(failure("This harness was stopped"));
+                }
+                let mut result = {
+                    let state = self.state.lock_or_recover();
+                    let mut snapshot = state.state(*rx.borrow());
+                    snapshot["mcp"] = json!(
+                        state
+                            .live
+                            .values()
+                            .any(|s| s.wire.alive() && self.linked(&s.launch))
+                    );
+                    snapshot
+                };
+                result["online"] = json!(self.healthy());
+                return Ok(result);
+            }
+            "agent.reply" => return self.reply(id, args, client),
+            "agent.cancel" => return self.cancel(id, client).await,
+            _ => {}
+        }
+        // Serialize cold loads and model changes. Events, approval replies and cancellation
+        // must remain available even while a different conversation is starting.
+        let _lock = self.serial.lock().await;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(failure("This harness was stopped"));
+        }
+        if method == "agent.create" {
+            let entry = self.create(args).await?;
+            let new_id = string(&entry, "id")?;
+            if !args["model"].is_null() || !args["agent"].is_null() {
+                self.select(new_id, args).await?;
+            }
+            return Ok(self
+                .state
+                .lock_or_recover()
+                .session(new_id)?
+                .summary(new_id, &self.profile.directory));
+        }
+        let entry = self.state.lock_or_recover().session(id)?.clone();
+        match method {
+            "agent.rename" => {
+                let title = string(args, "title")?.trim();
+                if title.is_empty() || title.len() > 800 {
+                    return Err(invalid("Enter a short conversation title"));
+                }
+                self.update(
+                    &mut self.state.lock_or_recover(),
+                    id,
+                    Some(Entry {
+                        title: title.into(),
+                        ..entry
+                    }),
+                )?;
+            }
+            "agent.remove" => {
+                {
+                    let mut state = self.state.lock_or_recover();
+                    if state.live.get(id).is_some_and(|s| s.run.is_some()) {
+                        return Err(busy());
+                    }
+                    self.update(&mut state, id, None)?;
+                }
+                self.detach(id).await;
+            }
+            "agent.messages" => {
+                self.load(id).await?;
+                return Ok(self.state.lock_or_recover().ready(id)?.history.messages());
+            }
+            "agent.select" => {
+                self.load(id).await?;
+                self.select(id, args).await?;
+            }
+            "agent.send" => {
+                let request = string(args, "requestId")?;
+                let check = || {
+                    ops.request_binding(request).is_some_and(|b| {
+                        b.scope.session == id
+                            && b.scope.profile == self.profile.id
+                            && b.scope.directory == self.profile.directory
+                            && b.client == client
+                    })
+                };
+                if !check() {
+                    return Err(invalid(
+                        "This browser request no longer belongs to the session",
+                    ));
+                }
+                self.load(id).await?;
+                self.select(id, args).await?;
+                if !check() {
+                    return Err(invalid("The browser request ended during model selection"));
+                }
+                self.send(id, request, client, args).await?;
+            }
+            _ => return Err(invalid("Unknown harness request")),
+        }
+        Ok(json!({}))
+    }
+
+    async fn send(
+        self: &Arc<Self>,
+        id: &str,
+        request: &str,
+        client: &str,
+        args: &Value,
+    ) -> Result<()> {
+        let message = string(args, "messageID")?;
+        if !crate::server::binding::session_id(message) {
+            return Err(invalid("Invalid message ID"));
+        }
+        let text = string(args, "text")?;
+        let instructions = args["instructions"].as_str().unwrap_or_default();
+        let prompt = transcript::prompt_text(text, message, instructions);
+        let images = args["images"].as_array().cloned().unwrap_or_default();
+        if images.len() > 5
+            || images.iter().any(|im| {
+                im["type"] != "image"
+                    || !im["data"].is_string()
+                    || !matches!(
+                        im["mimeType"].as_str(),
+                        Some("image/png" | "image/jpeg" | "image/webp" | "image/gif")
+                    )
+            })
+        {
+            return Err(invalid("Unsupported image attachment"));
+        }
+        let (wire, native) = {
+            let mut state = self.state.lock_or_recover();
+            let mut entry = state.session(id)?.clone();
+            let s = state.ready(id)?;
+            if s.run.is_some() {
+                return Err(busy());
+            }
+            if !self.linked(&s.launch) {
+                return Err(failure(
+                    "The session's browser MCP connection has closed. Reconnect.",
+                ));
+            }
+            if !entry.started && entry.title == "새 대화" {
+                entry.title = text
+                    .lines()
+                    .next()
+                    .unwrap_or(text)
+                    .chars()
+                    .take(48)
+                    .collect();
+            }
+            entry.started = true;
+            entry.updated = now_ms();
+            self.update(&mut state, id, Some(entry.clone()))?;
+            let s = state.ready(id)?;
+            s.history.start(message, text, &entry.model, &entry.mode);
+            s.failed = false;
+            s.run = Some(Run {
+                request: request.into(),
+                client: client.into(),
+                message: message.into(),
+                cancelling: false,
+            });
+            s.revision += 1;
+            self.touch();
+            (s.wire.clone(), s.native.clone())
+        };
+        if self.pi() {
+            if let Err(error) = wire
+                .request("prompt", json!({"message":prompt,"images":images}))
+                .await
+            {
+                self.finish(
+                    id,
+                    message,
+                    Some("Pi did not acknowledge this request"),
+                    None,
+                );
+                wire.stop();
+                return Err(error);
+            }
+        } else {
+            let agent = self.clone();
+            let mut blocks = vec![json!({"type":"text","text":prompt})];
+            blocks.extend(images);
+            let (id, message) = (id.to_owned(), message.to_owned());
+            tokio::spawn(async move {
+                let params = json!({"sessionId":native,"prompt":blocks});
+                let result = wire
+                    .call("session/prompt", params, Duration::from_secs(3600))
+                    .await;
+                match result {
+                    Ok(r) => {
+                        let error = match r["stopReason"].as_str() {
+                            Some("end_turn") => None,
+                            Some("cancelled") => Some("The request was cancelled"),
+                            _ => Some("OMP stopped without completing the request"),
+                        };
+                        agent.finish(&id, &message, error, Some(&r["usage"]));
+                    }
+                    Err(_) => agent.finish(
+                        &id,
+                        &message,
+                        Some("OMP could not complete the request"),
+                        None,
+                    ),
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(&self, id: &str, message: &str, error: Option<&str>, usage: Option<&Value>) {
+        let mut state = self.state.lock_or_recover();
+        if let Some(s) = state.live.get_mut(id)
+            && s.run.as_ref().is_some_and(|r| r.message == message)
+        {
+            if let Some(u) = usage {
+                s.history.usage(&u["inputTokens"], &u["outputTokens"]);
+            }
+            s.done(error);
+            self.touch();
+        }
+    }
+
+    async fn cancel(self: &Arc<Self>, id: &str, client: &str) -> Result<Value> {
+        let (wire, native, message) = {
+            let mut state = self.state.lock_or_recover();
+            state.session(id)?;
+            let Some(s) = state.live.get_mut(id) else {
+                return Ok(json!({"cancelled":false}));
+            };
+            let Some(run) = &mut s.run else {
+                return Ok(json!({"cancelled":false}));
+            };
+            if run.client != client {
+                return Err(invalid(
+                    "Only the owning Chrome profile may cancel this request",
+                ));
+            }
+            run.cancelling = true;
+            s.asks.clear();
+            self.touch();
+            (s.wire.clone(), s.native.clone(), run.message.clone())
+        };
+        if self.pi() {
+            wire.notify("abort", json!({}))?;
+        } else {
+            wire.notify("session/cancel", json!({"sessionId":native}))?;
+        }
+        let agent = Arc::downgrade(self);
+        let id = id.to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if let Some(a) = agent.upgrade() {
+                let mut state = a.state.lock_or_recover();
+                if let Some(s) = state.live.get_mut(&id)
+                    && s.run
+                        .as_ref()
+                        .is_some_and(|r| r.message == message && r.cancelling)
+                {
+                    s.done(Some(
+                        "Cancellation was not acknowledged. Check the page before continuing.",
+                    ));
+                    if a.pi() {
+                        s.wire.stop();
+                    }
+                    a.touch();
+                }
+            }
+        });
+        Ok(json!({"cancelled":true}))
+    }
+}

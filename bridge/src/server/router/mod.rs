@@ -153,7 +153,15 @@ pub async fn call_tool_as(
 ) -> ToolOutcome {
     let started = std::time::Instant::now();
     let args = without_null_options(name, args);
-    let outcome = run_confirmable(state, caller, name, &args).await;
+    let outcome = if let Some(launch) = caller
+        .runtime_id
+        .as_deref()
+        .filter(|id| crate::runtime::agent::managed(id))
+    {
+        managed_tool(state, caller, launch, name, &args).await
+    } else {
+        run_confirmable(state, caller, name, &args).await
+    };
     tracing::debug!(
         tool = name,
         ok = outcome.ok,
@@ -175,6 +183,85 @@ pub async fn call_tool_as(
         },
     });
     state.broadcast_status();
+    outcome
+}
+
+/// A Pi/OMP process can outlive a panel turn. Only its session-specific
+/// proxy, during the exact turn that owns the request, may use Chrome.
+async fn managed_tool(
+    state: &ServerState,
+    caller: &Caller,
+    launch: &str,
+    name: &str,
+    args: &Value,
+) -> ToolOutcome {
+    let reject = || {
+        ToolOutcome::rejected(
+            name,
+            None,
+            RpcError::new(
+                ErrorCode::OperationInvalid,
+                Retry::Never,
+                "This harness no longer owns the browser request",
+            ),
+        )
+    };
+    if name == "browser_pointer" {
+        return ToolOutcome::rejected(
+            name,
+            None,
+            RpcError::new(
+                ErrorCode::ForbiddenMethod,
+                Retry::Never,
+                "This harness cannot verify the actual model for a coordinate action",
+            ),
+        );
+    }
+    let Some(owner) = state.runtime.agents.owner(launch) else {
+        return reject();
+    };
+    let Some(request) = state
+        .ops
+        .request_binding(&owner.request)
+        .filter(|b| owner.owns(b))
+    else {
+        return reject();
+    };
+    if args["requestId"]
+        .as_str()
+        .is_some_and(|id| id != request.id)
+    {
+        return reject();
+    }
+    if let Some(id) = args["operationId"].as_str()
+        && state.ops.known_id(id)
+        && request.operation.as_deref() != Some(id)
+    {
+        return reject();
+    }
+    // No session metadata or confirmation supplied by the model can change this binding.
+    let mut caller = Caller {
+        session: Some(owner.session.clone()),
+        answer: None,
+        elicit: true,
+        ..caller.clone()
+    };
+    let mut outcome = run_confirmable(state, &caller, name, args).await;
+    if let Some(offer) = outcome.confirmation.take()
+        && let (Some(handle), Some(message)) = (offer["handle"].as_str(), offer["message"].as_str())
+    {
+        let accepted = if let Some(agent) = state.runtime.agents.get(&owner.profile) {
+            agent.confirm(&owner, message).await
+        } else {
+            false
+        };
+        caller.answer = Some(confirm::Answer {
+            handle: handle.to_string(),
+            accepted,
+        });
+        // Reuse the original single-use page, target and argument checks.
+        outcome = run_confirmable(state, &caller, name, args).await;
+    }
     outcome
 }
 

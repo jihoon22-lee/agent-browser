@@ -1,0 +1,59 @@
+use super::*;
+
+#[test]
+fn pi_models_are_sanitized_and_omp_groups_are_flattened() {
+    let pi = catalog::pi(
+        &json!({"models":[{"provider":"fixture","id":"demo","name":"Local","apiKey":"not-for-panel","baseUrl":"private","input":["text","image"],"reasoning":true}]}),
+    );
+    assert_eq!(pi[0]["providerID"], "fixture");
+    assert_eq!(pi[0]["image"], true);
+    assert!(!pi.to_string().contains("private"));
+    assert!(!pi.to_string().contains("not-for-panel"));
+    let omp = catalog::omp(
+        &json!({"configOptions":[{"id":"model","options":[{"group":"f","options":[{"value":"fixture/a/model","name":"M"}]}]},{"id":"thinking","options":[{"value":"low"},{"value":"high"}]}]}),
+    );
+    assert_eq!(omp["models"][0]["modelID"], "a/model");
+    assert_eq!(omp["models"][0]["variants"], json!(["low", "high"]));
+}
+
+#[test]
+fn pi_and_omp_replay_keep_browser_tool_calls_and_drop_system_messages() {
+    let mut t = transcript::Transcript::new("agent_s");
+    t.pi_history(&json!([{"role":"system","content":"ignored"},{"role":"user","content":"go"},
+        {"role":"assistant","content":[{"type":"toolCall","id":"call","name":"mcp__agentbrowser__browser_tabs","arguments":{"action":"list"}}]},
+        {"role":"toolResult","toolCallId":"call","content":[{"type":"text","text":"result"}]},
+        {"role":"assistant","content":[{"type":"text","text":"done"}]}]));
+    let rows = t.messages();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[1]["parts"][0]["tool"], "browser_tabs");
+    assert_eq!(rows[1]["parts"][0]["state"]["output"], "result");
+    assert!(!rows.to_string().contains("ignored"));
+    let mut o = transcript::Transcript::new("agent_s");
+    o.omp_update(
+        &json!({"sessionUpdate":"user_message_chunk","content":{"text":"go"}}),
+        true,
+    );
+    o.omp_update(&json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"mcp__agentbrowser_browser_tabs","rawInput":{"action":"list"}}),true);
+    o.omp_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed","rawOutput":{"content":[{"type":"text","text":"result"}]}}),true);
+    o.omp_update(
+        &json!({"sessionUpdate":"agent_message_chunk","content":{"text":"done"}}),
+        true,
+    );
+    assert_eq!(o.messages()[1]["parts"][0]["tool"], "browser_tabs");
+    assert_eq!(o.messages()[1]["parts"][0]["state"]["output"], "result");
+}
+
+#[test]
+fn access_keys_bind_the_physical_storage_and_never_expose_values() {
+    let p: Profile=serde_json::from_value(json!({"id":"pi","kind":"wsl","harness":"pi","directory":"/a","distribution":"Ubuntu","name":"name","executable":"/bin/pi"})).unwrap();
+    let mut moved = p.clone();
+    moved.env = Some(BTreeMap::from([(
+        "PI_CODING_AGENT_DIR".into(),
+        "/private".into(),
+    )]));
+    assert_ne!(store_key(&p), store_key(&moved));
+    assert!(!store_key(&moved).contains("private"));
+    moved = p.clone();
+    moved.directory = "/b".into();
+    assert_ne!(store_key(&p), store_key(&moved));
+}

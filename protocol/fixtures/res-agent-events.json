@@ -1,0 +1,14 @@
+{
+  "v":1,
+  "type":"res",
+  "id":"events-2",
+  "ok":true,
+  "result":{
+    "seq":12,"online":true,"mcp":true,
+    "sessions":{"ag_conversation":{"type":"busy","revision":4}},
+    "questions":[{"id":"ask-1","sessionID":"ag_conversation","kind":"form",
+      "metadata":{"kind":"browser-confirmation","message":"이 클릭을 한 번 허용할까요?"},
+      "fields":[{"key":"confirm","type":"boolean"}]}],
+    "permissions":[]
+  }
+}
