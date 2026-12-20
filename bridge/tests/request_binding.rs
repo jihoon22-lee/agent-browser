@@ -170,7 +170,7 @@ async fn setup_with_grace(
     let status_requests = Arc::new(AtomicUsize::new(0));
     let base = fake_opencode(statuses.clone(), status_requests.clone()).await;
     agent_browser_bridge::runtime::Manager::new(home.path().into(), serve.port)
-        .record_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-now", &base);
+        .record_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-now", &base).unwrap();
     let ext = Ext::connect(serve.port, &cfg.token, slow_first_snapshot).await;
     ext.begin().await;
     let port = serve.port;
@@ -788,7 +788,7 @@ async fn setup_v2(grace: std::time::Duration) -> V2 {
     let world = Arc::new(Mutex::new(json!({"active": {}, "parents": {}})));
     let (base, asked) = fake_opencode_v2(world.clone()).await;
     agent_browser_bridge::runtime::Manager::new(home.path().into(), serve.port)
-        .record_v2_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-v2", &base);
+        .record_v2_runtime_for_tests(json!({"id":"p","name":"P","kind":"windows","directory":DIR,"executable":"C:\\o\\opencode.exe"}), "rid-v2", &base).unwrap();
     let ext = Ext::connect(serve.port, &cfg.token, false).await;
     let port = serve.port;
     V2 {

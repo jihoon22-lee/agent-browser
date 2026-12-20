@@ -1267,3 +1267,101 @@ async fn resume_requires_a_fresh_snapshot_before_writing() {
     .await;
     assert_eq!(filled["ok"], true, "{filled}");
 }
+
+#[tokio::test]
+async fn close_forgets_missing_tab_on_tab_not_found() {
+    let (_h, serve, cfg) = start_test_serve().await;
+    let seen = fake_extension(serve.port, cfg.token.clone(), |method, p| match method {
+        "browser.tabs.close" => Err(("TAB_NOT_FOUND", "tab already closed")),
+        _ => default_reply(method, p),
+    })
+    .await;
+    let mut mcp = mcp_client(serve.port, &cfg.token, "mcp-close-missing").await;
+    let attached = tool(&mut mcp, "browser_tabs", json!({"action": "attach"})).await;
+    let op = attached["operationId"].as_str().unwrap().to_string();
+    let created = tool(
+        &mut mcp,
+        "browser_tabs",
+        json!({"action": "new", "operationId": op, "url": "https://example.test/extra"}),
+    )
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    let extra_tab = 77i64;
+    let closed = tool(
+        &mut mcp,
+        "browser_tabs",
+        json!({"action": "close", "operationId": op, "tabId": extra_tab}),
+    )
+    .await;
+    assert_eq!(closed["error"]["code"], "TAB_NOT_FOUND", "{closed}");
+    // A second close on the same tab must be rejected before calling Chrome again because
+    // the missing tab was forgotten from the operation's tab list.
+    let before_count = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.as_str() == "browser.tabs.close")
+        .count();
+    let again = tool(
+        &mut mcp,
+        "browser_tabs",
+        json!({"action": "close", "operationId": op, "tabId": extra_tab}),
+    )
+    .await;
+    assert_eq!(again["ok"], false, "{again}");
+    let after_count = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.as_str() == "browser.tabs.close")
+        .count();
+    assert_eq!(before_count, after_count);
+}
+
+#[tokio::test]
+async fn serve_client_prunes_dead_idle_socket_before_write() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = agent_browser_bridge::config::load_or_init(home.path()).unwrap();
+    let serve1 = agent_browser_bridge::server::start(agent_browser_bridge::server::ServeOptions {
+        home: home.path().to_path_buf(),
+        port: 0,
+    })
+    .await
+    .unwrap();
+    let port = serve1.port;
+    let _ext1 = fake_extension(port, cfg.token.clone(), |method, p| match method {
+        "browser.tabs.list" => Ok(json!({"tabs": []})),
+        _ => default_reply(method, p),
+    })
+    .await;
+    let client = agent_browser_bridge::mcp::client::ServeClient::new(
+        home.path(),
+        port,
+        std::path::Path::new("/nonexistent-bridge-exe"),
+    )
+    .unwrap();
+    let read = client
+        .call_tool("browser_tabs", json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(read["ok"], true, "{read}");
+    // Shut down serve1 and start serve2 on the same port while the client socket sits idle.
+    let _ = serve1.shutdown.send(());
+    let _ = serve1.join.await;
+    drop(_ext1);
+    let serve2 = agent_browser_bridge::server::start(agent_browser_bridge::server::ServeOptions {
+        home: home.path().to_path_buf(),
+        port,
+    })
+    .await
+    .unwrap();
+    let _ext2 = fake_extension(port, cfg.token.clone(), default_reply).await;
+    let write = client
+        .call_tool("browser_tabs", json!({"action": "attach"}))
+        .await
+        .unwrap();
+    assert_eq!(write["ok"], true, "{write}");
+    let _ = serve2.shutdown.send(());
+    let _ = serve2.join.await;
+    drop(_ext2);
+}

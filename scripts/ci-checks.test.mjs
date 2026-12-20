@@ -78,3 +78,12 @@ test('the installer checksum example uses the archive for the current release', 
   assert.ok(examples.length > 0);
   for (const [, archive] of examples) assert.equal(archive, `agent-browser-${version}-windows-x64.zip`);
 });
+
+test('the Windows installer job receives the same inputs as build-release -SkipBuild', async () => {
+  const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const inputs = workflow.split('Upload Windows build artifacts')[1]?.split('if-no-files-found:')[0];
+  assert.ok(inputs);
+  for (const path of ['target/x86_64-pc-windows-msvc/release/browser-bridge.exe', 'extension/dist/', 'release/notices/']) {
+    assert.ok(inputs.split('\n').some(line => line.trim() === path), 'missing installer input ' + path);
+  }
+});

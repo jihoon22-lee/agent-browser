@@ -39,15 +39,17 @@ export function trackCreatedTabs(api: Api, sourceTabId: number, sourceFrameId: n
   }
   return {
     dispose,
-    async finish() {
+    async finish(graceMs = 100) {
       try {
         aborted(signal);
         // Key actions can acknowledge before Chrome delivers its target event.
-        await new Promise<void>((resolve,reject) => {
-          const stop = () => { clearTimeout(timer); reject(signal.reason); };
-          const timer = setTimeout(() => { signal.removeEventListener('abort',stop); resolve(); },100);
-          signal.addEventListener('abort',stop,{once:true}); if (signal.aborted) stop();
-        });
+        if (graceMs > 0) {
+          await new Promise<void>((resolve,reject) => {
+            const stop = () => { clearTimeout(timer); reject(signal.reason); };
+            const timer = setTimeout(() => { signal.removeEventListener('abort',stop); resolve(); },graceMs);
+            signal.addEventListener('abort',stop,{once:true}); if (signal.aborted) stop();
+          });
+        }
         offCreated();
         const results = await Promise.all([...targets.values()].map(loaded)); aborted(signal);
         const openedTabs = results.filter((result):result is Child => !('reason' in result) && !closed.has(result.tabId!));

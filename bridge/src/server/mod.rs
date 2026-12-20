@@ -96,7 +96,7 @@ async fn start_with(
     let port = listener.local_addr()?.port();
     // Persist only a successfully bound port. Read the current configuration here so
     // the token, pairing, and browser selection survive a custom-port start.
-    let mut cfg = config::load_or_init(&opts.home)?;
+    let mut cfg = config::load_or_init_async(&opts.home).await?;
     if cfg.port != port {
         cfg.port = port;
         config::save(&opts.home, &cfg)?;

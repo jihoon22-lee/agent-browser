@@ -56,10 +56,13 @@ pub fn verify(token: &str, transcript: &[u8], proof: &str) -> bool {
     if !valid_hex(proof) {
         return false;
     }
-    let bytes: Vec<u8> = (0..64)
+    let Some(bytes) = (0..64)
         .step_by(2)
-        .map(|i| u8::from_str_radix(&proof[i..i + 2], 16).unwrap())
-        .collect();
+        .map(|i| u8::from_str_radix(&proof[i..i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()
+    else {
+        return false;
+    };
     let mut mac =
         Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts any key size");
     mac.update(transcript);

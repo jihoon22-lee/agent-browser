@@ -11,7 +11,7 @@ import { CATEGORIES, summarizeArm } from './failed-calls.mjs';
 const pct = (k,n) => n ? Math.round(k/n*10000)/100 : null;
 const wins = rows => rows.filter(r=>r.status==='success').length;
 const judged = r => ['success','failure'].includes(r.status);
-const eligible = r => judged(r) && !['provider','runner'].includes(r.stop);
+const recorded = r => !['missing','notExecutable'].includes(r.status) && !['provider','runner'].includes(r.stop);
 export function stopKind(reason) {
   if (!reason) return null;
   if (/^Run deadline exceeded/.test(reason)) return 'timeout';
@@ -94,14 +94,16 @@ export function compareRounds(base,candidate,holdout) {
   if (!base.length || base.length!==candidate.length) throw Error('Need the same number of rounds in both arms');
   const report={base:describeRounds(base),candidate:describeRounds(candidate)};
   const fixed=index(base[0]), clusters=new Map();
-  const pairs=[];
+  const observations=[],pairs=[];
   let both=0,onlyBase=0,onlyCandidate=0;
   for (const [i,rows] of base.entries()) {
     const other = index(candidate[i]);
     sameTasks(fixed,other);
     for (const row of rows) {
       const comparison=other.get(row.taskId);
-      if (!eligible(row) || !eligible(comparison)) continue;
+      if (!recorded(row) || !recorded(comparison)) continue;
+      observations.push([row,comparison]);
+      if (!judged(row) || !judged(comparison)) continue;
       const a=row.status==='success', b=comparison.status==='success';
       pairs.push([row,comparison]);
       if (a && b) both++;
@@ -116,6 +118,7 @@ export function compareRounds(base,candidate,holdout) {
     base:both+onlyBase,candidate:both+onlyCandidate,onlyBase,onlyCandidate,both,
     differencePp:pct(onlyCandidate-onlyBase,n),ci95Pp:interval([...clusters.values()])};
   report.pairedMetrics={
+    recorded:pairedMetrics(observations),
     eligible:pairedMetrics(pairs),
     bothSucceeded:pairedMetrics(pairs.filter(([a,b])=>a.status==='success' && b.status==='success')),
   };
@@ -129,6 +132,16 @@ export function compareRounds(base,candidate,holdout) {
 async function json(file) {
   try { return JSON.parse(await readFile(file,'utf8')); }
   catch(error) { if(error.code==='ENOENT') return null; throw error; }
+}
+
+/** Use totals across all rounds. One task can have multiple covered clicks. */
+export function toolRates({ calls, failed, unmetButOk, byCategory, coveredWithControls, coveredNextUsesControl }) {
+  return {
+    failurePct: pct(failed + unmetButOk, calls),
+    coveredPct: pct(byCategory.covered, calls),
+    controlsOfferedPct: pct(coveredWithControls, byCategory.covered),
+    recoveryPct: pct(coveredNextUsesControl, coveredWithControls),
+  };
 }
 
 async function readArm(dirs) {
@@ -156,8 +169,8 @@ async function readArm(dirs) {
     coveredMaxPerAttempt=Math.max(coveredMaxPerAttempt,summary.coveredMaxPerAttempt);
     for(const k of CATEGORIES) byCategory[k]+=summary.byCategory[k];
   }
-  return {rounds,tools:{...tools,coveredMaxPerAttempt,byCategory,failurePct:pct(tools.failed+tools.unmetButOk,tools.calls),
-    recoveryPct:pct(tools.coveredNextUsesControl,tools.coveredWithControls)}};
+  const totals = { ...tools, coveredMaxPerAttempt, byCategory };
+  return { rounds, tools: { ...totals, ...toolRates(totals) } };
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {

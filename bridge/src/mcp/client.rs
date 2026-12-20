@@ -18,9 +18,9 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const START_WAIT: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_millis(200);
 const START_COOLDOWN: Duration = Duration::from_secs(30);
-/// Must exceed the longest reply serve can take: handoff wait (45s) + longest tool wait (48s)
-/// + follow-up snapshot/tab-list read (8s). Asserted in `server::router` tests.
-pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(105);
+/// Must exceed the longest reply serve can take: first-call attach (18s) + handoff wait (45s)
+/// + longest tool wait (48s) + follow-up snapshot/tab-list read (8s). Asserted in `server::router` tests.
+pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(120);
 
 /// Returns true when an agent-browser serve answers on `port`.
 ///
@@ -57,7 +57,7 @@ pub async fn probe(port: u16) -> bool {
 
 /// Authenticate an existing Bridge for diagnostics, without starting a process.
 pub async fn probe_authenticated(home: &Path, port: u16) -> bool {
-    let Ok(cfg) = config::load_or_init(home) else {
+    let Ok(cfg) = config::load_or_init_async(home).await else {
         return false;
     };
     ServeClient::ephemeral(home, port, cfg.token)
@@ -73,7 +73,7 @@ pub async fn admin_request(
     method: &str,
     params: Value,
 ) -> anyhow::Result<Value> {
-    let cfg = config::load_or_init(home)?;
+    let cfg = config::load_or_init_async(home).await?;
     let client = ServeClient::ephemeral(home, port, cfg.token);
     let mut ws = client
         .open()
@@ -174,12 +174,19 @@ pub fn spawn_detached_serve(exe: &Path, port: u16, home: &Path) -> std::io::Resu
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            serve_environment(std::env::vars_os(), false);
+        env.retain(|(k, _)| k != "AGENT_BROWSER_HOME");
+        env.push((
+            std::ffi::OsString::from("AGENT_BROWSER_HOME"),
+            home.as_os_str().to_owned(),
+        ));
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("serve")
             .arg("--port")
             .arg(port.to_string())
             .env_clear()
-            .envs(serve_environment(std::env::vars_os(), false))
+            .envs(env)
             .current_dir(home)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -241,6 +248,13 @@ fn spawn_windows_without_handles(exe: &Path, port: u16, home: &Path) -> std::io:
     for (key, value) in serve_environment(std::env::vars_os(), true) {
         sorted.insert(key.to_string_lossy().to_ascii_uppercase(), (key, value));
     }
+    sorted.insert(
+        "AGENT_BROWSER_HOME".to_string(),
+        (
+            std::ffi::OsString::from("AGENT_BROWSER_HOME"),
+            home.as_os_str().to_owned(),
+        ),
+    );
     let mut environment = Vec::<u16>::new();
     for (key, value) in sorted.values() {
         environment.extend(key.encode_wide());
@@ -520,10 +534,13 @@ impl ServeClient {
     /// Reads the pairing token only; the link to serve opens on the first call or in `warm_up`.
     pub fn new(home: &Path, port: u16, exe: &Path) -> anyhow::Result<ServeClient> {
         let cfg = config::load_or_init(home)?;
-        Ok(ServeClient {
+        Ok(Self::from_token(home, port, exe, cfg.token))
+    }
+    pub(crate) fn from_token(home: &Path, port: u16, exe: &Path, token: String) -> Self {
+        ServeClient {
             exe: exe.to_path_buf(),
-            ..Self::ephemeral(home, port, cfg.token)
-        })
+            ..Self::ephemeral(home, port, token)
+        }
     }
     /// Opens the shared link ahead of the first tool call, starting serve when nothing answers.
     /// A failure is kept for the next call to report.
@@ -538,7 +555,8 @@ impl ServeClient {
         port: u16,
         exe: &Path,
     ) -> anyhow::Result<ServeClient> {
-        let client = Self::new(home, port, exe)?;
+        let cfg = config::load_or_init_async(home).await?;
+        let client = Self::from_token(home, port, exe, cfg.token);
         client.warm_up().await;
         Ok(client)
     }
@@ -601,8 +619,7 @@ impl ServeClient {
             Err(err) if err.starts_with("AUTH_FAILED:") => {
                 // Re-read an existing config.json in case Bridge was re-paired while this MCP proxy stayed running.
                 if !self.home.as_os_str().is_empty()
-                    && self.home.join("config.json").is_file()
-                    && let Ok(cfg) = config::load_or_init(&self.home)
+                    && let Ok(Some(cfg)) = config::existing(&self.home).await
                     && cfg.token != current
                 {
                     *self.token.lock_or_recover() = cfg.token.clone();
@@ -678,8 +695,26 @@ impl ServeClient {
         Ok(ws)
     }
 
+    /// Drops an idle socket that already received EOF/Close/error while waiting between calls,
+    /// and drains any unread frames (such as `tool.cancel` replies) so a fresh write never hits
+    /// a dead connection and gets misreported as `ExecutionUnknown`.
+    fn prune_idle_ws(slot: &mut Option<Ws>) {
+        let Some(ws) = slot.as_mut() else { return };
+        loop {
+            match futures_util::FutureExt::now_or_never(ws.next()) {
+                None => break,
+                Some(Some(Ok(Message::Close(_))) | Some(Err(_)) | None) => {
+                    *slot = None;
+                    break;
+                }
+                Some(Some(Ok(_))) => continue,
+            }
+        }
+    }
+
     /// Connects, starting a detached serve when nothing answers, and retries for up to 10 seconds.
     async fn ensure_connected(&self, slot: &mut Option<Ws>) {
+        Self::prune_idle_ws(slot);
         if slot.is_some() {
             return;
         }
@@ -839,7 +874,7 @@ impl ServeClient {
             let send = tokio::select! {
                 biased;
                 _ = &mut cancel => {
-                    if queued { Self::cancel_request(&mut conn, req.id().unwrap()).await; }
+                    if queued && let Some(req_id) = req.id() { Self::cancel_request(&mut conn, req_id).await; }
                     return Ok(self.cancelled(name, &args, queued));
                 },
                 sent = async {
@@ -872,13 +907,25 @@ impl ServeClient {
             return Ok(self.failure(name, &args, false, "no", error));
         }
 
-        let ws = conn
-            .as_mut()
-            .expect("connection exists after a successful send");
+        let Some(ws) = conn.as_mut() else {
+            return Ok(self.failure(
+                name,
+                &args,
+                false,
+                "unknown",
+                RpcError::new(
+                    ErrorCode::BrowserDisconnected,
+                    Retry::Unsafe,
+                    "Bridge connection disappeared after send",
+                ),
+            ));
+        };
         let reply = tokio::select! {
             biased;
             _ = &mut cancel => {
-                Self::cancel_request(&mut conn, req.id().unwrap()).await;
+                if let Some(req_id) = req.id() {
+                    Self::cancel_request(&mut conn, req_id).await;
+                }
                 return Ok(self.cancelled(name, &args, true));
             },
             reply = tokio::time::timeout(REPLY_WAIT, async {

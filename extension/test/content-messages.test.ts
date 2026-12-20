@@ -25,6 +25,16 @@ it("ignores cancellation from a different extension", async () => {
   expect(await command({ kind: "cmd", method: "wait", params: { operationId: "allowed", generation: 1, text: "ready" } })).toMatchObject({ ok: true });
 });
 
+it("never reads overlay candidates in the top frame, even if sent a stale child index", async () => {
+  expect(await command({ kind: "overlay-place" })).toBe(-1);
+  expect(await command({ kind: "overlay-place", frameHit: 1 })).toBe(-1);
+  for (const index of [0, -1, undefined]) {
+    const response = await command({ kind: "cmd", method: "snapshot", overlay: true, overlayIndex: index,
+      params: { operationId: "overlay", generation: 1, frameId: 0, snapshotId: 1, maxChars: 100, offset: 0 } });
+    expect(response).toEqual({ ok: true, result: { elements: [] } });
+  }
+});
+
 it('pagehide invalidates references even if BFCache preserves the connected nodes', async () => {
   const {newTable,resolveRef}=await import('../src/content/refs');
   const button=document.createElement('button');button.textContent='Read';document.body.append(button);

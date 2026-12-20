@@ -468,3 +468,153 @@ async fn interop_regression_http_health_without_browser_mcp_is_not_ready() {
         "HTTP readiness must not hide a failed browser MCP connection"
     );
 }
+
+#[test]
+fn diagnosis_reads_the_configured_version_in_the_same_wsl_invocation_as_preflight() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, owner, canary, script) = preflight_fixture();
+    let exe = home.path().join("OpenCode with spaces");
+    let check = |mode| {
+        std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script,
+                "fixture",
+                home.path().to_str().unwrap(),
+                owner.to_str().unwrap(),
+                "fixture",
+                exe.to_str().unwrap(),
+                mode,
+                canary.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(
+        &exe,
+        r#"#!/bin/sh
+[ "$1" = --version ] && [ "$#" = 1 ] && [ "$PWD/OpenCode with spaces" = "$0" ] || exit 1
+printf 'opencode v2.6.3\n'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let answer = check("diagnose");
+    assert!(answer.status.success());
+    assert_eq!(answer.stdout, b"opencode v2.6.3\n");
+    // Launch has already selected the API, so this must remain a canary-only check.
+    assert!(check("launch").stdout.is_empty());
+    std::fs::write(&exe, "#!/bin/sh\nprintf 'opencode v2.6.3\\n'\nexit 1\n").unwrap();
+    assert_eq!(check("diagnose").status.code(), Some(37));
+    assert_eq!(std::fs::read_to_string(owner).unwrap(), "pending fixture\n");
+}
+
+#[test]
+fn owned_listener_inspection_batches_open_descriptors() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let (home, owner, _, _) = preflight_fixture();
+    let counter = home.path().join("readlink");
+    std::fs::write(
+        &counter,
+        "#!/bin/sh\nprintf x >> calls\nexec /usr/bin/readlink \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&counter, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // An unrelated socket or one owned by a child requires a process-group scan.
+    // Reading /proc should not launch a utility for each process on the machine.
+    let cat = home.path().join("cat");
+    std::fs::write(
+        &cat,
+        r#"#!/bin/sh
+case "$1" in /proc/[0-9]*/stat) printf x >> stat_calls;; esac
+exec /bin/cat "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cat, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(home.path().join("owner.start"), "fixture").unwrap();
+    let mut child = Command::new("/usr/bin/setsid")
+        .args([
+            "--wait",
+            "/bin/sh",
+            "-c",
+            WSL_LAUNCH,
+            "fixture",
+            home.path().to_str().unwrap(),
+            owner.to_str().unwrap(),
+            "fixture",
+            "python3",
+            "-c",
+            r#"import os, socket, time
+fds = [open('/dev/null') for _ in range(80)]
+server = socket.socket()
+server.bind(('127.0.0.1',0))
+server.listen()
+if os.fork() == 0:
+    with open('/proc/self/comm', 'w') as f: f.write('embedded) \nname')
+    child_server = socket.socket()
+    child_server.bind(('127.0.0.1',0))
+    child_server.listen()
+    with open('child-listening', 'w') as f: f.write('%04X' % child_server.getsockname()[1])
+    time.sleep(20)
+    os._exit(0)
+with open('listening', 'w') as f: f.write('%04X' % server.getsockname()[1])
+time.sleep(20)"#,
+        ])
+        .env("AGENT_BROWSER_RUNTIME_ID", "fixture")
+        .spawn()
+        .unwrap();
+    let ready = home.path().join("listening");
+    let mut port = String::new();
+    let mut child_port = String::new();
+    for _ in 0..200 {
+        port = std::fs::read_to_string(&ready).unwrap_or_default();
+        child_port =
+            std::fs::read_to_string(home.path().join("child-listening")).unwrap_or_default();
+        if !port.is_empty() && !child_port.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let control = |mode, port: &str| {
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                WSL_CONTROL,
+                "fixture",
+                owner.to_str().unwrap(),
+                "fixture",
+                mode,
+                port,
+            ])
+            .current_dir(home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
+            .status()
+            .unwrap()
+            .code()
+    };
+    let ours = control("inspect", port.trim());
+    let calls = std::fs::read(home.path().join("calls"))
+        .unwrap_or_default()
+        .len();
+    let unrelated = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = control(
+        "inspect",
+        &format!("{:04X}", unrelated.local_addr().unwrap().port()),
+    );
+    let descendant = control("inspect", child_port.trim());
+    let stat_calls = std::fs::read(home.path().join("stat_calls"))
+        .unwrap_or_default()
+        .len();
+    control("stop", "0000");
+    child.wait().unwrap();
+    assert_eq!(ours, Some(0));
+    assert_eq!(descendant, Some(0));
+    assert_eq!(other, Some(20));
+    assert!(calls <= 3, "a probe spawned readlink {calls} times");
+    assert!(
+        stat_calls == 0,
+        "listener probes spawned cat {stat_calls} times for stat"
+    );
+}

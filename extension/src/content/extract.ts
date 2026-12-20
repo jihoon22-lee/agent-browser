@@ -169,11 +169,32 @@ function tablePage(table: Element, maxChars: number, offset: number) {
   };
   // Reserve room for at least one data row even when the heading is enormous.
   while ((JSON.stringify(payload([])).length > maxChars / 2 || !fits([])) && shorten([])) { /* bounded header */ }
+  const escMd = (s: string) => s.replace(/\|/g, "\\|");
+  const baseText = JSON.stringify(payload([]));
+  let estChars = baseText.length, estBytes = utf8Bytes(baseText);
   let index = hasHeader ? -1 : 0;
   for (const slots of walk({ left: TABLE_WORK_LIMIT })) {
     if (index++ < offset) continue;
-    const row = rowTexts(slots, columns, texts), candidate = [...rows, row];
-    if (fits(candidate)) { rows.push(row); continue; }
+    const row = rowTexts(slots, columns, texts);
+    const rowJson = JSON.stringify(row);
+    const mdLine = columns ? `\n| ${row.map(escMd).join(" | ")} |` : "";
+    const mdJson = mdLine ? JSON.stringify(mdLine).slice(1, -1) : "";
+    const deltaChars = (rows.length ? 1 : 0) + rowJson.length + mdJson.length;
+    const deltaBytes = (rows.length ? 1 : 0) + utf8Bytes(rowJson) + utf8Bytes(mdJson);
+    if (estChars + deltaChars <= maxChars && estBytes + deltaBytes <= EXTRACT_BYTES) {
+      rows.push(row);
+      estChars += deltaChars;
+      estBytes += deltaBytes;
+      continue;
+    }
+    const candidate = [...rows, row];
+    if (fits(candidate)) {
+      rows.push(row);
+      const exact = JSON.stringify(payload(rows));
+      estChars = exact.length;
+      estBytes = utf8Bytes(exact);
+      continue;
+    }
     if (rows.length) break;
     while (!fits(candidate) && shorten(candidate)) { /* a giant first row still advances the cursor */ }
     if (!fits(candidate)) throw tableTooLarge();

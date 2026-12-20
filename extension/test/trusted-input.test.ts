@@ -384,3 +384,25 @@ describe("sessions left by a stopped worker", () => {
     expect(await t.ensure(7, on([7]))).toBe(false);
   });
 });
+
+it("releases held mouse and avoids quarantining the top tab when a child frame unloads on mousedown", async () => {
+  const { inputRecovery } = await import("../src/background/input-recovery");
+  const d = fakeDebugger();
+  const bag: Record<string, unknown> = {};
+  let childAlive = true;
+  const frames = async () => childAlive
+    ? [{ frameId: 0, documentId: "top-1", url: "https://a.test" }, { frameId: 2, documentId: "child-1", url: "https://a.test/frame" }]
+    : [{ frameId: 0, documentId: "top-1", url: "https://a.test" }];
+  const rec = inputRecovery({ get: async k => ({ [k]: bag[k] }), set: async v => { Object.assign(bag, v); } }, frames);
+  const send = d.api.send;
+  d.api.send = async (tabId, method, params: any) => {
+    const res = await send(tabId, method, params);
+    if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") childAlive = false;
+    return res as any;
+  };
+  const t = trustedInput(d.api, () => false, rec);
+  await t.ensure(1, on([1]));
+  await expect(t.click(1, 10, 10, "click", () => true, "child-1")).rejects.toMatchObject({ dispatched: true, inputRecoveryRequired: false });
+  expect(d.calls.some(c => c[2] === "Input.dispatchMouseEvent" && (c[3] as any)?.type === "mouseReleased")).toBe(true);
+  await expect(rec.assertWritable(1)).resolves.toBeUndefined();
+});

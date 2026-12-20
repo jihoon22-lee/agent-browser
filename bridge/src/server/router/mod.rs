@@ -207,8 +207,21 @@ async fn run_confirmable(
             // The model sees the refusal it would have seen.
             return pending.refusal;
         }
+        // Resolve a named click once. A second find would mint a new ref and
+        // could select a replacement control with the same accessible name.
+        let mut approved = std::borrow::Cow::Borrowed(args);
+        if name == "browser_click" && args["find"].is_string() {
+            let Some(original) = pending.marker["ref"].as_str() else {
+                return pending.refusal;
+            };
+            let Some(fields) = approved.to_mut().as_object_mut() else {
+                return pending.refusal;
+            };
+            fields.remove("find");
+            fields.insert("ref".into(), json!(original));
+        }
         caller.confirmed = Some(pending.marker);
-        let mut outcome = run(state, &caller, name, args).await;
+        let mut outcome = run(state, &caller, name, &approved).await;
         confirm::take_marker(&mut outcome);
         return outcome;
     }
@@ -268,6 +281,7 @@ async fn confirm_key(
         operation,
         generation: op.generation,
         tab: op.current_tab,
+        target_epoch: op.target_epoch,
         tool: name.to_string(),
         arguments: confirm::canonical(args),
     })
@@ -578,12 +592,12 @@ async fn run_as(
     };
     let mut outcome = if name == "browser_bookmarks" {
         // This read belongs to the selected browser profile, not a page operation.
-        let properties = def.schema["properties"].as_object().unwrap();
+        let properties = def.schema["properties"].as_object();
         let params = args
             .as_object()
-            .unwrap()
-            .iter()
-            .filter(|(key, _)| properties.contains_key(*key))
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| properties.is_some_and(|p| p.contains_key(*key)))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         match state
@@ -961,6 +975,7 @@ async fn run_operation_tool(
     if let Err(error) = state.ops.wait_until_resumed(op_id, handoff_wait).await {
         return ToolOutcome::rejected(name, Some(op_id), error);
     }
+    let original_args = args.clone();
     let mut args = std::borrow::Cow::Borrowed(args);
     let resolved = if by_name {
         let limit = budget.map_or(FOLLOW_UP_TIMEOUT, |limit| {
@@ -1000,33 +1015,98 @@ async fn run_operation_tool(
     {
         params.insert("panelRequestId".into(), json!(request));
     }
-    if name == "browser_dialog" {
+    if matches!(name, "browser_dialog" | "browser_click") {
         confirm_params(caller, &mut params);
     }
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
-    let timeout = match budget {
-        Some(limit) => timeout_for(name, args).min(
-            limit
-                .saturating_sub(started.elapsed())
-                .max(Duration::from_millis(500)),
-        ),
-        None => timeout_for(name, args),
+    let mut resolved = resolved;
+    let mut outcome = {
+        let timeout = match budget {
+            Some(limit) => {
+                let remaining = limit.saturating_sub(started.elapsed());
+                if class == CommandClass::Write && remaining < Duration::from_secs(1) {
+                    return ToolOutcome::rejected(
+                        name,
+                        Some(op_id),
+                        RpcError::new(
+                            ErrorCode::Timeout,
+                            Retry::Safe,
+                            "Remaining batch budget was too short to start this write safely.",
+                        ),
+                    );
+                }
+                timeout_for(name, args).min(remaining.max(Duration::from_millis(500)))
+            }
+            None => timeout_for(name, args),
+        };
+        if let Some(settle) = params.get("settleMs").and_then(Value::as_u64) {
+            let cap = ((timeout.as_millis() as u64) / 2).min(6000);
+            if settle > cap {
+                params.insert("settleMs".into(), json!(cap));
+            }
+        }
+        let queued =
+            match queue_operation_tool(state, op_id, &method, params.clone(), class, timeout) {
+                Ok(queued) => queued,
+                Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
+            };
+        let origin = queued.origin.clone();
+        let attempt = finish(
+            state,
+            name,
+            op_id,
+            class,
+            &origin,
+            queued.wait().await,
+            !caller.defer_observation,
+        );
+        // For standalone `find` calls, if the resolved ref went stale before any execution,
+        // re-resolve once from a fresh snapshot (matching batch behavior).
+        let can_retry_find = by_name
+            && budget.is_none()
+            && !attempt.ok
+            && attempt.executed == Executed::No
+            && attempt
+                .error
+                .as_ref()
+                .is_some_and(|e| e.code == ErrorCode::StaleElement);
+        if can_retry_find {
+            let mut retry_args = original_args.clone();
+            if let Ok(fresh) =
+                find::resolve(state, op_id, name, &mut retry_args, None, FOLLOW_UP_TIMEOUT).await
+                && let Some(fresh_ref) = fresh["ref"].as_str()
+            {
+                params.insert("ref".into(), json!(fresh_ref));
+                resolved = fresh;
+                let retry_queued = match queue_operation_tool(
+                    state,
+                    op_id,
+                    &method,
+                    params,
+                    class,
+                    timeout_for(name, &retry_args),
+                ) {
+                    Ok(queued) => queued,
+                    Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
+                };
+                let retry_origin = retry_queued.origin.clone();
+                finish(
+                    state,
+                    name,
+                    op_id,
+                    class,
+                    &retry_origin,
+                    retry_queued.wait().await,
+                    !caller.defer_observation,
+                )
+            } else {
+                attempt
+            }
+        } else {
+            attempt
+        }
     };
-    let queued = match queue_operation_tool(state, op_id, &method, params, class, timeout) {
-        Ok(queued) => queued,
-        Err(error) => return ToolOutcome::rejected(name, Some(op_id), error),
-    };
-    let origin = queued.origin.clone();
-    let mut outcome = finish(
-        state,
-        name,
-        op_id,
-        class,
-        &origin,
-        queued.wait().await,
-        !caller.defer_observation,
-    );
     if !resolved.is_null() {
         with_resolved(&mut outcome, resolved);
     }
@@ -1154,14 +1234,18 @@ fn finish(
         .err()
         .filter(|e| e.code == ErrorCode::Cancelled);
     let aborted = cancellation.is_some();
+    if class == CommandClass::Read
+        && let Some(error) = cancellation
+    {
+        return ToolOutcome::failure(name, Some(op_id), true, error);
+    }
     match result {
-        _ if aborted && class == CommandClass::Read => ToolOutcome::failure(
-            name,
-            Some(op_id),
-            true,
-            cancellation.expect("captured cancellation"),
-        ),
         Ok(mut data) => {
+            // A batch can switch tabs between two extracts. Label each table with
+            // the actual dispatch tab even if the operation has since moved on.
+            if name == "browser_extract" && data["rows"].is_array() {
+                data["tabId"] = json!(origin.current_tab);
+            }
             if observe
                 && ((name == "browser_snapshot"
                     && data["tabId"].as_i64() == Some(origin.current_tab))
@@ -1330,11 +1414,11 @@ pub(super) async fn unobserved_follow_up(
 ) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
     // link click finish committing the next document before it is read.
-    let mut params =
-        json!({ "maxChars": 1500, "settleMs": 6000, "maxElements": FOLLOW_UP_MAX_ELEMENTS })
-            .as_object()
-            .cloned()
-            .expect("object");
+    let mut params = serde_json::Map::from_iter([
+        ("maxChars".into(), json!(1500)),
+        ("settleMs".into(), json!(6000)),
+        ("maxElements".into(), json!(FOLLOW_UP_MAX_ELEMENTS)),
+    ]);
     if let Some(offset) = element_offset {
         params.insert("elementOffset".into(), json!(offset));
     }

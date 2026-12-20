@@ -1,9 +1,11 @@
-import { optionLabel, selectOption } from "./choices";
+import { ariaChecked, ariaChoice, ariaLabel, ariaOptions, checkableRole, optionLabel, selectOption } from "./choices";
 import { highlight } from "./highlight";
 import { clipText } from "./text";
 import { assertTrustedFallback, requestTrusted, trustedFrame, trustedDetails } from "./trusted";
 import { ProtocolError } from "../protocol/errors";
-import { accessibleName, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
+import { frameSource } from "../protocol/overlay";
+import { childPlace } from "./frame-place";
+import { accessibleName, composedClosest, composedContains, composedParent, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, shownNodes, shownText, walkDeep } from "./dom";
 import { findRef, resolveRef, sideRefs } from "./refs";
 import { waitFor, textConditions, textCount } from "./wait";
 import { extract } from "./extract";
@@ -12,6 +14,34 @@ import { INPUT_TEXT, keyOf, preparePress, pressKey } from "./keyboard";
 import { cancellationError, cancelCommands, checkCancelled, withCommandCancellation, type CommandScope } from "./cancellation";
 
 export function cancelUpTo(generation: number) { cancelCommands({ generation }); }
+
+const DELETE_RISK_RE = /(?:\b(?:delete|remove|destroy|erase|purge|deactivate|terminate|revoke|unsubscribe|close\s+account|clear\s+all|wipe|drop)\b|영구\s*삭제|삭제|제거|탈퇴|해지|폐기|초기화|비우기|구독\s*취소|주문\s*취소)/i;
+const SUBMIT_RISK_RE = /(?:\b(?:submit|pay(?:\s+now)?|purchase|buy(?:\s+now)?|place\s+order|check\s*out|confirm\s+order|complete\s+order|send|publish|post|transfer|wire|authorize|approve|commit|finalize|apply\s+now)\b|제출|결제|구매|주문|송금|이체|승인|확정|발송|전송|게시|등록\s*완료|신청\s*완료)/i;
+const SAFE_SUBMIT_RE = /^(?:search|find|filter|sort|next|prev(?:ious)?|back|cancel|close|ok|검색|조회|필터|정렬|다음|이전|취소|닫기)$/i;
+
+/** Classifies a clickable control as a high-risk delete or submit action for optional pre-confirmation. */
+export function isHighRiskClick(el: Element): "delete" | "submit" | null {
+  if (el instanceof HTMLInputElement && !["submit", "button", "image"].includes(el.type)) return null;
+  const role = roleOf(el);
+  if (role === "textbox" || role === "searchbox" || role === "checkbox" || role === "radio" || role === "switch" || role === "combobox") return null;
+  const actionLike = el instanceof HTMLButtonElement || el instanceof HTMLAnchorElement
+    || (el instanceof HTMLInputElement && ["submit", "button", "image"].includes(el.type))
+    || role === "button" || role === "link" || role === "menuitem";
+  if (!actionLike) return null;
+  if (el.getAttribute("data-destructive") === "true" || el.getAttribute("data-danger") === "true") return "delete";
+  const label = (accessibleName(el) || el.getAttribute("value") || el.textContent || "").replace(/\s+/g, " ").trim();
+  if (label && DELETE_RISK_RE.test(label)) return "delete";
+  if (label && !SAFE_SUBMIT_RE.test(label) && SUBMIT_RISK_RE.test(label)) return "submit";
+  const formAction = (el.getAttribute("formaction") ?? "").toLowerCase();
+  if (formAction && /(?:delete|remove|destroy|revoke)/.test(formAction)) return "delete";
+  if (formAction && /(?:checkout|pay|order|submit|purchase)/.test(formAction)) return "submit";
+  if ((el instanceof HTMLInputElement && el.type === "submit")
+    || (el instanceof HTMLButtonElement && el.type === "submit" && el.form !== null)) {
+    if (label && SAFE_SUBMIT_RE.test(label)) return null;
+    if (!el.form?.querySelector('input[type="search"],[role="searchbox"]')) return "submit";
+  }
+  return null;
+}
 
 type P = Record<string, unknown> & CommandScope;
 const hasLayout = () => document.documentElement.getClientRects().length > 0;
@@ -25,13 +55,30 @@ function clickPoint(el:Element) {
 }
 
 type Point = { clientX: number; clientY: number };
+
+// A declarative src can be absent or left behind after a navigation. Correlate
+// only the last failed hit, in this document, without keeping detached DOM alive.
+let frameHitId = 0;
+let frameHit: { error: WeakRef<ProtocolError>; frame: WeakRef<HTMLIFrameElement>; point: Point; place: number } | undefined;
+export function frameHitFor(error: unknown): number | undefined {
+  return frameHit && error instanceof ProtocolError && frameHit.error.deref() === error ? frameHitId : undefined;
+}
+export function clearFrameHit() { frameHit = undefined; }
+export function coveringFramePlace(id: number): number {
+  if (!frameHit || id !== frameHitId) return -1;
+  const frame = frameHit.frame.deref();
+  if (!frame?.isConnected || topAt(frameHit.point) !== frame || childPlace(frame) !== frameHit.place) return -1;
+  return frameHit.place;
+}
 /** Several points per visible fragment: a badge or sticky bar over the center must not block the click. */
 function candidatePoints(el: Element): Point[] {
   const rects = [...el.getClientRects()].filter(r => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight);
   const points: Point[] = [];
   for (const r of rects.length ? rects : [el.getBoundingClientRect()]) {
     const left = Math.max(0, r.left), right = Math.min(innerWidth, r.left + r.width), top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.top + r.height);
-    for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]] as const) points.push({ clientX: left + (right - left) * fx, clientY: top + (bottom - top) * fy });
+    for (const [fx, fy] of [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75], [0.1, 0.5], [0.9, 0.5], [0.5, 0.1], [0.5, 0.9]] as const) {
+      points.push({ clientX: left + (right - left) * fx, clientY: top + (bottom - top) * fy });
+    }
   }
   return points;
 }
@@ -62,8 +109,8 @@ export function reaches(top: Element | null, el: Element): boolean {
   let hit: Element | null = top;
   while (hit && hit !== el) hit = composedParent(hit);
   if (hit) return ownHit(top, el);
-  // A visually hidden native control is commonly covered by its own styled label.
-  const label = top?.closest("label");
+  // A visually hidden native control is commonly covered by its own styled label (including inside shadow roots).
+  const label = top ? composedClosest(top, "label") as HTMLLabelElement | null : null;
   return !!label && ownHit(top, label) && "labels" in el && [...((el as HTMLInputElement).labels ?? [])].includes(label);
 }
 
@@ -96,21 +143,27 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     }
     return synthetic;
   };
-  const usable = pick(candidatePoints(el), inViewport);
+  const labelPoints = (): Point[] => {
+    if (!("labels" in el)) return [];
+    const labels = [...((el as HTMLInputElement).labels ?? [])].filter(l => isRendered(l, { checkLayout: true }));
+    return labels.flatMap(l => candidatePoints(l));
+  };
+  const usable = pick(candidatePoints(el), inViewport) ?? pick(labelPoints(), inViewport);
   if (usable) return usable;
   if (!allowScroll) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el) || el.tagName} cannot be reached without scrolling the page again.`);
   // "instant" defeats CSS smooth scrolling, so hit testing uses the new position.
   (el as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   let points = candidatePoints(el);
-  const scrolled = pick(points, () => true);
+  const scrolled = pick(points, () => true) ?? pick(labelPoints(), () => true);
   if (scrolled) return scrolled;
   // "nearest" stops at the viewport edge, which a fixed header or footer may cover: try the middle once.
-  (el as HTMLElement).scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  (el as HTMLElement).scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   points = candidatePoints(el);
-  const centred = pick(points, () => true);
+  const centred = pick(points, () => true) ?? pick(labelPoints(), () => true);
   if (centred) return centred;
-  const top = points.map(point => topAt(point)).find((hit): hit is Element => hit !== null) ?? null;
-  if (top) {
+  for (const point of points) {
+    const top = topAt(point);
+    if (!top) continue;
     const coveringRef = findRef(top);
     // What covers a target is most often a consent banner or a dialog. Its own controls are what
     // gets it out of the way, and a snapshot may list them far from the target or past its limit.
@@ -119,12 +172,26 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     const text = clipText(shownText(layer), 200);
     const listed = refs.map((ref, at) => { const name = clipText(accessibleName(controls[at]!), 80); return { ref, role: controlRole(controls[at]!), name, ...(name ? {} : { hint: controlHint(controls[at]!) }) }; });
     const target = {ref:findRef(el),role:controlRole(el),name:accessibleName(el)};
+    const iframeEl = top instanceof HTMLIFrameElement ? top : layer instanceof HTMLIFrameElement ? layer : null;
+    const rect = iframeEl?.getBoundingClientRect();
+    const iframeMeta = iframeEl && rect ? {
+      iframeSrc: !iframeEl.hasAttribute("srcdoc") && iframeEl.getAttribute("src")?.trim() ? frameSource(iframeEl.src) : undefined,
+      iframeRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      ...(iframeEl.title ? { iframeTitle: clipText(iframeEl.title, 80) } : {}),
+    } : {};
     const next = listed.length
       ? "Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don't assume consent. Then snapshot to verify the target."
-      : "Inspect the layer and viewport in a fresh snapshot before acting.";
-    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
+      : iframeEl
+        ? "Covering element is an iframe. Check details.coveredBy.controls or child frames in browser_snapshot for dismiss controls."
+        : "Inspect the layer and viewport in a fresh snapshot before acting.";
+    const error = new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
       { target, recovery:listed.length ? "inspect-controls" : "inspect-viewport",
-        coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
+        coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...iframeMeta, ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
+    if (top instanceof HTMLIFrameElement && !listed.length) {
+      frameHitId++;
+      frameHit = { error: new WeakRef(error), frame: new WeakRef(top), point, place: childPlace(top) };
+    }
+    throw error;
   }
   // Nothing is hit outside the viewport: the element could not be scrolled into it (fixed or
   // clipped off screen). A visually hidden native control is used through its label instead.
@@ -132,6 +199,18 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
   if (points[0] && !inViewport(points[0]) && !labelled)
     throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `${accessibleName(el) || el.tagName} is outside the viewport and cannot be scrolled into view.`);
   return points[0];
+}
+
+/** Candidate controls must be accessible at their current position, without moving the page. */
+function reachableHere(control: Element): boolean {
+  return candidatePoints(control).some(point => inViewport(point) && reaches(topAt(point), control));
+}
+
+export function reachableOverlayRef(ref: string): boolean {
+  try {
+    const control = resolveRef(ref);
+    return !isDisabled(control) && reachableHere(control);
+  } catch { return false; }
 }
 
 const COVER_CONTROLS = 8;
@@ -149,11 +228,11 @@ const shownChildren = (node: Element) => shownNodes(node).filter((child): child 
  * closing and accepting are buttons far more often than links. */
 function coveringLayer(top: Element, el: Element): { layer: Element; controls: Element[] } {
   const holdsTarget = (node: Element) => { for (let at: Element | null = el; at; at = composedParent(at)) if (at === node) return true; return false; };
-  // An unnamed control is told by its id or class alone, which says nothing for the covering element itself
-  // or what wraps it: a backdrop with a pointer cursor is not the way to answer the layer it dims.
+  // An unnamed control is told by its id or class alone, which says nothing for a non-interactive
+  // backdrop wrapping the covering element: only exclude non-interactive wrappers of `top`.
   const wrapsTop = (node: Element) => { for (let at: Element | null = top; at; at = composedParent(at)) if (at === node) return true; return false; };
   const usable = (node: Element) => (isInteractive(node) || isPointerTarget(node)) && !isDisabled(node) && isRendered(node, { checkLayout: true })
-    && (!!accessibleName(node) || (!!controlHint(node) && !wrapsTop(node)));
+    && (!!accessibleName(node) || (!!controlHint(node) && (isInteractive(node) || !wrapsTop(node))));
   const controlsOf = (node: Element) => {
     const found: Element[] = [];
     const visit = (at: Element) => {
@@ -166,22 +245,52 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
     visit(node);
     return found;
   };
-  let layer: Element = top, withControl: Element | undefined, overlay = false;
+  const isPopoverOpen = (node: Element) => {
+    if (!node.hasAttribute("popover")) return false;
+    try { return node.matches(":popover-open"); } catch { return isRendered(node, { checkLayout: true }); }
+  };
+  // Find the overlay layer first in one fast style walk before scanning descendants.
+  let layer: Element = top, overlay = false;
+  const ancestors: Element[] = [];
   for (let node: Element | null = top; node && !holdsTarget(node); node = composedParent(node)) {
-    const position = getComputedStyle(node).position;
-    if (node.matches(DIALOG) || position === "fixed" || position === "sticky") { layer = node; withControl = undefined; overlay = true; break; }
-    if (!withControl && controlsOf(node).length) withControl = node;
+    ancestors.push(node);
+    const style = getComputedStyle(node);
+    const position = style.position;
+    const zIndex = Number.parseInt(style.zIndex) || 0;
+    const isAbsoluteBackdrop = position === "absolute" && zIndex > 0 && (() => {
+      if (!hasLayout()) return true;
+      const r = node.getBoundingClientRect();
+      return r.width >= innerWidth * 0.45 && r.height >= innerHeight * 0.35;
+    })();
+    if (node.matches(DIALOG) || isPopoverOpen(node) || position === "fixed" || position === "sticky" || isAbsoluteBackdrop) {
+      layer = node; overlay = true; break;
+    }
   }
-  if (withControl) layer = withControl;
   let controls = controlsOf(layer);
-  const parent = overlay && !controls.length ? composedParent(layer) : null;
-  if (parent) {
-    const backdrop = layer, depth = (node: Element) => Number.parseInt(getComputedStyle(node).zIndex) || 0;
-    const over = shownChildren(parent).filter(other => other !== backdrop && !holdsTarget(other) && controlsOf(other).length
-      && (other.matches(DIALOG) || getComputedStyle(other).position !== "static")
-      && (depth(other) > depth(backdrop) || (depth(other) === depth(backdrop) && !!(backdrop.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING))));
-    const beside = over.find(other => other.matches(DIALOG) || !!other.querySelector(DIALOG)) ?? over.at(-1);
-    if (beside) { layer = beside; controls = controlsOf(beside); }
+  if (!overlay && !controls.length) {
+    for (const node of ancestors) {
+      if (node === layer) continue;
+      const found = controlsOf(node);
+      if (found.length) { layer = node; controls = found; break; }
+    }
+  }
+  if (overlay && !controls.length) {
+    // Portaled React/MUI/OneTrust modals often wrap the backdrop in a dedicated single-child div
+    // before the sibling dialog under document.body. Walk through single-child wrappers up to body.
+    let backdrop = layer;
+    let parent = composedParent(backdrop);
+    while (parent && parent !== document.body && !holdsTarget(parent) && shownChildren(parent).length <= 1) {
+      backdrop = parent;
+      parent = composedParent(backdrop);
+    }
+    if (parent) {
+      const depth = (node: Element) => Number.parseInt(getComputedStyle(node).zIndex) || 0;
+      const over = shownChildren(parent).filter(other => other !== backdrop && !holdsTarget(other) && controlsOf(other).length
+        && (other.matches(DIALOG) || isPopoverOpen(other) || getComputedStyle(other).position !== "static")
+        && (depth(other) > depth(backdrop) || (depth(other) === depth(backdrop) && !!(backdrop.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING))));
+      const beside = over.find(other => other.matches(DIALOG) || isPopoverOpen(other) || !!other.querySelector(DIALOG)) ?? over.at(-1);
+      if (beside) { layer = beside; controls = controlsOf(beside); }
+    }
   }
   const rank = (control: Element) => { const role = controlRole(control); return (role === "button" ? 0 : role === "clickable" ? 1 : 4) + (accessibleName(control) ? 0 : 2); };
   const ranked = controls.map((control, at) => ({ control, at, rank: rank(control) }))
@@ -191,7 +300,7 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
   // Apply the limit after filtering so a usable control isn't crowded out.
   const reachable: Element[] = [];
   for (const {control} of ranked) {
-    if (!candidatePoints(control).some(point => inViewport(point) && reaches(topAt(point),control))) continue;
+    if (!reachableHere(control)) continue;
     reachable.push(control);
     if (reachable.length === COVER_CONTROLS) break;
   }
@@ -204,7 +313,7 @@ function coveringLayer(top: Element, el: Element): { layer: Element; controls: E
 /** The checked state of a checkbox, radio or switch that `el` is or labels; nothing for any other element. */
 function toggleState(el: Element): { checked?: boolean } {
   if (!el.isConnected) return {};
-  const control = el instanceof HTMLInputElement ? el : el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control ?? null;
+  const control = el instanceof HTMLInputElement ? el : el instanceof HTMLLabelElement ? el.control : (composedClosest(el, "label") as HTMLLabelElement | null)?.control ?? null;
   if (control instanceof HTMLInputElement && (control.type === "checkbox" || control.type === "radio")) return { checked: control.checked };
   const aria = el.getAttribute("aria-checked");
   return aria === "true" || aria === "false" ? { checked: aria === "true" } : {};
@@ -212,7 +321,7 @@ function toggleState(el: Element): { checked?: boolean } {
 
 function quietState(el: Element): unknown[] {
   const controls: Element[] = [el, ...Array.from(el.querySelectorAll("input,select")).slice(0, 20)];
-  const labelled = el instanceof HTMLLabelElement ? el.control : el.closest("label")?.control;
+  const labelled = el instanceof HTMLLabelElement ? el.control : (composedClosest(el, "label") as HTMLLabelElement | null)?.control;
   if (labelled) controls.push(labelled);
   const active = deepActiveElement(document);
   const typing = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && !["button", "submit", "reset", "checkbox", "radio", "image", "file", "color", "range"].includes(active.type)) || (active as HTMLElement | null)?.isContentEditable;
@@ -230,46 +339,64 @@ function focusFromPointer(el: Element) {
 }
 const activeIn = (el: Element) => (el.getRootNode() as Document | ShadowRoot).activeElement;
 
-type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { delivered(): void };
+type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { delivered(): void; cancel(): void; observedMs(): number };
 /** Watches the page from now until `ms` after the input was delivered. DOM input is delivered at
  * once. Trusted input makes a round trip through the debugger first: with `inTransit` the window
  * is counted from `delivered()`, so a slow round trip cannot use it up before the page reacts. */
 function observeChanges(ms: number, signal: AbortSignal, inTransit = false, earlyText = false): Changes {
   const startUrl = location.href;
-  let mutated = false, delivered = () => {};
+  let mutated = false, delivered = () => {}, cancel = () => {};
+  let deliveredAt: number | undefined, observed = 0;
   const changes = new Promise<{ urlChanged: boolean; domChanged: boolean }>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined, early: ReturnType<typeof setTimeout> | undefined, finished = false;
+    let sawEarlyTextAt: number | undefined;
     const mo = observePage(records => {
       mutated = true;
-      mo.disconnect();
       // Attribute changes alone (focus styles, aria-busy) often precede a result.
       // Shorten only the first window after visible text is delivered, never
-      // while native input is still in flight or an explicit condition is set.
-      if (!ms || !earlyText || timer === undefined || document.querySelector('[aria-busy="true"]')) return;
+      // while an explicit condition is set. Keep observing attribute-only mutations
+      // so text arriving in a later microtask/frame still triggers early exit.
+      if (!ms || !earlyText) { mo.disconnect(); return; }
+      if (document.querySelector('[aria-busy="true"]')) return;
       const hasText = (node: Node) => {
         const owner = node instanceof Element ? node : node.parentElement;
         return owner && node.isConnected && !owner.closest("style,script,template,noscript") &&
           isRendered(owner, {checkLayout:false}) && !!node.textContent?.trim();
       };
       if (records.some(record => record.type === "characterData" ? hasText(record.target)
-        : record.type === "childList" && Array.from(record.addedNodes).some(hasText))) early = setTimeout(finish, 125);
+        : record.type === "childList" && Array.from(record.addedNodes).some(hasText))) {
+        mo.disconnect();
+        if (timer !== undefined) {
+          if (!early) early = setTimeout(finish, 125);
+        } else if (sawEarlyTextAt === undefined) {
+          sawEarlyTextAt = Date.now();
+        }
+      }
     });
     const done = () => { finished = true; mo.disconnect(); clearTimeout(timer); clearTimeout(early); signal.removeEventListener("abort", abort); };
     const finish = () => {
       if (finished) return;
       if (!mutated) mutated = mo.refresh();
+      observed = deliveredAt !== undefined ? Math.max(0, Date.now() - deliveredAt) : 0;
       done();
       resolve({ urlChanged: location.href !== startUrl, domChanged: mutated });
     };
     const abort = () => { done(); reject(cancellationError(true)); };
+    cancel = () => { if (!finished) { done(); resolve({ urlChanged: location.href !== startUrl, domChanged: mutated }); } };
     delivered = () => {
       if (finished || timer !== undefined) return;
-      timer = setTimeout(finish, ms);
+      deliveredAt = Date.now();
+      if (sawEarlyTextAt !== undefined && ms > 0 && earlyText && !document.querySelector('[aria-busy="true"]')) {
+        const remaining = Math.max(0, 125 - (deliveredAt - sawEarlyTextAt));
+        timer = setTimeout(finish, Math.min(ms, remaining));
+      } else {
+        timer = setTimeout(finish, ms);
+      }
     };
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort(); else if (!inTransit) delivered();
   });
-  return Object.assign(changes, { delivered: () => delivered() });
+  return Object.assign(changes, { delivered: () => delivered(), cancel: () => cancel(), observedMs: () => observed });
 }
 
 function verificationValue(value: string) {
@@ -523,13 +650,45 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const modeNote = mode === "click" ? {} : { mode };
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
+      const confirmed = p.userConfirmed as {kind?: unknown; ref?: unknown; risk?: unknown; url?: unknown; name?: unknown} | undefined;
+      if (p.confirmHighRisk === true || confirmed?.kind === "highRiskClick") {
+        const risk = mode === "click" || mode === "double" ? isHighRiskClick(el) : null;
+        const name = risk ? accessibleName(el) : "";
+        if (confirmed?.kind === "highRiskClick") {
+          // A client may accept much later. Revalidate even if the setting has since changed.
+          if (mode !== "click" || !risk || confirmed.risk !== risk || confirmed.ref !== p.ref
+            || confirmed.url !== location.href || confirmed.name !== name || !p.confirmHighRisk)
+            throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The confirmed target or page changed. Inspect it again.", "never", { executed: false });
+        } else if (risk) {
+          const details: Record<string, unknown> = { highRisk: risk, executed: false };
+          if (mode === "click" && p.mayConfirm === true)
+            details.confirm = {kind: "highRiskClick", risk, name, ref: String(p.ref), url: location.href};
+          throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `High-risk ${risk} click requires user confirmation before proceeding.`, "never", details);
+        }
+      }
       const unmark = highlight(el);
+      const quietBefore = quietState(el);
       const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger, mode === "click");
       void changes.then(unmark, unmark);
+      const outcome = async () => {
+        const seen = await changes;
+        const quiet = quietState(el).every((value, index) => value === quietBefore[index]);
+        // A toggle changes no markup: say which state the click left, so the model need not read the page again.
+        const left = { ...seen, ...toggleState(el) };
+        const verified = !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...left, noEffect: true } : left;
+        return { verified, quietChanged: !quiet };
+      };
+      const meta = (quietChanged: boolean) => ({
+        ...(changes.observedMs() > 0 ? { observedMs: changes.observedMs() } : {}),
+        ...(quietChanged ? { quietChanged: true } : {}),
+      });
       let trustedReason: string | undefined;
       if (viaDebugger) {
         const answer = await requestTrusted(String(p.requestId ?? ""), "click", { ref:p.ref, x: point.clientX, y: point.clientY, ...modeNote }).finally(changes.delivered);
-        if (answer.ok) return { executed: true, verified: { ...await changes, ...modeNote, trusted: true, ...trustedDetails(answer), ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        if (answer.ok) {
+          const { verified, quietChanged } = await outcome();
+          return { executed: true, ...meta(quietChanged), verified: { ...verified, ...modeNote, trusted: true, ...trustedDetails(answer), ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        }
         assertTrustedFallback(answer, p, signal);
         if (!answer.ok) trustedReason = answer.reason;
       }
@@ -546,16 +705,6 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const under = (at: Point = point): Element => { const top = hasLayout() ? topAt(at) : null; return top && top !== el && composedContains(el, top) && ownHit(top, el) ? top : el; };
       const pointer = (type: string, init: Record<string, unknown>) =>
         under().dispatchEvent(new (type.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent)(type, {...base,pointerId:1,pointerType:'mouse',isPrimary:true,...init}));
-      // Nothing observable happened: say so instead of leaving a bare "executed". (With waitFor the
-      // caller's own condition decides, and the observation window is not kept open.)
-      const quietBefore = quietState(el);
-      const outcome = async () => {
-        const seen = await changes;
-        const quiet = quietState(el).every((value, index) => value === quietBefore[index]);
-        // A toggle changes no markup: say which state the click left, so the model need not read the page again.
-        const left = { ...seen, ...toggleState(el) };
-        return !p.waitFor && quiet && seen && seen.domChanged === false && seen.urlChanged === false ? { ...left, noEffect: true } : left;
-      };
       if (mode === "hover") {
         // enter events do not bubble: like a pointer arriving from outside, enter each ancestor, outermost first.
         const chain: Element[] = [];
@@ -564,7 +713,8 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           if (!type.endsWith("enter")) { pointer(type, { buttons: 0, detail: 0 }); continue; }
           for (const node of chain) node.dispatchEvent(new (type.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent)(type, {...base,buttons:0,detail:0,bubbles:false,pointerId:1,pointerType:'mouse',isPrimary:true}));
         }
-        return { executed: true, verified: { ...await outcome(), ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
+        const { verified, quietChanged } = await outcome();
+        return { executed: true, ...meta(quietChanged), verified: { ...verified, ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
       }
       const button = mode === "right" ? 2 : 0;
       const checkTarget = (): Point => {
@@ -581,12 +731,19 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
           const down=type.endsWith('down');
           const accepted = pointer(type, { button, buttons: down ? (button === 2 ? 2 : 1) : 0, pressure: down ? 0.5 : 0, detail });
+          // Menus often finish their action synchronously on press. Do not send the
+          // rest of the gesture to the control that has appeared underneath.
+          if (mode === "click" && down && (!el.isConnected || !isRendered(el, { checkLayout: hasLayout() }))) return type;
           // The browser moves focus as mousedown's default action; a page that cancels it keeps its focus.
           if (type === "mousedown" && accepted) focusFromPointer(el);
           checkTarget();
         }
       };
-      press(1);
+      const endedAt = press(1);
+      if (endedAt) {
+        const observed = await changes;
+        return { executed: true, ...meta(true), verified: { ...observed, endedAt, clickSkipped: true } };
+      }
       const finalPoint = checkTarget();
       // Retain native activation and viewport coordinates after the final check.
       // This is still untrusted input.
@@ -603,7 +760,8 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           under(again).dispatchEvent(new MouseEvent('dblclick',{...base,...again,buttons:0,detail:2}));
         }
       }
-      return { executed: true, verified: { ...await outcome(), ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
+      const { verified, quietChanged } = await outcome();
+      return { executed: true, ...meta(quietChanged), verified: { ...verified, ...modeNote, ...(trustedReason ? { trusted: false, trustedReason } : {}) } };
     }
     case "fill": {
       const el = resolveRef(String(p.ref));
@@ -716,7 +874,67 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         if (el.checked !== want) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The page did not accept the requested checked state.", "never", { executed: changed, checked: el.checked });
         return { executed: changed, verified: { checked: el.checked, matches: true } };
       }
-      throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_select works on select, checkbox and radio elements.");
+      const role = roleOf(el);
+      if (checkableRole(role)) {
+        const want = p.checked ?? true;
+        if (typeof want !== "boolean") throw new ProtocolError("INVALID_PARAMS", "checked must be a boolean.");
+        const before = ariaChecked(el);
+        if (before === undefined || !(el instanceof HTMLElement))
+          throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The current checked state cannot be determined.");
+        if ((role === "radio" || role === "menuitemradio") && before && !want)
+          throw new ProtocolError("INVALID_PARAMS", "Select another radio in this group instead.");
+        if (before !== want) {
+          el.click();
+          await afterInput(String(p.ref), signal);
+        }
+        const checked = ariaChecked(el);
+        if (checked !== want) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE",
+          "The page did not accept the requested checked state.", "never", {executed: true, checked});
+        return {executed: before !== want, verified: {checked, matches: true, role}};
+      }
+      if (role === "listbox" || role === "combobox") {
+        if (typeof p.option !== "string" || !p.option.trim())
+          throw new ProtocolError("INVALID_PARAMS", "Choose an option by its label or data-value.");
+        let options = ariaOptions(el, true);
+        const opened = !options.length && role === "combobox" && el.getAttribute("aria-expanded") !== "true";
+        if (opened) {
+          if (!(el instanceof HTMLElement)) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "Cannot open this widget.");
+          el.click();
+          // Allow a linked popup to appear, but never act on a recycled opener or a different list.
+          for (let i = 0; i < 5; i++) {
+            if (i) await new Promise(resolve => setTimeout(resolve, 40));
+            await afterInput(String(p.ref), signal);
+            options = ariaOptions(el, true);
+            if (options.length) break;
+          }
+        }
+        if (!options.length) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE",
+          "No visible options belong to this widget. Inspect the open menu.", "never", {executed: opened});
+        const chosen = ariaChoice(options, p.option, opened);
+        const label = ariaLabel(chosen), value = chosen.getAttribute("data-value");
+        if (!(chosen instanceof HTMLElement) || isDisabled(chosen) || isDisabled(el))
+          throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The requested option is disabled.", "never", {executed: opened});
+        const selected = chosen.getAttribute("aria-selected") === "true";
+        const want = p.checked !== false;
+        if (!want && el.getAttribute("aria-multiselectable") !== "true")
+          throw new ProtocolError("INVALID_PARAMS", "Only a multi-select listbox can deselect an option.", "never", {executed: opened});
+        if (want !== selected) {
+          checkCancelled(p, signal);
+          assertInteractable(chosen);
+          if (ariaChoice(ariaOptions(el, true), p.option, opened) !== chosen || ariaLabel(chosen) !== label || chosen.getAttribute("data-value") !== value)
+            throw new ProtocolError("STALE_ELEMENT", "The requested option changed.", "never", {executed: opened});
+          chosen.click();
+          await afterInput(String(p.ref), signal);
+        }
+        const stillOwned = chosen.isConnected && ariaOptions(el, false).includes(chosen)
+          && ariaLabel(chosen) === label && chosen.getAttribute("data-value") === value;
+        // A listbox's accessible name often contains every option. An input value or
+        // a selected option is direct evidence, a substring of that name is not.
+        const matches = stillOwned && chosen.getAttribute("aria-selected") === String(want)
+          || (want && el instanceof HTMLInputElement && el.type !== "password" && (el.value === label || el.value === value));
+        return { executed: opened || want !== selected, verified: { label: clipText(label,512), matches, role } };
+      }
+      throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_select works on select, checkbox, radio, switch, listbox and combobox elements.");
     }
     case "press": {
       // A key on another element acts on what the typed field holds: its owed change goes first. A page
@@ -730,18 +948,24 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         const { key, modifiers } = keyOf(p);
         const answer = await requestTrusted(String(p.requestId ?? ""), "key", {ref:p.ref, key, ...(modifiers.length ? { modifiers } : {}) }).finally(changes.delivered);
         // The browser itself performs the key's default action; nothing is emulated here.
-        if (answer.ok) return { executed: true, verified: { key, ...(modifiers.length ? { modifiers } : {}), trusted: true, ...trustedDetails(answer), ...await changes, ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        if (answer.ok) {
+          const seen = await changes;
+          return { executed: true, ...(changes.observedMs() > 0 ? { observedMs: changes.observedMs() } : {}), verified: { key, ...(modifiers.length ? { modifiers } : {}), trusted: true, ...trustedDetails(answer), ...seen, ...(answer.dialog ? { dialog: answer.dialog } : {}) } };
+        }
         // Do not wait 500ms on an undispatched fallback before running the synthetic press.
+        changes.cancel();
         assertTrustedFallback(answer, p, signal);
         const fallbackChanges = observeChanges(p.waitFor ? 0 : 500, signal);
         void fallbackChanges.catch(() => {});
         const fallback = pressKey(p, assertInteractable) as { executed: boolean; verified: Record<string, unknown> };
-        return { ...fallback, verified: { ...fallback.verified, ...await fallbackChanges, trusted: false, trustedReason: answer.ok ? "" : answer.reason } };
+        const seen = await fallbackChanges;
+        return { ...fallback, ...(fallbackChanges.observedMs() > 0 ? { observedMs: fallbackChanges.observedMs() } : {}), verified: { ...fallback.verified, ...seen, trusted: false, trustedReason: answer.ok ? "" : answer.reason } };
       }
       const changes = observeChanges(p.waitFor ? 0 : 500, signal);
       void changes.catch(() => {});
       const result = pressKey(p, assertInteractable) as { executed: boolean; verified: Record<string, unknown> };
-      return { ...result, verified: { ...result.verified, ...await changes } };
+      const seen = await changes;
+      return { ...result, ...(changes.observedMs() > 0 ? { observedMs: changes.observedMs() } : {}), verified: { ...result.verified, ...seen } };
     }
     case "upload": return upload(p, signal);
     case "scroll": return scroll(p);
@@ -759,7 +983,7 @@ function fileInputFor(el: Element): HTMLInputElement | null {
   if (el instanceof HTMLLabelElement) return file(el.control) ? el.control : null;
   const inside = [...el.querySelectorAll('input[type=file]')];
   if (inside.length) return inside.length === 1 ? inside[0] as HTMLInputElement : null;
-  const label = el.closest('label');
+  const label = composedClosest(el, 'label') as HTMLLabelElement | null;
   if (label && file(label.control)) return label.control;
   const form = el.closest('form') ?? ((el as HTMLButtonElement).form ?? null);
   const inForm = form ? [...form.querySelectorAll('input[type=file]')] : [];

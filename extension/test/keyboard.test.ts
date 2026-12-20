@@ -200,6 +200,17 @@ it("a press without a ref is refused while focus is inside a frame instead of su
   expect(seen).toEqual([]);
 });
 
+it("allows focus delegated into an open shadow root inside the referenced host", async () => {
+  document.body.innerHTML = '<div id="host" tabindex="0" role="button" aria-label="Shadow trigger"></div>';
+  const host = document.getElementById("host")!;
+  const shadow = host.attachShadow({ mode: "open", delegatesFocus: true });
+  shadow.innerHTML = '<button>Inner</button>';
+  const inner = shadow.querySelector("button")!;
+  host.focus = () => { inner.focus(); };
+  const refVal = takeSnapshot({ snapshotId: 1, frameId: 0, maxChars: 1000, offset: 0, checkLayout: false }).elements.find(e => e.name === "Shadow trigger")!.ref;
+  await expect(runAction("press", { operationId: "keyboard", generation: 1, ref: refVal, key: "Enter" })).resolves.toMatchObject({ executed: true });
+});
+
 it('delivers Enter to a rich editor as key events and leaves the editing to the page', async () => {
   document.body.innerHTML = '<div id="editor" contenteditable="true" role="textbox" aria-label="Message">hello</div>';
   const editor = document.getElementById('editor')!, seen: string[] = [];

@@ -1,6 +1,8 @@
 import { Component, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { A2uiSurface, MarkdownComponentContext, type ReactCatalogComponent } from "@a2ui/react";
-import { MessageProcessor, type ActionPayload, type ProcessableMessage, type SurfaceModel } from "@a2ui/web_core";
+import { MessageProcessor, type ProcessableMessage } from "@a2ui/web_core/processing";
+import type { ActionPayload } from "@a2ui/web_core";
+import type { SurfaceModel } from "@a2ui/web_core/state";
 import { injectBasicCatalogStyles } from "@a2ui/web_core/catalogs/basic/v1";
 import { A2UI_CATALOGS } from "./catalog";
 import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, type ParsedA2uiPayload } from "./parser";

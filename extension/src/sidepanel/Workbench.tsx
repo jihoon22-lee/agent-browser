@@ -13,8 +13,10 @@ import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
 import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
+import { ConfirmHighRiskSetting } from "../options/ConfirmHighRiskSetting";
 import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
 import { sessionActivity } from "./browser-activity";
+import { tableReport } from "./table-export";
 import { reviewedTarget, type Resume } from "./recovery";
 import { TargetPicker } from './TargetPicker';
 import { OpenCodeApiError } from '../agents/opencode-v1/client';
@@ -29,7 +31,7 @@ import { ProjectList } from "./ProjectList";
 import { ElementPicker, PickedChip } from "./ElementPicker";
 import { pickedChip } from "./element-pick";
 import { SaveAsPanel } from "./SaveAsPanel";
-import { latestUserText } from "./save-as";
+import { latestUserText, pickedInstruction } from "./save-as";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/action";
 import { ArtifactCard } from "./ArtifactCard";
@@ -72,8 +74,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
-  // This conversation's operation. While only one runs it is shown here even before the panel can tell whose it is.
-  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId) ?? ((operations?.length ?? 0) <= 1 ? oldest : null);
+  // This conversation's operation. While only one runs it is shown here only before ownership is known for another session.
+  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId)
+    ?? ((operations?.length ?? 0) <= 1 && oldest && wb.operationOwner(oldest.id) === undefined ? oldest : null);
   const [requestHeld,setRequestHeld]=useState(false);
   const [stopping,setStopping]=useState(false);
   // This browser's id, so take-over is offered only for an operation it runs.
@@ -124,6 +127,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [favorites, setFavorites] = useState<string[]>([]);
   const { theme, chooseTheme } = useTheme();
   const [drawer, setDrawer] = useState<"environment" | "tools" | "theme" | null>(null);
+  const savePick = useRef<((text: string) => void) | null>(null);
   const drawerTrigger = useRef<HTMLButtonElement | null>(null), drawerClose = useRef<HTMLButtonElement | null>(null);
   const drawerTitle = drawer === "tools" ? "작업 도구" : drawer === "theme" ? "화면 테마" : "실행 설정";
   const openDrawer = (next: "environment" | "tools" | "theme", trigger?: HTMLButtonElement) => { drawerTrigger.current = trigger ?? null; setDrawer(next); onViewChange("chat"); };
@@ -190,6 +194,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const showActivity = !running || drawer === "tools";
   const activityMessages = showActivity ? messages : undefined;
   const activity = useMemo(() => sessionActivity(activityMessages ?? [],wb.sessionId),[activityMessages,wb.sessionId]);
+  const tableData = useMemo(() => drawer === "tools" ? tableReport(messages,wb.sessionId,operation) : undefined,
+    [drawer,messages,wb.sessionId,operation]);
   const reviewKey = JSON.stringify([draftKey,wb.connectionRevision,target,activity.issue?.key,activity.issue?.code]);
   const activeReview = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -295,7 +301,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const nextVariant = current?.variant ?? "";
     setVariant(nextVariant && selected?.variants && Object.hasOwn(selected.variants, nextVariant) ? nextVariant : "");
     setAgent(currentSession?.agent ?? lastUser?.agent ?? wb.agents.find(item => !item.hidden && ["primary", "all"].includes(item.mode))?.name ?? "");
-  }, [wb.sessionId, wb.profileId, currentSession?.id, messages.length, models, wb.agents]);
+  }, [wb.sessionId, wb.profileId, currentSession?.id, currentSession?.model, currentSession?.agent, wb.catalog.default, messages.length, models, wb.agents]);
   useEffect(() => {
     stopHandler.current = async operationId => { const current = wb.captureScope(); const known = await wb.abortKnown(operationId); if (!current()) return; setNotice(known ? "브라우저 작업과 연결된 OpenCode 세션을 중단했습니다." : "브라우저 작업을 중단했습니다. 외부 CLI 세션은 식별할 수 없어 종료하지 않았습니다."); };
     return () => { stopHandler.current = async () => {}; };
@@ -553,6 +559,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const current = wb.captureScope();
     if (path.endsWith("/")) { setDraft(value => replaceMention(value, /\s/.test(path) ? `@"${path}` : `@${path}`)); composer.current?.focus(); return; }
     const file = await api().readFileContent(path);
+    if (file.encoding === "base64" && Math.floor((file.content?.length ?? 0) * 3 / 4) > 10 * 1024 * 1024) {
+      throw new Error("첨부 파일은 10MB 이하만 지원합니다.");
+    }
     const part = file.encoding === "base64" ? { type: "file", mime: file.mimeType ?? "application/octet-stream", filename: path.split(/[\\/]/).at(-1), url: `data:${file.mimeType ?? "application/octet-stream"};base64,${file.content}` } : await textFilePart(path, file.content);
     if (!current()) return;
     setAttachments(previous => [...previous, part]); setDraft(value => replaceMention(value, "")); composer.current?.focus();
@@ -651,9 +660,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   };
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
   // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
-  // request is live and its close or dialog call is the one waiting.
-  const confirming = requestHeld && awaitsConfirmation(messages);
-  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (confirming && confirmationHere(request, wb.directory))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  // request is live and the confirmable call is waiting.
+  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (requestHeld && confirmationHere(request, wb.directory) && awaitsConfirmation(messages, request))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const canReview = activity.issue && wb.connected && model && !running && !stopping && !questions.length && !permissions.length;
   activeReview.current = canReview ? reviewKey : undefined;
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
@@ -894,7 +902,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         }}>
         {attachments.length > 0 && <div className="attachments">{attachments.map((part, index) => {
           const picked = pickedChip(part);
-          if (picked) return <PickedChip key={index} part={part} pick={picked} onRemove={() => setAttachments(previous => previous.filter((_, i) => i !== index))} />;
+          if (picked) return <PickedChip key={index} part={part} pick={picked} onSave={wb.profileId ? trigger => {
+            openDrawer("tools", trigger);
+            savePick.current?.(pickedInstruction(picked));
+          } : undefined} onRemove={() => setAttachments(previous => previous.filter((_, i) => i !== index))} />;
           const isImg = part.type === "file" && typeof part.url === "string" && /^data:image\/(png|jpeg|webp|gif);/i.test(part.url);
           const bytes = part.type === "file" ? dataUrlBytes(part.url) : null;
           return <span className="chip" key={index}>{isImg && <img className="attachment-thumb" src={part.url} alt="" />}{part.type === "agent" ? "@" + part.name : part.filename}{bytes !== null && <small className="chip-size">{formatBytes(bytes)}</small>}<button type="button" aria-label={`${part.filename ?? part.name} 첨부 제거`} onClick={() => setAttachments(previous => previous.filter((_, i) => i !== index))}>×</button></span>;
@@ -955,7 +966,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   // v2 sums the whole session on the server (Session.Info and session.usage.updated); the loaded messages
   // may be only its newest page. v1 sends no such sum, and its message list is the whole session.
   const serverTokens = sessionTokenTotals(currentSession?.tokens);
-  const sessionTokens = serverTokens ?? usage.session;
+  const sessionTokens = usage.session && (!serverTokens || usage.session.total > serverTokens.total) ? usage.session : (serverTokens ?? usage.session);
   const liveSessionCost = typeof currentSession?.cost === "number" && Number.isFinite(currentSession.cost) && (serverTokens || usage.sessionCost === null || currentSession.cost > usage.sessionCost) ? currentSession.cost : usage.sessionCost;
   const usagePanel = (
     <UsagePanel
@@ -1021,7 +1032,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     : null;
   // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
   // mounted across a reconnect (another project folder), which drops only its preview.
-  const saveAsPanel = wb.profileId ? <SaveAsPanel api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
+  const saveAsPanel = wb.profileId ? <SaveAsPanel pickRef={savePick} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
@@ -1040,7 +1051,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} />}{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<ConfirmHighRiskSetting panel />{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
       </aside>
     </div>

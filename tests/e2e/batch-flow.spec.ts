@@ -54,6 +54,10 @@ test("B02 a flow follows a link by its name, waits for the next page and reads i
   await expect(page).toHaveURL(/journey-detail\.html\?id=B/);
   expect(result.verified).toMatchObject({ completed: 5, total: 5, pageChanged: true });
   expect(JSON.stringify(result.data.steps[2].data)).toContain("18000");
+  const tabId = await world.tabId(page);
+  expect(result.data.steps[2].data).toMatchObject({ tabId, header: ["항목","값"] });
+  const single = await world.ok("browser_extract", { operationId, kind:"table" });
+  expect(single.data).toMatchObject({ tabId, header: ["항목","값"] });
   await expect(page.locator("#saved")).toHaveText("저장됨: 한 번에 저장");
   // The page changed and no snapshot step read it afterwards: one snapshot of the result comes back.
   expect(JSON.stringify(result.data.snapshot)).toContain("저장됨: 한 번에 저장");

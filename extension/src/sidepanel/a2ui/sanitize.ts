@@ -172,15 +172,6 @@ export function createIdRegistry(): IdRegistry {
   return { map: new Map(), used: new Set(), autoCounter: 0 };
 }
 
-function allocAutoId(reg: IdRegistry, prefix = "node"): string {
-  let candidate = `${prefix}_${++reg.autoCounter}`;
-  while (reg.used.has(candidate)) {
-    candidate = `${prefix}_${++reg.autoCounter}`;
-  }
-  reg.used.add(candidate);
-  return candidate;
-}
-
 /** Maps any raw LLM component ID (including kebab-case like `stat-1`) to a unique UAX #31 identifier. */
 function mapId(reg: IdRegistry, raw: string): string {
   const existing = reg.map.get(raw);
@@ -234,6 +225,29 @@ export function sanitizeComponents(
   const collected: Record<string, unknown>[] = [];
   let surfaceChildRef: string | undefined;
   let truncatedByCount = false;
+
+  // Reserve explicit IDs before expanding generated labels. A later flat or
+  // inline component with the same ID must never relabel an earlier button.
+  let reserved: Set<string> | undefined;
+  const allocAutoId = (prefix: string) => {
+    if (!reserved) {
+      reserved = new Set();
+      const pending = [...rawComponents];
+      while (pending.length) {
+        const node = pending.pop();
+        if (Array.isArray(node)) {
+          for (const child of node) pending.push(child);
+        } else if (isRecord(node)) {
+          if (typeof node.id === "string") reserved.add(node.id.trim());
+          for (const child of Object.values(node)) pending.push(child);
+        }
+      }
+    }
+    let id: string;
+    do { id = `${prefix}_${++idReg.autoCounter}`; }
+    while (reserved.has(id) || idReg.used.has(id) || idReg.map.has(id));
+    return mapId(idReg, id);
+  };
 
   const pushComponent = (comp: Record<string, unknown>) => {
     if (collected.length >= MAX_COMPONENTS_PER_SURFACE) {
@@ -333,7 +347,7 @@ export function sanitizeComponents(
       return null;
     }
 
-    const rawId = typeof copy.id === "string" && copy.id.trim() ? copy.id.trim() : allocAutoId(idReg, "c");
+    const rawId = typeof copy.id === "string" && copy.id.trim() ? copy.id.trim() : allocAutoId("c");
     copy.id = rawId;
 
     const { type: normType, preset } = normalizeComponentType(rawType);
@@ -452,12 +466,12 @@ export function sanitizeComponents(
         const childIds: string[] = [];
 
         if (cardTitle) {
-          const titleId = allocAutoId(idReg, "card_title");
+          const titleId = allocAutoId("card_title");
           pushComponent({ id: titleId, component: "Text", text: cardTitle.startsWith("#") ? cardTitle : `### ${cardTitle}` });
           childIds.push(titleId);
         }
         if (cardSubtitle) {
-          const subId = allocAutoId(idReg, "card_sub");
+          const subId = allocAutoId("card_sub");
           pushComponent({ id: subId, component: "Text", text: cardSubtitle, variant: "caption" });
           childIds.push(subId);
         }
@@ -484,22 +498,26 @@ export function sanitizeComponents(
             }
           } else if (isRecord(list)) {
             // Template child list inside Card -> wrap in Column.
-            const listId = allocAutoId(idReg, "card_list");
+            const listId = allocAutoId("card_list");
             pushComponent({ id: listId, component: "Column", children: list });
             childIds.push(listId);
           }
         }
         if (childIds.length === 0) {
           const fallbackText = typeof copy.text === "string" ? copy.text : typeof copy.description === "string" ? copy.description : "";
-          const bodyId = allocAutoId(idReg, "card_body");
+          const bodyId = allocAutoId("card_body");
           pushComponent({ id: bodyId, component: "Text", text: fallbackText });
           childIds.push(bodyId);
         }
 
+        if (childIds.length > MAX_CHILDREN) {
+          childIds.length = MAX_CHILDREN;
+          warnings.push(`하위 컴포넌트 수가 상한(${MAX_CHILDREN}개)을 넘어 일부를 생략했습니다.`);
+        }
         if (childIds.length === 1) {
           copy.child = childIds[0]!;
         } else {
-          const colId = allocAutoId(idReg, "card_col");
+          const colId = allocAutoId("card_col");
           pushComponent({ id: colId, component: "Column", children: childIds });
           copy.child = colId;
         }
@@ -510,7 +528,7 @@ export function sanitizeComponents(
         let childId = copy.child !== undefined ? resolveChildSlot(copy.child, depth) : null;
         if (!childId) {
           const btnText = coerceDynamicString(copy.label ?? copy.text ?? copy.title ?? "실행", "실행");
-          childId = allocAutoId(idReg, "btn_label");
+          childId = allocAutoId("btn_label");
           pushComponent({ id: childId, component: "Text", text: btnText });
         }
         copy.child = childId;
@@ -600,11 +618,12 @@ export function sanitizeComponents(
         copy.min = min;
         copy.max = effectiveMax;
         copy.value = coerceDynamicNumber(copy.value, min);
-        if (typeof copy.steps === "number" && Number.isInteger(copy.steps) && copy.steps >= 1) {
+        if (typeof copy.steps === "number" && Number.isSafeInteger(copy.steps) && copy.steps >= 1) {
           // valid
         } else if (typeof copy.step === "number" && copy.step > 0 && effectiveMax > min) {
           const computed = Math.round((effectiveMax - min) / copy.step);
-          if (computed >= 1) copy.steps = computed;
+          if (Number.isSafeInteger(computed) && computed >= 1) copy.steps = computed;
+          else delete copy.steps;
         } else {
           delete copy.steps;
         }
@@ -660,18 +679,18 @@ export function sanitizeComponents(
       case "Tabs": {
         const rawTabs = Array.isArray(copy.tabs) ? copy.tabs : Array.isArray(copy.tabItems) ? copy.tabItems : Array.isArray(copy.items) ? copy.items : [];
         const normTabs: Array<{ title: unknown; child: string }> = [];
-        for (let idx = 0; idx < rawTabs.slice(0, MAX_CHILDREN).length; idx++) {
+        for (let idx = 0; idx < Math.min(rawTabs.length, MAX_CHILDREN); idx++) {
           const tab = rawTabs[idx];
           if (!isRecord(tab)) continue;
           const title = coerceDynamicString(tab.title ?? tab.label ?? `탭 ${idx + 1}`, `탭 ${idx + 1}`);
           let childId = resolveChildSlot(tab.child ?? tab.content, depth);
           if (!childId && tab.children !== undefined) {
             const list = resolveChildList(tab.children, depth);
-            childId = allocAutoId(idReg, "tab_col");
+            childId = allocAutoId("tab_col");
             pushComponent({ id: childId, component: "Column", children: list });
           }
           if (!childId) {
-            childId = allocAutoId(idReg, "tab_body");
+            childId = allocAutoId("tab_body");
             pushComponent({ id: childId, component: "Text", text: "" });
           }
           normTabs.push({ title, child: childId });
@@ -688,12 +707,12 @@ export function sanitizeComponents(
       case "Modal": {
         let triggerId = resolveChildSlot(copy.trigger, depth);
         if (!triggerId) {
-          triggerId = allocAutoId(idReg, "modal_trigger");
+          triggerId = allocAutoId("modal_trigger");
           pushComponent({ id: triggerId, component: "Text", text: "열기" });
         }
         let contentId = resolveChildSlot(copy.content ?? copy.child, depth);
         if (!contentId) {
-          contentId = allocAutoId(idReg, "modal_content");
+          contentId = allocAutoId("modal_content");
           pushComponent({ id: contentId, component: "Text", text: "" });
         }
         copy.trigger = triggerId;
@@ -774,7 +793,11 @@ export function sanitizeComponents(
         const boundedRows = rawRows.slice(0, MAX_TABLE_ROWS);
         // Derive columns from object rows when columns were omitted.
         if (columns.length === 0 && boundedRows.length > 0 && isRecord(boundedRows[0])) {
-          columns = Object.keys(boundedRows[0]).slice(0, MAX_TABLE_COLUMNS);
+          const keys = Object.keys(boundedRows[0]);
+          if (keys.length > MAX_TABLE_COLUMNS) {
+            warnings.push(`표 열 수가 상한(${MAX_TABLE_COLUMNS}개)을 넘어 일부를 생략했습니다.`);
+          }
+          columns = keys.slice(0, MAX_TABLE_COLUMNS);
           columnKeys = [...columns];
         }
         const toCell = (cell: unknown): string | number | boolean | null => {
@@ -938,7 +961,7 @@ export function sanitizeComponents(
       dedupedByRawId.set(comp.id, comp);
     }
   }
-  const deduped = Array.from(dedupedByRawId.values());
+  let deduped = Array.from(dedupedByRawId.values());
 
   // Determine if a single unambiguous top-level component should become "root".
   if (ensureRoot && deduped.length > 0 && !deduped.some(c => c.id === "root")) {
@@ -969,10 +992,18 @@ export function sanitizeComponents(
       if (topLevel.length === 1 && topLevel[0]) {
         topLevel[0].id = "root";
       } else if (topLevel.length > 1) {
+        // An implicit wrapper consumes a component slot too. Only remove
+        // unreferenced top-level entries so existing edges never dangle.
+        const room = Math.min(MAX_CHILDREN, topLevel.length - Number(deduped.length >= MAX_COMPONENTS_PER_SURFACE));
+        if (room < topLevel.length) {
+          const omitted = new Set(topLevel.slice(room));
+          deduped = deduped.filter(item => !omitted.has(item));
+          warnings.push("루트 카드의 표시 한도를 넘어 일부 항목을 생략했습니다.");
+        }
         deduped.unshift({
           id: "root",
           component: "Column",
-          children: topLevel.map(c => String(c.id)),
+          children: topLevel.slice(0, room).map(c => String(c.id)),
         });
       }
     }

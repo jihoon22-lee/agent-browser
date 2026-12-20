@@ -10,14 +10,26 @@ const BREAK = 'td,th,div,p,br,section,header,footer,h1,h2,h3,h4,h5,h6,[role=cell
 const HIDDEN = 'script,style,template,noscript,[hidden]';
 export type RecordObservation = { identity: string; keyedIdentity: string; text: string; search: string };
 
+const INTERACTIVE_COUNT_SELECTOR = 'a[href],button,input,select,textarea,[role=button],[role=link],[role=textbox],[role=combobox],[role=checkbox],[role=radio],[role=switch],[tabindex]:not([tabindex="-1"])';
+
 export function recordRoot(el: Element): Element | null {
-  for (let node = composedParent(el); node && node !== el.ownerDocument.body; node = composedParent(node))
-    if (node.matches(RECORD)) return node;
+  for (let node = composedParent(el); node && node !== el.ownerDocument.body; node = composedParent(node)) {
+    if (!node.matches(RECORD)) continue;
+    const keyed = !!(node.getAttribute('data-id')?.trim() || node.getAttribute('data-key')?.trim());
+    // Unkeyed large layout wrappers (product grids, whole nav sections) are not single records:
+    // unrelated badge or carousel updates inside them must not invalidate every ref on the page.
+    if (!keyed) {
+      const len = (node.textContent ?? '').length;
+      if (len > 500 || node.querySelectorAll(INTERACTIVE_COUNT_SELECTOR).length > 20) continue;
+    }
+    return node;
+  }
   // Many cards have no ARIA/list markup. Bind a small nearby container with text
   // beyond this control, never an entire page/form or an arbitrary distant ancestor.
   let depth = 0;
   for (let node = composedParent(el); node && node !== el.ownerDocument.body && depth++ < 3; node = composedParent(node)) {
-    if (!node.matches('div,section')) break;
+    // A record skipped above for size is not a small generic card either.
+    if (!node.matches('div,section') || node.matches(RECORD)) break;
     // A label with its one field and helper text is that field, not a record: its helper text is
     // feedback to the field's own input and must not make the field stale. A title or id before the
     // field (a card holding one field) still makes it a record.

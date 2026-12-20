@@ -71,9 +71,12 @@ export async function pageTools(method: "webmcp.list" | "webmcp.call", p: Record
   const tools = await withTimeout(mc.getTools(), Number(p.timeoutMs) > 0 ? Number(p.timeoutMs) : CALL_MS);
   if (method === "webmcp.list") {
     const listed: ReturnType<typeof describe>[] = [];
+    let used = 2; // "[]"
     for (const tool of tools) {
       const next = describe(tool);
-      if (bytes([...listed, next]) > LIST_BYTES) break;
+      const itemBytes = bytes(next) + (listed.length ? 1 : 0);
+      if (used + itemBytes > LIST_BYTES) break;
+      used += itemBytes;
       listed.push(next);
     }
     return { executed: false, verified: {}, tools: listed, total: tools.length, ...(listed.length < tools.length ? { truncated: true } : {}), note: NOTE };

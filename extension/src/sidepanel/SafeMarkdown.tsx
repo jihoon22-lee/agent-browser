@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, memo, useMemo, type ComponentType, type ReactNode } from "react";
+import { Component, Fragment, Suspense, lazy, memo, useMemo, type ComponentType, type ReactNode } from "react";
 import { CopyButton } from "./CopyButton";
 import { safeLink } from "./safe-link";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/action";
@@ -14,22 +14,32 @@ type A2uiCardProps = {
 let loadedA2uiCard: ComponentType<A2uiCardProps> | null = null;
 let loadA2uiPromise: Promise<{ default: ComponentType<A2uiCardProps> }> | null = null;
 
-export function preloadA2uiCard(): Promise<void> {
-  if (loadedA2uiCard) return Promise.resolve();
-  loadA2uiPromise ??= import("./a2ui/A2uiCard").then(m => {
-    loadedA2uiCard = m.A2uiCard;
-    return { default: m.A2uiCard };
-  });
-  return loadA2uiPromise.then(() => {});
+function loadA2ui() {
+  loadA2uiPromise ??= import("./a2ui/A2uiCard").then(
+    m => {
+      loadedA2uiCard = m.A2uiCard;
+      return { default: m.A2uiCard };
+    },
+    error => {
+      loadA2uiPromise = null;
+      throw error;
+    },
+  );
+  return loadA2uiPromise;
 }
 
-const LazyA2uiCard = lazy(() => {
-  loadA2uiPromise ??= import("./a2ui/A2uiCard").then(m => {
-    loadedA2uiCard = m.A2uiCard;
-    return { default: m.A2uiCard };
-  });
-  return loadA2uiPromise;
-});
+export function preloadA2uiCard(): Promise<void> {
+  if (loadedA2uiCard) return Promise.resolve();
+  return loadA2ui().then(() => {});
+}
+
+const LazyA2uiCard = lazy(loadA2ui);
+
+class A2uiErrorBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  override render() { return this.state.failed ? this.props.fallback : this.props.children; }
+}
 function inline(text: string, depth = 0): ReactNode[] {
   if (depth > 4) return [text];
   const result: ReactNode[] = [];
@@ -151,14 +161,17 @@ export const SafeMarkdown = memo(function SafeMarkdown({
             markdownRenderer: PlainA2uiMarkdown,
             onAction: onA2uiAction,
           };
+          const codeFallback = <div className="code-block" key={`code-${start}`}><div><span>{language}</span><CopyButton text={joined} label="코드 복사" /></div><pre><code>{joined}</code></pre></div>;
           if (loadedA2uiCard) {
             const SyncA2uiCard = loadedA2uiCard;
-            out.push(<SyncA2uiCard key={`a2ui-${start}`} {...cardProps} />);
+            out.push(<A2uiErrorBoundary key={`a2ui-${start}`} fallback={codeFallback}><SyncA2uiCard {...cardProps} /></A2uiErrorBoundary>);
           } else {
             out.push(
-              <Suspense key={`a2ui-${start}`} fallback={<div className="a2ui-loading muted">카드를 불러오는 중…</div>}>
-                <LazyA2uiCard {...cardProps} />
-              </Suspense>,
+              <A2uiErrorBoundary key={`a2ui-${start}`} fallback={codeFallback}>
+                <Suspense fallback={<div className="a2ui-loading muted">카드를 불러오는 중…</div>}>
+                  <LazyA2uiCard {...cardProps} />
+                </Suspense>
+              </A2uiErrorBoundary>,
             );
           }
           continue;

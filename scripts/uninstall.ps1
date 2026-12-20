@@ -31,7 +31,8 @@ if ($state.Mcp -and (Test-Path -LiteralPath $state.Mcp.Path)) {
     $originalHash = Get-FileSha256 $state.Mcp.Path
     $original = Read-Utf8Text $state.Mcp.Path
     $edit = $null
-    try { $edit = Edit-BrowserMcp -Text $original -Remove -ExpectedEntryHash $state.Mcp.EntryHash -RemoveEmptyMcp:([bool]$state.Mcp.CreatedMcp) }
+    $isV2Mcp = $state.Mcp.PSObject.Properties['Schema'] -and $state.Mcp.Schema -eq 'v2'
+    try { $edit = Edit-BrowserMcp -Text $original -Remove -ExpectedEntryHash $state.Mcp.EntryHash -RemoveEmptyMcp:([bool]$state.Mcp.CreatedMcp) -V2:$isV2Mcp }
     catch {
         if (-not (Get-McpConflictKind $_)) { throw }
         $skipped.Add([pscustomobject]@{ Item=$state.Mcp.Path; Reason='The browser MCP entry was modified; it was left unchanged.' })
@@ -102,7 +103,9 @@ try {
     }
     if ($mcpPlan -and $mcpPlan.Edit.Changed) {
         if ((Get-FileSha256 $mcpPlan.Path) -ne $mcpPlan.OriginalHash) { throw 'OpenCode settings changed during uninstall; no settings were overwritten.' }
-        $backup = $mcpPlan.Path + '.agent-browser-uninstall-' + [guid]::NewGuid().ToString('N') + '.bak'
+        $backupDir = Join-Path $state.DataDir 'settings-backups'
+        New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+        $backup = Join-Path $backupDir ('opencode-uninstall-' + [guid]::NewGuid().ToString('N') + '.bak')
         [IO.File]::Copy($mcpPlan.Path, $backup, $false)
         if ($mcpPlan.RemoveFile) { Remove-TransactionFile $transaction $mcpPlan.Path }
         else { Set-TransactionText $transaction $mcpPlan.Path $mcpPlan.Edit.Text $mcpPlan.OriginalHash }

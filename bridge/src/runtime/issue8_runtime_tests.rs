@@ -7,16 +7,7 @@ async fn f15_unmappable_home_returns_invalid_params_before_launch() {
         r"\\?\C:\fixture\agent-browser",
     ] {
         let manager = Manager::new(home.into(), 4317);
-        let result = manager
-            .launch_wsl(
-                &profile,
-                65531,
-                "fixture".into(),
-                "fixture".into(),
-                BTreeMap::new(),
-                vec!["/bin/true".into()],
-            )
-            .await;
+        let result = manager.prepare_keeper(&profile, "fixture").await;
         let error = match result {
             Err(error) => error,
             Ok(_) => panic!("Unmappable home must fail before spawning"),

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { order } from '../../fixtures/bench-data.mjs';
-import { prompt, eventsOf } from './common.mjs';
+import { prompt, eventsOf, hasOrderNumber } from './common.mjs';
 
 const sorted = items => [...(items ?? [])].map(({ id, qty }) => ({ id, qty })).sort((a, b) => a.id.localeCompare(b.id));
 export default {
@@ -24,7 +24,7 @@ export default {
       name: same('name'), phone: same('phone'), email: same('email'), region: same('region'),
       items: isDeepStrictEqual(sorted(body.items), sorted(p.items)), giftWrap: body.giftWrap === p.giftWrap,
       method: same('method'), date: same('date'), memo: same('memo'),
-      orderNumber: orders.length > 0 && String(finalText).includes(orders.at(-1).orderNo),
+      orderNumber: orders.length > 0 && hasOrderNumber(finalText, orders.at(-1).orderNo),
     } };
   },
 };

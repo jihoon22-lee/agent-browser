@@ -1,4 +1,4 @@
-import { join, resolve, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
@@ -8,7 +8,7 @@ export function runtimeConfig(env: NodeJS.ProcessEnv = process.env, platform: No
     throw new Error("Windows validation requires native Windows Node; a Linux process is not Windows evidence.");
   }
   const nativeWindows = platform === "win32";
-  const pathJoin = nativeWindows ? win32.join : join;
+  const pathJoin = nativeWindows ? win32.join : posix.join;
   const browserExecutable = env.AB_BROWSER_EXECUTABLE || (nativeWindows
     ? pathJoin(env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe") : undefined);
   if (env.AB_HEADED && !["0", "1"].includes(env.AB_HEADED)) throw new Error("AB_HEADED must be 0 or 1");

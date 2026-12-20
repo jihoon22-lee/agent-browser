@@ -1,10 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareRounds, describeRounds, stopKind } from './paired.mjs';
+import { compareRounds, describeRounds, stopKind, toolRates } from './paired.mjs';
 
 const row=(taskId,won,patch={})=>({taskId,level:taskId==='private-a'?'easy':'hard',status:won?'success':'failure',
   blocked:false,metrics:{tokens:won?15:35,modelSteps:won?1:3,bridgeCalls:2,elapsedSec:1},...patch});
 const a=row('private-a',true), b=row('private-b',false);
+
+test('paired measurements need no image verdict and do not imply task success',()=>{
+  const raw=(item,steps,patch={})=>({...item,status:'unjudged',metrics:{modelSteps:steps},...patch});
+  const base=[[raw(a,10),raw(b,6)],[raw(a,5),raw(b,3)]];
+  const next=[[raw(b,9,{stop:'timeout'}),raw(a,8,{status:'error'})],
+    [raw(a,1,{stop:'provider'}),raw(b,2,{status:'missing'})]];
+  const report=compareRounds(base,next);
+  assert.deepEqual(report.pairedMetrics.recorded.modelSteps,
+    {n:2,baseMedian:8,candidateMedian:8.5,medianDelta:0.5,lower:1,equal:0,higher:1});
+  assert.equal(report.paired.n,0);
+  assert.equal(report.pairedMetrics.eligible.modelSteps.n,0);
+  assert.equal(report.pairedMetrics.recorded.tokens.n,0);
+  assert.equal(report.candidate.all.judged,0);
+  for(const status of ['notExecutable','missing']){
+    assert.equal(compareRounds([[{...a,status}]],[[a]]).pairedMetrics.recorded.tokens.n,0);
+  }
+  assert.equal(compareRounds([[{...a,stop:'runner'}]],[[a]]).pairedMetrics.recorded.tokens.n,0);
+});
 
 test('pairs by task and round; excludes provider interruptions, never timeouts or a blocked verdict',()=>{
   const base=[[a,b],[a,{...b,stop:'timeout',blocked:true}]];
@@ -75,4 +93,19 @@ test('compares cost only on matching finite observations and separates shared su
   assert.deepEqual(eligible.modelSteps,{n:0,baseMedian:null,candidateMedian:null,medianDelta:null,lower:0,equal:0,higher:0});
   assert.deepEqual(compareRounds([base],[[...next].reverse()]).pairedMetrics,report.pairedMetrics);
   assert.doesNotMatch(JSON.stringify(report),/private-/);
+});
+
+test('occlusion per call, offers per occlusion and subsequent use per offer have separate denominators', () => {
+  const arm = { calls: 300, failed: 25, unmetButOk: 2, byCategory: { covered: 7 },
+    coveredAttempts: 2, coveredWithControls: 6, coveredNextUsesControl: 3 };
+  assert.deepEqual(toolRates(arm), {
+    failurePct: 9, coveredPct: 2.33, controlsOfferedPct: 85.71, recoveryPct: 50,
+  });
+  assert.deepEqual(toolRates({ ...arm, calls: 0, failed: 0, unmetButOk: 0, byCategory: { covered: 0 },
+    coveredAttempts: 0, coveredWithControls: 0, coveredNextUsesControl: 0 }), {
+    failurePct: null, coveredPct: null, controlsOfferedPct: null, recoveryPct: null,
+  });
+  const noOffers = toolRates({ ...arm, coveredWithControls: 0, coveredNextUsesControl: 0 });
+  assert.equal(noOffers.controlsOfferedPct, 0);
+  assert.equal(noOffers.recoveryPct, null);
 });

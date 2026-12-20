@@ -3,7 +3,7 @@
 // WSL additionally requires AGENT_BROWSER_TEST_WSL_EXE and AGENT_BROWSER_TEST_WSL_NODE.
 // RUNTIME_KIND is native, cmd, or wsl. No model request is made.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes, createHmac } from 'node:crypto';
@@ -129,7 +129,47 @@ async function interopCheck(mode) {
   const stages=result.trim().split('\n').map(line=>JSON.parse(line)); outcome.stages??=[]; outcome.stages.push(...stages);
 }
 async function regression() {
-  if (scenario === 'interop-review') {
+  if (scenario === 'wsl-early-exit') {
+    assert.equal(kind, 'wsl');
+    const file = join(home, 'exit-before-ready.sh');
+    writeFileSync(file, `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  for marker in "$(dirname "$0")"/runtime/*.keeper; do
+    if [ -f "$marker" ] && [ ! -f "$marker.start" ] && grep -q '^pending ' "$marker"; then
+      printf pending > "$0.observed"
+    fi
+  done
+  echo 1.18.29
+  exit 0
+fi
+exit 42
+`);
+    profile.executable = windowsToWsl(file);
+    await call('profile.save', { profile });
+    const occupied = createServer(socket => socket.destroy());
+    await new Promise((resolve, reject) => {
+      occupied.once('error', reject);
+      occupied.listen(profile.port, '127.0.0.1', resolve);
+    });
+    try {
+      const blocked = await call('runtime.ensure', { profileId: profile.id });
+      assert.equal(blocked.state, 'error');
+      assert.match(blocked.error, /port is already occupied/);
+      assert.equal(readFileSync(file + '.observed', 'utf8'), 'pending');
+      assert.deepEqual(readdirSync(join(home, 'runtime')).filter(name => name.endsWith('.keeper')), []);
+      rmSync(file + '.observed');
+      outcome.checks.push('port-conflict-removes-unused-keeper-marker');
+    } finally {
+      await new Promise(resolve => occupied.close(resolve));
+    }
+    const result = await call('runtime.ensure', { profileId: profile.id });
+    assert.equal(result.state, 'error');
+    assert.match(result.error, /^OpenCode exited before its server became ready\./);
+    assert.equal(readFileSync(file + '.observed', 'utf8'), 'pending');
+    assert.equal((await call('runtime.status', { profileId: profile.id })).state, 'stopped');
+    await call('profile.delete', { profileId: profile.id });
+    outcome.checks.push('preflight-pending-during-version-check', 'early-exit-is-not-a-readiness-timeout');
+  } else if (scenario === 'interop-review') {
     assert.equal(kind,'wsl');
     const settings=join(home,'existing-opencode.json');
     const original=JSON.stringify({$schema:'https://opencode.ai/config.json',instructions:['file-preserved'],mcp:{file_fixture:{type:'local',command:['nonexistent-fixture'],enabled:false}}});

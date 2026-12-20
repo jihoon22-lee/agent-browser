@@ -281,6 +281,14 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
                 "Wait for refGone separately from field or element checks",
             ));
         }
+        for key in ["text", "textGone", "urlIncludes"] {
+            if args[key]
+                .as_str()
+                .is_some_and(|s| s.encode_utf16().count() > 2000)
+            {
+                return Err(invalid(format!("{key} must be at most 2000 characters")));
+            }
+        }
         for key in ["value", "option", "element", "elementGone"] {
             if args[key].as_str().is_some_and(|s| {
                 s.encode_utf16().count() > 2000
@@ -300,8 +308,12 @@ pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> 
     }
     match name {
         "browser_tabs" => match args["action"].as_str() {
-            Some("new") if args["url"].as_str().is_some_and(|url| url != "about:blank") => {
-                check_url(args["url"].as_str().unwrap())
+            Some("new") => {
+                if let Some(url) = args["url"].as_str().filter(|url| *url != "about:blank") {
+                    check_url(url)
+                } else {
+                    Ok(())
+                }
             }
             Some("switch") if args["tabId"].as_i64().is_none() => {
                 Err(invalid("action=switch requires `tabId`"))
@@ -424,22 +436,21 @@ pub(super) const IGNORED_REF: &str = "ignoredRef";
 
 /// The form of an element ref a snapshot gives: `s<snapshot id, base 36>f<frame>e<element>`.
 pub(super) fn element_ref(text: &str) -> bool {
+    element_frame(text).is_some()
+}
+
+/// The snapshot token is base 36, so the final delimiters identify the frame and element.
+pub(super) fn element_frame(text: &str) -> Option<&str> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let Some((rest, element)) = text
-        .strip_prefix('s')
-        .and_then(|rest| rest.rsplit_once('e'))
-    else {
-        return false;
-    };
-    let Some((snapshot, frame)) = rest.rsplit_once('f') else {
-        return false;
-    };
-    digits(element)
+    let (rest, element) = text.strip_prefix('s')?.rsplit_once('e')?;
+    let (snapshot, frame) = rest.rsplit_once('f')?;
+    (digits(element)
         && digits(frame)
         && !snapshot.is_empty()
         && snapshot
             .bytes()
-            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
+    .then_some(frame)
 }
 
 /// Arguments whose meaning is plain are read that way instead of refused: a refusal costs the model a

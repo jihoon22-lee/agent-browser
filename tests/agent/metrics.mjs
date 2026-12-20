@@ -1,4 +1,6 @@
 import { EXPECTED_VALUES, TOOL_NAMES, stopReason, extractCalls } from './runner-lib.mjs';
+import { finalAnswer } from './live/live-lib.mjs';
+import { detailAnswer } from './tasks/search-detail.mjs';
 
 const finite=n=>Number.isFinite(n)&&n>=0;
 export function collectModelMetrics(events,elapsedMs) {
@@ -57,10 +59,10 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
     if(call.outcome.operationId&&!data.released)released=false;
     if(call.name==='browser_tabs'&&data.released===true)released=true;
   }
-  const finalText=events.filter(e=>e.type==='text').map(e=>e.part?.text??'').join('\n');
+  const finalText=finalAnswer(events);
   const checks={searchCorrect:searches.length===1&&searches[0].body?.q===query&&searches[0].body?.category===category,
     newTab:detailIds.size>0,tableRead:readDetail,returned:currentTab===initialTabId&&tabs.some(t=>t.tabId===initialTabId&&t.url?.startsWith(fixtureUrl+'/search.html')),
-    released,summaryCorrect:EXPECTED_VALUES.every(v=>finalText.includes(v)),cleanExit:exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid)};
+    released,summaryCorrect:detailAnswer(finalText),cleanExit:exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid)};
   return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},
     tools:{success:calls.length>0&&calls.every(c=>c.success),passed:calls.filter(c=>c.success).length,total:calls.length},model:{success:Object.values(checks).every(Boolean),checks}};
 }
@@ -68,7 +70,7 @@ export function scoreGoalRun({events,fixtureLog,preflight,exitCode,query,categor
  * answer text and the runner's own final tab list, never the model's tool calls. */
 export function scoreTaskRun({task,params,events,fixtureLog,preflight,finalTabs,exitCode,initialTabId,fixtureUrl,paid=false}) {
   const calls=extractCalls(events);
-  const finalText=events.filter(e=>e.type==='text').map(e=>e.part?.text??'').join('\n');
+  const finalText=finalAnswer(events);
   const {checks,notes}=task.score({fixtureLog,finalText,finalTabs,initialTabId,fixtureUrl,params});
   const cleanExit=exitCode===0&&!events.some(e=>e.type==='error')&&!stopReason(events,'',paid);
   return {communication:{success:preflight?.initialized===true&&preflight?.toolsListed===true&&preflight?.browserConnected===true},

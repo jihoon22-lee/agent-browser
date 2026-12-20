@@ -113,7 +113,7 @@ it('R06 rejects a ref already expired when the wait starts', async () => {
   document.body.innerHTML = '<button>Still attached</button>';
   const snapshot = (id: number) => takeSnapshot({snapshotId: id, frameId: 0, maxChars: 100, offset: 0, checkLayout: false});
   const ref = snapshot(200).elements[0]!.ref;
-  for(let id=201; id<=206; id++) snapshot(id);
+  for(let id=201; id<=221; id++) snapshot(id);
   await expect(runAction('wait', {refGone: ref, generation: 20})).rejects.toMatchObject({code: 'STALE_ELEMENT'});
   expect(vi.getTimerCount()).toBe(0);
 });

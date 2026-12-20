@@ -1,4 +1,4 @@
-import { memorySessionStore } from '../src/background/dedupe';
+import { chromeSessionStore, memorySessionStore } from '../src/background/dedupe';
 it('concurrent claims allow one write and preserve other request records', async () => {
     const s = memorySessionStore();
     const r = await Promise.all([s.claim('a'), s.claim('a'), s.claim('b')]);
@@ -127,4 +127,76 @@ it("does not reuse an id after a failed reservation or a failed binding write", 
   expect(next).toBeGreaterThan(id);
   expect(await memorySessionStore(backing).nextSnapshotId()).toBeGreaterThan(next);
   vi.restoreAllMocks();
+});
+
+describe('Chrome session storage', () => {
+  const fixture = (initial: Record<string, unknown> = {}) => {
+    const data = structuredClone(initial);
+    const session = {
+      get: vi.fn(async (keys: string | string[]) => Object.fromEntries([keys].flat().map(k => [k, structuredClone(data[k])]))),
+      set: vi.fn(async (updates: Record<string, unknown>) => { Object.assign(data, structuredClone(updates)); }),
+    };
+    vi.stubGlobal('chrome', {storage:{session}});
+    return { data, session, store: chromeSessionStore() };
+  };
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('does not rewrite past replies on every snapshot, cancellation or duplicate claim', async () => {
+    const {session,store} = fixture();
+    await store.saveResult('paid', {ok:true,result:'already executed'});
+    const id = await store.nextSnapshotId();
+    await store.bind(id, [frame()]);
+    await store.cancel({operationId:'other'});
+    expect(await store.claim('paid')).toMatchObject({state:'done'});
+    await store.release('paid');
+    expect(session.set).toHaveBeenCalledTimes(4);
+    const writes = session.set.mock.calls.map(([update]) => Object.keys(update));
+    expect(writes.every(keys => keys.length === 1)).toBe(true);
+    expect(new Set(writes.flat()).size).toBe(4);
+    const restarted = chromeSessionStore();
+    expect(await restarted.claim('paid')).toMatchObject({state:'done', outcome:{result:'already executed'}});
+    expect(await restarted.binding(id, 0)).toEqual(frame());
+    expect(await restarted.isCancelled('any', {operationId:'other'})).toBe(true);
+    expect(await restarted.nextSnapshotId()).toBeGreaterThan(id);
+  });
+
+  it('migrates the previous worker state atomically and recovers after a storage error', async () => {
+    const at = Date.now();
+    const {data,session,store} = fixture({commandSession:{
+      requests:{locked:{state:'inflight',at}}, cancelled:{'req:blocked':at}, legacyGeneration:3, sequence:900000000,
+      bindings:{7:{at, frames:[frame()]}}
+    }});
+    expect(await store.claim('locked')).toMatchObject({state:'inflight'});
+    session.set.mockRejectedValueOnce(new Error('quota'));
+    await expect(store.nextSnapshotId()).rejects.toThrow('quota');
+    expect(data.commandSession).toBeTruthy();
+    const id = await store.nextSnapshotId();
+    expect(data.commandSession).toBeFalsy();
+    expect(id).toBeGreaterThan(900000000);
+    const recovered = chromeSessionStore();
+    expect(await recovered.binding(7,0)).toEqual(frame());
+    expect(await recovered.isCancelled('blocked',{})).toBe(true);
+    expect(await recovered.isCancelled('different',{generation:2})).toBe(true);
+    expect(await recovered.claim('locked')).toMatchObject({state:'inflight'});
+    expect(await recovered.nextSnapshotId()).toBeGreaterThan(id);
+  });
+
+  it('persists pruning across keys in the same write without reviving expired entries', async () => {
+    vi.useFakeTimers({toFake:['Date']});
+    const {session,store} = fixture();
+    await store.saveResult('old', {ok:true,result:42});
+    await store.markInFlight('pending');
+    await store.bind(17, [frame()]);
+    await store.cancel({requestId:'old'});
+    vi.setSystemTime(Date.now() + 11 * 60000);
+    session.set.mockClear();
+    await store.nextSnapshotId();
+    expect(session.set).toHaveBeenCalledTimes(1);
+    expect(Object.keys(session.set.mock.calls[0]![0])).toHaveLength(4);
+    const resumed = chromeSessionStore();
+    expect(await resumed.getResult('old')).toBeUndefined();
+    expect(await resumed.binding(17,0)).toBeUndefined();
+    expect(await resumed.isCancelled('old',{})).toBe(false);
+    expect(await resumed.claim('pending')).toMatchObject({state:'inflight'});
+  });
 });

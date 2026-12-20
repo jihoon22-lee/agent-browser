@@ -82,3 +82,40 @@ test('U02 leaving through the leave-page warning the agent raised is asked of th
   expect(outcome(answered), JSON.stringify(answered)).toMatchObject({ ok: true, verified: { dialogAnswered: true } });
   await left;
 });
+
+test('U03 approving a named high-risk action is single-use and bound to that control', async () => {
+  const samples = Number(process.env.AB_GUARD_SAMPLES ?? 1);
+  if (!Number.isInteger(samples) || samples < 1 || samples > 100) throw Error('AB_GUARD_SAMPLES must be 1..100');
+  test.setTimeout(90_000 + samples * 5_000);
+  const {page, session, operationId} = await start('quality.html');
+  await set({ confirmHighRisk:true, trustedInput:false, advancedBrowser:false });
+  await page.evaluate(() => {
+    history.replaceState({}, '', '?tracking=hidden');
+    document.body.innerHTML = '<button type="button" onclick="document.body.dataset.hits=String(1+Number(document.body.dataset.hits||0))">Delete draft</button>';
+  });
+  const click = (extra: Record<string, unknown> = {}) => modern.request('tools/call', {
+    name: 'browser_click', arguments:{operationId, find:'Delete draft', waitFor:{element:'Delete draft'}}, _meta:meta(session), ...extra
+  });
+  const hits = async () => Number(await page.getAttribute('body','data-hits') || 0);
+  for (let n = 0; n < samples; n++) {
+    const offered = await click();
+    expect(offered.resultType).toBe('input_required');
+    const question = offered.inputRequests.confirm.params.message as string;
+    expect(question).toContain('Delete draft');
+    expect(question).toContain(new URL(world.fixture.base).host);
+    expect(question).not.toContain('tracking');
+    expect(await hits()).toBe(n);
+    const accepted = await click({inputResponses:answer(true),requestState:offered.requestState});
+    expect(outcome(accepted)).toMatchObject({ok:true,executed:'yes'});
+    expect(await hits()).toBe(n+1);
+    const replayed = await click({inputResponses:answer(true),requestState:offered.requestState});
+    expect(outcome(replayed).ok).toBe(false);
+    expect(await hits()).toBe(n+1);
+  }
+  const stale = await click();
+  await page.locator('button').evaluate(el => el.replaceWith(el.cloneNode(true)));
+  const refused = await click({inputResponses:answer(true),requestState:stale.requestState});
+  expect(outcome(refused).ok).toBe(false);
+  expect(await hits()).toBe(samples);
+  if (samples > 1) console.log('GUARD ' + JSON.stringify({scenario:'U03', n:samples, failed:0, unintended:0}));
+});

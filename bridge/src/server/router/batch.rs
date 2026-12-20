@@ -141,6 +141,11 @@ pub(super) async fn run_batch_within(
                 if !fields.get("tabId").is_some_and(Value::is_i64)
                     && let Ok(op) = state.ops.check_active(&op_id)
                 {
+                    if op.current_tab_closed {
+                        return reject(format!(
+                            "step {n}: current tab is closed; pass an explicit tabId"
+                        ));
+                    }
                     fields.insert("tabId".into(), json!(op.current_tab));
                 }
             }
@@ -172,7 +177,9 @@ pub(super) async fn run_batch_within(
         if tool == "snapshot" {
             fields.insert("settleMs".into(), json!(6000));
         }
-        let def = tools::find(&name).expect("batch tools exist");
+        let Some(def) = tools::find(&name) else {
+            return reject(format!("step {n}: unknown tool {name}"));
+        };
         if let Err(error) =
             validate(&def.schema, &step_args).and_then(|_| validate_action(&name, &step_args))
         {
@@ -327,7 +334,10 @@ pub(super) async fn run_batch_within(
             break;
         }
     }
-    let (completed, last) = (ran.len(), last.expect("a batch runs at least one step"));
+    let Some(last) = last else {
+        return reject("batch ran no steps".into());
+    };
+    let completed = ran.len();
     let dialog_pending = stop == Some("dialogPending") || last.verified["dialogPending"] == true;
     let mut data = json!({"steps": ran});
     // The last action's own data (openedTabs, currentTab, operationTabs, dialog, nextStep, …); a read's is in its step.

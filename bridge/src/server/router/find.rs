@@ -7,11 +7,13 @@ use crate::server::{conn::ServerState, registry::CommandClass};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// The elements one snapshot listed, over all frames. `complete` is false when some were left out.
+/// The elements one snapshot listed, over all frames. `complete` is false when some were left out;
+/// `top_complete` is true when frame 0 and all read frames were uncut (only child `frameErrors` exist).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Listing {
     elements: Vec<Value>,
     complete: bool,
+    top_complete: bool,
 }
 
 impl Listing {
@@ -30,10 +32,23 @@ impl Listing {
                     .as_array()
                     .is_some_and(|limits| limits.iter().any(|l| l == "snapshot-size-limited"))
         };
-        let complete = data["framesTruncated"] != true
-            && data["frameErrors"].as_array().is_none_or(Vec::is_empty)
-            && !frames.iter().any(cut);
-        Self { elements, complete }
+        let child_errors_only = match &data["frameErrors"] {
+            Value::Null => true,
+            Value::Array(errors) => errors
+                .iter()
+                .all(|error| error["frameId"].as_u64().is_some_and(|id| id > 0)),
+            _ => false,
+        };
+        let top_complete = child_errors_only
+            && data["framesTruncated"] != true
+            && !frames.iter().any(cut)
+            && frames.iter().any(|f| f["frameId"] == 0);
+        let complete = top_complete && data["frameErrors"].as_array().is_none_or(Vec::is_empty);
+        Self {
+            elements,
+            complete,
+            top_complete,
+        }
     }
 }
 
@@ -60,7 +75,13 @@ fn acts_on(tool: &str, element: &Value) -> bool {
             tag == "select"
                 || matches!(
                     role,
-                    "checkbox" | "radio" | "switch" | "listbox" | "combobox"
+                    "checkbox"
+                        | "radio"
+                        | "switch"
+                        | "menuitemcheckbox"
+                        | "menuitemradio"
+                        | "listbox"
+                        | "combobox"
                 )
         }
         _ => true,
@@ -91,12 +112,17 @@ pub(super) fn pick(listing: &Listing, tool: &str, text: &str) -> Result<Value, R
         .copied()
         .filter(|e| name(e).contains(&wanted))
         .collect();
+    let is_top_frame =
+        |e: &Value| e["ref"].as_str().and_then(super::validate::element_frame) == Some("0");
     match (exact.as_slice(), containing.as_slice()) {
-        ([one], _) | ([], [one]) if !listing.complete => Err(not_found(
+        ([one], _) if listing.complete || (listing.top_complete && is_top_frame(one)) => {
+            Ok((*one).clone())
+        }
+        ([], [one]) if listing.complete => Ok((*one).clone()),
+        ([one], _) | ([], [one]) => Err(not_found(
             "The search was incomplete. Confirm the intended element in a snapshot and pass its ref.".into(),
             &[*one],
         )),
-        ([one], _) | ([], [one]) => Ok((*one).clone()),
         ([], []) => {
             // Something of another kind may carry the name (a label, the button next to the field).
             let elsewhere: Vec<&Value> = enabled
@@ -223,15 +249,21 @@ async fn read(
     query: Option<&str>,
     timeout: Duration,
 ) -> Result<Listing, Box<ToolOutcome>> {
-    let mut params = json!({"maxChars": 200, "maxElements": 150, "settleMs": 6000});
+    let settle_ms = ((timeout.as_millis() as u64) / 2).min(6000);
+    let mut params = serde_json::Map::from_iter([
+        ("maxChars".into(), json!(200)),
+        ("maxElements".into(), json!(150)),
+        ("settleMs".into(), json!(settle_ms)),
+        ("includeText".into(), json!(false)),
+    ]);
     if let Some(query) = query {
-        params["query"] = json!(clip(query));
+        params.insert("query".into(), json!(clip(query)));
     }
     let queued = queue_operation_tool(
         state,
         op_id,
         "browser.snapshot",
-        params.as_object().cloned().expect("object"),
+        params,
         CommandClass::Read,
         timeout,
     )
@@ -305,23 +337,41 @@ pub(super) async fn resolve(
             if !reused {
                 *kept = Some(read(state, op_id, tool, None, timeout).await?);
             }
-            let mut picked = pick(kept.as_ref().expect("read"), tool, &text);
-            if picked.is_err() && reused && kept.as_ref().expect("read").complete {
-                *kept = Some(read(state, op_id, tool, None, timeout).await?);
-                picked = pick(kept.as_ref().expect("read"), tool, &text);
+            let mut picked = match kept.as_ref() {
+                Some(snap) => pick(snap, tool, &text),
+                None => Err(RpcError::new(
+                    ErrorCode::Internal,
+                    Retry::Safe,
+                    "Missing find snapshot",
+                )),
+            };
+            let left_after_first = timeout.saturating_sub(started.elapsed());
+            if picked.is_err()
+                && reused
+                && kept.as_ref().is_some_and(|snap| snap.complete)
+                && left_after_first >= Duration::from_millis(500)
+            {
+                let fresh = read(state, op_id, tool, None, left_after_first).await?;
+                picked = pick(&fresh, tool, &text);
+                *kept = Some(fresh);
             }
-            if !kept.as_ref().expect("read").complete {
+            let left_for_query = timeout.saturating_sub(started.elapsed());
+            if kept.as_ref().is_some_and(|snap| !snap.complete)
+                && picked.is_err()
+                && left_for_query >= Duration::from_millis(500)
+            {
                 picked = pick(
-                    &read(state, op_id, tool, Some(&text), timeout).await?,
+                    &read(state, op_id, tool, Some(&text), left_for_query).await?,
                     tool,
                     &text,
                 );
             }
             // The read by query lists nothing near the name; the batch's own listing may.
-            let kept = kept.as_ref().expect("read");
             picked.map_err(|error| {
-                if bare_miss(&error) {
-                    with_closest(error, kept, tool, &text)
+                if bare_miss(&error)
+                    && let Some(snap) = kept.as_ref()
+                {
+                    with_closest(error, snap, tool, &text)
                 } else {
                     error
                 }
@@ -330,11 +380,10 @@ pub(super) async fn resolve(
     };
     let element =
         picked.map_err(|error| Box::new(ToolOutcome::failure(tool, Some(op_id), true, error)))?;
-    let fields = args
-        .as_object_mut()
-        .expect("validated arguments are an object");
-    fields.remove("find");
-    fields.insert("ref".into(), element["ref"].clone());
+    if let Some(fields) = args.as_object_mut() {
+        fields.remove("find");
+        fields.insert("ref".into(), element["ref"].clone());
+    }
     Ok(json!({"ref": element["ref"], "role": element["role"], "name": element["name"]}))
 }
 
@@ -346,6 +395,7 @@ mod tests {
         Listing {
             elements: elements.as_array().unwrap().clone(),
             complete: true,
+            top_complete: true,
         }
     }
     fn page() -> Listing {
@@ -394,6 +444,23 @@ mod tests {
             "s1f2e1",
             "an element of a child frame"
         );
+    }
+
+    #[test]
+    fn select_accepts_the_same_aria_widgets_as_the_content_script() {
+        for role in [
+            "checkbox",
+            "radio",
+            "switch",
+            "menuitemcheckbox",
+            "menuitemradio",
+            "listbox",
+            "combobox",
+        ] {
+            let element = json!({"role":role,"tag":"div","name":"Widget","ref":"s1f0e1"});
+            assert!(acts_on("browser_select", &element), "{role}");
+        }
+        assert!(!acts_on("browser_select", &json!({"role":"option"})));
     }
 
     #[test]
@@ -543,6 +610,25 @@ mod tests {
     }
 
     #[test]
+    fn the_top_frame_exception_requires_an_actual_top_frame_ref_and_only_child_errors() {
+        // "f0e" can be part of the base-36 snapshot id, before the real frame separator.
+        let mut snapshot = json!({
+            "frames": [
+                {"frameId": 0, "elements": [{"ref":"sf0e1f0e1", "name":"Main"}]},
+                {"frameId": 4, "elements": [{"ref":"sf0e1f4e1", "name":"Other"}]}
+            ],
+            "frameErrors": [{"frameId": 7}]
+        });
+        let listing = Listing::from_snapshot(&snapshot);
+        assert!(pick(&listing, "browser_click", "Main").is_ok());
+        assert!(pick(&listing, "browser_click", "Other").is_err());
+        snapshot["frameErrors"] = json!([{"frameId": 0}]);
+        assert!(pick(&Listing::from_snapshot(&snapshot), "browser_click", "Main").is_err());
+        snapshot["frameErrors"] = json!([{}]);
+        assert!(pick(&Listing::from_snapshot(&snapshot), "browser_click", "Main").is_err());
+    }
+
+    #[test]
     fn a_listing_knows_when_it_left_elements_out() {
         let full = json!({"frames":[{"frameId":0,"elements":[{"ref":"s1f0e1","name":"a"}],"elementsTruncated":false,"limits":[]},{"frameId":2,"elements":[{"ref":"s1f2e1","name":"b"}],"elementsTruncated":false,"limits":[]}],"framesTruncated":false,"frameErrors":[]});
         let read = Listing::from_snapshot(&full);
@@ -557,5 +643,18 @@ mod tests {
             *cut.pointer_mut(pointer).unwrap() = value;
             assert!(!Listing::from_snapshot(&cut).complete, "{pointer}");
         }
+        // Unreadable child iframe (frameErrors) still permits an exact unique match in uncut frame 0,
+        // while truncated frame 0 still refuses.
+        let mut with_ad_err = full.clone();
+        *with_ad_err.pointer_mut("/frameErrors").unwrap() = json!([{"frameId": 3}]);
+        let ad_listing = Listing::from_snapshot(&with_ad_err);
+        assert!(!ad_listing.complete && ad_listing.top_complete);
+        assert_eq!(
+            pick(&ad_listing, "browser_click", "a").unwrap()["ref"],
+            "s1f0e1"
+        );
+        let mut cut_top = full.clone();
+        *cut_top.pointer_mut("/frames/0/elementsTruncated").unwrap() = json!(true);
+        assert!(pick(&Listing::from_snapshot(&cut_top), "browser_click", "a").is_err());
     }
 }

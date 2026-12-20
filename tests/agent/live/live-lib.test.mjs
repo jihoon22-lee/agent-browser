@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LIVE_RULES, LIVE_SYSTEM, livePrompt, readLiveTask, finalAnswer, actionHistory, isBlocked, summarizeLive, renderLive, parseLiveArgs, liveEntry } from './live-lib.mjs';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { identifyActor, resumeActor } from './run-identity.mjs';
+import { LIVE_RULES, LIVE_SYSTEM, livePrompt, readLiveTask, finalAnswer, actionHistory, isBlocked, summarizeLive, renderLive, parseLiveArgs, liveEntry, runLivePool } from './live-lib.mjs';
 
 // Synthetic OpenCode events only; no benchmark text.
 const outcome = (tool, data, extra = {}) => ({ ok: true, tool, delivered: true, operationId: 'op-1', data, ...extra });
@@ -8,6 +12,45 @@ let n = 0;
 const native = (tool, input, result, status = 'completed') => ({ type: 'tool_use', part: { partID: 'p' + (++n), tool, state: { status, input, output: result === undefined ? 'Error: invalid arguments' : JSON.stringify(result) } } });
 const snap = (...elements) => ({ snapshot: { tabId: 1, url: 'https://shop.example.test/', frames: [{ elements }] } });
 const text = t => ({ type: 'text', part: { text: t } });
+
+test('resume detects changes to either executable or the unpacked extension even at the same version', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'live-build-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const extension = join(root, 'extension'), bridge = join(root, 'bridge'), runtime = join(root, 'opencode');
+  const chunk = join(extension, 'chunks', 'client.js');
+  await mkdir(join(extension, 'chunks'), { recursive: true });
+  await writeFile(join(extension, 'manifest.json'), '{"version":"1"}');
+  const builds = { bridge: { path: bridge, version: '1' }, extension: { path: extension, version: '1' } };
+  const env = { AB_OPENCODE: runtime, AB_CODEMODE: 'off', AB_MODEL: 'synthetic/private', AB_PERMITTED_PROVIDER: 'synthetic' };
+  const identify = () => identifyActor(builds, env);
+  for (const file of [bridge, runtime, chunk]) await writeFile(file, 'first');
+  const original = await identify();
+  assert.doesNotMatch(JSON.stringify(original), /synthetic|private/);
+  assert.equal(original.timeoutMs, 600_000);
+  for (const file of [bridge, runtime, chunk]) {
+    await writeFile(file, 'other');
+    const changed = await identify();
+    assert.throws(() => resumeActor(original, changed), /changed/);
+    await writeFile(file, 'first');
+  }
+  assert.deepEqual(resumeActor(original, await identify()), original);
+  await rename(chunk, join(extension, 'chunks', 'renamed.js'));
+  const renamed = await identify();
+  assert.throws(() => resumeActor(original, renamed), /extension/);
+  assert.throws(() => resumeActor(original, { ...original, codemode: 'on' }), /Code Mode/);
+  assert.throws(() => resumeActor(original, { ...original, timeoutMs: 5000 }), /timeout/);
+});
+
+test('judge-only keeps original actor attribution, including legacy summaries without hashes', () => {
+  const builds = { bridge: { version: '1', path: 'b' }, extension: { version: '1', path: 'e' } };
+  const saved = { builds, codemode: 'off' };
+  const summary = { ...saved, tasks: [], label: 'old' };
+  assert.deepEqual(resumeActor(summary, null), saved);
+  assert.deepEqual(resumeActor(null, null), { builds: null, codemode: null });
+  assert.deepEqual(resumeActor(summary, { ...saved, timeoutMs: 600_000 }), saved);
+  const changed = { ...builds, bridge: { ...builds.bridge, version: '2' } };
+  assert.throws(() => resumeActor(summary, { ...saved, builds: changed }), /bridge/);
+});
 
 test('the live prompt is the task, the open tab and the fixed rules, in English', () => {
   const prompt = livePrompt({ task: 'Find the cheapest synthetic widget.', website: 'https://shop.example.test/', tabId: 7 });
@@ -118,7 +161,7 @@ test('summary counts by level, keeps blocked and errors in the denominator and a
 });
 
 test('driver arguments: a plain label, bounded limit and parallel, judge alone needs resume', () => {
-  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
+  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, metricsOnly: true, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
   assert.deepEqual(parseLiveArgs(['--label', 'r1', '--limit', '3', '--parallel', '2', '--judge']).limit, 3);
   assert.equal(parseLiveArgs(['--resume', '/x/live-r1-1']).resume, '/x/live-r1-1');
   assert.equal(parseLiveArgs(['--resume', '/x', '--judge']).judge, true);
@@ -139,4 +182,87 @@ test('a stopped batch never credits the unexecuted tail or blames it for a failu
   assert.deepEqual(history(result), ['fill e1 = "A" (failed: ELEMENT_NOT_INTERACTABLE)']);
   assert.deepEqual(history(outcome('browser_batch',{}, {verified:{completed:1,stopped:'observe'}})), ['fill e1 = "A"', 'batch stopped: observe']);
   assert.deepEqual(history({ok:false,tool:'browser_batch',error:{code:'INVALID_PARAMS'}}), ['batch (failed: INVALID_PARAMS)']);
+});
+
+test('a metrics-only run is explicit and never requests a judge or a probe', () => {
+  assert.equal(parseLiveArgs(['--label', 'numbers', '--metrics-only']).metricsOnly,true);
+  assert.equal(parseLiveArgs(['--resume','/run','--metrics-only']).metricsOnly,true);
+  for (const args of [['--label','numbers','--judge'],['--resume','/run','--judge-only'],['--probe']]) {
+    assert.throws(()=>parseLiveArgs([...args,'--metrics-only']),/--metrics-only/);
+  }
+});
+
+test('a service refusal stops the live queue, drains active tasks and discloses no response body', async () => {
+  for (const stop of [
+    'Model access denied (HTTP 403); further runs stopped',
+    'Paid budget reached',
+    'OpenCode run failed (exit 1): Model quota/rate limit or billing error (HTTP 402); further runs stopped: private',
+    'OpenCode run failed (exit 1): Model quota/rate limit or billing error (HTTP 429); further runs stopped: private',
+  ]) {
+    const started = [], finished = [];
+    const pause = await runLivePool([1, 2, 3, 4], 2, async i => {
+      started.push(i);
+      if (i === 1) return stop;
+      await new Promise(resolve => setImmediate(resolve));
+      finished.push(i);
+    });
+    assert.deepEqual(started, [1, 2]);
+    assert.deepEqual(finished, [2]);
+    assert.equal(pause, 'model access, quota or cost limit');
+  }
+});
+
+test('live retries skip prior records, keep task errors, and stop scheduling after repeated service outages', async () => {
+  const outage = 'Model/API request failed (HTTP 503); further runs stopped';
+  const steps = [outage, 'Run deadline exceeded', 'site error (HTTP 403)', 'Model/API request failed; further runs stopped',
+    'The final verdict could not be parsed', outage, undefined, null, outage, undefined, 'OpenCode run failed (exit 1): ' + outage, null];
+  const seen = [];
+  const pause = await runLivePool(steps, 1, async reason => { seen.push(reason); return reason; });
+  assert.deepEqual(seen, steps.slice(0, -1));
+  assert.equal(pause, 'repeated model service errors');
+  assert.equal(await runLivePool(steps.slice(0, 9), 1, async reason => reason), null);
+});
+
+test('a failed runner startup does not consume the rest of the live set', async () => {
+  const seen = [];
+  const pause = await runLivePool([1, 2, 3], 1, async item => {
+    seen.push(item);
+    return 'The runner did not start the model run: synthetic startup timeout';
+  });
+  assert.equal(pause, 'model runner startup failure');
+  assert.deepEqual(seen, [1]);
+});
+
+test('consecutive model transport failures pause live dispatch even without HTTP status', async () => {
+  const reset = 'Model/API request failed; further runs stopped';
+  const stream = 'Model/API stream error reported by OpenCode; further runs stopped';
+  const unavailable = 'Model/API request failed (HTTP 503); further runs stopped';
+  for (const [a, b] of [[reset, reset], [reset, unavailable], [unavailable, stream], [stream, reset]]) {
+    const seen = [];
+    const paused = await runLivePool([a, undefined, b, null], 1, async stop => { seen.push(stop); return stop; });
+    assert.equal(paused, 'repeated model service errors');
+    assert.deepEqual(seen, [a, undefined, b]);
+  }
+  for (const done of [null, 'Run deadline exceeded', 'Model/API request failed (HTTP 400); further runs stopped']) {
+    assert.equal(await runLivePool([reset, done, reset], 1, async reason => reason), null);
+  }
+});
+
+test('a new metrics run may pre-register goals, but resume uses the saved ones',()=>{
+  assert.equal(parseLiveArgs(['--metrics-only','--label','fresh','--goals','criteria.json']).goals,'criteria.json');
+  for(const args of [['--label','old','--judge'],['--probe'],['--resume','/dir','--metrics-only']]) {
+    assert.throws(()=>parseLiveArgs([...args,'--goals','criteria.json']),/--goals/);
+  }
+});
+
+test('new measurements skip screenshots by default; legacy image capture is opt-in',()=>{
+  const run=(...args)=>parseLiveArgs(['--label','sample',...args]);
+  assert.equal(run().metricsOnly,true);
+  assert.equal(run('--goals','rules.json').metricsOnly,true);
+  assert.equal(run('--judge').metricsOnly,false);
+  assert.equal(run('--record-images').metricsOnly,false);
+  assert.throws(()=>run('--record-images','--metrics-only'));
+  assert.throws(()=>run('--record-images','--goals','x'));
+  assert.throws(()=>parseLiveArgs(['--resume','/x','--record-images']));
+  assert.throws(()=>parseLiveArgs(['--probe','--record-images']));
 });

@@ -842,6 +842,28 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
   });
 
+  it("checks array bounds before validating opaque card data, including updates", async () => {
+    const components = [{ id: "root", component: "Text", text: "카드" }];
+    const within = surface(components, { dataModel: { values: Array(1024).fill(1) } });
+    expect(parseA2uiBlock(within).ok).toBe(true);
+    const values = Array(1025).fill(1);
+    const create = JSON.parse(surface(components));
+    const update = {version:"1.0", updateDataModel:{surfaceId:create.createSurface.surfaceId, path:"/values", value:values}};
+    const spy = vi.spyOn(MessageProcessor.prototype, "processMessagesWithErrors");
+    try {
+      for (const source of [
+        surface(components, { dataModel: { nested: { values } } }),
+        JSON.stringify([create, update]),
+        JSON.stringify({messages:[create, ...values]}),
+      ]) {
+        expect(parseA2uiBlock(source)).toMatchObject({ok:false, error:expect.stringContaining("배열")});
+        await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
+        expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("배열");
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  });
+
   it("rejects data nested deeper than the limit with a notice instead of overflowing the stack", async () => {
     const deepContext = '{"version":"1.0","createSurface":{"surfaceId":"s","components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","context":{"v":' +
       "[".repeat(20_000) + "1" + "]".repeat(20_000) + '}}}},{"id":"t","component":"Text","text":"go"}]}}';

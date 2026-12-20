@@ -260,3 +260,44 @@ test.describe('runner tab preparation', () => {
 });
 
 test.afterAll(() => { console.log('TASK CALLS ' + JSON.stringify(calls)); });
+
+test('checkpoint replay distinguishes a persisted selection from a silent rollback', async () => {
+  const { verifyRun } = await import('../agent/live/checkpoints.mjs');
+  const world = await startWorld();
+  try {
+    const page = await world.open('search.html');
+    await page.setContent('<button role="checkbox" aria-checked="false" onclick="this.setAttribute(\'aria-checked\',\'true\')">Enable</button><p>Saved</p>');
+    const operationId = await world.attach(page);
+    const goal = {
+      steps: [{ tool: 'browser_select', input: { checked: true }, verified: { checked: true, matches: true }, once: true }],
+      final: { url: page.url(), element: { role: 'checkbox', name: 'Enable', checked: true } },
+    };
+    const events: unknown[] = [];
+    const call = async (tool: string, input: Record<string, unknown>) => {
+      const outcome = await world.mcp.call(tool, { ...input, operationId });
+      expect(outcome.ok).toBe(true);
+      events.push({ type: 'tool_use', part: { partID: String(events.length), tool: 'browser_' + tool,
+        state: { input, status: 'completed', output: JSON.stringify(outcome) } } });
+      return outcome;
+    };
+    const first = await call('browser_snapshot', {});
+    await call('browser_select', { ref: ref(first.data, 'Enable'), checked: true });
+    await call('browser_snapshot', {});
+    const button = page.getByRole('checkbox');
+    await expect(button).toBeChecked();
+    const visible = await page.locator('body').innerText();
+    const ok = verifyRun(events, { goal });
+    expect(ok.status).toBe('passed');
+    expect(ok.checks.select.passed).toBe(1);
+    await button.evaluate(b => b.setAttribute('aria-checked', 'false'));
+    await expect(button).not.toBeChecked();
+    await call('browser_snapshot', {});
+    expect(await page.locator('body').innerText()).toBe(visible);
+    const reverted = verifyRun(events, { goal });
+    expect(reverted.status).toBe('failed');
+    expect(reverted.checks.select.passed).toBe(1);
+    await call('browser_tabs', { action: 'release' });
+  } finally {
+    await world.stop();
+  }
+});

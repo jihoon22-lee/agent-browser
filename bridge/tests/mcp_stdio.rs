@@ -200,6 +200,7 @@ async fn tool_error_is_reported_as_is_error_with_code() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn starts_serve_when_missing_and_serve_outlives_mcp() {
     let home = tempfile::tempdir().unwrap();

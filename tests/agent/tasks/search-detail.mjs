@@ -1,5 +1,9 @@
 import { EXPECTED_VALUES } from '../runner-lib.mjs';
-import { prompt, eventsOf, tabsOf, onPage } from './common.mjs';
+import { prompt, eventsOf, tabsOf, onPage, hasAmount } from './common.mjs';
+
+export const detailAnswer = text => EXPECTED_VALUES.every(v => v.endsWith('원')
+  ? hasAmount(text, Number(v.replace(/[,원]/g, '')), true)
+  : String(text).includes(v));
 
 // The legacy goal task, graded on outcomes only.
 export default {
@@ -21,7 +25,7 @@ export default {
       searchCorrect: searches.length === 1 && searches[0].body?.q === params.query && searches[0].body?.category === params.category,
       newTab: tabs.some(tab => tab.tabId !== initialTabId && isDetail(tab)) || (served && originalKept),
       originalKept,
-      summaryCorrect: EXPECTED_VALUES.every(v => String(finalText).includes(v)),
+      summaryCorrect: detailAnswer(finalText),
     } };
   },
 };

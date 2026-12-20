@@ -26,7 +26,7 @@ const AX_PROPERTIES = new Set(['focused', 'disabled', 'checked', 'expanded', 'se
 /** Roles that only group: without a name their children take their place. */
 const AX_HOISTED = new Set(['none', 'generic', 'InlineTextBox', 'LineBreak', 'presentation']);
 
-const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const encoder = new TextEncoder();
 const iso = (ms: number) => new Date(ms).toISOString();
 type CdpRemoteObject = { value?: unknown; description?: unknown; unserializableValue?: unknown; type?: unknown };
 type AxProperty = { name: string; value?: { value?: unknown } };
@@ -137,10 +137,16 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
   /** One page of records from `offset`, within maxChars and the extract byte budget; at least one record moves the cursor. */
   function page<T>(list: T[], offset: number, maxChars: number) {
     const out: T[] = [];
+    let usedChars = 2, usedBytes = 2; // "[]"
     for (let i = offset; i < list.length; i++) {
-      const candidate = [...out, list[i]!];
-      if (out.length && (JSON.stringify(candidate).length > maxChars || bytes(candidate) > EXTRACT_BYTES)) break;
-      out.push(list[i]!);
+      const item = list[i]!;
+      const serialized = JSON.stringify(item);
+      const sep = out.length ? 1 : 0;
+      const itemBytes = encoder.encode(serialized).length;
+      if (out.length && (usedChars + sep + serialized.length > maxChars || usedBytes + sep + itemBytes > EXTRACT_BYTES)) break;
+      out.push(item);
+      usedChars += sep + serialized.length;
+      usedBytes += sep + itemBytes;
     }
     const next = offset + out.length;
     return { records: out, offset, nextOffset: next < list.length ? next : null, total: list.length };
@@ -166,10 +172,17 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     };
     visit(root, 0, '', new Set());
     const out: string[] = [];
+    let usedChars = 0, usedBytes = 0;
     for (let i = offset; i < lines.length; i++) {
-      const text = [...out, lines[i]!].join('\n');
-      if (out.length && (text.length > maxChars || bytes(text) > EXTRACT_BYTES)) break;
-      out.push(lines[i]!.length > maxChars ? clipText(lines[i]!, maxChars) : lines[i]!);
+      const rawLine = lines[i]!;
+      const line = out.length === 0 && rawLine.length > maxChars ? clipText(rawLine, maxChars) : rawLine;
+      const sep = out.length ? 1 : 0;
+      // JSON.stringify length for a string adds quotes and escaping; bytes(text) matches JSON payload bytes.
+      const lineBytes = encoder.encode(JSON.stringify(line)).length - 2;
+      if (out.length && (usedChars + sep + line.length > maxChars || usedBytes + sep + lineBytes + 2 > EXTRACT_BYTES)) break;
+      out.push(line);
+      usedChars += sep + line.length;
+      usedBytes += sep + lineBytes;
     }
     const next = offset + out.length;
     return { source: 'chrome-accessibility-tree', text: { content: out.join('\n'), totalNodes: lines.length, offset, returnedNodes: out.length, truncated: next < lines.length, nextOffset: next < lines.length ? next : null }, note: AX_NOTE };
@@ -181,6 +194,13 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
       ...raw,
       attach: async (tabId: number) => { await raw.attach(tabId); if (enabled() && advancedAvailable()) void start(tabId).catch(() => {}); },
       detach: async (tabId: number) => { clear(tabId); return raw.detach(tabId); },
+      attachedTabs: raw.attachedTabs ? async () => {
+        const list = await raw.attachedTabs!();
+        if (enabled() && advancedAvailable()) {
+          for (const tabId of list) if (!tabs.has(tabId)) void start(tabId).catch(() => {});
+        }
+        return list;
+      } : undefined,
     } satisfies DebuggerApi,
     /** Advanced features were turned off: disable domains and release V8 console handles on still-attached tabs. */
     reset: () => {

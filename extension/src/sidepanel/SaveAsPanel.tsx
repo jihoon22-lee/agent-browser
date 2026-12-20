@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { AgentClient, Data } from "../agents/types";
 import { CopyButton } from "./CopyButton";
 import { CHECKS, conflictOf, needsComparison, needsField, savePlan, type Check, type SaveForm, type SavePlan } from "./save-as";
@@ -7,6 +7,7 @@ import "./panel-tools.css";
 const errorText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
 type Props = {
+  pickRef?: Ref<(text: string) => void>;
   api?: AgentClient;
   apiVersion: "v1" | "v2";
   /** The connection's revision: a reconnect (another profile or project folder) drops the preview. */
@@ -25,7 +26,7 @@ const V1_NOTE = "OpenCode v1에는 파일을 쓰는 API가 없어 패널이 저�
 const V2_NOTE = "이 OpenCode 서버에서 파일 쓰기 API를 확인하지 못해 패널이 저장하지 않습니다. 위 경로에 이 내용으로 파일을 직접 만들면 약 1초 안에 목록에 나타납니다.";
 
 /** Tools drawer: save a prompt as this project's command or skill file, after showing the exact path and content. */
-export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText, commands, skills, refreshCommands }: Props) {
+export function SaveAsPanel({ pickRef, api, apiVersion, revision, directory, lastUserText, commands, skills, refreshCommands }: Props) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<SaveForm>({ kind: "command", name: "", description: "", content: "" });
   const [preview, setPreview] = useState<Preview>();
@@ -56,6 +57,21 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
 
   const generation = useRef(0);
   const edit = (patch: Partial<SaveForm>) => { generation.current++; setForm(current => ({ ...current, ...patch })); setPreview(undefined); setError(""); };
+  const section = useRef<HTMLDetailsElement>(null);
+  useImperativeHandle(pickRef, () => text => {
+    // Invalidate an in-flight preview and append without losing edits or the chosen kind.
+    generation.current++;
+    setPreview(undefined); setSaved(undefined); setError("");
+    setForm(current => current.content.includes(text) ? current : {
+      ...current, content: current.content.trim() ? current.content.trimEnd() + "\n\n" + text : text,
+    });
+    if (section.current) section.current.open = true;
+    window.requestAnimationFrame?.(() => {
+      if (!section.current?.open) return;
+      section.current.scrollIntoView?.({block:"start"});
+      section.current.querySelector<HTMLInputElement>('input[aria-label="이름"]')?.focus({preventScroll:true});
+    });
+  }, []);
   const stale = (shown: Preview) => shown.api !== api || shown.revision !== revision;
 
   async function showPreview() {
@@ -95,7 +111,7 @@ export function SaveAsPanel({ api, apiVersion, revision, directory, lastUserText
   }
 
   const plan = preview?.plan, check = form.check ?? "manual";
-  return <details className="workspace-section save-section" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details ref={section} className="workspace-section save-section" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>커맨드·스킬로 저장</summary>
     <p className="muted save-hint">자주 쓰는 지시를 이 프로젝트의 커맨드나 스킬 파일로 만듭니다. 저장하기 전에 경로와 내용을 보여 줍니다.</p>
     <div className="save-kind" role="radiogroup" aria-label="저장할 종류">

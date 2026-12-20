@@ -86,3 +86,66 @@ it('still reports a change that happened while trusted input was in transit', as
   vi.stubGlobal('chrome', { runtime: { sendMessage: async () => { document.body.append(document.createElement('p')); return { ok: true }; } } });
   await expect(runAction('click', { ref, trusted: true, operationId: 'fast-click' })).resolves.toMatchObject({ verified: { trusted: true, domChanged: true } });
 });
+
+it('exits early at 125ms when visible text appears while a trusted click is in transit', async () => {
+  vi.useFakeTimers();
+  try {
+    const [ref] = refs();
+    vi.stubGlobal('chrome', { runtime: { sendMessage: () => new Promise(resolve => setTimeout(() => {
+      const p = document.createElement('p'); p.textContent = 'Saved';
+      document.body.append(p);
+      resolve({ ok: true });
+    }, 40)) } });
+    let done = false;
+    const pending = runAction('click', { ref, trusted: true, operationId: 'fast-trusted-text' }).then(r => { done = true; return r; });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toBe(true);
+    expect(await pending).toMatchObject({ executed: true, verified: { trusted: true, domChanged: true } });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('still exits early on DOM click when an attribute change precedes visible text', async () => {
+  vi.useFakeTimers();
+  try {
+    const [ref] = refs(), btn = document.querySelector('button')!;
+    btn.addEventListener('click', () => {
+      btn.setAttribute('aria-expanded', 'true');
+      setTimeout(() => {
+        const p = document.createElement('p'); p.textContent = 'Opened';
+        document.body.append(p);
+      }, 20);
+    });
+    let done = false;
+    const pending = runAction('click', { ref, operationId: 'attr-then-text' }).then(r => { done = true; return r; });
+    await vi.advanceTimersByTimeAsync(220);
+    expect(done).toBe(true);
+    expect(await pending).toMatchObject({ executed: true, verified: { domChanged: true } });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('trusted click reports toggle checked state and noEffect consistently with DOM click', async () => {
+  document.body.innerHTML = '<input type="checkbox" aria-label="Agree"><button>Idle</button>';
+  resetRegistry();
+  const [cbRef, btnRef] = refs();
+  const cb = document.querySelector('input')!;
+  vi.stubGlobal('chrome', { runtime: { sendMessage: async (_msg: unknown) => { cb.checked = true; return { ok: true }; } } });
+  const toggled = await runAction('click', { ref: cbRef, trusted: true, operationId: 'trusted-cb', waitFor: { text: 'x' } });
+  expect(toggled.verified).toMatchObject({ trusted: true, checked: true });
+  vi.stubGlobal('chrome', { runtime: { sendMessage: async () => ({ ok: true }) } });
+  const idle = await runAction('click', { ref: btnRef, trusted: true, operationId: 'trusted-idle' });
+  expect(idle.verified).toMatchObject({ trusted: true, noEffect: true });
+});
+
+it('cancels the initial observer before falling back on undispatched trusted press', async () => {
+  vi.useFakeTimers();
+  try {
+    const [ref] = refs();
+    vi.stubGlobal('chrome', { runtime: { sendMessage: async () => ({ ok: false, reason: 'not-allowed', dispatched: false }) } });
+    const pending = runAction('press', { ref, key: 'Enter', trusted: true, operationId: 'press-fallback' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await pending).toMatchObject({ executed: true, verified: { trusted: false } });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});

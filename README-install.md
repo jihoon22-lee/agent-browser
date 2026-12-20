@@ -1,6 +1,6 @@
 # AgentBrowser 설치와 첫 연결
 
-Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. 관리자 권한이나 Node.js·Rust·Python은 필요하지 않습니다. 기존 OpenCode(v1 1.18~1.19 또는 v2 2.4+)는 별도로 준비되어 있어야 하며, 설치 관리자는 OpenCode·모델·WSL을 내려받거나 기존 설정을 초기화하지 않습니다. 실제 API 계약 기준은 OpenCode **1.18.29**(1.19.3에서도 같은 계약과 동작 확인)와 **2.4.5**입니다.
+Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. 관리자 권한이나 Node.js·Rust·Python은 필요하지 않습니다. 기존 OpenCode(v1 1.18~1.19 또는 v2 2.4+)는 별도로 준비되어 있어야 하며, 설치 관리자는 OpenCode·모델·WSL을 내려받거나 기존 설정을 초기화하지 않습니다. 이번 버전은 Windows와 WSL에서 OpenCode **1.18.29**, **2.5.1**, **2.6.3**의 API와 스트리밍을 확인했습니다.
 
 처음 설치할 때는 **ZIP 검증 → 설치 → Chrome 확장 로드 → 페어링 → OpenCode 프로필 → 첫 작업** 순서로 진행합니다. 이미 설치했다면 [업데이트](#4-업데이트)부터 확인하세요. 실제 작업은 [사용 안내](docs/user-guide.md), 오류 코드는 [문제 해결](docs/troubleshooting.md)에 있습니다.
 
@@ -9,7 +9,7 @@ Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. 관리자 권
 [공식 Releases](https://github.com/jihoon22-lee/agent-browser/releases)에서 같은 버전의 ZIP과 `SHA256SUMS`를 각각 받습니다. **압축을 풀거나 실행하기 전에** ZIP의 SHA256을 별도로 받은 체크섬의 해당 ZIP 행 또는 GitHub 자산의 SHA256 digest와 비교합니다.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-0.9.4-windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-0.9.5-windows-x64.zip
 ```
 
 다르면 공식 릴리스에서 다시 받습니다. 현재 exe에는 Authenticode 서명이 없습니다. ZIP 안의 `package-manifest.json`은 파일 누락·변경 확인용이며 다운로드 출처를 증명하지 않습니다.
@@ -64,7 +64,7 @@ WSL 경로는 해당 배포판 기준으로 입력합니다. Windows에 설치�
 
 또는 대상 URL을 지정해 새 탭에서 시작할 수 있습니다. Chrome 새 탭 화면에 있어도 새 HTTP(S) 탭 생성은 가능합니다. 모델이 도구를 쓰는지, 선택한 페이지가 맞는지 결과를 확인합니다. API 연결·진단 성공은 실제 모델의 작업 성공을 보장하지 않습니다.
 
-일반 OpenCode CLI에서도 같은 브라우저 도구를 쓰려면 GUI의 **고급 설정 → 일반 CLI에도 browser MCP 등록**에서 실제 Windows/WSL 설정 파일을 추가합니다. 다른 설치가 소유한 `mcp.browser`는 덮어쓰지 않습니다. 등록 후 직접 고치거나 지운 항목은 업데이트·제거가 그대로 두고 결과에 "건너뜀"으로 표시합니다. 모델·provider·다른 MCP·JSONC 주석을 보존하며 변경 전 백업을 만듭니다. 여러 설정 파일을 등록한 설치는 GUI로 유지·제거합니다.
+일반 OpenCode CLI에서도 같은 브라우저 도구를 쓰려면 GUI의 **고급 설정 → 일반 CLI에도 browser MCP 등록**에서 실제 Windows/WSL 설정 파일을 추가합니다. v1은 `mcp.browser`, v2는 `mcp.servers.browser`에 등록합니다. PowerShell에서 기존 소유 항목을 v2로 옮기거나 v2 설정을 새로 만들 때는 `-OpenCodeConfig`와 `-V2`를 함께 지정하세요. 기존 설정의 백업은 설치 폴더의 `data/settings-backups`에 저장됩니다. 다른 설치가 소유한 항목은 덮어쓰지 않습니다. 등록 후 직접 고치거나 지운 항목은 업데이트·제거가 그대로 두고 결과에 "건너뜀"으로 표시합니다. 모델·provider·다른 MCP·JSONC 주석을 보존하며 변경 전 백업을 만듭니다. 여러 설정 파일을 등록한 설치는 GUI로 유지·제거합니다.
 
 ## 4. 업데이트
 
@@ -151,6 +151,6 @@ GUI 제거는 마법사의 **제거 → 다음 → 다음 → 제거**로 대상
 
 ## 검증 범위와 라이선스
 
-Windows·WSL의 실제 OpenCode(1.18.29, 2.4.5), Windows Bridge와 격리 Chrome을 통과하는 검사는 합성 페이지·응답으로 수행합니다. 실제 모델 판단과 접근하지 않은 배포 환경의 성공을 대신하지 않습니다. 무료 모델 목록과 실제 요청 허용 여부도 별개이며 한도·인증 실패 시 유료 모델로 자동 전환하지 않습니다.
+설치와 연결 검사는 Windows Bridge, 격리된 Chrome과 실제 OpenCode에 로컬 합성 응답을 연결해 수행했습니다. 이 검사가 통과해도 사용하는 모델의 접근 권한이나 응답 상태에 따라 실제 작업은 중단될 수 있습니다. 한도 초과나 인증 실패 시 유료 모델로 자동 전환하지 않습니다.
 
 제품은 [MIT](LICENSE)이며 제3자 고지는 `THIRD_PARTY_NOTICES`에 있습니다. 저장·전송되는 데이터와 신고 범위는 [보안 안내](SECURITY.md)를 확인하세요.

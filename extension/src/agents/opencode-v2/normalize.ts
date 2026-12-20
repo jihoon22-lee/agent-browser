@@ -298,12 +298,16 @@ export function normalizeProviderCatalog(
   defaultModel?: V2ModelInfo | null,
 ): ProviderCatalog {
   const byProvider = new Map<string, { id: string; name: string; source: "config"; env: string[]; options: Record<string, unknown>; models: Record<string, any> }>();
+  const disabledProviders = new Set<string>();
   for (const p of providers) {
-    if (p.activation === "disabled") continue;
+    if (p.activation === "disabled") {
+      disabledProviders.add(p.id);
+      continue;
+    }
     byProvider.set(p.id, { id: p.id, name: p.name || p.id, source: "config", env: [], options: {}, models: {} });
   }
   for (const m of models) {
-    if (m.enabled === false || m.status === "deprecated") continue;
+    if (m.enabled === false || m.status === "deprecated" || disabledProviders.has(m.providerID)) continue;
     let entry = byProvider.get(m.providerID);
     if (!entry) {
       entry = { id: m.providerID, name: m.providerID, source: "config", env: [], options: {}, models: {} };
@@ -359,8 +363,9 @@ export function normalizeProviderCatalog(
   const all = [...byProvider.values()].filter(p => Object.keys(p.models).length > 0);
   const connected = all.map(p => p.id);
   const def: Record<string, string> = {};
-  if (defaultModel?.providerID && (defaultModel.modelID || defaultModel.id)) {
-    def[defaultModel.providerID] = defaultModel.modelID || defaultModel.id;
+  const preferred = defaultModel?.modelID || defaultModel?.id;
+  if (defaultModel?.providerID && preferred && Object.hasOwn(byProvider.get(defaultModel.providerID)?.models ?? {}, preferred)) {
+    def[defaultModel.providerID] = preferred;
   }
   return { all: all as ProviderCatalog["all"], connected, default: def };
 }

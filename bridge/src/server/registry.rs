@@ -53,9 +53,13 @@ pub struct QueuedCommand<'a> {
 
 impl QueuedCommand<'_> {
     pub async fn wait(mut self, timeout: Duration) -> Result<Value, RpcError> {
-        let result = match tokio::time::timeout(timeout, self.rx.take().expect("one reply waiter"))
-            .await
-        {
+        let Some(rx) = self.rx.take() else {
+            return Err(lost_error(
+                self.class,
+                "The bridge command waiter was already consumed.",
+            ));
+        };
+        let result = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(lost_error(self.class, "The bridge dropped the request.")),
             Err(_) => {
@@ -145,11 +149,12 @@ impl Registry {
             .map(|(k, _)| k.clone())
             .collect();
         for id in lost {
-            let p = g.pending.remove(&id).unwrap();
-            let _ = p.tx.send(Err(lost_error(
-                p.class,
-                "The browser connection closed before replying.",
-            )));
+            if let Some(p) = g.pending.remove(&id) {
+                let _ = p.tx.send(Err(lost_error(
+                    p.class,
+                    "The browser connection closed before replying.",
+                )));
+            }
         }
     }
 
@@ -261,7 +266,7 @@ impl Registry {
         class: CommandClass,
     ) -> Result<QueuedCommand<'_>, RpcError> {
         let req = Envelope::req(method, params);
-        let id = req.id().unwrap().to_string();
+        let id = req.id().unwrap_or_default().to_string();
         let text = req.to_text();
         let (tx, rx) = oneshot::channel();
         let mut g = self.inner.lock_or_recover();
@@ -313,7 +318,9 @@ impl Registry {
             tracing::debug!(%id, "response from a different connection ignored");
             return;
         }
-        let p = g.pending.remove(&id).unwrap();
+        let Some(p) = g.pending.remove(&id) else {
+            return;
+        };
         drop(g);
         let r = if ok {
             Ok(result.unwrap_or(Value::Null))
@@ -332,7 +339,9 @@ impl Registry {
         if g.pending.get(id).is_none_or(|p| p.conn != conn) {
             return;
         }
-        let p = g.pending.remove(id).unwrap();
+        let Some(p) = g.pending.remove(id) else {
+            return;
+        };
         drop(g);
         tracing::warn!(%id, reason, "unreadable browser reply");
         let _ = p.tx.send(Err(match p.class {

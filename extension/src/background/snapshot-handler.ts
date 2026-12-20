@@ -58,13 +58,14 @@ export async function readSnapshot(
         if (!earlier || earlier.operationId !== String(p.operationId) || earlier.tabId !== tabId) return f.frameId === 0 ? 'unknown-snapshot' : 'not-in-snapshot';
         return earlier.documentId === f.documentId ? undefined : 'document-changed';
     };
-    const frameOffset = Math.max(0, Number(p.frameOffset ?? 0));
-    let used = 0, framesNextOffset: number | null = null;
-    for (let index = frameOffset; index < allFrames.length; index++) {
-        const f = allFrames[index]!;
-        if (index - frameOffset >= 20) { framesNextOffset = index; break; }
-        // Out of time after the first frame: hand back what was read; frameOffset reads on.
-        if (index > frameOffset && !deps.hasFrameBudget()) { framesNextOffset = index; break; }
+    type Read = { frame: FrameInfo; size: number } & (
+        { result: FrameSnapRecord; carried: number[] } | { error: FrameError }
+    );
+    const unavailable = (frame: FrameInfo, message: string): Read => {
+        const error: FrameError = { frameId: frame.frameId, url: clipText(frame.url, 2048), code: 'FRAME_UNAVAILABLE', message: clipText(message, 500) };
+        return { frame, error, size: jsonBytes(error) };
+    };
+    const read = async (f: FrameInfo): Promise<Read> => {
         await deps.check(req, signal);
         try {
             // Injection into a page blocked by a dialog never returns either.
@@ -78,37 +79,82 @@ export async function readSnapshot(
             })) ?? {};
             // The page itself may no longer hold that snapshot (restored from the back/forward cache, or five newer ones).
             const frameSince = since === undefined || result?.diff ? undefined : { diff: false, reason: reason ?? 'expired' };
-            const withDocument = { ...result, documentId: f.documentId, frameRef: `s${snapshotToken(snapshotId)}f${f.frameId}`, ...(frameSince ? { since: frameSince } : {}) };
+            const withDocument = { ...result, frameId: f.frameId, documentId: f.documentId, frameRef: `s${snapshotToken(snapshotId)}f${f.frameId}`, ...(frameSince ? { since: frameSince } : {}) };
             const length = jsonBytes(withDocument);
             if (length > SNAPSHOT_RESPONSE_BYTES) throw new ProtocolError('FRAME_UNAVAILABLE', 'The frame exceeded the snapshot response budget.');
-            if (used + length > SNAPSHOT_RESPONSE_BYTES) { framesNextOffset = index; break; }
-            results.push(withDocument); bindings.push(f); used += length;
-            // Earlier snapshots whose refs this diff reported as still valid: the store keeps them as long as this one.
-            if (Array.isArray(frameCarried)) carried.push(...frameCarried.filter((id: unknown): id is number => Number.isSafeInteger(id)));
+            return {
+                frame: f, result: withDocument, size: length,
+                carried: Array.isArray(frameCarried) ? frameCarried.filter((id: unknown): id is number => Number.isSafeInteger(id)) : [],
+            };
         } catch (e) {
             if (signal.aborted || deps.asError(e).code === 'CANCELLED') throw e;
             if (f.frameId === 0 && f.errorOccurred) throw deps.errorPage(tab.url, false);
             // A top document that does not answer at all will not answer a second attempt either.
             if (f.frameId === 0 && deps.unanswered(e)) throw e;
-            const error: FrameError = { frameId: f.frameId, url: clipText(f.url, 2048), code: 'FRAME_UNAVAILABLE', message: clipText(deps.asError(e).message, 500) };
-            const errorSize = jsonBytes(error);
-            if (used + errorSize > SNAPSHOT_RESPONSE_BYTES) { framesNextOffset = index; break; }
-            errors.push(error); used += errorSize;
+            return unavailable(f, deps.asError(e).message);
         }
+    };
+    const frameOffset = Math.max(0, Number(p.frameOffset ?? 0));
+    const reads: Read[] = [];
+    let used = 0, framesNextOffset: number | null = null;
+    for (let index = frameOffset; index < allFrames.length; index++) {
+        if (reads.length >= 20 || (reads.length > 0 && !deps.hasFrameBudget())) { framesNextOffset = index; break; }
+        const item = await read(allFrames[index]!);
+        if (used + item.size > SNAPSHOT_RESPONSE_BYTES) { framesNextOffset = index; break; }
+        reads.push(item);
+        used += item.size;
     }
-    if (frameOffset === 0 && !bindings.some(f => f.frameId === 0)) {
+    if (frameOffset === 0 && !reads.some(r => r.frame.frameId === 0 && 'result' in r)) {
         if (tab.status === 'loading' && Date.now() < snapshotDeadline) {
             await interruptible(new Promise(r => setTimeout(r, 50)), signal);
             return deps.retry(snapshotAttempt, snapshotDeadline);
         }
         if (snapshotAttempt < 2) return deps.retry(snapshotAttempt + 1, snapshotDeadline);
-        throw new ProtocolError('FRAME_UNAVAILABLE', 'The top document could not be read.', 'safe', { frameErrors: errors });
+        throw new ProtocolError('FRAME_UNAVAILABLE', 'The top document could not be read.', 'safe', {
+            frameErrors: reads.flatMap(r => 'error' in r ? [r.error] : []),
+        });
     }
-    const live = await deps.frames.list(tabId);
-    const current = await getTab(deps.api, tabId);
-    if (bindings.some(f => !live.some(now => now.frameId === f.frameId && now.documentId === f.documentId)) || current.url !== tab.url || current.pendingUrl) {
+    const top = allFrames.find(f => f.frameId === 0);
+    const validate = async () => {
+        const live = new Map((await deps.frames.list(tabId)).map(f => [f.frameId, { ...f }]));
+        const current = await getTab(deps.api, tabId);
+        const topChanged = (top && live.get(0)?.documentId !== top.documentId) || current.url !== tab.url || !!current.pendingUrl;
+        return { live, current, topChanged };
+    };
+    let checked = await validate();
+    if (!checked.topChanged) {
+        // Keep stable frames. A child can navigate during injection or while a sibling is
+        // being read. Try its new document once and revalidate the whole set before binding.
+        let retried = false;
+        for (const [index, item] of reads.entries()) {
+            const next = checked.live.get(item.frame.frameId);
+            if (!next || next.frameId === 0 || next.documentId === item.frame.documentId) continue;
+            if (!deps.hasFrameBudget() || Date.now() >= snapshotDeadline) break;
+            reads[index] = await read(next);
+            retried = true;
+        }
+        if (retried) checked = await validate();
+    }
+    if (checked.topChanged) {
         if (snapshotAttempt < 2) return deps.retry(snapshotAttempt + 1, snapshotDeadline);
         throw new ProtocolError('FRAME_UNAVAILABLE', 'Navigation changed the snapshot repeatedly. Wait for the expected page state and take a fresh snapshot.', 'safe');
+    }
+    const { live, current } = checked;
+    // The replacement's size can differ. Publish only the bindings and carried
+    // refs for the actual page of results, never the discarded first attempt.
+    used = 0;
+    for (const [index, original] of reads.entries()) {
+        const frame = original.frame;
+        const item = 'result' in original && live.get(frame.frameId)?.documentId !== frame.documentId
+            ? unavailable(frame, 'Subframe document changed during snapshot.') : original;
+        if (used + item.size > SNAPSHOT_RESPONSE_BYTES) { framesNextOffset = frameOffset + index; break; }
+        used += item.size;
+        if ('error' in item) errors.push(item.error);
+        else {
+            results.push(item.result);
+            bindings.push(frame);
+            carried.push(...item.carried);
+        }
     }
     await deps.store.bind(snapshotId, bindings.map(f => ({ ...f, tabId, operationId: String(p.operationId) })), carried);
     // A query answers for the whole page: a match in any frame clears every frame's "no match".

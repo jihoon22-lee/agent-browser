@@ -94,13 +94,14 @@ export function ElementPicker({ attachments, run, captureScope, onPicked, onNoti
 }
 
 /** A picked element in the composer: role, name, a short excerpt of its text and the ref; the longer text in the tooltip. */
-export function PickedChip({ part, pick, onRemove }: { part: Data; pick: PickedAttachment; onRemove(): void }) {
+export function PickedChip({ part, pick, onSave, onRemove }: { part: Data; pick: PickedAttachment; onSave?(trigger: HTMLButtonElement): void; onRemove(): void }) {
   const excerpt = pickedExcerpt(pick);
   return <span className="chip pick-chip" title={pickedTooltip(pick)}>
     <span className="pick-chip-role">{pick.role}</span>
     <span className="pick-chip-name">{pick.name || pick.tag}</span>
     {excerpt && <span className="pick-chip-text">“{excerpt}”</span>}
     <code className="pick-chip-ref">{pick.ref ?? "ref 없음"}</code>
+    {onSave && <button type="button" className="pick-save" title="커맨드·스킬로 저장" aria-label={`${part.filename} 커맨드·스킬로 저장`} onClick={event => onSave(event.currentTarget)}>저장</button>}
     <button type="button" aria-label={`${part.filename} 첨부 제거`} onClick={onRemove}>×</button>
   </span>;
 }

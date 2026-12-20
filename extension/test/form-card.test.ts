@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { FormCard, evaluateFormWhen } from "../src/sidepanel/a2ui/FormCard";
+import { FormCard, evaluateFormWhen, isSafeRegexPattern } from "../src/sidepanel/a2ui/FormCard";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -196,4 +196,84 @@ describe("FormCard unified v2 Form renderer", () => {
     expect(onReplyForm).toHaveBeenCalledTimes(1);
     await act(async () => { release(); });
   });
+
+  it("validates text, numeric bounds and selection counts together without replying on invalid input", async () => {
+    const onReplyForm = vi.fn(async () => {});
+    const request = {id:"field-checks",fields:[
+      {key:"format",type:"string",pattern:"^[A-Z]{2,5}$",default:"aa"},
+      {key:"tooLong",type:"string",maxLength:2,default:"123"},
+      {key:"mail",type:"string",format:"email",default:"missing"},
+      {key:"url",type:"string",format:"uri",default:"file:///local"},
+      {key:"count",type:"integer",default:1.25},
+      {key:"min",type:"number",minimum:2,default:1},
+      {key:"max",type:"number",maximum:4,default:5},
+      {key:"invalid",type:"number",default:"invalid"},
+      {key:"selection",type:"multiselect",options:[],minItems:2,default:["one"]},
+      {key:"excess",type:"multiselect",options:[],maxItems:1,default:["one","two"]},
+    ]};
+    await act(async () => root.render(createElement(FormCard,{request,onReplyForm})));
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    await act(async () => host.querySelector<HTMLButtonElement>("button.primary")!.click());
+    expect(onReplyForm).not.toHaveBeenCalled();
+    const errors = Array.from(host.querySelectorAll('[role="alert"]'),item => item.textContent).join(" ");
+    for (const hint of ["형식","최대 2자","이메일","HTTP(S)","정수","2 이상","4 이하","유효한 숫자","최소 2개","최대 1개"]) {
+      expect(errors).toContain(hint);
+    }
+  });
+
+  it("keeps edited values typed and omits empty optional numbers, hidden fields and external links", async () => {
+    const onReplyForm = vi.fn(async () => {});
+    const request = {id:"typed",fields:[
+      {key:"active",type:"boolean",required:true,description:"사용"},
+      {key:"tags",type:"multiselect",title:"태그",options:[{value:"a",label:"A",description:"first"}],custom:true,default:["a","other"]},
+      {key:"style",type:"string",options:[{value:"q",label:"Q",description:"format"}],custom:true,placeholder:"style"},
+      {key:"price",type:"number"},{key:"unused",type:"string"},
+      {key:"date",type:"string",format:"date"},{key:"time",type:"string",format:"date-time"},
+      {key:"private",type:"string",hidden:true,default:"hidden"},
+      {key:"doc",type:"external",url:"https://example.test/instructions",description:"Read first",required:true},
+    ]};
+    await act(async () => root.render(createElement(FormCard,{request,onReplyForm})));
+    const type = async (input: HTMLInputElement, text:string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,text);
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    const [active,first,custom] = host.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+    await act(async () => active!.click());
+    await act(async () => first!.click());
+    await act(async () => custom!.click());
+    const add = host.querySelector<HTMLButtonElement>(".a2ui-form-custom-row button")!;
+    const extra = host.querySelector<HTMLInputElement>(".a2ui-form-custom-row input")!;
+    await act(async () => add.click());
+    for (const text of [" new ","new"]) {
+      await type(extra,text);
+      await act(async () => add.click());
+    }
+    await type(host.querySelector<HTMLInputElement>('input[placeholder="style"]')!,"custom");
+    expect(host.querySelectorAll("input[type=checkbox]")).toHaveLength(3);
+    expect(host.querySelector('input[type="datetime-local"]')).not.toBeNull();
+    expect(host.querySelector('input[type="date"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("button.primary")!.click());
+    expect(onReplyForm).toHaveBeenCalledWith(request,{active:true,tags:["new"],style:"custom"});
+  });
+
+  it("does not send a second response during cancellation and re-enables controls on completion", async () => {
+    let release!: () => void;
+    const onReplyForm = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    const request = {id:"cancel",fields:[{key:"count",type:"integer",required:true}]};
+    await act(async () => root.render(createElement(FormCard,{request,onReplyForm})));
+    const [submit,cancel] = host.querySelectorAll<HTMLButtonElement>(".toolbar button");
+    expect(submit!.disabled).toBe(true);
+    await act(async () => { cancel!.click(); cancel!.click(); });
+    expect(cancel!.disabled).toBe(true);
+    expect(onReplyForm).toHaveBeenCalledExactlyOnceWith(request,null);
+    await act(async () => release());
+    expect(cancel!.disabled).toBe(false);
+  });
+});
+
+describe("server-provided input constraints", () => {
+  it.each(["[ab]+","^(one|two)$","(x+)","^[0-9]{2,5}$","a*?","a{3,}","a\\+b","ab{4}"])(
+    "accepts a bounded field pattern %s",pattern => expect(isSafeRegexPattern(pattern)).toBe(true));
+  it.each(["","x".repeat(257),"(",")","[a","abc\\","ab{","a{101}","a{2,101}","(x|xx)*","(a+)+","a++","a\\1","(?=x)"])(
+    "does not apply an unsupported field pattern %s",pattern => expect(isSafeRegexPattern(pattern)).toBe(false));
 });

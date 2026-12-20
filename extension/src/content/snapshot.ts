@@ -1,10 +1,10 @@
-import { optionLabel } from "./choices";
-import { accessibleName, composedClosest, composedContains, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
+import { ariaChecked, checkableRole, optionLabel } from "./choices";
+import { accessibleName, composedClosest, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordText, recordObservation, type RecordObservation } from './record-context';
 
-export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
+export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; opensNewTab?: boolean; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
 /** What changed since an earlier snapshot of this document. Counts cover the whole frame; `removed`
  * names up to 20 removed elements that snapshot listed, by the ref the model holds. */
@@ -93,8 +93,13 @@ export function sliceText(full: string, offset: number, maxChars: number): TextS
 }
 
 export function pageText(doc: Document): string {
+  return readPage(doc).text;
+}
+
+function readPage(doc: Document, checkShadows = true) {
   const body = doc.body;
-  if (!body) return "";
+  let hasShadow = false;
+  if (!body) return { text: "", hasShadow };
   const plain = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
     if (!(node instanceof Element) || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(node.tagName) || !isRendered(node, { checkLayout: false })) return "";
@@ -107,8 +112,12 @@ export function pageText(doc: Document): string {
     // Normalized once per root, and only if it holds a shadow host: not once per chunk per host.
     let padded: string | undefined;
     const ancestors = () => padded ??= ` ${normalize(ancestorText)} `;
-    for (const host of root.querySelectorAll("*")) {
-      if (!host.shadowRoot || !isRendered(host, { checkLayout: false })) continue;
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const host = node as Element;
+      if (!host.shadowRoot) continue;
+      hasShadow = true;
+      if (!isRendered(host, { checkLayout: false })) continue;
       const chunks = [...host.shadowRoot.childNodes].map(plain).filter((text) => normalize(text));
       // Some renderers include shadow text in an ancestor's innerText. Compare
       // only against ancestors, so identical independent shadow roots stay distinct.
@@ -116,8 +125,8 @@ export function pageText(doc: Document): string {
       shadows(host.shadowRoot, `${ancestorText}\n${chunks.join("\n")}`);
     }
   }
-  shadows(doc, base);
-  return parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (checkShadows) shadows(doc, base);
+  return { text: parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim(), hasShadow };
 }
 
 export const MAX_SNAPSHOT_CHARS = 32768;
@@ -141,14 +150,26 @@ export function stateOf(el: Element): string[] {
   return states;
 }
 
+/** Builds an O(K * D) ancestor hit map for a look-alike group: an ancestor with count === 1 holds only
+ * this control and none of its look-alikes. */
+function ancestorCounts(group: Element[]): Map<Element, number> {
+  const counts = new Map<Element, number>();
+  for (const member of group) {
+    const body = member.ownerDocument.body;
+    for (let parent = composedParent(member); parent && parent !== body; parent = composedParent(parent)) {
+      counts.set(parent, (counts.get(parent) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
 /** The largest ancestor that holds this control but none of its look-alikes: the row or card,
  * whatever markup the site uses. */
-function contextRoot(el: Element, lookAlikes: Element[]): Element | null {
+function contextRoot(el: Element, counts: Map<Element, number>): Element | null {
   let best: Element | null = null;
   for (let parent = composedParent(el); parent && parent !== el.ownerDocument.body; parent = composedParent(parent)) {
-    const ancestor = parent;
-    if (lookAlikes.some(other => other !== el && composedContains(ancestor, other))) break;
-    best = ancestor;
+    if ((counts.get(parent) ?? 0) > 1) break;
+    best = parent;
   }
   return best;
 }
@@ -176,7 +197,7 @@ export function renderedText(root: Element, o: { limit: number; skipUndisplayed:
   }
   return text.replace(/\s+/g, " ").trim();
 }
-function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,RecordObservation>, compactQuery: string, inShadow: boolean): string {
+function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,RecordObservation>, compactQuery: string, inShadow: boolean, prefilter: boolean): string {
   const row = composedClosest(el, "tr,li,[role=row],[role=listitem],article");
   const candidate = row ?? composedParent(el);
   if (!candidate || candidate === el.ownerDocument.body || candidate === el.ownerDocument.documentElement) return "";
@@ -186,7 +207,7 @@ function rowText(el: Element, rows: Map<Element, string>, records: Map<Element,R
     // Remove whitespace on both sides because block/cell boundaries insert spaces.
     // Omitted nodes or open shadow roots make light-DOM textContent incomplete, so bypass the shortcut then.
     const hasShadow = inShadow || Boolean(candidate.shadowRoot);
-    if (!hasShadow && !(candidate.textContent ?? '').toLowerCase().replace(/\s/g,'').includes(compactQuery) && !candidate.querySelector(SKIP)) {
+    if (prefilter && !(candidate.textContent ?? '').toLowerCase().replace(/\s/g,'').includes(compactQuery) && !candidate.querySelector(SKIP)) {
       rows.set(candidate,''); return '';
     }
     const full = (row || hasShadow) ? recordObservation(candidate,records).search : renderedText(candidate);
@@ -205,15 +226,56 @@ function aroundMatch(line: string, query: string): string {
   return `${start > 0 ? "…" : ""}${safeSlice(collapsed, start, start + 298)}${start + 298 < collapsed.length ? "…" : ""}`;
 }
 
-export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number }): FrameSnapshot {
+/** Discover controls and shadow hosts together. On ordinary pages the text
+ * pass then needs only body.innerText, without another full document walk. */
+function snapshotControls(checkLayout: boolean, limits: Set<string>) {
+  const styleCache = createStyleCache();
+  const visibility = { checkVisibilityCSS: true };
+  const controls: { el: Element; pointer: boolean; inShadow: boolean }[] = [];
+  let encounteredShadow = false;
+  // A style read for pruning is needed by the immediately following
+  // pointer check. Retain only the current row while traversing a large list.
+  let currentStyle: CSSStyleDeclaration | undefined;
+  const skipSubtree = (el: Element) => {
+    currentStyle = undefined;
+    if ((el as HTMLElement).hidden) return true;
+    // Leaf visibility is checked at the point of use. A leaf has no subtree to prune.
+    if (!el.firstElementChild && !el.shadowRoot) {
+      const tag = el.tagName;
+      if (tag !== "CANVAS" && tag !== "EMBED" && tag !== "OBJECT") return false;
+    }
+    currentStyle = getComputedStyle(el);
+    return currentStyle.display === "none";
+  };
+  walkDeep(document, (el, inShadow) => {
+    if (!encounteredShadow && el.shadowRoot) encounteredShadow = true;
+    const tag = el.tagName;
+    if (tag === "CANVAS") limits.add("canvas-content-not-readable");
+    if ((tag === "EMBED" || tag === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
+    const interactive = isInteractive(el);
+    const isTable = !interactive && (tag === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
+    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache, currentStyle);
+    if (!interactive && !isTable && !pointer) return;
+    // Chrome checks both box generation and CSS visibility in one operation. Avoid
+    // materializing DOMRectLists and retaining styles for every unlisted control.
+    const shownInLayout = checkLayout && typeof el.checkVisibility === "function"
+      ? el.checkVisibility(visibility)
+      : isRendered(el, { checkLayout, cache: styleCache });
+    if (!shownInLayout) return;
+    controls.push({ el, inShadow, pointer });
+  }, false, skipSubtree);
+  return { controls, encounteredShadow };
+}
+
+export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; includeText?: boolean }): FrameSnapshot {
   // `since` names an earlier snapshot of this frame: only what changed since then is listed.
   const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
   const query = !base && o.query ? clipText(fold(o.query), 80) : "";
   const compactQuery = query.replace(/\s/g, "");
+  const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
   const rows = new Map<Element, string>();
   const records = new Map<Element, RecordObservation>();
   const names: NameCache = new WeakMap();
-  const styleCache = createStyleCache();
   const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
   const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
   // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
@@ -226,17 +288,30 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (value.length > size) { limits.add("element-fields-truncated"); return clipText(value, size); }
     return value;
   };
-  const page = pageText(document);
+  const { controls, encounteredShadow } = snapshotControls(o.checkLayout, limits);
+  const skipText = o.includeText === false && !base;
+  const { text: page, hasShadow } = skipText ? { text: "", hasShadow: true } : readPage(document, encounteredShadow);
+  // A nested shadow host can supply a sibling's row label. A Greek sigma's case
+  // also depends on word boundaries added by rendered blocks.
+  const prefilter = !hasShadow && !/[ςσ]/.test(compactQuery);
+  // In plain light DOM a row can only add whitespace to its textContent. Test the whole
+  // document once for a miss. Nested exclusions and shadow slots can join unrelated
+  // fragments, so keep their per-row checks. Labels, values and links still match.
+  const searchRows = !query || !prefilter || !document.body
+    || Boolean(document.body.querySelector(`:scope * :is(${SKIP})`))
+    || (document.body.textContent ?? "").toLowerCase().replace(/\s/g, "").includes(compactQuery);
   if (base && base.text === null) limits.add("since-text-unavailable");
   // A query keeps only the lines that mention it, so a long page costs only what was asked for.
   // A diff keeps only the lines added or removed since the earlier snapshot.
-  const fullText = base ? (base.text === null ? page : diffLines(base.text, page))
+  const fullText = skipText ? ""
+    : base ? (base.text === null ? page : diffLines(base.text, page))
     : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
     : page;
-  // Every element this snapshot counts, whatever page of them it returns, for a later `since`.
-  // `shown` holds the entries of the listed elements, in the order of `nodes`.
-  const entries: BaselineEntry[] = [], shown: BaselineEntry[] = [];
-  const before = base ? new Map(base.entries.flatMap(entry => { const node = entry.node.deref(); return node ? [[node, entry] as const] : []; })) : undefined;
+  // Null marks counted but unpublished controls. Keep removal metadata only
+  // for refs the model received, without retaining or dereferencing DOM nodes.
+  const known = new WeakMap<Element, BaselineEntry | null>();
+  const entries = new Set<BaselineEntry>(), shown: BaselineEntry[] = [];
+  let visible = 0;
   const seen = new Set<BaselineEntry>(), carried = new Set<string>();
   const counts = { added: 0, changed: 0, unchanged: 0 };
   const focused = deepActiveElement(document);
@@ -266,51 +341,35 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   let usedChars = JSON.stringify(result).length, usedBytes = utf8Bytes(JSON.stringify(result));
   // A PDF or image tab is a viewer around content the DOM does not hold.
   if (document.contentType && !/^text\/|html|xml/i.test(document.contentType)) limits.add("document-content-not-readable");
-  const skipSubtree = (el: Element) => {
-    if ((el as HTMLElement).hidden) return true;
-    let cs = styleCache.style.get(el);
-    if (!cs) { cs = getComputedStyle(el); styleCache.style.set(el, cs); }
-    return cs.display === "none";
-  };
-  walkDeep(document, (el, inShadow) => {
-    if (el.tagName === "CANVAS") limits.add("canvas-content-not-readable");
-    if ((el.tagName === "EMBED" || el.tagName === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
-    const interactive = isInteractive(el);
-    const isTable = !interactive && (el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
-    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache);
-    if ((!interactive && !isTable && !pointer) || !isRendered(el, { checkLayout: o.checkLayout, cache: styleCache })) return;
-    // Hidden-by-budget and filtered entries have no ref. A later diff can
-    // only report them as added, so only fingerprint a shown or compared ref.
-    const entry: BaselineEntry = { node: new WeakRef(el), print: 0 };
-    const print = () => fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
-    if (entries.length < BASELINE_ELEMENTS) entries.push(entry);
-    let change: SnapElement["change"];
-    if (before) {
-      const was = before.get(el);
-      if (was) seen.add(was);
-      // Unchanged means it looks the same and the ref the model holds for it still resolves. An element
-      // that snapshot counted but did not list (past a limit or offset, outside a query, cut for size)
-      // has no ref: the model has not seen it, so it is added.
-      if (was?.ref) entry.print = print();
-      if (was?.ref && was.print === entry.print && refResolves(was.ref)) {
-        Object.assign(entry, { ref: was.ref, role: was.role, name: was.name });
-        carried.add(was.ref);
-        counts.unchanged++;
-        return;
+  controls.forEach(({ el, inShadow, pointer }) => {
+    if (++visible < BASELINE_ELEMENTS) known.set(el, null);
+    let change: SnapElement["change"], print: number | undefined;
+    if (base) {
+      const was = base.known.get(el);
+      if (was) {
+        seen.add(was);
+        print = fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
+        if (was.print === print && refResolves(was.ref)) {
+          known.set(el, was);
+          entries.add(was);
+          carried.add(was.ref);
+          counts.unchanged++;
+          return;
+        }
       }
-      change = was?.ref ? "changed" : "added";
-      if (was && !was.ref) limits.add("since-unshown-added");
+      change = was ? "changed" : "added";
+      if (was === null) limits.add("since-unshown-added");
       counts[change]++;
     }
     // Match only what a snapshot would show: a password value must not become a search oracle.
     let name: string | undefined;
     if (query) {
-      const matches = (field: unknown) => typeof field === "string" && fold(field).includes(query);
-      name = accessibleName(el,false,80,names);
+      const fullName = accessibleName(el, false, Infinity, names);
       const shownValue = el instanceof HTMLInputElement && el.type === "password" ? ""
         : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(optionLabel).join(" ") || el.value
         : (el as HTMLInputElement).value;
-      if (!(matches(name) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || matches(rowText(el, rows, records, compactQuery, inShadow)))) return;
+      if (!(matches(fullName) || matches(shownValue) || matches((el as HTMLAnchorElement).href) || (searchRows && matches(rowText(el, rows, records, compactQuery, inShadow, prefilter))))) return;
+      name = clip(fullName, 80);
     }
     const index = result.elementsTotal++;
     if (index < offset || elements.length >= max || budgetFull) return;
@@ -328,16 +387,21 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       e.options = Array.from({length:Math.min(20, el.options.length)}, (_, i) => clip(optionLabel(el.options[i]!), 128));
       while (JSON.stringify(e.options).length > 2048) { e.options.pop(); limits.add("element-fields-truncated"); }
     }
-    const ariaChecked = el.getAttribute("aria-checked");
-    if (!(el instanceof HTMLInputElement) && (ariaChecked === "true" || ariaChecked === "false")) e.checked = ariaChecked === "true";
-    if (!(el instanceof HTMLInputElement) && RANGE_ROLES.has(roleOf(el))) {
+    if (e.checked === undefined && (el.hasAttribute("aria-checked") || checkableRole(e.role))) {
+      const checked = ariaChecked(el);
+      if (checked !== undefined) e.checked = checked;
+    }
+    if (!(el instanceof HTMLInputElement) && RANGE_ROLES.has(e.role)) {
       const value = el.getAttribute("aria-valuetext") ?? el.getAttribute("aria-valuenow");
       if (value) e.value = clip(value, 80);
     }
     const state = stateOf(el);
     if (state.length) e.state = state;
     if (isDisabled(el)) e.disabled = true;
-    if (el instanceof HTMLAnchorElement) e.href = clip(el.href, 2048);
+    if (el instanceof HTMLAnchorElement) {
+      e.href = clip(el.href, 2048);
+      if (el.target === "_blank") e.opensNewTab = true;
+    }
     if (change) e.change = change;
     // Reserve space for refs, pagination numbers and limit flags before admitting
     // another item. The cursor stays on that item when the aggregate budget fills.
@@ -348,15 +412,17 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       budgetFull = true; limits.add("snapshot-size-limited"); return;
     }
     usedChars += encoded.length + 24; usedBytes += itemBytes;
-    if (change !== "changed") entry.print = print();
+    print ??= fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
     e.ref = table.add(el, records, names);
-    Object.assign(entry, { ref: e.ref, role: e.role, name: e.name });
+    const entry = { print, ref: e.ref, role: e.role, name: e.name };
+    known.set(el, entry);
+    entries.add(entry);
     elements.push(e); nodes.push(el); shown.push(entry);
-  }, false, skipSubtree);
-  if (base && before) {
-    const removed = base.entries.filter(entry => entry.ref && !seen.has(entry));
+  });
+  if (base) {
+    const removed = base.entries.filter(entry => !seen.has(entry));
     result.diff = { since: o.since!, ...counts, removedTotal: removed.length,
-      removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref!, role: entry.role ?? "", name: entry.name ?? "" })) };
+      removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref, role: entry.role, name: entry.name })) };
     // Refs reported as still valid stay resolvable while this snapshot is kept.
     for (const ref of carried) { const owner = tableOfRef(ref); if (owner) table.carried.add(owner); }
     if (table.carried.size) result.carried = [...table.carried].map(owner => owner.snapshotId);
@@ -370,11 +436,15 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     if (!group) { group = []; groups.set(k, group); }
     group.push(nodes[i]!);
   });
+  const groupCounts = new Map<string, Map<Element, number>>();
   elements.forEach((e, i) => {
-    const group = groups.get(key(e))!;
+    const groupKey = key(e);
+    const group = groups.get(groupKey)!;
     let context = recordText(nodes[i]!,records);
     if (!context && group.length > 1) {
-      const root = contextRoot(nodes[i]!, group);
+      let countsMap = groupCounts.get(groupKey);
+      if (!countsMap) { countsMap = ancestorCounts(group); groupCounts.set(groupKey, countsMap); }
+      const root = contextRoot(nodes[i]!, countsMap);
       if (root) {
         context = contextText(root);
         // What the model was shown is what the ref means: bind it to the ancestor this context came from.
@@ -414,7 +484,10 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       lo = 1;
     }
     // Refs cut here were never shown: a later diff must not treat them as known.
-    for (const entry of shown.slice(lo)) Object.assign(entry, { ref: undefined, role: undefined, name: undefined });
+    for (let i = lo; i < shown.length; i++) {
+      known.set(nodes[i]!, null);
+      entries.delete(shown[i]!);
+    }
     elements.length = lo;
     nodes.length = lo;
     shown.length = lo;
@@ -426,7 +499,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   result.elementsNextOffset = result.elementsTruncated ? next : null;
   if (!query && !base) table.nextOffset = result.elementsNextOffset;
   result.limits = [...limits];
-  if (entries.length < BASELINE_ELEMENTS) table.baseline = { entries, text: page.length <= BASELINE_TEXT ? page : null };
+  if (visible < BASELINE_ELEMENTS) table.baseline = { known, entries: [...entries], text: !skipText && page.length <= BASELINE_TEXT ? page : null };
   registerTable(table);
   return result;
 }

@@ -88,11 +88,52 @@ if ($old -and $old.Mcp) {
     if ($old.Mcp.PSObject.Properties['Schema'] -and $old.Mcp.Schema -eq 'v2') { $useV2 = $true }
 }
 $nativeEntry = New-BrowserMcpEntry $state 'windows' -V2:$useV2
-$fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json @{ mcp=@{ browser=$nativeEntry } } -Depth 30) }
 $selectedEntry = $nativeEntry
+if ($OpenCodeKind -eq 'wsl') { $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution -V2:$useV2 }
+$mcpPlan = $null
+if ($OpenCodeConfig) {
+    $settingsPath = [IO.Path]::GetFullPath($OpenCodeConfig)
+    Assert-PlainPath $settingsPath
+    $existed = Test-Path -LiteralPath $settingsPath
+    $original = '{}'; $originalHash = $null
+    if ($existed) { $original = Read-Utf8Text $settingsPath; $originalHash = Get-FileSha256 $settingsPath }
+    $expected = $null; if ($old -and $old.Mcp) { $expected = $old.Mcp.EntryHash }
+    $edit = $null
+    try { $edit = Edit-BrowserMcp -Text $original -Entry $selectedEntry -ExpectedEntryHash $expected -RegisterMissing:$RegisterMissing -V2:$useV2 }
+    catch {
+        # An entry that was never this installation's is still refused. One it wrote and the user then changed
+        # or deleted is left as it is; the old record keeps it recognisable next time.
+        $conflict = Get-McpConflictKind $_
+        if (-not $conflict -or -not $expected) { throw }
+        $reason = 'The browser MCP entry was modified; it was left unchanged.'
+        if ($conflict -eq 'removed') { $reason = 'The registered browser MCP entry was removed; it was not recreated. Run setup with -RegisterMissing to register it again.' }
+        $skipped.Add([pscustomobject]@{ Item=$settingsPath; Reason=$reason })
+        $state.Mcp = $old.Mcp
+    }
+    if ($edit) {
+        # The target may already contain mcp.servers without an explicit -V2.
+        # The record and both examples must agree with the schema actually written.
+        if ($edit.UseV2 -and -not $useV2) {
+            $useV2 = $true
+            $nativeEntry = ConvertTo-BrowserMcpV2 $nativeEntry
+            $selectedEntry = ConvertTo-BrowserMcpV2 $selectedEntry
+        }
+        $backups = @(); if ($old -and $old.Mcp) { $backups = @($old.Mcp.Backups) }
+        $backupPath = $null
+        if ($edit.Changed -and $existed) {
+            $backupPath = Join-Path (Join-Path $dataDir 'settings-backups') ([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.bak')
+            $backups += $backupPath
+        }
+        $retainCreation = ($old -and $old.Mcp -and -not $edit.ReRegistered)
+        $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; Schema=$(if ($useV2) { 'v2' } else { $null }); EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
+        $mcpPlan = [pscustomobject]@{ Path=$settingsPath; Existed=$existed; OriginalHash=$originalHash; Edit=$edit; Backup=$backupPath }
+    }
+}
+$nativeFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$nativeEntry } } } } else { @{ mcp=@{ browser=$nativeEntry } } }
+$fragments = [ordered]@{ 'examples/mcp-windows.json'=(ConvertTo-Json $nativeFrag -Depth 30) }
 if ($OpenCodeKind -eq 'wsl') {
-    $selectedEntry = New-BrowserMcpEntry $state 'wsl' $Distribution -V2:$useV2
-    $fragments['examples/mcp-wsl.json'] = ConvertTo-Json @{ mcp=@{ browser=$selectedEntry } } -Depth 30
+    $wslFrag = if ($useV2) { @{ mcp=@{ servers=@{ browser=$selectedEntry } } } } else { @{ mcp=@{ browser=$selectedEntry } } }
+    $fragments['examples/mcp-wsl.json'] = ConvertTo-Json $wslFrag -Depth 30
 }
 foreach ($relative in $fragments.Keys) {
     $target = Join-SafePath $root $relative
@@ -109,38 +150,6 @@ if ($old) {
         if (-not $modifiedPaths.Contains($target) -or $writtenPaths.Contains($target)) { continue }
         $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=(Get-FileSha256 $target); Directory='' })
         $owned.Remove([string]$file.Path)
-    }
-}
-$mcpPlan = $null
-if ($OpenCodeConfig) {
-    $settingsPath = [IO.Path]::GetFullPath($OpenCodeConfig)
-    Assert-PlainPath $settingsPath
-    $existed = Test-Path -LiteralPath $settingsPath
-    $original = '{}'; $originalHash = $null
-    if ($existed) { $original = Read-Utf8Text $settingsPath; $originalHash = Get-FileSha256 $settingsPath }
-    $expected = $null; if ($old -and $old.Mcp) { $expected = $old.Mcp.EntryHash }
-    $edit = $null
-    try { $edit = Edit-BrowserMcp -Text $original -Entry $selectedEntry -ExpectedEntryHash $expected -RegisterMissing:$RegisterMissing }
-    catch {
-        # An entry that was never this installation's is still refused. One it wrote and the user then changed
-        # or deleted is left as it is; the old record keeps it recognisable next time.
-        $conflict = Get-McpConflictKind $_
-        if (-not $conflict -or -not $expected) { throw }
-        $reason = 'The browser MCP entry was modified; it was left unchanged.'
-        if ($conflict -eq 'removed') { $reason = 'The registered browser MCP entry was removed; it was not recreated. Run setup with -RegisterMissing to register it again.' }
-        $skipped.Add([pscustomobject]@{ Item=$settingsPath; Reason=$reason })
-        $state.Mcp = $old.Mcp
-    }
-    if ($edit) {
-        $backups = @(); if ($old -and $old.Mcp) { $backups = @($old.Mcp.Backups) }
-        $backupPath = $null
-        if ($edit.Changed -and $existed) {
-            $backupPath = Join-Path (Join-Path $dataDir 'settings-backups') ([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.bak')
-            $backups += $backupPath
-        }
-        $retainCreation = ($old -and $old.Mcp -and -not $edit.ReRegistered)
-        $state.Mcp = [pscustomobject]@{ Path=$settingsPath; Kind=$OpenCodeKind; Distribution=$Distribution; Schema=$(if ($useV2) { 'v2' } else { $null }); EntryHash=$edit.EntryHash; CreatedMcp=($edit.CreatedMcp -or ($retainCreation -and $old.Mcp.CreatedMcp)); CreatedFile=((-not $existed) -or ($retainCreation -and $old.Mcp.CreatedFile)); Backups=$backups }
-        $mcpPlan = [pscustomobject]@{ Path=$settingsPath; Existed=$existed; OriginalHash=$originalHash; Edit=$edit; Backup=$backupPath }
     }
 }
 # Owned files the new package no longer ships are removed inside the transaction

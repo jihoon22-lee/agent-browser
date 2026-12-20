@@ -1714,3 +1714,20 @@ async fn verification_reports_no_write_if_checked_state_already_matched() {
     assert_eq!(run.outcome.data["steps"][0]["executed"], "no");
     assert_eq!(run.outcome.data["steps"][0]["verified"]["matches"], true);
 }
+
+#[tokio::test]
+async fn an_extracted_table_uses_the_tab_at_dispatch() {
+    let run = batch(
+        json!([{"tool":"extract","kind":"table"}]),
+        |_, _, method, _| {
+            if method == "browser.extract" {
+                now(json!({"tabId":999,"header":["Name"],"rows":[["sample"]]}))
+            } else {
+                now(json!({"tabId":1,"frames":[]}))
+            }
+        },
+    )
+    .await;
+    assert!(run.outcome.ok);
+    assert_eq!(run.outcome.data["steps"][0]["data"]["tabId"], 1);
+}

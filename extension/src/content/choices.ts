@@ -1,4 +1,5 @@
 import { ProtocolError } from "../protocol/errors";
+import { accessibleName, isRendered, roleOf } from "./dom";
 import { clipText } from "./text";
 
 export const optionLabel = (option: HTMLOptionElement) => (option.label || option.text).trim();
@@ -51,5 +52,56 @@ export function selectOption(el: HTMLSelectElement, want: string): HTMLOptionEle
     ...(ambiguous ? { ambiguous, candidates: matches.slice(0, 5).map(o => ({label:clipText(optionLabel(o),128),value:clipText(o.value,128)})) } : {}),
     options: labels.map(label => clipText(label, 128)), optionsTotal: options.length,
     optionsTruncated: options.length > labels.length || labels.some(label => label.length > 128),
+  });
+}
+
+export const checkableRole = (role: string) => ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(role);
+export function ariaChecked(el: Element): boolean | undefined {
+  const checked = el.getAttribute("aria-checked");
+  if (checked === "true" || checked === "false") return checked === "true";
+  if (checked !== null) return;
+  const state = el.getAttribute("data-state");
+  if (state === "on" || state === "checked") return true;
+  if (state === "off" || state === "unchecked") return false;
+}
+
+/** Limit choices to the widget, or a popup it explicitly owns in its tree. */
+export function ariaOptions(el: Element, visibleOnly: boolean): Element[] {
+  const roots = new Set([el]);
+  const tree = el.getRootNode() as Document | ShadowRoot;
+  const ids = [el.getAttribute("aria-controls"), el.getAttribute("aria-owns")].join(" ").split(/\s+/);
+  for (const id of ids) {
+    const owned = id && tree.getElementById(id);
+    if (owned && !owned.contains(el)) roots.add(owned);
+  }
+  const options = new Set<Element>();
+  const checkLayout = visibleOnly && document.documentElement.getClientRects().length > 0;
+  for (const root of roots) {
+    const children = roleOf(root) === "option" ? [root] : root.querySelectorAll('[role="option"]');
+    for (const option of children) {
+      const widget = '[role="listbox"],[role="combobox"]';
+      const owner = option.parentElement?.closest(widget);
+      const embedded = roleOf(root) === "combobox" && owner?.matches('[role="listbox"]')
+        && owner.parentElement?.closest(widget) === root;
+      if (root !== option && owner && owner !== root && !embedded) continue;
+      if (!visibleOnly || isRendered(option,{checkLayout})) options.add(option);
+    }
+  }
+  return [...options];
+}
+export const ariaLabel = (o: Element) => accessibleName(o, false, Infinity) || o.getAttribute("data-value") || "";
+
+export function ariaChoice(options: Element[], wanted: string, opened = false) {
+  const text = foldLabel(wanted);
+  if (!text) throw new ProtocolError("INVALID_PARAMS", "Choose a nonempty option label.");
+  const labels = options.map(ariaLabel);
+  const exact = options.filter((o,i) => o.getAttribute("data-value") === wanted || foldLabel(labels[i]!) === text);
+  const matches = exact.length ? exact : options.filter((_,i) => containsWords(foldLabel(labels[i]!), text));
+  if (matches.length === 1) return matches[0]!;
+  throw new ProtocolError("ELEMENT_NOT_FOUND", matches.length
+    ? "Several options match. Choose a unique value or label."
+    : "No option matched the requested value or label.", "never", {
+    executed: opened, ambiguous: matches.length > 1,
+    options: (matches.length ? matches : options).slice(0, 12).map(o => clipText(ariaLabel(o), 80)),
   });
 }

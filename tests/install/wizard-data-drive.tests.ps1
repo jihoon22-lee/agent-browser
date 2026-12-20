@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$TestExe,
+    [string[]]$TestArgs = @(),
     [Parameter(Mandatory=$true)][string]$PackageDir,
     [Parameter(Mandatory=$true)][string]$FixtureRoot
 )
@@ -47,7 +48,7 @@ try {
     # Reproduce a data-volume root's self-DELETE grant, without child deletion.
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-11'),[Security.AccessControl.FileSystemRights]::Modify,[Security.AccessControl.AccessControlType]::Allow))
     Set-Acl -LiteralPath $dataDrive -AclObject $acl
-    & $TestExe (Join-Path $fixture 'wizard') $PackageDir $dataDrive
+    & $TestExe @TestArgs (Join-Path $fixture 'wizard') $PackageDir $dataDrive
     if ($LASTEXITCODE -ne 0) { throw 'Setup wizard regression failed.' }
 } finally {
     if (Test-Path -LiteralPath $diskPath) {

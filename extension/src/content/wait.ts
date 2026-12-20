@@ -1,5 +1,5 @@
-import { accessibleName, createStyleCache, isInteractive, isPointerTarget, isRendered, walkDeep, type NameCache } from "./dom";
-import { selectOption } from "./choices";
+import { accessibleName, createStyleCache, isInteractive, isPointerTarget, isRendered, roleOf, walkDeep, type NameCache } from "./dom";
+import { ariaChecked, ariaChoice, ariaOptions, checkableRole, selectOption } from "./choices";
 import { ProtocolError } from "../protocol/errors";
 import { pageText } from "./snapshot";
 import { resolveRef } from "./refs";
@@ -34,10 +34,15 @@ function fieldCondition(p: Record<string,unknown>, result: Record<string,boolean
     result.value = el.value === p.value;
   } else if (typeof p.checked === "boolean" && el instanceof HTMLInputElement && ["checkbox","radio"].includes(el.type)) {
     result.checked = !el.indeterminate && el.checked === p.checked;
-  } else if (typeof p.option === "string" && el instanceof HTMLSelectElement) {
+  } else if (typeof p.checked === "boolean" && checkableRole(roleOf(el))) {
+    result.checked = ariaChecked(el) === p.checked;
+  } else if (typeof p.option === "string" && (el instanceof HTMLSelectElement || ["combobox", "listbox"].includes(roleOf(el)))) {
     // Resolve by the same priorities as a write. An option that is absent or
     // ambiguous while a list is loading does not yet confirm the requested state.
-    try { result.option = selectOption(el,p.option).selected; }
+    try {
+      result.option = el instanceof HTMLSelectElement ? selectOption(el,p.option).selected
+        : ariaChoice(ariaOptions(el,false),p.option).getAttribute("aria-selected") === "true";
+    }
     catch (error) {
       if (!(error instanceof ProtocolError) || error.code !== "ELEMENT_NOT_FOUND") throw error;
       result.option = false;
@@ -64,7 +69,7 @@ export function textConditions(p: Record<string,unknown>): Record<string,boolean
     const checkLayout = document.documentElement.getClientRects().length > 0;
     walkDeep(document, el => {
       if ((!isInteractive(el) && !isPointerTarget(el,cache)) || !isRendered(el,{checkLayout, cache})) return;
-      const name = fold(accessibleName(el,false,Infinity,names));
+      const name = fold(accessibleName(el, false, Infinity, names));
       if (wanted.includes(name)) present.add(name);
     });
     if (typeof p.element === "string") result.element = present.has(fold(p.element));

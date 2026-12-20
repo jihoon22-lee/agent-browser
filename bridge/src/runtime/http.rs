@@ -282,7 +282,13 @@ async fn finish_v2(
         api_version: ApiVersion::V2,
         capabilities: capabilities_from_v2(info, &doc),
     };
-    verified.lock_or_recover().insert(key, result.clone());
+    {
+        let mut cache = verified.lock_or_recover();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, result.clone());
+    }
     Ok(result)
 }
 
@@ -353,7 +359,13 @@ async fn health_v1(
         api_version: ApiVersion::V1,
         capabilities: RuntimeCapabilities::default(),
     };
-    verified.lock_or_recover().insert(key, result.clone());
+    {
+        let mut cache = verified.lock_or_recover();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, result.clone());
+    }
     Ok(result)
 }
 
