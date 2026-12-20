@@ -30,6 +30,11 @@ export const DEFAULT_BRIDGE_URL = "ws://127.0.0.1:4317/extension";
 const HEARTBEAT_MS = 20_000;
 const RESPONSE_TIMEOUT_MS = 10_000;
 const MANAGEMENT_TIMEOUT_MS: Record<string, number> = {
+  "agent.create": 150_000,
+  "agent.select": 150_000,
+  "agent.send": 150_000,
+  "agent.messages": 150_000,
+  "agent.remove": 60_000,
   "runtime.status": 60_000,
   "runtime.ensure": 150_000,
   "doctor.run": 120_000,

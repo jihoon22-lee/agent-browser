@@ -107,3 +107,21 @@ it("uses inline confirmation for profile deletion and supports canceling profile
   await act(async () => button("삭제 확인").click());
   expect(send.mock.calls.some(([message]) => message.method === "profile.delete" && message.params.profileId === "native")).toBe(true);
 });
+
+it("selects a local Pi or OMP harness without any OpenCode server credentials",async()=>{
+  await render();
+  const select=host.querySelector<HTMLSelectElement>('[aria-label="하네스"]')!;
+  expect(select?.value).toBe("opencode");
+  for(const harness of ["omp","pi"]){
+    await act(async()=>{select.value=harness;select.dispatchEvent(new Event("change",{bubbles:true}));});
+    expect(host.querySelector('option[value="external"]')).toBeNull();
+    expect(host.querySelector('input[type="password"][autocomplete="new-password"]')).toBeNull();
+  }
+  await fill("이름","조사");
+  await fill("Pi 실행 파일의 절대 경로","C:\\Tools\\pi.exe");
+  await fill("작업 디렉터리","C:\\Work");
+  await act(async()=>button("프로필 저장").click());
+  const saved=send.mock.calls.find(([msg])=>msg.method==="profile.save")![0].params.profile;
+  expect(saved.harness).toBe("pi");
+  expect(saved).not.toHaveProperty("username");
+});

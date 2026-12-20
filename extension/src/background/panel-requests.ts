@@ -67,7 +67,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     if(runtime===null||runtime?.state==='stopped')return {kind:'gone'};
     if(runtime?.state==='error')return {kind:'error'};
     if(runtime?.state!=='ready')throw Error('실행 환경의 상태를 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
-    return {kind:'ready',api:createAgentClient({...runtime,directory:lease.directory})};
+    return {kind:'ready',api:createAgentClient({...runtime,directory:lease.directory,rpc:call})};
   };
   const client=async(lease:RequestLease,shared=true)=>{const found=await discover(lease,shared);return found.kind==='ready'?found.api:null;};
   async function end(lease:RequestLease,clientId:string,abort=false) {
@@ -151,7 +151,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         const saved=(await leases()).find(lease=>lease.requestId===requestId);
         if(!saved||saved.vision?.image!=='supported'||!saved.vision.toolcall)return false;
         const generation=state(saved.profileId).generation;check(saved.profileId,generation);
-        const api=await client(saved);if(!api)return false;
+        const api=await client(saved);if(!api||api.capabilities?.pointerEvidence===false)return false;
         const before=await api.getSessionStatuses({timeoutMs:2000});
         const [messages,catalogue]=await Promise.all([api.listMessages(saved.sessionId,{timeoutMs:2000}),api.getProviderCatalog({timeoutMs:2000})]);
         const after=await api.getSessionStatuses({timeoutMs:2000});
@@ -249,7 +249,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
               const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
               const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
               // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
-              if(mine(questions)||(Array.isArray(questions)&&questions.some(isBrowserConfirmation)))return {waiting:true,kind:'question'};
+              if(mine(questions)||(Array.isArray(questions)&&questions.some(question=>question?.sessionID==="global"&&isBrowserConfirmation(question))))return {waiting:true,kind:'question'};
               if(mine(permissions))return {waiting:true,kind:'permission'};
             }
             return {waiting:false};

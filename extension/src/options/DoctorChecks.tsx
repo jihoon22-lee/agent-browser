@@ -3,7 +3,7 @@ import type { Data } from "../sidepanel/workbench-state";
 
 type Status = "ok" | "warning" | "error" | "info";
 type Row = { key: string; label: string; status: Status; summary: string; detail?: string };
-const LABELS: Record<string, string> = { bridge: "Bridge", extension: "Chrome 연결", profiles: "프로필 설정", wslPrerequisites: "WSL 준비", executable: "OpenCode 실행 파일", opencode: "OpenCode 서버", apiVersion: "OpenCode API 버전", mcp: "브라우저 MCP", model: "모델 정보" };
+const LABELS: Record<string, string> = { harness: "하네스", bridge: "Bridge", extension: "Chrome 연결", profiles: "프로필 설정", wslPrerequisites: "WSL 준비", executable: "OpenCode 실행 파일", opencode: "OpenCode 서버", apiVersion: "OpenCode API 버전", mcp: "브라우저 MCP", model: "모델 정보" };
 const ICONS: Record<Status, string> = { ok: "✓", warning: "!", error: "✗", info: "i" };
 const STATUS_TEXT: Record<Status, string> = { ok: "정상", warning: "확인 필요", error: "오류", info: "참고" };
 
@@ -19,10 +19,11 @@ export function doctorRows(result: Data, profiles: Data[]): Row[] {
       case "extension": summary = status === "ok" ? "Bridge가 사용할 Chrome 프로필이 인증·연결되어 있습니다." : "Bridge가 사용할 Chrome 프로필이 선택되지 않았습니다. 패널의 브라우저 탭에서 이 브라우저를 선택하세요."; break;
       case "wslPrerequisites": summary = status === "ok" ? "WSL에서 OpenCode를 실행할 준비가 되어 있습니다." : "WSL 실행 준비를 확인하지 못했습니다. 배포판·사용자·interop 설정을 확인하세요."; break;
       case "executable": summary = status === "ok" ? "OpenCode 실행 파일과 작업 디렉터리가 있습니다." : "OpenCode 실행 파일이나 작업 디렉터리를 확인하지 못했습니다. 프로필의 경로를 확인하세요."; break;
+      case "harness": summary = status === "ok" ? (check.harness === "pi" ? "Pi" : "OMP") + " " + check.version + " 실행 파일을 확인했습니다." : "하네스 버전과 실행 파일 경로를 확인하세요."; break;
       case "opencode": summary = status === "ok" ? "OpenCode 서버가 준비되었습니다." : status === "warning" ? "OpenCode 서버가 실행 중이 아닙니다. 패널을 열거나 [시작·연결 확인]을 누르면 시작합니다." : friendlyError(message).text; break;
       case "apiVersion": summary = "OpenCode 버전 확인이 응답하지 않아 시작 옵션을 추정했습니다. 서버가 보고한 버전으로 확인·보정한 결과는 원문을 확인하세요."; break;
       case "profiles": summary = status === "ok" ? "실행 프로필 설정을 정상적으로 읽었습니다." : "실행 프로필 설정 파일(runtime.json)을 읽지 못했습니다. 파일 형식을 확인하세요."; break;
-      case "mcp": summary = status === "ok" ? "브라우저 MCP가 OpenCode에 연결되어 있습니다." : /not checked/.test(message) ? "OpenCode가 실행 중이 아니어서 확인하지 않았습니다." : "OpenCode가 브라우저 MCP를 사용할 수 없다고 보고했습니다. 원문을 확인하세요."; break;
+      case "mcp": summary = check.harness ? (status === "ok" ? "브라우저 도구가 연결되어 있습니다." : "프로필에서 대화를 열어 브라우저 도구 연결을 확인하세요.") : status === "ok" ? "브라우저 MCP가 OpenCode에 연결되어 있습니다." : /not checked/.test(message) ? "OpenCode가 실행 중이 아니어서 확인하지 않았습니다." : "OpenCode가 브라우저 MCP를 사용할 수 없다고 보고했습니다. 원문을 확인하세요."; break;
       case "model":
         // Inference is never tested; reading the model list is the most this check can claim.
         if (typeof check.modelCount === "number" && check.modelCount > 0) { status = "info"; summary = `연결된 모델 ${check.modelCount}개를 확인했습니다. 실제 응답은 보내 보지 않았습니다.`; }

@@ -1,3 +1,4 @@
+import { SessionNotFound } from "../agents/stdio";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { OpenCodeApiError } from "../agents/opencode-v1/client";
 import { createAgentClient } from "../agents/factory";
@@ -18,7 +19,7 @@ export function useWorkbench() {
   const [state, dispatch] = useReducer(workbenchReducer, initialWorkbench);
   const [profiles, setProfiles] = useState<Data[]>([]), [profilesLoaded, setProfilesLoaded] = useState(false), [profileId, setProfileId] = useState("");
   const [runtime, setRuntime] = useState<Data>(), [directory, setDirectory] = useState("");
-  const [apiVersion, setApiVersion] = useState<ApiVersion>("v1"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
+  const [apiVersion, setApiVersion] = useState<ApiVersion | undefined>("v1"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
   const [sessions, setSessions] = useState<Data[]>([]), [sessionId, setSessionId] = useState("");
   const [knownSessions, setKnownSessions] = useState<Record<string, Data>>({}), [sessionsLoading, setSessionsLoading] = useState(false), [hasMoreSessions, setHasMoreSessions] = useState(false);
   const sessionQuery = useRef({ search: "", limit: 50, cursor: null as string | null, pages: 1 }), sessionListRevision = useRef(0), knownRef = useRef(knownSessions);
@@ -401,11 +402,13 @@ export function useWorkbench() {
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
-      if (info.state !== "ready" || !info.baseUrl) throw new Error(info.error ?? "OpenCode 실행 환경을 준비하지 못했습니다.");
+      const stdio = info.harness === "pi" || info.harness === "omp";
+      if (info.state !== "ready" || (!stdio && !info.baseUrl)) throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다.");
       const versionTag: ApiVersion = info.apiVersion === "v2" || (typeof info.version === "string" && info.version.startsWith("2.")) ? "v2" : "v1";
-      let actualDirectory = workdir || info.directory;
+      let actualDirectory = stdio ? info.directory : workdir || info.directory;
       const makeClient = () => createAgentClient({
-        baseUrl: info.baseUrl,
+        baseUrl: info.baseUrl ?? "",
+        harness: info.harness, profileId: id, instance: info.instance, rpc: bridgeRequest,
         username: info.username,
         password: info.password,
         directory: actualDirectory,
@@ -415,7 +418,7 @@ export function useWorkbench() {
       let api = makeClient();
       if (restored && !workdir) {
         const session = await api.getSession(restored).catch(value => {
-          if (!(value instanceof OpenCodeApiError) || value.status !== 404) throw value;
+          if (!(value instanceof SessionNotFound) && (!(value instanceof OpenCodeApiError) || value.status !== 404)) throw value;
           return undefined;
         });
         if (revision !== epoch.current) return;
@@ -427,7 +430,7 @@ export function useWorkbench() {
       setCapabilities(api.capabilities);
       capabilitiesRef.current = api.capabilities;
       setDirectory(actualDirectory);
-      setRuntime({ profileId: id, state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
+      setRuntime({ profileId: id, harness: info.harness ?? "opencode", state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
       if (api.apiVersion === "v1") void readVcs();
       void api.detectCapabilities().then(caps => {
         if (revision !== epoch.current) return;
@@ -475,6 +478,14 @@ export function useWorkbench() {
       ]);
       const handleStreamEvent = (event: Data) => {
         if (revision !== epoch.current) return;
+        if (event.type === "agent.refresh") {
+          const { sessions, questions, permissions } = event.properties;
+          dispatch({ type: "pending", questions, permissions });
+          dispatch({ type: "statuses", statuses: sessions });
+          const current = sessions[selected.current];
+          if (current) scheduleResync(current.type === "idle", 20);
+          return;
+        }
         const eventDir = event.location?.directory ?? event.properties?.location?.directory;
         const isGlobalError = event.type === "session.error" && !event.properties?.sessionID;
         if (eventDir && (DIRECTORY_SCOPED.has(event.type) || isGlobalError) && !sameDirectory(eventDir, api.directory)) return;
