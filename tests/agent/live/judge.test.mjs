@@ -309,6 +309,16 @@ test('the CLI judges one result folder and writes a scrubbed judge.json next to 
   assert.deepEqual(readdirSync(f.tmp), []);
 });
 
+test('the judge refuses metrics-only results before any model call',async t=>{
+  const f=fixture(t);
+  writeFileSync(join(f.runDir,'result.json'),JSON.stringify({taskId:'t1',task:'Find X.',actions:[],screenshots:[],metricsOnly:true}));
+  const cli=fileURLToPath(new URL('./judge.mjs',import.meta.url));
+  await assert.rejects(run(process.execPath,[cli,'--run',f.runDir,'--opencode',f.opencode,'--global-config',f.globalConfig],
+    {env:{PATH:process.env.PATH,TMPDIR:f.tmp,AB_MODEL:model,AB_PERMITTED_PROVIDER:'synthvendor'}}),/metrics-only/);
+  assert.equal(existsSync(join(f.bin,'calls.log')),false);
+  assert.equal(existsSync(join(f.runDir,'judge.json')),false);
+});
+
 test('a resumed run submits only images recorded by the completed attempt, in capture order', async t => {
   const f = fixture(t);
   const cli = fileURLToPath(new URL('./judge.mjs', import.meta.url));

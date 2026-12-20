@@ -27,8 +27,9 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
   const secrets=[model,model.slice(model.indexOf('/')+1)].filter(v=>v.length>1).sort((a,b)=>b.length-a.length);
   const redact=(text:string)=>secrets.reduce((s,v)=>s.split(v).join('[model]'),text);
   const trajectory=join(out,'trajectory');
-  await mkdir(trajectory,{recursive:true,mode:0o700});
-  const base={taskId:task.taskId,level:task.level,website:task.website,task:task.task};
+  const metricsOnly=process.env.AB_LIVE_METRICS_ONLY==='1';
+  if(!metricsOnly)await mkdir(trajectory,{recursive:true,mode:0o700});
+  const base={metricsOnly,taskId:task.taskId,level:task.level,website:task.website,task:task.task};
   const save=(value:object)=>writeFile(join(out,'result.json'),redact(JSON.stringify(value,null,2))+'\n',{mode:0o600});
 
   const world=await startWorld();
@@ -73,11 +74,11 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
       const {page:p,resolved}=await pageFor(lastTab);
       if(!p)return;
       try{
-        const image=await p.screenshot({type:'jpeg',quality:60,caret:'initial',timeout:5_000});
+        const image=metricsOnly?null:await p.screenshot({type:'jpeg',quality:60,caret:'initial',timeout:5_000});
         // Same rule as the probe: a marker in the title or a strong one in the text (no status: only the page itself).
         const seen=classifyVisit({title:await p.title().catch(()=>''),text:await p.evaluate(()=>(document.body?.innerText??'').slice(0,5000)).catch(()=>'')});
         if(seen.verdict==='blocked')blocked((seen.reason??'')+' ('+new URL(p.url()).host+')');
-        if(previous&&image.equals(previous))return;
+        if(!image||(previous&&image.equals(previous)))return;
         previous=image;shots++;
         const file=String(shots).padStart(3,'0')+'.jpg';
         await writeFile(join(trajectory,file),image,{mode:0o600});

@@ -351,6 +351,7 @@ async function main() {
   const scrub = scrubMain = createScrubber(secretsFor(readPermittedProvider(values['global-config'], model), model));
   const dir = resolve(values.run);
   const run = JSON.parse(await readFile(join(dir, 'result.json'), 'utf8'));
+  if (run.metricsOnly) throw new Error('Cannot judge a metrics-only run');
   const names = await trajectoryNames(join(dir, 'trajectory'), run.screenshots);
   let resumeSteps;
   if (values['resume-steps']) {

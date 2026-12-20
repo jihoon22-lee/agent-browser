@@ -162,8 +162,10 @@ export async function runLivePool(items, limit, work) {
 
 export const DEFAULT_SAMPLE = 'tests/agent/live/sample-100.json';
 export function parseLiveArgs(argv) {
-  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string' }, set: { type: 'string' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false }, probe: { type: 'boolean', default: false }, reserve: { type: 'string' }, reuse: { type: 'string' } } });
+  const { values } = parseArgs({ args: argv, options: { label: { type: 'string' }, sample: { type: 'string' }, set: { type: 'string' }, limit: { type: 'string' }, parallel: { type: 'string', default: '1' }, resume: { type: 'string' }, judge: { type: 'boolean', default: false }, 'judge-only': { type: 'boolean', default: false }, 'metrics-only': { type: 'boolean', default: false }, probe: { type: 'boolean', default: false }, reserve: { type: 'string' }, reuse: { type: 'string' } } });
   const plain = label => /^[A-Za-z0-9_.-]{1,40}$/.test(label) && !label.startsWith('.');
+  if (values['metrics-only'] && (values.judge || values['judge-only'] || values.probe))
+    throw new Error('--metrics-only cannot be combined with --judge, --judge-only or --probe');
   if (values.probe) {
     // Model-free reachability of the sample plus seeded reserves, and the fixed task set built from it.
     if (values.resume || values.set || values.judge || values['judge-only'] || values.limit) throw new Error('--probe takes only --sample, --reserve and --label');
@@ -180,6 +182,6 @@ export function parseLiveArgs(argv) {
   const limit = values.limit === undefined ? null : Number(values.limit), parallel = Number(values.parallel);
   if (limit !== null && (!Number.isInteger(limit) || limit < 1)) throw new Error('--limit must be a positive integer');
   if (!Number.isInteger(parallel) || parallel < 1 || parallel > 4) throw new Error('--parallel must be 1..4');
-  return { probe: false, label: values.label ?? null, sample: values.set ? null : values.sample ?? DEFAULT_SAMPLE, set: values.set ?? null, limit, parallel, resume: values.resume ?? null, judge: values.judge || values['judge-only'], judgeOnly: values['judge-only'] };
+  return { probe: false, metricsOnly: values['metrics-only'], label: values.label ?? null, sample: values.set ? null : values.sample ?? DEFAULT_SAMPLE, set: values.set ?? null, limit, parallel, resume: values.resume ?? null, judge: values.judge || values['judge-only'], judgeOnly: values['judge-only'] };
 }
 

@@ -161,7 +161,7 @@ test('summary counts by level, keeps blocked and errors in the denominator and a
 });
 
 test('driver arguments: a plain label, bounded limit and parallel, judge alone needs resume', () => {
-  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
+  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, metricsOnly: false, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
   assert.deepEqual(parseLiveArgs(['--label', 'r1', '--limit', '3', '--parallel', '2', '--judge']).limit, 3);
   assert.equal(parseLiveArgs(['--resume', '/x/live-r1-1']).resume, '/x/live-r1-1');
   assert.equal(parseLiveArgs(['--resume', '/x', '--judge']).judge, true);
@@ -182,6 +182,14 @@ test('a stopped batch never credits the unexecuted tail or blames it for a failu
   assert.deepEqual(history(result), ['fill e1 = "A" (failed: ELEMENT_NOT_INTERACTABLE)']);
   assert.deepEqual(history(outcome('browser_batch',{}, {verified:{completed:1,stopped:'observe'}})), ['fill e1 = "A"', 'batch stopped: observe']);
   assert.deepEqual(history({ok:false,tool:'browser_batch',error:{code:'INVALID_PARAMS'}}), ['batch (failed: INVALID_PARAMS)']);
+});
+
+test('a metrics-only run is explicit and never requests a judge or a probe', () => {
+  assert.equal(parseLiveArgs(['--label', 'numbers', '--metrics-only']).metricsOnly,true);
+  assert.equal(parseLiveArgs(['--resume','/run','--metrics-only']).metricsOnly,true);
+  for (const args of [['--label','numbers','--judge'],['--resume','/run','--judge-only'],['--probe']]) {
+    assert.throws(()=>parseLiveArgs([...args,'--metrics-only']),/--metrics-only/);
+  }
 });
 
 test('a service refusal stops the live queue, drains active tasks and discloses no response body', async () => {

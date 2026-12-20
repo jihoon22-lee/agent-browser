@@ -290,8 +290,8 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 `agent-live.spec.ts`는 시작 URL을 30초 안에 열고, 열리지 않으면 모델을 부르지 않고 `notExecutable`로 남긴다.
 열리면 `run-agent.mjs --live-task <파일> --tab-id <탭>`을 실행한다. live 모드는 fixture 단계와 채점을 건너뛰고,
 영어 프롬프트(과제, 열린 탭, 고정 규칙)를 허용된 모델에만 보낸다. 하네스는 Bridge timeline을 0.5초마다 읽는다.
-새 브라우저 도구 호출이 보이면 그 operation의 탭(CDP target id로 Playwright 페이지에 대응)을 JPEG로 찍는다.
-과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
+단계·호출·토큰·오류·조건 충족 여부만 측정할 때는 `--metrics-only`를 쓴다. 브라우저 조작용 모델은 사용하지만, 판정용 모델을 부르지 않고 하네스가 화면을 찍거나 저장하지 않는다. 이 실행을 재개하면 같은 방식이 유지된다.
+이미지 판정을 별도로 비교하려면 새 실행에서 `--metrics-only` 대신 `--judge`를 쓴다. 두 옵션을 모두 생략하면 나중에 이미지 판정을 할 수 있도록 기록만 한다. 이미지 기록을 켜면 새 브라우저 도구 호출이 보일 때 해당 작업 탭을 JPEG로 찍는다. 과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
 
 측정 전에 모델 없이 시작 페이지 도달 여부를 한 번 확인하고, 두 측정 arm이 함께 쓸 과제 집합을 고정한다.
 `--probe`는 표본 100개와 level별 seeded 예비 과제(기본 max(5, quota/2))를 같은 격리 Chromium(같은 실행 옵션, extension 포함)으로
@@ -299,7 +299,7 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 `unreachable`(탐색 오류·시간 초과·그 밖의 4xx/5xx)이다. 쿠키 동의 화면은 막힘으로 보지 않는다. bot check를 우회하는 옵션·UA 변경·재시도는 쓰지 않는다.
 `probe.json`에는 제목과 일치한 표시어만 남긴다. `set.json`은 막히거나 열리지 않은 표본 과제를 같은 level의 다음 seeded 도달 가능 과제로 바꾼 목록이다.
 바뀐 원래 과제는 `live.json`의 `replaced`와 표의 `replaced blocked/unreachable` 열에 따로 남기고 모델 실패로 세지 않는다.
-실행 중에 막힌 경우(시작 페이지는 열렸으나 이후 403/429 문서나 bot check 화면)는 하네스가 화면 캡처 시점의 제목·본문 표시어와
+실행 중에 막힌 경우(시작 페이지는 열렸으나 이후 403/429 문서나 bot check 화면)는 하네스가 도구 호출 뒤 페이지의 제목·본문 표시어와
 메인 문서 상태로 `blockedDuringRun`을 기록한다. 판정이 실패이고 이 기록이 있거나 답이 막힘을 말하면 `blockedDuringRun(of failure)`로 센다.
 
 ```bash
@@ -309,20 +309,23 @@ node tests/agent/live/run-live.mjs --probe            # tests/agent/results/prob
 
 # 2) 측정 arm(같은 set.json, 빌드만 다름). 공통: AB_OPENCODE, AB_MODEL, AB_PERMITTED_PROVIDER, AB_CODEMODE=off, TMPDIR=/tmp
 AB_BRIDGE_EXE=$HOME/.cache/ab-m9/baseline/browser-bridge AB_EXTENSION_DIR=$HOME/.cache/ab-m9/baseline/extension \
-node tests/agent/live/run-live.mjs --label baseline --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
+node tests/agent/live/run-live.mjs --label baseline --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --metrics-only
 AB_BRIDGE_EXE=<다른 bridge> AB_EXTENSION_DIR=<다른 extension/dist> \
-node tests/agent/live/run-live.mjs --label final --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --judge
+node tests/agent/live/run-live.mjs --label final --set tests/agent/results/probe-<stamp>/set.json --parallel 2 --metrics-only
 
 # 실패한 도구 호출을 arm별·종류별로 비교(건수만 출력, 과제 문장·페이지 내용은 출력하지 않음)
 node tests/agent/live/failed-calls.mjs --arm baseline=tests/agent/results/live-baseline-<stamp> --arm final=tests/agent/results/live-final-<stamp>
 
-# 이어서 실행·판정(같은 AB_BRIDGE_EXE/AB_EXTENSION_DIR로)
+# 같은 실행 파일로 남은 과제만 이어서 측정
+node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp>
+
+# 이미지 기록을 켠 실행에만 적용
 node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge       # 남은 과제 실행 후 판정
 node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<stamp> --judge-only  # 판정만(오류 판정 재시도 포함)
 ```
 
 과제당 모델 제한 시간은 600초다(`AB_MODEL_TIMEOUT_MS`). 제한 시간에 걸린 실행도 남은 기록으로 판정한다.
-판정은 과제 2개씩, 과제마다 이미지 2장씩 동시에 부르고, 공급자 rate limit(HTTP 429)은 30·60·120초 뒤 새 격리 폴더로 다시 시도한다.
+이미지 판정은 과제 2개씩, 과제마다 이미지 2장씩 동시에 부르고, 공급자 rate limit(HTTP 429)은 30·60·120초 뒤 새 격리 폴더로 다시 시도한다.
 모델 실행기 시작 실패, 접근 거부, 할당량·비용 제한이 발생하면 이미 시작한 과제를 마친 뒤 중간 집계를 저장하고 종료 코드 1로 멈춘다.
 모델의 HTTP 5xx 응답, 상태 코드 없는 요청 실패, 스트림 오류가 섞여 나와도 두 번 연속이면 같은 방식으로 멈춘다. 재개할 때 건너뛴 기존 결과는 연속 오류 수에 영향을 주지 않는다.
 판정의 요청 제한에는 위 재시도를 먼저 적용한다. 사이트 자체의 차단이나 개별 과제 시간 초과는 다음 과제를 막지 않는다.
@@ -353,7 +356,7 @@ node tests/agent/live/paired.mjs \
 
 전체 성공 비율은 예정된 모든 시도를 분모로 한다. 누락·접근 불가·판정 누락도 분모에 남긴다. 과제와 회차를 맞춘 짝 비교는 양쪽에 판정이 있고 실행기를 시작했으며 모델 공급자 장애로 끝나지 않은 경우를 쓴다. 판정된 사이트 차단이나 제한 시간 초과는 제외하지 않는다. 같은 과제의 회차들을 한 묶음으로 10,000회 복원 추출해 성공률 차이의 95% 구간을 구한다. 결과의 `consistency`는 한 번도 성공하지 못한 과제부터 매회 성공한 과제까지 차례로 센 개수다. 토큰은 입력·출력·추론 합계이고, 시간과 토큰 등은 값이 있는 표본 수와 함께 보고한다.
 
-보조 지표 `pairedMetrics`는 같은 과제·회차에서 양쪽 모두 값이 있는 쌍만 비교한다. `eligible`은 유효한 짝 전체, `bothSucceeded`는 둘 다 성공한 짝에 한정한다. `medianDelta`는 각 짝에서 변경값에서 기존값을 뺀 뒤 그 차이의 중앙값을 구한다. 양쪽 중앙값의 차이와 다를 수 있다. `lower`·`equal`·`higher`는 측정값이 각각 감소·유지·증가한 횟수다. 둘 다 성공한 짝은 과제 구성이 달라지므로 전체 목표 판정에 쓰지 않는다.
+보조 지표 `pairedMetrics`는 같은 과제·회차에서 양쪽 모두 값이 있는 쌍만 비교한다. `recorded`는 이미지 판정 없이도 양쪽에서 측정이 끝난 짝을 쓴다. 모델·실행기 오류, 미실행, 시작 페이지에 접근하지 못한 경우를 빼고 시간 초과는 포함한다. `eligible`은 양쪽 모두 판정이 있는 유효한 짝 전체, `bothSucceeded`는 둘 다 성공한 짝에 한정한다. `medianDelta`는 각 짝에서 변경값에서 기존값을 뺀 뒤 그 차이의 중앙값을 구한다. 양쪽 중앙값의 차이와 다를 수 있다. `lower`·`equal`·`higher`는 측정값이 각각 감소·유지·증가한 횟수다. 둘 다 성공한 짝은 과제 구성이 달라지므로 전체 목표 판정에 쓰지 않는다.
 
 `ELEMENT_NOT_INTERACTABLE`에서 `details.coveredBy`가 있으면 가림으로 센다. 자식 프레임의 후보를 찾으면 안내 문구가 바뀌어도 집계에 포함한다. 이전 기록의 `covered by another element` 문구도 인정한다.
 

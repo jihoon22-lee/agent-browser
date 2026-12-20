@@ -2,7 +2,8 @@
 //  --probe   model-free reachability of the sampled start pages (plus seeded reserves) in the same isolated browser
 //            the runs use (tests/e2e/agent-probe.spec.ts) -> probe.json and the fixed task set set.json
 //  --set     runs each task of a set once in its own isolated world (tests/e2e/agent-live.spec.ts), judges them with
-//            WebJudge (judge.mjs) and writes live.json
+//            WebJudge (judge.mjs) only on request, and writes live.json
+//  --metrics-only records tool and runtime measurements without taking trajectory screenshots
 // The caller's environment (AB_OPENCODE, AB_MODEL, AB_PERMITTED_PROVIDER, AB_CODEMODE, AB_BRIDGE_EXE, AB_EXTENSION_DIR,
 // AB_GLOBAL_CONFIG, AB_MODEL_TIMEOUT_MS) passes through unchanged; the model and provider are never printed or written.
 import { spawn, execFileSync } from 'node:child_process';
@@ -22,7 +23,7 @@ import { identifyActor, resumeActor } from './run-identity.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests/agent/live/sample-100.json] [--reserve N] [--reuse <earlier probe dir>]   (model-free; writes probe.json and set.json)
-       node tests/agent/live/run-live.mjs --label <name> (--set <set.json> | --sample <manifest>) [--limit N] [--parallel P] [--judge]
+       node tests/agent/live/run-live.mjs --label <name> (--set <set.json> | --sample <manifest>) [--limit N] [--parallel P] [--judge | --metrics-only]
        node tests/agent/live/run-live.mjs --resume <dir> [--judge]     (runs the tasks without result.json, then judges)
        node tests/agent/live/run-live.mjs --resume <dir> --judge-only  (judges only)`;
 let options;
@@ -135,6 +136,8 @@ if (options.resume) {
   plan = await readJson(join(dir, 'run.json'));
   if (!plan) fail('No run.json in ' + dir);
   if (plan.source?.commit !== SOURCE.commit) fail('Cannot resume a run from a different task revision.');
+  if (options.metricsOnly && !plan.metricsOnly) fail('Cannot switch an existing run to --metrics-only. Use a new label.');
+  if (plan.metricsOnly && options.judge) fail('Cannot judge a metrics-only run.');
   const saved = plan.actor ?? await readJson(join(dir, 'live.json'));
   if (!saved?.builds?.bridge?.sha256) console.warn('Legacy run without build hashes. Only previously recorded fields can be checked.');
   // A legacy interruption may have left task results but no aggregate. Do not
@@ -150,7 +153,7 @@ if (options.resume) {
   if (!Array.isArray(list?.tasks) || list.source?.commit !== SOURCE.commit) fail('Not a task set or sample manifest of the pinned task list: ' + file);
   const tasks = list.tasks.slice(0, options.limit ?? undefined).map(({ taskId, level, replaces }) => ({ taskId, level, ...(replaces ? { replaces } : {}) }));
   actor = await currentActor();
-  plan = { label: options.label, source: SOURCE, actor, ...(options.set ? { set: file } : { sample: basename(file) }), seed: list.seed ?? null, limit: options.limit, startedAt: new Date().toISOString(), tasks,
+  plan = { label: options.label, source: SOURCE, actor, metricsOnly: options.metricsOnly, ...(options.set ? { set: file } : { sample: basename(file) }), seed: list.seed ?? null, limit: options.limit, startedAt: new Date().toISOString(), tasks,
     // Originals the probe found blocked or unreachable: reported apart, never as model failures.
     replaced: (list.replaced ?? []).filter(r => !options.limit || tasks.some(t => t.replaces === r.taskId)), shortfall: options.limit ? {} : list.shortfall ?? {} };
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -172,7 +175,7 @@ async function runTask({ taskId, level }) {
   console.log(`task ${taskId} (${level}): started`);
   const output = join(ROOT, 'tests/e2e/.artifacts', basename(dir), taskId);
   const { code } = await runBrowserTest(['--config', 'agent-live.config.ts', '--output', output],
-    { ...process.env, AB_LIVE_TASK_FILE: taskFile, AB_LIVE_RESULT_DIR: taskDir, AB_MODEL_TIMEOUT_MS: process.env.AB_MODEL_TIMEOUT_MS ?? '600000' }, join(taskDir, 'playwright.log'));
+    { ...process.env, AB_LIVE_METRICS_ONLY: plan.metricsOnly ? '1' : '0', AB_LIVE_TASK_FILE: taskFile, AB_LIVE_RESULT_DIR: taskDir, AB_MODEL_TIMEOUT_MS: process.env.AB_MODEL_TIMEOUT_MS ?? '600000' }, join(taskDir, 'playwright.log'));
   const result = await readJson(join(taskDir, 'result.json'));
   console.log(`task ${taskId}: ${!result ? 'no result.json (see playwright.log; --resume retries it)' : result.notExecutable ? 'site did not load' : 'ran'}${result?.blockedDuringRun ? ' - blocked during run: ' + result.blockedDuringRun.reason : ''}${result?.stopReason ? ' - ' + redact(result.stopReason).slice(0, 160) : ''} (exit ${code})`);
   if (result && !result.notExecutable) return result.stopReason ?? null;
@@ -205,7 +208,7 @@ for (const { taskId } of plan.tasks) {
 const replaced = plan.replaced ?? [];
 const summary = summarizeLive(entries, replaced);
 const live = { label: plan.label, source: plan.source, set: plan.set ?? null, sample: plan.sample ?? null, seed: plan.seed, limit: plan.limit, startedAt: plan.startedAt, writtenAt: new Date().toISOString(),
-  judge: { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true, attachLimit: ATTACH_LIMIT }, ...actor,
+  metricsOnly: Boolean(plan.metricsOnly), judge: plan.metricsOnly ? null : { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true, attachLimit: ATTACH_LIMIT }, ...actor,
   replaced, shortfall: plan.shortfall ?? {}, missing, summary, tasks: entries };
 await writeFile(join(dir, 'live.json'), recordJson(live), { mode: 0o600 });
 console.log(redact(renderLive(summary)));
