@@ -161,7 +161,7 @@ test('summary counts by level, keeps blocked and errors in the denominator and a
 });
 
 test('driver arguments: a plain label, bounded limit and parallel, judge alone needs resume', () => {
-  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, metricsOnly: false, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
+  assert.deepEqual(parseLiveArgs(['--label', 'r1']), { probe: false, metricsOnly: true, label: 'r1', sample: 'tests/agent/live/sample-100.json', set: null, limit: null, parallel: 1, resume: null, judge: false, judgeOnly: false });
   assert.deepEqual(parseLiveArgs(['--label', 'r1', '--limit', '3', '--parallel', '2', '--judge']).limit, 3);
   assert.equal(parseLiveArgs(['--resume', '/x/live-r1-1']).resume, '/x/live-r1-1');
   assert.equal(parseLiveArgs(['--resume', '/x', '--judge']).judge, true);
@@ -246,4 +246,23 @@ test('consecutive model transport failures pause live dispatch even without HTTP
   for (const done of [null, 'Run deadline exceeded', 'Model/API request failed (HTTP 400); further runs stopped']) {
     assert.equal(await runLivePool([reset, done, reset], 1, async reason => reason), null);
   }
+});
+
+test('a new metrics run may pre-register goals, but resume uses the saved ones',()=>{
+  assert.equal(parseLiveArgs(['--metrics-only','--label','fresh','--goals','criteria.json']).goals,'criteria.json');
+  for(const args of [['--label','old','--judge'],['--probe'],['--resume','/dir','--metrics-only']]) {
+    assert.throws(()=>parseLiveArgs([...args,'--goals','criteria.json']),/--goals/);
+  }
+});
+
+test('new measurements skip screenshots by default; legacy image capture is opt-in',()=>{
+  const run=(...args)=>parseLiveArgs(['--label','sample',...args]);
+  assert.equal(run().metricsOnly,true);
+  assert.equal(run('--goals','rules.json').metricsOnly,true);
+  assert.equal(run('--judge').metricsOnly,false);
+  assert.equal(run('--record-images').metricsOnly,false);
+  assert.throws(()=>run('--record-images','--metrics-only'));
+  assert.throws(()=>run('--record-images','--goals','x'));
+  assert.throws(()=>parseLiveArgs(['--resume','/x','--record-images']));
+  assert.throws(()=>parseLiveArgs(['--probe','--record-images']));
 });

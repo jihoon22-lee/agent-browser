@@ -18,12 +18,13 @@ import { SOURCE, DEFAULT_DEST, LEVELS } from './tasks.mjs';
 import { probeList, classifyVisit, buildSet } from './probe-lib.mjs';
 import { redactor } from '../suite-lib.mjs';
 import { assertNeutralPath } from '../runner-v2.mjs';
+import { validateGoals, verifyDirectory } from './checkpoints.mjs';
 import { ATTACH_LIMIT } from './judge.mjs';
 import { identifyActor, resumeActor } from './run-identity.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const usage = `Usage: node tests/agent/live/run-live.mjs --probe [--sample tests/agent/live/sample-100.json] [--reserve N] [--reuse <earlier probe dir>]   (model-free; writes probe.json and set.json)
-       node tests/agent/live/run-live.mjs --label <name> (--set <set.json> | --sample <manifest>) [--limit N] [--parallel P] [--judge | --metrics-only]
+       node tests/agent/live/run-live.mjs --label <name> (--set <set.json> | --sample <manifest>) [--limit N] [--parallel P] [--goals <json> | --record-images | --judge]
        node tests/agent/live/run-live.mjs --resume <dir> [--judge]     (runs the tasks without result.json, then judges)
        node tests/agent/live/run-live.mjs --resume <dir> --judge-only  (judges only)`;
 let options;
@@ -152,8 +153,12 @@ if (options.resume) {
   const list = await readJson(file);
   if (!Array.isArray(list?.tasks) || list.source?.commit !== SOURCE.commit) fail('Not a task set or sample manifest of the pinned task list: ' + file);
   const tasks = list.tasks.slice(0, options.limit ?? undefined).map(({ taskId, level, replaces }) => ({ taskId, level, ...(replaces ? { replaces } : {}) }));
+  const goals = options.goals ? await readJson(resolve(options.goals)) : undefined;
+  if (options.goals) {
+    try { validateGoals(tasks, goals); } catch (error) { fail(error.message); }
+  }
   actor = await currentActor();
-  plan = { label: options.label, source: SOURCE, actor, metricsOnly: options.metricsOnly, ...(options.set ? { set: file } : { sample: basename(file) }), seed: list.seed ?? null, limit: options.limit, startedAt: new Date().toISOString(), tasks,
+  plan = { goals, label: options.label, source: SOURCE, actor, metricsOnly: options.metricsOnly, ...(options.set ? { set: file } : { sample: basename(file) }), seed: list.seed ?? null, limit: options.limit, startedAt: new Date().toISOString(), tasks,
     // Originals the probe found blocked or unreachable: reported apart, never as model failures.
     replaced: (list.replaced ?? []).filter(r => !options.limit || tasks.some(t => t.replaces === r.taskId)), shortfall: options.limit ? {} : list.shortfall ?? {} };
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -207,11 +212,13 @@ for (const { taskId } of plan.tasks) {
 }
 const replaced = plan.replaced ?? [];
 const summary = summarizeLive(entries, replaced);
-const live = { label: plan.label, source: plan.source, set: plan.set ?? null, sample: plan.sample ?? null, seed: plan.seed, limit: plan.limit, startedAt: plan.startedAt, writtenAt: new Date().toISOString(),
+const checkpoints = plan.metricsOnly ? await verifyDirectory(dir) : undefined;
+const live = { checkpoints, label: plan.label, source: plan.source, set: plan.set ?? null, sample: plan.sample ?? null, seed: plan.seed, limit: plan.limit, startedAt: plan.startedAt, writtenAt: new Date().toISOString(),
   metricsOnly: Boolean(plan.metricsOnly), judge: plan.metricsOnly ? null : { method: 'WebJudge (Online-Mind2Web), ported', model: 'permitted/model', includeAnswer: true, attachLimit: ATTACH_LIMIT }, ...actor,
   replaced, shortfall: plan.shortfall ?? {}, missing, summary, tasks: entries };
 await writeFile(join(dir, 'live.json'), recordJson(live), { mode: 0o600 });
 console.log(redact(renderLive(summary)));
+if (checkpoints) console.log('Local checkpoints: ' + JSON.stringify(checkpoints));
 if (missing.length) console.log('Without result.json (rerun with --resume): ' + missing.join(', '));
 console.log('Summary: ' + join(dir, 'live.json'));
 if (paused) {

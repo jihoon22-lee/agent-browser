@@ -290,8 +290,8 @@ node tests/agent/live/judge.mjs --run tests/agent/results/live/<run>/<task> --op
 `agent-live.spec.ts`는 시작 URL을 30초 안에 열고, 열리지 않으면 모델을 부르지 않고 `notExecutable`로 남긴다.
 열리면 `run-agent.mjs --live-task <파일> --tab-id <탭>`을 실행한다. live 모드는 fixture 단계와 채점을 건너뛰고,
 영어 프롬프트(과제, 열린 탭, 고정 규칙)를 허용된 모델에만 보낸다. 하네스는 Bridge timeline을 0.5초마다 읽는다.
-단계·호출·토큰·오류·조건 충족 여부만 측정할 때는 `--metrics-only`를 쓴다. 브라우저 조작용 모델은 사용하지만, 판정용 모델을 부르지 않고 하네스가 화면을 찍거나 저장하지 않는다. 이 실행을 재개하면 같은 방식이 유지된다.
-이미지 판정을 별도로 비교하려면 새 실행에서 `--metrics-only` 대신 `--judge`를 쓴다. 두 옵션을 모두 생략하면 나중에 이미지 판정을 할 수 있도록 기록만 한다. 이미지 기록을 켜면 새 브라우저 도구 호출이 보일 때 해당 작업 탭을 JPEG로 찍는다. 과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
+새 실행은 기본적으로 `--metrics-only`다. 브라우저 조작에는 모델을 쓰지만 하네스가 화면을 찍거나 판정 모델을 부르지 않는다. 이 실행을 재개하면 같은 방식이 유지된다.
+이미지 판정을 별도로 비교하려면 새 실행에서 `--metrics-only` 대신 `--judge`를 쓴다. `--record-images`는 나중에 이미지 판정을 할 수 있도록 기록만 한다. 이미지 기록을 켜면 새 브라우저 도구 호출이 보일 때 해당 작업 탭을 JPEG로 찍는다. 과제당 최대 40장이고 직전과 같은 이미지는 건너뛴다. 하네스는 사이트를 클릭하거나 입력하지 않는다.
 
 측정 전에 모델 없이 시작 페이지 도달 여부를 한 번 확인하고, 두 측정 arm이 함께 쓸 과제 집합을 고정한다.
 `--probe`는 표본 100개와 level별 seeded 예비 과제(기본 max(5, quota/2))를 같은 격리 Chromium(같은 실행 옵션, extension 포함)으로
@@ -341,6 +341,34 @@ node tests/agent/live/run-live.mjs --resume tests/agent/results/live-<label>-<st
 `live.json`에는 실제로 쓴 빌드(`builds`: Bridge 경로와 `--version`, extension 경로와 manifest 버전)가 남는다.
 표에는 level별 성공·실패·`blockedDuringRun`·`notExecutable`·판정 오류, 모델 step·Bridge 호출·토큰·시간의 중앙값 [최소-최대]가 들어간다.
 같은 과제에 대해 aside가 공개한 자체 결과(성공 수, 시간 중앙값)도 비교 열로 붙인다.
+
+### 중간 조건과 최종 상태를 직접 확인하기
+
+새 실행은 `live.json`의 `checkpoints`에 입력·선택·대기 조건의 충족, 불충족, 확인 불가, 미실행 횟수를 기록한다. 같은 도구 이벤트가 반복되면 마지막 상태를 쓰고, 묶음은 도구 이름과 단계 번호가 맞는 실행 결과만 확인한다. 명시한 조건이 없는 시간 대기, 일반적인 화면 변경과 모델의 완료 문구에는 점수를 주지 않는다. 단계별 조건은 에이전트가 도구에 요청한 것이므로 원래 과제의 성공 여부와 구분한다.
+
+전체 과제 판정에 필요한 목표를 알고 있으면 새 실행에 `--goals <JSON 파일>`을 추가한다. 과제 ID를 키로 하는 객체를 준비한다. 다음은 합성 예제다. 실제 과제의 목표 파일은 `tests/agent/results/` 아래에만 둔다.
+
+```json
+{
+  "example": {
+    "steps": [
+      {"tool": "browser_select", "input": {"find": "알림", "checked": true}, "verified": {"matches": true, "checked": true}, "once": true}
+    ],
+    "final": {"url": "https://example.invalid/settings", "element": {"role": "checkbox", "name": "알림", "checked": true}},
+    "answer": "알림 켜짐"
+  }
+}
+```
+
+- `steps`는 선택 사항이다. 주어진 순서대로 응답 하나를 한 번씩만 대조한다. `input`과 `verified`에는 일치해야 할 필드만 지정한다. `once`가 참이면 같은 인수 조건으로 성공한 호출이 두 번 이상일 때 실패다.
+- `final.url`은 정확히 일치해야 한다. `final.element`를 지정하면 마지막 변경 뒤 관찰한 최상위 문서에서 역할과 이름이 일치하는 유일한 요소의 `value`나 `checked`를 비교한다. 필터링한 목록, 잘린 목록, 응답이 누락된 경우에는 성공을 확정하지 않는다. `answer`는 선택 사항이며 공백을 양 끝에서 제거한 최종 답변과 비교한다.
+- 사전 목표는 실행 전 `run.json`에 저장한다. `--resume`으로 바꿀 수 없다. 목표가 없는 정상 실행은 `unscored`, 실행 중단이나 불충분한 증거는 `unknown`으로 남는다. 화면 상태로 서버 저장까지 판정할 수 없을 때는 합성 사이트의 저장 로그와 최종 데이터를 검사한다.
+
+이미 저장된 기록은 브라우저와 모델 없이 다음 명령으로 재검사한다. 기존 기록에 뒤늦게 `--goals`를 지정하면 결과에 `retrospective`로 표시하며 사전 목표와 섞지 않는다.
+
+```bash
+node tests/agent/live/checkpoints.mjs --run "$RUN_DIR"
+```
 
 ### 반복 실행 비교
 

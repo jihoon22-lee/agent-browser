@@ -27,7 +27,7 @@ test('one live Online-Mind2Web task on an isolated browser',async()=>{
   const secrets=[model,model.slice(model.indexOf('/')+1)].filter(v=>v.length>1).sort((a,b)=>b.length-a.length);
   const redact=(text:string)=>secrets.reduce((s,v)=>s.split(v).join('[model]'),text);
   const trajectory=join(out,'trajectory');
-  const metricsOnly=process.env.AB_LIVE_METRICS_ONLY==='1';
+  const metricsOnly=process.env.AB_LIVE_METRICS_ONLY!=='0';
   if(!metricsOnly)await mkdir(trajectory,{recursive:true,mode:0o700});
   const base={metricsOnly,taskId:task.taskId,level:task.level,website:task.website,task:task.task};
   const save=(value:object)=>writeFile(join(out,'result.json'),redact(JSON.stringify(value,null,2))+'\n',{mode:0o600});

@@ -36,7 +36,14 @@ test('live CLI refuses mixed actor builds and preserves actor metadata when only
   const env = { ...process.env, TMPDIR: root, AB_BRIDGE_EXE: bridge, AB_EXTENSION_DIR: extension, AB_OPENCODE: bridge,
     AB_MODEL: 'synthetic/sha256', AB_PERMITTED_PROVIDER: 'synthetic', AB_CODEMODE: 'off', AB_MODEL_TIMEOUT_MS: '600000' };
   const run = (args, extra) => exec(process.execPath, [join(agent, 'live/run-live.mjs'), ...args], { cwd: root, env: { ...env, ...extra } });
-  await run(['--label', 'trial', '--set', set]);
+  await run(['--label', 'local', '--set', set]);
+  const local = join(results, (await readdir(results)).find(name => name.startsWith('live-local-')));
+  const direct = JSON.parse(await readFile(join(local, 'live.json'), 'utf8'));
+  assert.equal(direct.metricsOnly, true);
+  assert.equal(direct.judge, null);
+  assert.equal(direct.checkpoints.criteria, 'none');
+  await assert.rejects(run(['--resume', local, '--judge-only']), /Cannot judge a metrics-only run/);
+  await run(['--label', 'trial', '--set', set, '--record-images']);
   const dir = join(results, (await readdir(results)).find(name => name.startsWith('live-trial-')));
   const plan = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8'));
   assert.match(plan.actor.builds.extension.sha256, /^[a-f0-9]{64}$/);
@@ -52,6 +59,7 @@ test('live CLI refuses mixed actor builds and preserves actor metadata when only
 
   // A pre-hash run can have a completed task but no summary if it was interrupted.
   delete plan.actor;
+  delete plan.metricsOnly;
   plan.tasks = [{ taskId: 'old', level: 'easy' }];
   await writeFile(set, JSON.stringify({ source: SOURCE, tasks: plan.tasks }));
   await writeFile(join(dir, 'run.json'), JSON.stringify(plan));
