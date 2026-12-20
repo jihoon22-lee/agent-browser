@@ -65,7 +65,9 @@ function handler(req, res) {
     try {
       let data = await readFile(join(siteDir, rel));
       if (extname(rel) === ".html") pages.push({ path: url.pathname, search: url.search, at: Date.now() });
-      const injected = rel.startsWith("bench/") && extname(rel) === ".html" ? pageData(bench, rel.replaceAll("\\", "/"), url) : null;
+      // normalize() returns native paths. The fixture router uses URL separators.
+      const route = rel.replaceAll("\\", "/");
+      const injected = route.startsWith("bench/") && extname(route) === ".html" ? pageData(bench, route, url) : null;
       if (injected) data = String(data).replace("<!--BENCH-->", `<script>window.BENCH=${JSON.stringify(injected).replace(/</g, "\\u003c")};</script>`);
       // A cross-origin-isolated page: COEP require-corp by default, credentialless with ?coep=credentialless.
       const isolated = rel === "picker-coep.html" ? { "cross-origin-embedder-policy": url.searchParams.get("coep") === "credentialless" ? "credentialless" : "require-corp", "cross-origin-opener-policy": "same-origin" } : {};
