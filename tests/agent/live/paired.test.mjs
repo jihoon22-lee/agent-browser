@@ -6,6 +6,24 @@ const row=(taskId,won,patch={})=>({taskId,level:taskId==='private-a'?'easy':'har
   blocked:false,metrics:{tokens:won?15:35,modelSteps:won?1:3,bridgeCalls:2,elapsedSec:1},...patch});
 const a=row('private-a',true), b=row('private-b',false);
 
+test('paired measurements need no image verdict and do not imply task success',()=>{
+  const raw=(item,steps,patch={})=>({...item,status:'unjudged',metrics:{modelSteps:steps},...patch});
+  const base=[[raw(a,10),raw(b,6)],[raw(a,5),raw(b,3)]];
+  const next=[[raw(b,9,{stop:'timeout'}),raw(a,8,{status:'error'})],
+    [raw(a,1,{stop:'provider'}),raw(b,2,{status:'missing'})]];
+  const report=compareRounds(base,next);
+  assert.deepEqual(report.pairedMetrics.recorded.modelSteps,
+    {n:2,baseMedian:8,candidateMedian:8.5,medianDelta:0.5,lower:1,equal:0,higher:1});
+  assert.equal(report.paired.n,0);
+  assert.equal(report.pairedMetrics.eligible.modelSteps.n,0);
+  assert.equal(report.pairedMetrics.recorded.tokens.n,0);
+  assert.equal(report.candidate.all.judged,0);
+  for(const status of ['notExecutable','missing']){
+    assert.equal(compareRounds([[{...a,status}]],[[a]]).pairedMetrics.recorded.tokens.n,0);
+  }
+  assert.equal(compareRounds([[{...a,stop:'runner'}]],[[a]]).pairedMetrics.recorded.tokens.n,0);
+});
+
 test('pairs by task and round; excludes provider interruptions, never timeouts or a blocked verdict',()=>{
   const base=[[a,b],[a,{...b,stop:'timeout',blocked:true}]];
   const next=[[{...b,status:'success'},{...a,status:'failure',stop:'provider'}],[a,b]];
