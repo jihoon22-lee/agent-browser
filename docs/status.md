@@ -2,6 +2,14 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.10.0 개발 중 (2026-12-21)
+
+[단일 릴리스 계획](plans/0100.md). v0.9.5 게시 ZIP과 Pi 1.10.0·OMP 19.8.0·OpenCode 2.6.3의 공식 Windows x64 파일을 각 GitHub Release 자산 SHA-256과 대조했다.
+
+- 격리한 Windows 네이티브와 WSL에서 실제 Pi와 OMP에 로컬 합성 응답·시험용 stdio MCP 서버를 연결했다. Pi는 세션 확장 등록과 직접 노출로 `mcp__agentbrowser__browser_tabs`를 호출했다. 도구 인수와 progressToken만 왔고 OpenCode 세션 정보는 없었다.
+- OMP는 기본 설정에서 시험 도구가 명령 목록에만 있었다. 실행별 설정으로 `tools.commands`와 내장 브라우저를 끄니 `mcp__agentbrowser_browser_tabs`가 모델의 직접 호출 목록에 표시되고 도구 응답이 전달됐다. 두 환경에서 별도 `--session-dir`로 만든 대화는 ACP close 후 load가 실패했다. 기본 저장 위치에서는 생성·닫기·재개가 성공했다. 이는 합성 프로토콜 확인으로 제품의 실제 브라우저 검증은 별도로 수행한다.
+- 기존 프로필의 하네스 기본값과 다른 하네스로 설정이 넘어가는 경우를 검사하는 Rust 테스트 두 건이 수정 전 실패했다. Linux에서 프로필 테스트 6건이 수정 후 통과했다.
+
 ## v0.9.5 — 게시 및 이 PC 운영 배포 완료 (2026-12-20)
 
 [PR #101](https://github.com/jihoon22-lee/agent-browser/pull/101)을 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/79bff9bfae2abb01dcaeb07222e678513f408076)하고 `79bff9bfae2abb01dcaeb07222e678513f408076`에 주석 태그를 붙였다. [v0.9.5](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.9.5)를 한국 시각 2026-12-20 19:46:04에 최신 릴리스로 한 번 게시했다.

@@ -2,6 +2,21 @@ use crate::rpc::{ErrorCode, Retry, RpcError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Harness {
+    #[default]
+    OpenCode,
+    Pi,
+    Omp,
+}
+
+impl Harness {
+    pub fn opencode(&self) -> bool {
+        *self == Self::OpenCode
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -16,6 +31,9 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub kind: Kind,
+    // Keep OpenCode profiles readable by previous installers on rollback.
+    #[serde(default, skip_serializing_if = "Harness::opencode")]
+    pub harness: Harness,
     pub directory: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable: Option<String>,
@@ -45,6 +63,17 @@ pub(crate) fn is_loopback_host(host: Option<&str>) -> bool {
 
 impl Profile {
     pub fn validate(&self) -> Result<(), RpcError> {
+        if !self.harness.opencode()
+            && (self.kind == Kind::External
+                || self.port.is_some()
+                || self.base_url.is_some()
+                || self.username.is_some()
+                || self.password.is_some())
+        {
+            return Err(invalid(
+                "Pi and OMP require a Windows or WSL executable without HTTP server fields",
+            ));
+        }
         if self.id.is_empty()
             || self.id.len() > 64
             || !self
@@ -104,6 +133,7 @@ impl Profile {
                     "AGENT_BROWSER_RUNTIME_ID",
                     "AGENT_BROWSER_RUNTIME_OWNER",
                     "AGENT_BROWSER_PROFILE_ENV_KEYS",
+                    "AGENT_BROWSER_MCP",
                     "OPENCODE_SERVER_PASSWORD",
                     "OPENCODE_SERVER_USERNAME",
                     "WSLENV",
@@ -134,7 +164,7 @@ impl Profile {
             }
             Kind::Windows => {
                 let executable = self.executable.as_deref().ok_or_else(|| {
-                    invalid("Specify the path to OpenCode for Windows (.exe, .cmd or .bat)")
+                    invalid("Specify the Windows executable path (.exe, .cmd or .bat)")
                 })?;
                 #[cfg(windows)]
                 if !std::path::Path::new(executable).is_absolute()
@@ -210,6 +240,7 @@ impl Profile {
     pub fn summary(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}));
         if let Some(object) = value.as_object_mut() {
+            object.insert("harness".into(), serde_json::json!(self.harness));
             object.remove("password");
             object.remove("env");
             object.insert(
@@ -234,6 +265,9 @@ impl Profile {
     }
 
     pub fn preserve_secrets(&mut self, old: &Profile) {
+        if self.harness != old.harness {
+            return;
+        }
         // A password belongs to one server: never carry it to another kind, origin or user.
         let same_server =
             self.kind == old.kind && self.base_url == old.base_url && self.username == old.username;
@@ -250,6 +284,53 @@ impl Profile {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn missing_harness_is_opencode_and_stdio_profiles_have_no_http_fields() {
+        let mut data = json!({"id":"work","name":"Work","kind":"wsl","directory":"/w","distribution":"Test","executable":"/bin/code"});
+        let legacy: Profile = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(legacy.summary()["harness"], "opencode");
+        assert!(
+            serde_json::to_value(legacy)
+                .unwrap()
+                .get("harness")
+                .is_none()
+        );
+        for harness in ["pi", "omp"] {
+            data["harness"] = json!(harness);
+            let profile: Profile = serde_json::from_value(data.clone()).unwrap();
+            profile.validate().unwrap();
+            assert_eq!(profile.summary()["harness"], harness);
+            for patch in [
+                json!({"port":5000}),
+                json!({"username":"foo"}),
+                json!({"password":"bar"}),
+                json!({"baseUrl":"https://example.org","kind":"external"}),
+                json!({"env":{"agent_browser_mcp":"bad"}}),
+            ] {
+                let mut bad = data.clone();
+                bad.as_object_mut()
+                    .unwrap()
+                    .extend(patch.as_object().unwrap().clone());
+                assert!(
+                    serde_json::from_value::<Profile>(bad)
+                        .unwrap()
+                        .validate()
+                        .is_err()
+                );
+            }
+        }
+        data["harness"] = json!("unknown");
+        assert!(serde_json::from_value::<Profile>(data).is_err());
+    }
+
+    #[test]
+    fn credentials_do_not_migrate_to_a_different_harness() {
+        let old: Profile = serde_json::from_value(json!({"id":"work","name":"Work","kind":"wsl","directory":"/w","distribution":"Test","executable":"/bin/code","env":{"USER_KEY":"sensitive"}})).unwrap();
+        let mut changed: Profile = serde_json::from_value(json!({"id":"work","name":"Work","kind":"wsl","directory":"/w","distribution":"Test","harness":"pi","executable":"/bin/pi"})).unwrap();
+        changed.preserve_secrets(&old);
+        assert!(changed.env.is_none());
+    }
 
     #[test]
     fn profile_summary_never_contains_secret_values_and_partial_save_keeps_them() {

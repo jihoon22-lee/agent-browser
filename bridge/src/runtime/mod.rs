@@ -283,8 +283,13 @@ impl Manager {
             if let Some(old) = config.profiles.get(&profile.id) {
                 profile.preserve_secrets(old);
                 // Another OpenCode installation may be another version: its recorded one no longer applies.
-                if (old.kind, &old.executable, &old.distribution)
-                    != (profile.kind, &profile.executable, &profile.distribution)
+                if (old.harness, old.kind, &old.executable, &old.distribution)
+                    != (
+                        profile.harness,
+                        profile.kind,
+                        &profile.executable,
+                        &profile.distribution,
+                    )
                 {
                     config.api_versions.remove(&profile.id);
                 }
