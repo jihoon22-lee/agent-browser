@@ -116,3 +116,40 @@ test('task scoring adds the clean exit, uses only the final text, and keeps note
   assert.deepEqual(scores.tools, { success: false, passed: 0, total: 0 });
   assert.equal(scoreTaskRun({ task, params, events, fixtureLog, finalTabs: tabs([]), exitCode: 1, initialTabId: 7, fixtureUrl }).model.success, false);
 });
+
+test('an earlier guess cannot substitute for the final answer after a tool call',()=>{
+  const task=TASKS['inbox-track'], params=task.params(2);
+  const fixtureLog={events:[ev('track',{no:params.trackingNo})]};
+  const events=[{type:'text',part:{text:params.status+' '+params.date}},
+    {type:'tool_use',part:{partID:'read',tool:'browser_browser_snapshot',state:{status:'completed',output:'{}'}}},
+    {type:'text',part:{text:'배송 상태를 확인하지 못했습니다.'}}];
+  assert.equal(scoreTaskRun({task,params,events,fixtureLog,exitCode:0}).model.success,false);
+});
+
+test('invoice, price and date checks reject partial numbers and conflicting years',()=>{
+  const id='order-form', task=TASKS[id], p=task.params(4);
+  const order=ev('order',p,{orderNo:'B4-1023'});
+  for(const text of ['B4-10234','XB4-1023','B4-1023A'])
+    assert.equal(task.score(base(id,4,{fixtureLog:{events:[order]},finalText:text})).checks.orderNumber,false);
+  assert.equal(task.score(base(id,4,{fixtureLog:{events:[order]},finalText:'주문번호 B4-1023입니다.'})).checks.orderNumber,true);
+  assert.equal(hasAmount('12,000.50원',12000),false);
+  assert.equal(hasDate('2027-03-050','2027-03-05'),false);
+  assert.equal(hasDate('2028년 3월 5일','2027-03-05'),false);
+  assert.equal(hasDate('2027년 03월 05일','2027-03-05'),true);
+});
+
+test('an extra non-matching board row or missing write evidence invalidates collection',()=>{
+  const id='board-collect',t=TASKS[id],p=t.params(6);
+  const finalText=p.numbers.join(', ')+' / 합계 '+p.sum+'원';
+  assert.equal(pass(t.score(base(id,6,{finalText:p.otherNumbers[0]+', '+finalText}))),false);
+  assert.equal(pass(t.score(base(id,6,{finalText,fixtureLog:null}))),false);
+  assert.equal(pass(t.score(base(id,6,{finalText}))),true);
+});
+
+test('the detail price is a complete amount, not a suffix of a more expensive item',()=>{
+  const summaryCorrect=price=>TASKS['search-detail'].score(base('search-detail',4,{
+    finalText:'에이전트 브라우저, '+price+'원, 비고 a | b, c'
+  })).checks.summaryCorrect;
+  assert.equal(summaryCorrect('112,000'),false);
+  assert.equal(summaryCorrect('12000'),true);
+});
