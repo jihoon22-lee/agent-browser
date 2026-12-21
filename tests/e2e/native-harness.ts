@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir,writeFile } from "node:fs/promises";
+import { mkdir,writeFile,copyFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
@@ -9,8 +9,8 @@ import { ROOT, type World } from "./harness";
 import type { ToolOutcome } from "./mcp-driver";
 
 export const linux=(path:string)=>"/mnt/"+path[0].toLowerCase()+path.slice(2).replaceAll("\\","/");
-type RecordLine = {id:number;port:number;tools:string[];result?:ToolOutcome;request?:string;unparsed?:string};
-export async function setupHarness(world:World,name:string,wsl:boolean) {
+type RecordLine = {id:number;model:string;port:number;tools:string[];result?:ToolOutcome;request?:string;unparsed?:string};
+export async function setupHarness(world:World,name:string,wsl:boolean, flags:{question?:boolean;selection?:boolean}={}) {
   const profileId=name+(wsl?"-wsl":"-win"),distribution=process.env.AB_DISTRO || "Ubuntu";
   const executable=process.env[(wsl?"AB_WSL_":"AB_WIN_")+name.toUpperCase()];
   if(!executable)throw Error("Set a test-only "+profileId+" executable");
@@ -52,45 +52,59 @@ export async function setupHarness(world:World,name:string,wsl:boolean) {
     }else{
       env.PI_CODING_AGENT_DIR=path("agent");
       const models={providers:{fixture:{baseUrl:baseURL,api:"openai-completions",apiKey:"synthetic",models:[{id:"fixture",name:"Fixture",reasoning:true,contextWindow:128000,maxTokens:4096,input:["text","image"]}]}}};
+      if(flags.selection)models.providers.fixture.models.push({...models.providers.fixture.models[0],name:"Second",id:"second"});
       await save("agent/models."+(name==="pi"?"json":"yml"),models);
+      if(name==="pi"&&flags.question){
+        await mkdir(join(dir,"agent","extensions"),{recursive:true});
+        await copyFile(join(ROOT,"tests","fixtures","pi-question.mjs"),join(dir,"agent","extensions","question.ts"));
+      }
       if(name==="pi")await save("agent/settings.json",{defaultProvider:"fixture",defaultModel:"fixture"});
     }
     await world.admin("profile.save",{profile:{id:profileId,name:profileId,harness:name,kind:wsl?"wsl":"windows",directory:path("project"),executable,...(wsl?{distribution}:{}),env},makeDefault:true});
     const begin=performance.now();
     const info=await world.admin("runtime.ensure",{profileId});
     expect(info.state,info.error).toBe("ready");
-    console.log("Harness connected",profileId,info.version,Math.round(performance.now()-begin),"ms");
+    const startupMs=Math.round(performance.now()-begin);
+    console.log("Harness connected",profileId,info.version,startupMs,"ms");
     await world.adminPage.evaluate(profileId=>(globalThis as any).chrome.storage.local.set({lastProfileId:profileId}),profileId);
     const panel=await world.context.newPage();
     await panel.setViewportSize({width:430,height:900});
     await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);
-    return {panel,profileId,info,close,next,send};
+    return {panel,profileId,info,close,next,send,startupMs,home:world.bridge.home,distribution,executable,wsl,work:path("project"),dir};
   }catch(e){await close();throw e;}
 }
 
 export type Harness = Awaited<ReturnType<typeof setupHarness>>;
 
-export async function startTurn(h:Harness,fixture:Page,prompt:string){
+export async function startTurn(h:Harness,fixture:Page,prompt:string,attachment?:{name:string;mimeType:string;buffer:Buffer}){
   const {panel}=h;
   await panel.getByRole("tab",{name:"세션",exact:true}).click();
   await panel.getByRole("button",{name:"새 세션",exact:true}).click();
   const input=panel.getByRole("textbox",{name:"메시지",exact:true});
   const marker="AB-FIXTURE-"+randomUUID();
   await input.fill(marker+" "+prompt);
+  if(attachment){
+    await panel.locator('input[type="file"][multiple]').setInputFiles(attachment);
+    await expect(panel.locator(".attachments")).toContainText(attachment.name);
+  }
   await fixture.bringToFront();
   // Dispatch without bringing the extension document to the foreground.
   await panel.getByRole("button",{name:"보내기",exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
   const sent=performance.now();
   let current=await h.next();
   const firstMs=performance.now()-sent, roundTrips:number[]=[];
-  const call=async(name:string,args:Record<string,unknown>):Promise<ToolOutcome>=>{
+  const invoke=async(name:string,args:Record<string,unknown>)=>{
     expect(current.request).toBe(marker);
-    const tools=current.tools.filter(n=>n.endsWith(name));
+    const tools=current.tools.filter(n=>n===name||n.endsWith("_"+name));
     expect(tools,"Tool not uniquely callable: "+name+" among "+current.tools.join(", ")).toHaveLength(1);
     const at=performance.now();
     h.send(current.id,{name:tools[0],args});
     current=await h.next();
     roundTrips.push(performance.now()-at);
+    return current;
+  };
+  const call=async(name:string,args:Record<string,unknown>):Promise<ToolOutcome>=>{
+    await invoke(name,args);
     if(!current.result)throw Error(name+" missing result: "+(current.unparsed??""));
     return current.result;
   };
@@ -98,5 +112,5 @@ export async function startTurn(h:Harness,fixture:Page,prompt:string){
     h.send(current.id,{text});
     await expect(panel.getByText(text,{exact:false}).last()).toBeVisible();
   };
-  return {call,finish,firstMs,roundTrips};
+  return {call,invoke,finish,firstMs,roundTrips,tools:current.tools};
 }

@@ -111,6 +111,7 @@ for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=
           result.catch(()=>{});
           await expect(card).toBeVisible({timeout:8000});
           await expect(card).toContainText("Delete draft");
+          if(decision==="no"&&process.env.AB_GUI_CAPTURE)await panel.screenshot({path:join(process.env.AB_GUI_CAPTURE,name+"-"+os+"-approval.png")});
           const pending=await world.admin("agent.state",scope);
           const questionId=pending.questions[0].id;
           expect(pending.questions[0].sessionID).toBe(sessionId);
@@ -214,6 +215,15 @@ if (!process.env.AB_HARNESSES || ["opencode","pi","omp"].every(n=>process.env.AB
         const oc=await start(await open("opencode"),"fourth");
         const all=[pi,a,b,oc];
         expect(new Set(all.map(item=>item.operationId)).size).toBe(4);
+        await oc.h.panel.getByRole("tab",{name:"세션",exact:true}).click();
+        const activeRows=oc.h.panel.getByRole("region",{name:"진행 중인 대화"});
+        await expect(activeRows.getByRole("button",{name:/열기$/})).toHaveCount(4);
+        if(process.env.AB_GUI_CAPTURE)await oc.h.panel.screenshot({path:join(process.env.AB_GUI_CAPTURE,"sessions-"+os+".png")});
+        await activeRows.getByRole("button",{name:/pi-.*열기$/}).click();
+        await expect(oc.h.panel.getByRole("button",{name:"실행 설정"})).toContainText(pi.h.profileId);
+        await oc.h.panel.getByRole("tab",{name:"세션",exact:true}).click();
+        await activeRows.getByRole("button",{name:/opencode-.*열기$/}).click();
+        await expect(oc.h.panel.getByRole("button",{name:"실행 설정"})).toContainText(oc.h.profileId);
         const storage=async()=>world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.get(["clientId","panelBrowserRequest"]));
         const {clientId,panelBrowserRequest}=await storage();
         expect(panelBrowserRequest.length).toBe(4);
@@ -255,6 +265,260 @@ if (!process.env.AB_HARNESSES || ["opencode","pi","omp"].every(n=>process.env.AB
         await Promise.allSettled(active.map(h=>h.close()));
         await world.stop();
       }
+    });
+  }
+}
+
+import { readFile } from "node:fs/promises";
+
+if(process.env.AB_TEST_DOWNLOADS==="1"){
+  for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
+    for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+      test(name+" "+os+" controls files, native input, frames and capture",async()=>{
+        const world=await startWorld();
+        let h: Harness | undefined;
+        try{
+          await world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.set({trustedInput:true,advancedBrowser:true}));
+          h=await setupHarness(world,name,os==="wsl");
+          const page=await world.open("pointer.html");
+          const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64");
+          const turn=await startTurn(h,page,"Use the attached image on this fixture.",{name:"a.png",mimeType:"image/png",buffer:png});
+          if(name!=="opencode")expect(turn.tools.some(t=>t.endsWith("browser_pointer"))).toBe(false);
+          const attached=await turn.call("browser_tabs",{action:"attach"});
+          const operationId=attached.operationId;
+          expect(operationId,JSON.stringify(attached.error)).toBeTruthy();
+          const ok=async(tool:string,args:Record<string,unknown>={})=>{
+            const result=await turn.call("browser_"+tool,{operationId,...args});
+            expect(result.ok,tool+" "+JSON.stringify(result.error)).toBe(true);
+            return result;
+          };
+          const ref=async(label:string,child=false)=>{
+            const snapshot=await ok("snapshot");
+            const frame=snapshot.data.frames.find((f:any)=>(!child||f.frameId!==0)&&f.elements.some((e:any)=>e.name===label));
+            expect(frame,"Could not find "+label).toBeTruthy();
+            return frame.elements.find((e:any)=>e.name===label).ref;
+          };
+          const other=await turn.call("browser_upload",{operationId,ref:await ref("사진 선택"),file:"other.png"});
+          expect(other.ok).toBe(false);
+          await expect(page.locator("#file-name")).toHaveText("파일 없음");
+          await ok("upload",{ref:await ref("사진 선택"),file:"a.png"});
+          await expect(page.locator("#file-name")).toHaveText("a.png image/png "+png.length);
+          await ok("navigate",{url:world.fixture.base+"/frames.html"});
+          await ok("click",{ref:await ref("프레임 버튼",true)});
+          await expect(page.frameLocator("#same").locator("#child")).toHaveText("눌림");
+          await ok("navigate",{url:world.fixture.base+"/advanced.html"});
+          const typed=await ok("fill",{ref:await ref("Native text"),text:"신뢰 입력🙂"});
+          expect(typed.verified?.trusted).toBe(true);
+          await expect(page.locator("#text")).toHaveValue("신뢰 입력🙂");
+          const shot=await ok("screenshot",{scope:"region",region:{x:10,y:20,width:200,height:100}});
+          expect(shot.data.geometry.imageWidth / shot.data.geometry.imageHeight).toBeCloseTo(2,1);
+          const pending=page.waitForEvent("download",{timeout:10000});
+          pending.catch(()=>{});
+          await ok("click",{ref:await ref("Download report")});
+          const download=await pending;
+          expect(await readFile((await download.path())!,"utf8")).toBe("synthetic test only");
+          const items=(await ok("downloads",{action:"list"})).data.downloads;
+          expect(items).toHaveLength(1);
+          expect(items[0].bound).toBe(false);
+          const downloadId=items[0].id;
+          expect((await turn.call("browser_downloads",{operationId,action:"status",downloadId})).ok).toBe(false);
+          const bound=await world.adminPage.evaluate(args=>(globalThis as any).chrome.runtime.sendMessage({kind:"download-bind",...args}),{operationId,downloadId});
+          expect(bound.ok).toBe(true);
+          expect((await ok("downloads",{action:"wait",downloadId,timeoutMs:5000})).data.complete).toBe(true);
+          const pdf=(await ok("downloads",{action:"savePdf"})).data;
+          const path=await world.adminPage.evaluate(async id=>(await (globalThis as any).chrome.downloads.search({id}))[0]?.filename,pdf.id);
+          const bytes=await readFile(path);
+          expect(bytes.subarray(0,5).toString()).toBe("%PDF-");
+          expect(bytes.length).toBe(pdf.size);
+          await turn.finish("첨부와 PDF 처리 완료");
+        }finally{await h?.close();await world.stop();}
+      });
+    }
+  }
+}
+
+for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=="opencode")) {
+  for (const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+    test(name+" "+os+" routes native questions and permissions to the panel",async()=>{
+      const world=await startWorld();
+      let h: Harness | undefined;
+      try {
+        h=await setupHarness(world,name,os==="wsl",{question:true});
+        const page=await world.open("quality.html");
+        const {panel,info,profileId}=h;
+        const scope={profileId,instance:info.instance};
+        const turn=await startTurn(h,page,"Ask for a synthetic answer.");
+        const form=panel.locator(".a2ui-form-card");
+        const request=name==="pi"?turn.invoke("fixture_question",{}):turn.invoke("ask",{html:'<form><label>시험 항목<input type="text" name="answer" required></label></form>'});
+        request.catch(()=>{});
+        await Promise.race([expect(form).toBeVisible(),request.then(reply=>{throw Error("Missing form "+reply.unparsed)})]);
+        const pending=(await world.admin("agent.state",scope)).questions[0];
+        await expect(world.admin("agent.reply",{...scope,questionId:pending.id,sessionId:"other",answer:{value:"not allowed"}})).rejects.toThrow();
+        await form.getByRole("textbox").fill("합성답변한번");
+        await form.getByRole("button",{name:"답변 제출"}).click();
+        expect((await request).unparsed).toContain("합성답변한번");
+        await expect(form).toHaveCount(0);
+        if(name==="omp"){
+          for(const allow of [false,true]){
+            const marker=allow?"synthetic_ok":"denied_fixture";
+            const call=turn.invoke("bash",{command:"echo "+marker});
+            call.catch(()=>{});
+            const card=panel.getByRole("article",{name:"권한 요청"});
+            await Promise.race([expect(card).toBeVisible(),call.then(reply=>{throw Error("Missing permission "+reply.unparsed)})]);
+            await expect(card).not.toContainText("이 규칙 기억");
+            await expect(card).not.toContainText("OpenCode");
+            await expect(card).toContainText(marker);
+            await card.getByRole("button",{name:allow?"한 번 허용":"거부"}).click();
+            const reply=await call;
+            if(allow)expect(reply.unparsed).toContain(marker);
+            else expect(reply.unparsed).toMatch(/denied|rejected|declined|cancelled/i);
+          }
+        }
+        await turn.finish("답변과 권한 처리 완료");
+      }finally{await h?.close();await world.stop();}
+    });
+  }
+}
+
+import {dirname,join} from "node:path";
+test("Options searches the selected Windows installation and explicit WSL distribution",async()=>{
+  const previous=process.env.PATH;
+  const names=(process.env.AB_HARNESSES??"opencode,pi,omp").split(",");
+  const platforms=(process.env.AB_PLATFORMS??"windows,wsl").split(",");
+  if(platforms.includes("windows")){
+    process.env.PATH=[...names.map(name=>dirname(process.env["AB_WIN_"+name.toUpperCase()]!)),previous].join(";");
+  }
+  const world=await startWorld().finally(()=>{process.env.PATH=previous;});
+  try{
+    const options=await world.context.newPage();
+    await options.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.options_page);
+    await options.setViewportSize({width:945,height:1010});
+    for(const os of platforms){
+      await options.getByLabel("실행 방식",{exact:false}).first().selectOption(os);
+      if(os==="wsl")await options.getByLabel("WSL 배포판").fill(process.env.AB_DISTRO??"Ubuntu");
+      for(const name of names){
+        await options.getByRole("combobox",{name:"하네스",exact:true}).selectOption(name);
+        const expected=process.env[(os==="wsl"?"AB_WSL_":"AB_WIN_")+name.toUpperCase()]!;
+        const file=options.getByLabel(/실행 파일의 절대 경로/);
+        await file.fill("manual");
+        await options.getByRole("button",{name:/실행 파일 찾기/}).click();
+        const hit=options.getByRole("button",{name:expected,exact:true});
+        await expect(hit).toBeVisible({timeout:20000});
+        await expect(file).toHaveValue("manual");
+        await hit.click();
+        await expect(file).toHaveValue(expected);
+      }
+    }
+    expect((await world.admin("profile.list")).profiles).toHaveLength(0);
+    if(process.env.AB_GUI_CAPTURE) {
+      await options.getByLabel(/실행 파일의 절대 경로/).fill("/home/user/.local/bin/omp");
+      await options.screenshot({path:join(process.env.AB_GUI_CAPTURE,"options.png"),fullPage:true});
+    }
+  }finally{await world.stop();}
+});
+
+import {workerRss} from "./native-process";
+
+for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
+  for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+    test(name+" "+os+" samples working set and recovers from worker loss", async()=>{
+      const world=await startWorld();
+      let h:Harness|undefined;
+      try{
+        h=await setupHarness(world,name,os==="wsl");
+        const page=await world.open("quality.html");
+        const turn=await startTurn(h,page,"Operate once.");
+        const attached=await turn.call("browser_tabs",{action:"attach"});
+        expect(attached.ok).toBe(true);
+        const op=attached.operationId;
+        const snapshot=await turn.call("browser_snapshot",{operationId:op});
+        const field=snapshot.data.frames.flatMap((f:any)=>f.elements).find((e:any)=>e.name==="Name");
+        await page.evaluate(()=>document.querySelector("#name")?.addEventListener("change",()=>{document.body.dataset.writes=String(Number(document.body.dataset.writes??0)+1);}));
+        expect((await turn.call("browser_fill",{operationId:op,ref:field.ref,text:"한 번"})).ok).toBe(true);
+        const rss=await workerRss(h);
+        expect(rss).toBeGreaterThan(0);
+        console.log("NATIVE_PROCESS "+JSON.stringify({name,os,startupMs:h.startupMs,rss}));
+        if(name==="opencode"){
+          await turn.finish("한 번 완료");
+          return;
+        }
+        const profileId=h.profileId;
+        const before={profileId,instance:h.info.instance};
+        const sessionId=(await world.admin("agent.sessions",before))[0].id;
+        await h.panel.close();
+        await workerRss(h,true);
+        await expect.poll(async()=>{
+          const state=await world.admin("agent.state",before).catch(()=>null);
+          return state?.sessions[sessionId]?.type;
+        }).toBe("idle");
+        await world.admin("runtime.stop",{profileId});
+        const fresh=await world.admin("runtime.ensure",{profileId});
+        expect(fresh.state,fresh.error).toBe("ready");
+        const scope={profileId,instance:fresh.instance,sessionId};
+        const messages=await world.admin("agent.messages",scope);
+        expect(messages.at(-1)?.info?.error,"a partially delivered turn must be identified as interrupted").toBeTruthy();
+        await expect(page.locator("#name")).toHaveValue("한 번");
+        await expect(page.locator("body")).toHaveAttribute("data-writes","1");
+        await expect(world.admin("agent.send",{...before,sessionId})).rejects.toThrow();
+      }finally{await h?.close();await world.stop();}
+    });
+  }
+}
+
+for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=="opencode")) {
+  for (const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+    test(name+" "+os+" verifies the chosen model, thinking, stream, and rejected selection",async()=>{
+      const world=await startWorld();
+      let h:Harness|undefined;
+      try{
+        h=await setupHarness(world,name,os==="wsl",{selection:true});
+        const {profileId,info,panel}=h;
+        const scope={profileId,instance:info.instance};
+        const catalog=await world.admin("agent.catalog",scope);
+        const model=catalog.models.find((m:any)=>m.modelID==="second");
+        expect(model).toBeTruthy();
+        const variant=model.variants.includes("low")?"low":model.variants.at(-1);
+        expect(variant).toBeTruthy();
+        const mode=name==="omp"?catalog.modes.find((m:string)=>m!==catalog.mode):undefined;
+        if(name==="omp")expect(mode).toBeTruthy();
+        const chosen={providerID:"fixture",modelID:"second",variant};
+        const created=await world.admin("agent.create",{...scope,title:"다른 모델",model:chosen,agent:mode});
+        expect(created.model).toEqual(chosen);
+        if(mode)expect(created.agent).toBe(mode);
+        const sid=created.id;
+        // Plan mode requires a plan tool and a separate approval. Change back
+        // to the advertised default for this text-only streaming check.
+        if(mode){
+          await world.admin("agent.select",{...scope,sessionId:sid,agent:catalog.mode});
+          expect((await world.admin("agent.sessions",scope))[0].agent).toBe(catalog.mode);
+        }
+        const lease={profileId,directory:info.directory,requestId:crypto.randomUUID(),sessionId:sid,messageId:"msg_"+crypto.randomUUID()};
+        const page=await world.open("quality.html");
+        const target={tabId:await world.tabId(page),windowId:1};
+        const prepared=await panel.evaluate(args=>(globalThis as any).chrome.runtime.sendMessage({kind:"request-prepare",...args}),{lease,target});
+        expect(prepared.ok).toBe(true);
+        const params={...scope,sessionId:sid,requestId:lease.requestId,messageID:lease.messageId,text:"AB-FIXTURE-"+crypto.randomUUID(),model:chosen,agent:catalog.mode};
+        await world.admin("agent.send",params);
+        const completion=await h.next();
+        expect(completion.model).toBe("second");
+        await expect(world.admin("agent.send",params)).rejects.toThrow();
+        h.send(completion.id,{split:"첫 부분",text:"과 끝"});
+        const latest=async()=> (await world.admin("agent.messages",{...scope,sessionId:sid})).at(-1);
+        await expect.poll(async()=> (await latest()).parts.at(-1)?.text,{intervals:[50,100,200]}).toBe("첫 부분");
+        expect((await world.admin("agent.state",scope)).sessions[sid].type).toBe("busy");
+        await expect.poll(async()=> (await latest()).parts.at(-1)?.text).toBe("첫 부분과 끝");
+        await expect.poll(async()=> (await world.admin("agent.state",scope)).sessions[sid].type).toBe("idle");
+        await expect(world.admin("agent.send",params)).rejects.toThrow();
+        const missing={providerID:"fixture",modelID:"missing"};
+        await expect(world.admin("agent.create",{...scope,model:missing})).rejects.toThrow();
+        expect((await world.admin("agent.sessions",scope)).map((s:any)=>s.id)).toEqual([sid]);
+        await expect(world.admin("agent.select",{...scope,sessionId:sid,model:{...chosen,variant:"missing"}})).rejects.toThrow();
+        expect((await world.admin("agent.sessions",scope))[0].model).toEqual(chosen);
+        if(name==="pi"){
+          const settings=JSON.parse(await readFile(join(h.dir,"agent","settings.json"),"utf8"));
+          expect(settings.defaultModel).toBe("fixture");
+        }
+      }finally{await h?.close();await world.stop();}
     });
   }
 }
