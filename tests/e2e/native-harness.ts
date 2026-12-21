@@ -9,7 +9,7 @@ import { ROOT, type World } from "./harness";
 import type { ToolOutcome } from "./mcp-driver";
 
 export const linux=(path:string)=>"/mnt/"+path[0].toLowerCase()+path.slice(2).replaceAll("\\","/");
-type RecordLine = {id:number;image:boolean;model:string;port:number;tools:string[];result?:ToolOutcome;request?:string;unparsed?:string};
+type RecordLine = {id:number;usage:{prompt_tokens:number;completion_tokens:number};image:boolean;model:string;port:number;tools:string[];result?:ToolOutcome;request?:string;unparsed?:string};
 export async function setupHarness(world:World,name:string,wsl:boolean, flags:{question?:boolean;selection?:boolean}={}) {
   const profileId=name+(wsl?"-wsl":"-win"),distribution=process.env.AB_DISTRO || "Ubuntu";
   const executable=process.env[(wsl?"AB_WSL_":"AB_WIN_")+name.toUpperCase()];
@@ -34,7 +34,7 @@ export async function setupHarness(world:World,name:string,wsl:boolean, flags:{q
     if(proc.exitCode===null)proc.kill();
   };
   try{
-    const {port}=await next();
+    const {port,usage}=await next();
     const baseURL="http://127.0.0.1:"+port+"/v1";
     const dir=join(world.bridge.home,"fixture-"+profileId);
     const path=(sub:string)=>(wsl?linux: (s:string)=>s)(join(dir,sub));
@@ -70,7 +70,7 @@ export async function setupHarness(world:World,name:string,wsl:boolean, flags:{q
     const panel=await world.context.newPage();
     await panel.setViewportSize({width:430,height:900});
     await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);
-    return {panel,profileId,info,close,next,send,startupMs,home:world.bridge.home,distribution,executable,wsl,work:path("project"),dir};
+    return {panel,profileId,info,close,next,send,startupMs,usage,home:world.bridge.home,distribution,executable,wsl,work:path("project"),dir};
   }catch(e){await close();throw e;}
 }
 
@@ -91,6 +91,9 @@ export async function startTurn(h:Harness,fixture:Page,prompt:string,attachment?
   // Dispatch without bringing the extension document to the foreground.
   await panel.getByRole("button",{name:"보내기",exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
   const sent=performance.now();
+  const visible=process.env.AB_SEEDS
+    ? panel.locator(".turn.assistant").first().waitFor({state:"visible",timeout:30000}).then(()=>Math.round(performance.now()-sent),()=>null)
+    : Promise.resolve(null);
   let current=await h.next();
   const firstMs=performance.now()-sent, roundTrips:number[]=[];
   const invoke=async(name:string,args:Record<string,unknown>)=>{
@@ -110,7 +113,7 @@ export async function startTurn(h:Harness,fixture:Page,prompt:string,attachment?
   };
   const finish=async(text:string)=>{
     h.send(current.id,{text});
-    await expect(panel.getByText(text,{exact:false}).last()).toBeVisible();
+    await expect(panel.locator(".turn.assistant").getByText(text,{exact:false}).last()).toBeVisible();
   };
-  return {call,invoke,finish,firstMs,roundTrips,tools:current.tools};
+  return {call,invoke,finish,firstMs,visible,roundTrips,tools:current.tools};
 }

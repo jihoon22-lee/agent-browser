@@ -1,6 +1,11 @@
 import {test,expect} from "@playwright/test";
 import {startWorld} from "./harness";
 import {setupHarness,startTurn,type Harness} from "./native-harness";
+import { getTask,TASK_IDS } from "../agent/tasks/index.mjs";
+import { Solver,solutions } from "./task-solvers";
+import { readFile } from "node:fs/promises";
+import {dirname,join} from "node:path";
+import {workerRss} from "./native-process";
 
 for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
   for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
@@ -41,8 +46,6 @@ for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
 
 // Use the exact solvers and goal checks used for MCP-only conformance.
 // Tool arguments depend on the previous replies received by the real harness.
-import { getTask,TASK_IDS } from "../agent/tasks/index.mjs";
-import { Solver,solutions } from "./task-solvers";
 if(process.env.AB_SEEDS){
   for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
     for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
@@ -69,7 +72,12 @@ if(process.env.AB_SEEDS){
               const result=task.score({fixtureLog:await world.log(),finalText:text,initialTabId:tabId,fixtureUrl:world.fixture.base,params,
                 finalTabs:await world.mcp.call("browser_tabs",{action:"list"})});
               expect(Object.values(result.checks).every(Boolean),JSON.stringify(result.checks)).toBe(true);
-              const score={name,os,id,seed,calls:solver.count,steps:solver.count+1,firstMs:Math.round(turn.firstMs),
+              const firstVisibleMs=await turn.visible;
+              expect(firstVisibleMs).not.toBeNull();
+              const steps=turn.roundTrips.length+1;
+              expect(solver.count).toBe(steps-1);
+              const score={name,os,id,seed,calls:solver.count,steps,firstVisibleMs,firstMs:Math.round(turn.firstMs),
+                injectedInput:steps*h.usage.prompt_tokens,injectedOutput:steps*h.usage.completion_tokens,
                 trips:turn.roundTrips.map(Math.round),checks:result.checks};
               scores.push(score);
               console.log("NATIVE_GOAL "+JSON.stringify(score));
@@ -277,7 +285,6 @@ if (!process.env.AB_HARNESSES || ["opencode","pi","omp"].every(n=>process.env.AB
   }
 }
 
-import { readFile } from "node:fs/promises";
 
 if(process.env.AB_TEST_DOWNLOADS==="1"){
   for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
@@ -388,7 +395,6 @@ for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=
   }
 }
 
-import {dirname,join} from "node:path";
 test("Options searches the selected Windows installation and explicit WSL distribution",async()=>{
   const previous=process.env.PATH;
   const names=(process.env.AB_HARNESSES??"opencode,pi,omp").split(",");
@@ -425,7 +431,6 @@ test("Options searches the selected Windows installation and explicit WSL distri
   }finally{await world.stop();}
 });
 
-import {workerRss} from "./native-process";
 
 for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
   for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){

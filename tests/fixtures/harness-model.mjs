@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { listenLocal } from './loopback.mjs';
 
 const pending = new Map();
+const usage = {prompt_tokens:25,completion_tokens:7,total_tokens:32};
 let serial = 0;
 async function send(res, model, {text, name, args, split}) {
   const delta = name ? { tool_calls: [{index:0, id:'call_fixture_'+serial, type:'function', function:{name,arguments:JSON.stringify(args)}}] } : {content:text};
@@ -16,7 +17,7 @@ async function send(res, model, {text, name, args, split}) {
   }
   for(const [data,finish] of [[split?delta:{role:'assistant',...delta},null],[{},name?'tool_calls':'stop']]){
     const chunk={id:'chatcmpl-fixture-'+serial,created:1,object:'chat.completion.chunk',model,choices:[{index:0,delta:data,finish_reason:finish}]};
-    if(finish)chunk.usage={prompt_tokens:25,completion_tokens:7,total_tokens:32};
+    if(finish)chunk.usage=usage;
     res.write('data: '+JSON.stringify(chunk)+'\n\n');
   }
   res.end('data: [DONE]\n\n');
@@ -53,4 +54,4 @@ lines.on('line',line=>{
 });
 lines.on('close',()=>{server.closeAllConnections();server.close();});
 await listenLocal(server);
-console.log(JSON.stringify({port:server.address().port}));
+console.log(JSON.stringify({port:server.address().port,usage}));
