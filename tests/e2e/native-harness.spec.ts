@@ -13,6 +13,14 @@ for(const name of (process.env.AB_HARNESSES??"pi,omp,opencode").split(",")){
         const page=await world.open("quality.html");
         const id=await world.tabId(page);
         const turn=await startTurn(h,page,"Read the page.");
+        if(name!=="opencode"){
+          await expect(h.panel.getByRole("textbox",{name:"메시지",exact:true})).not.toHaveAttribute("placeholder",/커맨드/);
+          await expect(h.panel.getByRole("combobox",{name:"에이전트",exact:true})).toHaveCount(0);
+          if(name==="omp"){
+            await expect(h.panel.getByRole("combobox",{name:"OMP 모드"})).toHaveCount(1);
+            await expect(h.panel.locator(".composer-selectors").locator("..")).toContainText("좌표 조작 미지원");
+          }
+        }
         const attached=await turn.call("browser_tabs",{action:"attach"});
         expect(attached.ok,JSON.stringify(attached.error)).toBeTruthy();
         const snap=await turn.call("browser_snapshot",{operationId:attached.operationId});
@@ -283,7 +291,7 @@ if(process.env.AB_TEST_DOWNLOADS==="1"){
           const page=await world.open("pointer.html");
           const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64");
           const turn=await startTurn(h,page,"Use the attached image on this fixture.",{name:"a.png",mimeType:"image/png",buffer:png});
-          if(name!=="opencode")expect(turn.tools.some(t=>t.endsWith("browser_pointer"))).toBe(false);
+          if(name==="omp")expect(turn.tools.some(t=>t.endsWith("browser_pointer"))).toBe(false);
           const attached=await turn.call("browser_tabs",{action:"attach"});
           const operationId=attached.operationId;
           expect(operationId,JSON.stringify(attached.error)).toBeTruthy();
@@ -518,6 +526,38 @@ for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=
           const settings=JSON.parse(await readFile(join(h.dir,"agent","settings.json"),"utf8"));
           expect(settings.defaultModel).toBe("fixture");
         }
+      }finally{await h?.close();await world.stop();}
+    });
+  }
+}
+
+// The only native protocol that names the model on the actual tool-call
+// message is Pi. Never infer visual capability from a user-selected label.
+if(!process.env.AB_HARNESSES || process.env.AB_HARNESSES.split(",").includes("pi")){
+  for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+    test("Pi "+os+" uses a verified visual call only once",async()=>{
+      const world=await startWorld();
+      let h:Harness|undefined;
+      try{
+        await world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.set({trustedInput:true,advancedBrowser:true}));
+        h=await setupHarness(world,"pi",os==="wsl");
+        const page=await world.open("advanced.html");
+        const turn=await startTurn(h,page,"Inspect the fixture canvas.");
+        const {operationId}=await turn.call("browser_tabs",{action:"attach"});
+        const shot=await turn.invoke("browser_screenshot",{operationId});
+        expect(shot.result?.ok).toBe(true);
+        expect(shot.image,"PNG reached the model request").toBe(true);
+        const {captureId,geometry}=shot.result!.data;
+        expect(captureId).toBeTruthy();
+        const box=(await page.locator("canvas").boundingBox())!;
+        const args={operationId,captureId,x:(box.x+30)*geometry.imageWidth/geometry.width,y:(box.y+30)*geometry.imageHeight/geometry.height};
+        const click=await turn.call("browser_pointer",args);
+        expect(click.ok,JSON.stringify(click.error)).toBe(true);
+        await expect(page.locator("#count")).toHaveText("1");
+        const duplicate=await turn.call("browser_pointer",args);
+        expect(duplicate.ok).toBe(false);
+        await expect(page.locator("#count")).toHaveText("1");
+        await turn.finish("한 번 클릭 완료");
       }finally{await h?.close();await world.stop();}
     });
   }

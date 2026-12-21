@@ -43,7 +43,7 @@ const server=createServer(async(req,res)=>{
   const result=resultOf(last?.content);
   pending.set(id,{res,model:input.model});
   res.once('close',()=>pending.delete(id));
-  console.log(JSON.stringify({id,model:input.model,tools,result,request:body.match(/AB-FIXTURE-[a-z\d-]+/gi)?.at(-1),
+  console.log(JSON.stringify({id,model:input.model,image:body.includes('data:image/png;base64,'),tools,result,request:body.match(/AB-FIXTURE-[a-z\d-]+/gi)?.at(-1),
     lastTool:last?.tool_call_id,unparsed:last&&!result?JSON.stringify(last.content).slice(0,450):undefined}));
 });
 const lines=createInterface({input:process.stdin});

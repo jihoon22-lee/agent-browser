@@ -246,6 +246,10 @@ impl Transcript {
                 }
             }
             Some("message_end") if msg["message"]["role"] == "assistant" => {
+                if let Some(last) = self.rows.back_mut() {
+                    last["info"]["providerID"] = msg["message"]["provider"].clone();
+                    last["info"]["modelID"] = msg["message"]["model"].clone();
+                }
                 let u = &msg["message"]["usage"];
                 self.usage(&u["input"], &u["output"]);
             }

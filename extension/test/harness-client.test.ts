@@ -42,3 +42,11 @@ it("never offers an unverified coordinate input model to a native session",async
   const client=createAgentClient({...info,rpc:async(method)=>method==="agent.catalog"?{models:[model]}:{}});
   expect(client.capabilities.pointerEvidence).toBe(false);
 });
+it("enables Pi pointer checks only with an explicit Bridge capability",()=>{
+  const rpc=async()=>({});
+  const caps={pointerEvidence:true};
+  const pi=createAgentClient({...info,rpc,capabilities:caps});
+  const omp=createAgentClient({...info,rpc,harness:"omp",capabilities:caps});
+  expect(pi.capabilities.pointerEvidence).toBe(true);
+  expect(omp.capabilities.pointerEvidence).toBe(false);
+});

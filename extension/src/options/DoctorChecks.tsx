@@ -27,6 +27,7 @@ export function doctorRows(result: Data, profiles: Data[]): Row[] {
       case "model":
         // Inference is never tested; reading the model list is the most this check can claim.
         if (typeof check.modelCount === "number" && check.modelCount > 0) { status = "info"; summary = `연결된 모델 ${check.modelCount}개를 확인했습니다. 실제 응답은 보내 보지 않았습니다.`; }
+        else if (check.harness) summary = "하네스의 모델과 인증 설정을 확인하세요.";
         else summary = typeof check.modelCount === "number" ? "연결된 모델을 찾지 못했습니다. OpenCode의 provider 설정을 확인하세요." : "OpenCode가 실행 중이 아니어서 확인하지 않았습니다.";
         break;
       default: summary = friendlyError(message).text || "결과를 확인하세요.";

@@ -198,6 +198,23 @@ impl Agent {
             return;
         }
         if self.pi() {
+            if let Some(run) = s.run.as_mut() {
+                match msg["type"].as_str() {
+                    Some("message_end") if msg["message"]["role"] == "assistant" => {
+                        run.pointer.observe_message(
+                            &msg["message"],
+                            &run.provider,
+                            &run.model,
+                            run.image,
+                        );
+                    }
+                    Some("tool_execution_start") => run.pointer.start(&msg),
+                    Some("tool_execution_end") => run
+                        .pointer
+                        .end(msg["toolCallId"].as_str().unwrap_or_default()),
+                    _ => {}
+                }
+            }
             match msg["type"].as_str() {
                 Some("agent_settled") => {
                     let error = if msg["aborted"] == true {

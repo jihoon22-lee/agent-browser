@@ -319,7 +319,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return () => { stopHandler.current = async () => {}; };
   }, [stopHandler, wb.abortKnown]);
   useEffect(() => { void chrome.storage.local.get("modelFavorites").then(saved => { if (Array.isArray(saved.modelFavorites)) setFavorites(saved.modelFavorites); }).catch(() => {}); }, []);
-  const mention = activeMention(draft);
+  const mention = native ? undefined : activeMention(draft);
   useEffect(() => {
     let active = true; if (mention === undefined || !wb.client.current) { setFiles([]); return; }
     const timer = setTimeout(() => { void wb.client.current!.findFiles(mention, 12).then(next => { if (active) setFiles(next); }).catch(() => { if (active) setFiles([]); }); }, 200);
@@ -743,7 +743,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {wb.hasMoreSessions && <button disabled={wb.sessionsLoading} onClick={() => void perform(wb.loadMoreSessions)}>{wb.sessionsLoading ? "불러오는 중…" : "더 보기"}</button>}
       {currentSession?.parentID && <div className="notice"><strong>현재 하위 세션: {currentSession.title}</strong><button onClick={() => onViewChange("chat")}>대화 열기</button></div>}
     </section>;
-  const capability = `${{ supported: "이미지 입력 지원", unsupported: "이미지 입력 미지원", unknown: "이미지 지원 정보 없음" }[imageSupport(model)]} · ${imageSupport(model) !== "supported" ? "시각 조작: 이미지 모델 필요" : !advancedAvailable() ? "시각 조작: Chrome 125 이상 필요" : !browserFeatures.advanced || !browserFeatures.trusted ? "시각 조작: 고급 기능·신뢰 입력 설정 필요" : model?.capabilities?.toolcall !== true ? "시각 조작: 도구 호출 지원 확인 필요" : "시각 조작 사용 가능"}`;
+  const capability = `${{ supported: "이미지 입력 지원", unsupported: "이미지 입력 미지원", unknown: "이미지 지원 정보 없음" }[imageSupport(model)]} · ${native && !wb.capabilities.pointerEvidence ? "좌표 조작 미지원" : imageSupport(model) !== "supported" ? "시각 조작: 이미지 모델 필요" : !advancedAvailable() ? "시각 조작: Chrome 125 이상 필요" : !browserFeatures.advanced || !browserFeatures.trusted ? "시각 조작: 고급 기능·신뢰 입력 설정 필요" : model?.capabilities?.toolcall !== true ? "시각 조작: 도구 호출 지원 확인 필요" : "시각 조작 사용 가능"}`;
   // Favorites get their own group first; the rest are grouped by provider so the closed select shows only the model name.
   const modelKeyOf = (item: Data) => `${item.providerID}/${item.id}`;
   const modelGroups = useMemo(() => {
@@ -767,7 +767,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <div className="composer-selectors">
         <select ref={modelSelect} aria-label="모델" className="model-select" title={model ? `${model.providerName} · ${model.name ?? model.id}\n${capability}\n다음 메시지부터 적용` : "사용할 모델을 선택하세요"} value={modelKey} onChange={event => choose(() => { setModelKey(event.target.value); setVariant(""); })}><option value="">모델 선택</option>{modelGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map(item => <option key={modelKeyOf(item)} value={modelKeyOf(item)}>{item.name ?? item.id}{label === FAVORITE_MODELS ? ` · ${item.providerName}` : ""}</option>)}</optgroup>)}</select>
         {Object.keys(model?.variants ?? {}).length > 0 && <select aria-label="모델 variant·추론 옵션" title="모델 variant·추론 옵션" value={variant} onChange={event => choose(() => setVariant(event.target.value))}><option value="">추론 기본</option>{Object.keys(model?.variants ?? {}).map(name => <option key={name} value={name}>추론 {name}</option>)}</select>}
-        <select aria-label="에이전트" title="에이전트" value={agent} onChange={event => choose(() => setAgent(event.target.value))}><option value="">기본 에이전트</option>{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>
+        {(!native || wb.agents.length > 0) && <select aria-label={native ? "OMP 모드" : "에이전트"} title={native ? "OMP 모드" : "에이전트"} value={agent} onChange={event => choose(() => setAgent(event.target.value))}>{!native && <option value="">기본 에이전트</option>}{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}
         <button type="button" className="quiet icon-button" aria-label="모델 검색·즐겨찾기" aria-expanded={modelTools} title="모델 검색·즐겨찾기" onClick={() => { if (modelTools) setModelSearch(""); setModelTools(!modelTools); }}>☆</button>
       </div>
       {selectionPending && <p className="composer-apply" role="status">다음 메시지부터 적용</p>}
@@ -939,7 +939,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             event.preventDefault();
             void perform(() => addFiles(pasted));
           }}
-          onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder="무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈" rows={2} />
+          onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder={native ? "무엇을 할까요? Shift+Enter 줄바꿈" : "무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈"} rows={2} />
         {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         {commandSuggestions && <div id="composer-command-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="명령 자동완성">{commandSuggestions.map(item => <button type="button" role="option" key={item.name} onClick={() => { setDraft(`/${item.name} `); composer.current?.focus(); }}><span>/{item.name}</span>{item.description && <small className="suggestion-desc">{item.description}</small>}</button>)}</div>}
         {modelsPanel}
@@ -1064,7 +1064,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <button type="button" onClick={() => { setDraft("현재 페이지의 핵심 정보를 A2UI 대시보드와 비교 표로 정리해줘"); setDrawer(null); composer.current?.focus(); }}>예시 요청 채우기</button>
     </div>
   </details>;
-  return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
+  return <div className="workbench" aria-label={harnessLabel+" 작업 공간"} hidden={view === "browser"}>
     <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}</span></div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}

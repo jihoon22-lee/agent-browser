@@ -9,7 +9,7 @@ import { ROOT, type World } from "./harness";
 import type { ToolOutcome } from "./mcp-driver";
 
 export const linux=(path:string)=>"/mnt/"+path[0].toLowerCase()+path.slice(2).replaceAll("\\","/");
-type RecordLine = {id:number;model:string;port:number;tools:string[];result?:ToolOutcome;request?:string;unparsed?:string};
+type RecordLine = {id:number;image:boolean;model:string;port:number;tools:string[];result?:ToolOutcome;request?:string;unparsed?:string};
 export async function setupHarness(world:World,name:string,wsl:boolean, flags:{question?:boolean;selection?:boolean}={}) {
   const profileId=name+(wsl?"-wsl":"-win"),distribution=process.env.AB_DISTRO || "Ubuntu";
   const executable=process.env[(wsl?"AB_WSL_":"AB_WIN_")+name.toUpperCase()];

@@ -137,3 +137,41 @@ fn a_selection_is_checked_before_creating_or_switching_a_session() {
         assert!(catalog::validate(&catalog, &selection).is_err());
     }
 }
+
+#[test]
+fn pi_pointer_needs_the_actual_model_call_and_matching_in_flight_arguments() {
+    let args = json!({"captureId":"cap","x":4,"y":9});
+    let msg = json!({"role":"assistant","stopReason":"toolUse","provider":"provider","model":"model","content":[
+        {"type":"toolCall","name":"mcp__agentbrowser__browser_pointer","id":"call","arguments":args}
+    ]});
+    let start =
+        json!({"toolCallId":"call","toolName":"mcp__agentbrowser__browser_pointer","args":args});
+    for (image, provider, model) in [
+        (false, "provider", "model"),
+        (true, "wrong", "model"),
+        (true, "provider", "wrong"),
+    ] {
+        let mut proof = PointerProof::default();
+        proof.observe_message(&msg, provider, model, image);
+        proof.start(&start);
+        assert!(!proof.matches(&args));
+    }
+    let mut proof = PointerProof::default();
+    proof.observe_message(&msg, "provider", "model", true);
+    assert!(!proof.matches(&args));
+    proof.start(&json!({"toolCallId":"different","toolName":"mcp__agentbrowser__browser_pointer","args":args}));
+    assert!(!proof.matches(&args));
+    proof.start(&start);
+    assert!(!proof.matches(&json!({"captureId":"cap","x":4,"y":10})));
+    assert!(proof.matches(&args));
+    proof.end("call");
+    assert!(!proof.matches(&args));
+    let mut duplicate = msg.clone();
+    duplicate["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(msg["content"][0].clone());
+    proof.observe_message(&duplicate, "provider", "model", true);
+    proof.start(&start);
+    assert!(!proof.matches(&args));
+}

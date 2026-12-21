@@ -208,7 +208,16 @@ async fn managed_tool(
             ),
         )
     };
-    if name == "browser_pointer" {
+    let Some(owner) = state.runtime.agents.owner(launch) else {
+        return reject();
+    };
+    if name == "browser_pointer"
+        && !state
+            .runtime
+            .agents
+            .get(&owner.profile)
+            .is_some_and(|agent| agent.verifies_pointer(launch, args))
+    {
         return ToolOutcome::rejected(
             name,
             None,
@@ -219,9 +228,6 @@ async fn managed_tool(
             ),
         );
     }
-    let Some(owner) = state.runtime.agents.owner(launch) else {
-        return reject();
-    };
     let Some(request) = state
         .ops
         .request_binding(&owner.request)

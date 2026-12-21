@@ -24,7 +24,7 @@ function attachments(files: Data[]) {
 /** Bridge-owned Pi RPC and OMP ACP sessions have no OpenCode URL or API version. */
 export class StdioClient implements AgentClient {
   readonly apiVersion = undefined;
-  readonly capabilities = { forms: true, pointerEvidence: false };
+  readonly capabilities: {forms:true;pointerEvidence:boolean};
   readonly baseUrl = "";
   readonly directory: string;
   private readonly rpc: AgentRpc;
@@ -33,6 +33,7 @@ export class StdioClient implements AgentClient {
 
   constructor(connection: AgentConnection) {
     if (!connection.rpc || !connection.profileId || !connection.instance) throw new Error("하네스 연결 정보가 없습니다. 다시 연결하세요.");
+    this.capabilities = {forms:true,pointerEvidence:connection.harness==="pi" && connection.capabilities?.pointerEvidence===true};
     this.rpc = connection.rpc;
     this.scope = { profileId:connection.profileId, instance:connection.instance };
     this.directory = connection.directory;

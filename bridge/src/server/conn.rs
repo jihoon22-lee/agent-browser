@@ -804,14 +804,12 @@ pub(super) fn abort_created_operation(state: &ServerState, operation_id: &str) {
 }
 
 // A selected model's name alone does not establish the model that made a
-// coordinate call. Neither Pi nor ACP currently supplies the required proof.
+// coordinate call. Only Pi reports the assistant model and the active call ID.
 fn hidden_for(caller: &router::Caller, hidden: &[String]) -> Vec<String> {
     let mut names = hidden.to_vec();
-    if caller
-        .runtime_id
-        .as_deref()
-        .is_some_and(crate::runtime::agent::managed)
-        && !names.iter().any(|s| s == "browser_pointer")
+    if caller.runtime_id.as_deref().is_some_and(|id| {
+        crate::runtime::agent::managed(id) && !crate::runtime::agent::pi_proxy(id)
+    }) && !names.iter().any(|s| s == "browser_pointer")
     {
         names.push("browser_pointer".into());
     }

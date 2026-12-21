@@ -178,7 +178,11 @@ impl Agent {
         Ok(catalog::omp(&info))
     }
     pub(super) async fn connect(self: &Arc<Self>, id: &str, entry: Option<&Entry>) -> Result<()> {
-        let launch = format!("{PREFIX}{}", Uuid::new_v4().simple());
+        let launch = format!(
+            "{}{}",
+            if self.pi() { PI_PREFIX } else { PREFIX },
+            Uuid::new_v4().simple()
+        );
         let start = async {
             let catalog = if self.pi() {
                 self.connect_pi(id, entry, &launch).await?
@@ -573,10 +577,29 @@ impl Agent {
             entry.started = true;
             entry.updated = now_ms();
             self.update(&mut state, id, Some(entry.clone()))?;
+            let provider = entry.model["providerID"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let model = entry.model["modelID"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let image = state.catalog["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|m| {
+                    m["providerID"] == provider && m["modelID"] == model && m["image"] == true
+                });
             let s = state.ready(id)?;
             s.history.start(message, text, &entry.model, &entry.mode);
             s.failed = false;
             s.run = Some(Run {
+                provider,
+                model,
+                image,
+                pointer: PointerProof::default(),
                 _activity: activity,
                 request: bound.id.clone(),
                 client: bound.client.clone(),

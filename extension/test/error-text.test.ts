@@ -4,6 +4,14 @@ import { bridgeUnavailable, friendlyError } from "../src/sidepanel/error-text";
 
 // Each sample is the exact text the Bridge or the extension produces; if a source string changes, the mapping must follow.
 const samples: Array<[string, string, string]> = [
+  ["../bridge/src/runtime/agent/mod.rs", "Harness version check failed. Check the executable and working directory.", "실행 파일과 작업 폴더"],
+  ["../bridge/src/runtime/agent/mod.rs", "Unsupported harness version. Use Pi 1.10.0 or OMP 19.8.0.", "하네스 버전"],
+  ["../bridge/src/runtime/agent/run.rs", "No configured models available in this harness", "모델과 인증"],
+  ["../bridge/src/runtime/agent/run.rs", "Stale harness connection. Reconnect before continuing.", "다시 연결"],
+  ["../bridge/src/runtime/agent/run.rs", "The session's browser MCP connection has closed. Reconnect.", "브라우저 도구"],
+  ["../bridge/src/runtime/agent/catalog.rs", "Choose an available model", "모델을 다시 선택"],
+  ["../bridge/src/runtime/agent/catalog.rs", "Choose a thinking level supported by this model", "추론 단계"],
+  ["../bridge/src/runtime/mod.rs", "Stop the managed harness in extension Options before changing its profile", "하네스를 중지"],
   ["../bridge/src/runtime/mod.rs", "OpenCode HTTP and browser MCP did not become ready within 60 seconds. Check the executable/version, port, WSL localhost forwarding, directory, and environment.", "60초 안에 준비되지 않았습니다"],
   ["../bridge/src/runtime/mod.rs", "Cannot launch OpenCode; check the executable, working directory, and environment", "OpenCode를 실행하지 못했습니다"],
   ["../bridge/src/runtime/http.rs", "OpenCode HTTP is available but browser MCP is not connected; inspect WSL interop and the Bridge executable", "브라우저 MCP가 연결되지 않았습니다"],

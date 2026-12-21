@@ -43,6 +43,8 @@ fn store_key(p: &Profile) -> String {
         .collect()
 }
 mod events;
+mod pointer;
+use pointer::PointerProof;
 mod run;
 mod wire;
 use super::{
@@ -71,6 +73,7 @@ use wire::Wire;
 
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const PREFIX: &str = "ab-agent-";
+const PI_PREFIX: &str = "ab-agent-pi-";
 type Result<T> = std::result::Result<T, RpcError>;
 
 #[derive(Default)]
@@ -78,6 +81,10 @@ pub(crate) struct Pool(Mutex<BTreeMap<String, Arc<Agent>>>);
 
 pub(crate) fn managed(id: &str) -> bool {
     id.starts_with(PREFIX)
+}
+
+pub(crate) fn pi_proxy(launch: &str) -> bool {
+    launch.starts_with(PI_PREFIX)
 }
 
 pub(crate) struct Owner {
@@ -242,6 +249,10 @@ fn active_run(home: &Path) -> Result<FileLock> {
 }
 
 struct Run {
+    provider: String,
+    model: String,
+    image: bool,
+    pointer: PointerProof,
     _activity: FileLock,
     request: String,
     client: String,
@@ -414,6 +425,17 @@ impl Agent {
             client: run.client.clone(),
         })
     }
+    pub(crate) fn verifies_pointer(&self, launch: &str, args: &Value) -> bool {
+        self.pi()
+            && self
+                .state
+                .lock_or_recover()
+                .live
+                .values()
+                .find(|s| s.launch == launch && s.wire.alive())
+                .and_then(|s| s.run.as_ref())
+                .is_some_and(|run| !run.cancelling && run.pointer.matches(args))
+    }
     fn healthy(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)
             && (self.pi()
@@ -427,6 +449,7 @@ impl Agent {
     pub fn info(&self) -> Value {
         let mut v = json!({"profileId":self.profile.id,"harness":self.profile.harness,"instance":self.instance,
             "directory":self.profile.directory,"version":self.version,"owned":true,
+            "capabilities":{"pointerEvidence":self.pi()},
             "state":if self.healthy(){"ready"}else{"error"}});
         if !self.healthy() {
             v["error"] = json!("Harness exited. Reconnect to restore the session.");
