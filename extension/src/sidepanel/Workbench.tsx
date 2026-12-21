@@ -6,6 +6,7 @@ import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
@@ -13,7 +14,7 @@ import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
-import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
+import { completedRequest, finishRequest, leaseOf, resolveRequestTarget, storedLeases, sameLeaseScope, type RequestLease } from './request-target';
 import { ConfirmHighRiskSetting } from "../options/ConfirmHighRiskSetting";
 import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
 import { sessionActivity } from "./browser-activity";
@@ -75,9 +76,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
-  // This conversation's operation. While only one runs it is shown here only before ownership is known for another session.
-  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId)
-    ?? ((operations?.length ?? 0) <= 1 && oldest && wb.operationOwner(oldest.id) === undefined ? oldest : null);
+  const [requests, setRequests] = useState<RequestLease[]>([]);
+  const scopeNow = {profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
+  const belongsElsewhere = (op: Operation) => requests.some(lease =>
+    (!op.sessionId || lease.sessionId === op.sessionId) && !sameLeaseScope(lease, scopeNow));
+  // An unrecognized operation from another profile must not show a handoff
+  // button or become the fallback target for this conversation's Stop.
+  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId && (!op.sessionId || !belongsElsewhere(op)))
+    ?? ((operations?.length ?? 0) <= 1 && oldest && !belongsElsewhere(oldest) && wb.operationOwner(oldest.id) === undefined ? oldest : null);
   const [requestHeld,setRequestHeld]=useState(false);
   const [stopping,setStopping]=useState(false);
   // This browser's id, so take-over is offered only for an operation it runs.
@@ -95,7 +101,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   useEffect(()=>{
     let active=true,revision=0;
     const scope={profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
-    const sync=(stored:unknown)=>{if(active)setRequestHeld(!!leaseOf(stored,scope));};
+    const sync=(stored:unknown)=>{if(active){setRequests(storedLeases(stored));setRequestHeld(!!leaseOf(stored,scope));}};
     const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{
       if(area==='local'&&Object.hasOwn(changes,'panelBrowserRequest')){revision++;sync(changes.panelBrowserRequest?.newValue);}
     };
@@ -137,6 +143,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     else if (view === "chat") drawerTrigger.current?.focus();
   }, [drawer]);
   useEffect(() => { if (view !== "chat") setDrawer(null); }, [view]);
+  useEffect(()=>{
+    if (view==="sessions" && requests.length) void chrome.runtime.sendMessage({kind:"request-attention"}).catch(()=>{});
+  },[view,requests.length]);
   const [sessionSearch, setSessionSearch] = useState(""), [directory, setDirectory] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; place: "list" | "header" } | null>(null);
   const [artifact, setArtifact] = useState<Data>();
@@ -306,7 +315,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setAgent(currentSession?.agent ?? lastUser?.agent ?? wb.agents.find(item => !item.hidden && ["primary", "all"].includes(item.mode))?.name ?? "");
   }, [wb.sessionId, wb.profileId, currentSession?.id, currentSession?.model, currentSession?.agent, wb.catalog.default, messages.length, models, wb.agents]);
   useEffect(() => {
-    stopHandler.current = async operationId => { const current = wb.captureScope(); const known = await wb.abortKnown(operationId); if (!current()) return; setNotice(known ? "브라우저 작업과 연결된 OpenCode 세션을 중단했습니다." : "브라우저 작업을 중단했습니다. 외부 CLI 세션은 식별할 수 없어 종료하지 않았습니다."); };
+    stopHandler.current = async operationId => { const current = wb.captureScope(); const known = await wb.abortKnown(operationId); if (!current()) return; setNotice(known ? "브라우저 작업과 연결된 대화를 중단했습니다." : "브라우저 작업을 중단했습니다. 외부 CLI 세션은 식별할 수 없어 종료하지 않았습니다."); };
     return () => { stopHandler.current = async () => {}; };
   }, [stopHandler, wb.abortKnown]);
   useEffect(() => { void chrome.storage.local.get("modelFavorites").then(saved => { if (Array.isArray(saved.modelFavorites)) setFavorites(saved.modelFavorites); }).catch(() => {}); }, []);
@@ -721,6 +730,13 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {!native && wb.runtime && <details><summary>프로젝트·실행 정보</summary><label>작업 디렉터리<input value={directory} onChange={event => setDirectory(event.target.value)} /></label><button disabled={wb.loading || !directory.trim()} onClick={() => void wb.connect(wb.profileId, directory)}>디렉터리 적용</button><p>{wb.runtime.owned ? "Bridge가 관리하는 실행 서버" : "기존 서버에 연결"} · {wb.runtime.baseUrl}</p>{wb.runtime.attachCommand && <p>대화형 터미널·외부 편집기: <code>{wb.runtime.attachCommand}</code></p>}</details>}
     </section>;
   const sessionsPanel = <section className="sessions-panel"><div className="view-heading"><div><span className="eyebrow">CONVERSATIONS</span><h2>세션</h2></div><span className="muted">{wb.sessions.length}개</span></div><form className="toolbar" onSubmit={event => { event.preventDefault(); if (wb.connected) void perform(() => wb.refreshSessions(sessionSearch)); }}><input aria-label="세션 검색" value={sessionSearch} onChange={event => setSessionSearch(event.target.value)} placeholder="세션 검색" /><button type="submit" disabled={!wb.connected}>검색</button><button type="button" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 세션</button></form>
+      {requests.length > 0 && <RunningSessions leases={requests} current={scopeNow} profiles={wb.profiles}
+        sessions={wb.knownSessions} disabled={wb.loading} fail={wb.fail}
+        open={async lease => {
+          if (!sameLeaseScope(lease,scopeNow)) await wb.connect(lease.profileId,lease.directory,lease.sessionId);
+          setDrawer(null);
+          onViewChange("chat");
+        }} />}
       <p className="muted session-scope">{native ? "이 프로필에서 AgentBrowser로 만든 대화만 표시됩니다." : "목록과 검색은 상위 세션 기준입니다. 하위 작업이 있는 세션은 화살표로 펼칠 수 있습니다."}</p>
       <SessionTree key={wb.connectionRevision} sessions={filteredSessions} selectedId={wb.sessionId} statuses={wb.state.statuses} directory={wb.directory} childIndex={wb.childIndex} ensureChildren={wb.ensureChildren} loadChildren={wb.loadChildren} onSelect={onTreeSelect}
         actions={onTreeActions} renamingId={renaming?.place === "list" ? renaming.id : undefined} onRename={onTreeRename} onRenameEnd={onTreeRenameEnd} />

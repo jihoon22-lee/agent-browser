@@ -135,7 +135,16 @@ const conn = new BridgeConnection({
   },
 });
 
-const requests=panelRequests((method,params)=>conn.request(method,params),()=>chrome.storage.local.get('concurrentRequests').then(concurrentRequestsOn,()=>false));
+let previousAttention: string | undefined;
+const requests=panelRequests((method,params)=>conn.request(method,params),()=>chrome.storage.local.get('concurrentRequests').then(concurrentRequestsOn,()=>false), reasons=>{
+  const key = JSON.stringify(reasons);
+  if (key === previousAttention) return;
+  previousAttention=key;
+  const write=Object.keys(reasons).length
+    ? chrome.storage.session.set({panelRequestAttention:reasons})
+    : chrome.storage.session.remove("panelRequestAttention");
+  void write.catch(()=>{previousAttention=undefined;});
+});
 chrome.runtime.onStartup.addListener(() => { void ready.then(() => conn.ensure()); });
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
@@ -254,6 +263,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const work=msg.kind==='downloads-list'?downloadTracker.list(op):downloadTracker.bind(op,Number(msg.downloadId));
       return work.then(result=>sendResponse({ok:true,result}),error=>sendResponse({ok:false,error:{message:String(error.message)}}));
     });
+    return true;
+  }
+  if (msg?.kind === "request-attention") {
+    void requests.attention().then(sendResponse);
     return true;
   }
   if(['request-prepare','request-cancel','request-finish','request-discard'].includes(msg?.kind)) {

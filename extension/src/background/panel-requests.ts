@@ -36,7 +36,8 @@ const pinTab=async(requestId:string,tabId:number|undefined)=>{
   } catch { /* Without the pin a request is begun again without a tab; nothing else depends on it. */ }
 };
 /** `concurrent` says whether conversations may run browser requests side by side; otherwise any open request blocks a new one, as before. */
-export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false) {
+export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false,
+  publish?:(reasons:Record<string,"permission"|"question">)=>void) {
   let tail:Promise<unknown>=Promise.resolve();
   const serial=<T>(work:()=>Promise<T>)=>{const next=tail.then(work);tail=next.catch(()=>{});return next;};
   const probes=new Map<string,Promise<RuntimeStatusInfo|null>>();
@@ -243,16 +244,26 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         if(inflight)return inflight;
         const run=(async():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
           try {
-            for(const saved of await leases()){
-              const api=await client(saved).catch(()=>null);
-              if(!api)continue;
-              const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
-              const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
-              // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
-              if(mine(questions)||(Array.isArray(questions)&&questions.some(question=>question?.sessionID==="global"&&isBrowserConfirmation(question))))return {waiting:true,kind:'question'};
-              if(mine(permissions))return {waiting:true,kind:'permission'};
+            const reasons: Record<string,"permission"|"question"> = {};
+            const open = await leases();
+            const hints = await Promise.all(open.map(async saved=>{
+              try {
+                const api = await client(saved);
+                if (!api) return;
+                const [questions,permissions] = await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
+                const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
+                const global = Array.isArray(questions) && questions.some(q=>q?.sessionID==="global"&&isBrowserConfirmation(q));
+                if (mine(questions) || global) return "question" as const;
+                if (mine(permissions)) return "permission" as const;
+              } catch { /* Another profile may still need an answer. */ }
+            }));
+            for (const [index,item] of open.entries()) {
+              const reason=hints[index];
+              if (reason) reasons[item.requestId]=reason;
             }
-            return {waiting:false};
+            publish?.(reasons);
+            const kind=hints.find(Boolean);
+            return kind?{waiting:true,kind}:{waiting:false};
           } catch { return {waiting:false}; }
         })().finally(()=>{ if(inflight===run)inflight=null; });
         inflight=run;

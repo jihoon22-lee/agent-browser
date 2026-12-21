@@ -543,3 +543,24 @@ describe('OpenCode v2 runtime support', () => {
     expect(storage.panelBrowserRequest).toBeUndefined();
   });
 });
+
+it("publishes only per-request waiting reasons across harnesses, even if one probe fails", async()=>{
+  storage.panelBrowserRequest=["x","y","z"].map(id=>({...lease(id),profileId:id}));
+  call.mockImplementation(async(method,params)=>{
+    const id=params.profileId;
+    if(id==="x")throw Error("offline");
+    if(method==="runtime.status")return {profileId:id,instance:"instance",harness:id==="y"?"pi":"omp",state:"ready",directory:"/fixture"};
+    if(method==="agent.state")return {
+      questions:[{id:"other",sessionID:"session-other",title:"never store this"},...(id==="y"?[{sessionID:"session-y"}]:[])],
+      permissions:id==="z"?[{sessionID:"session-z"}]:[],
+    };
+    return {};
+  });
+  const publish=vi.fn();
+  const requests=panelRequests(call,()=>true,publish);
+  await expect(requests.attention()).resolves.toEqual({waiting:true,kind:"question"});
+  expect(publish).toHaveBeenLastCalledWith({y:"question",z:"permission"});
+  storage.panelBrowserRequest=[];
+  await requests.attention();
+  expect(publish).toHaveBeenLastCalledWith({});
+});

@@ -644,3 +644,13 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
   .composer-selectors { flex-wrap: wrap; } .composer-selectors select { max-width: 48%; }
   .view-scroll { padding: 14px 10px 20px; }
 }
+
+.running-conversations { padding: 10px 12px; margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 12px; }
+.running-conversations h3 { font-size: 12px; margin: 0 0 4px; }
+.running-conversations h3 span, .running-conversation .needs-reply { color: var(--accent); }
+.running-conversation { display: flex; align-items: center; gap: 6px; }
+.running-conversation + .running-conversation { border-top: 1px solid var(--line); }
+.running-conversation button:first-child { flex: 1; min-width: 0; text-align: left; background: transparent; border: none; padding: 7px 4px; }
+.running-conversation button:first-child:hover { background: var(--hover); }
+.running-conversation strong, .running-conversation small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.running-conversation small { margin-top: 2px; font-size: 11px; }
