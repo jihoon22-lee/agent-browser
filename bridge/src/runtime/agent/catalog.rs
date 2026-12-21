@@ -83,3 +83,45 @@ pub(super) fn omp(reply: &Value) -> Value {
     json!({"models":entries,"current":models["currentValue"].as_str(),
         "modes":strings(&mode["options"],"value"),"mode":mode["currentValue"].as_str()})
 }
+
+/// Validate the entire selection before mutating a session. A stale panel from
+/// a different model or mode cannot silently fall back to the default model.
+pub(super) fn validate(catalog: &Value, args: &Value) -> super::Result<()> {
+    use super::{invalid, string};
+    let requested = &args["model"];
+    if !requested.is_null() {
+        let provider = string(requested, "providerID")?;
+        let name = string(requested, "modelID")?;
+        let found = catalog["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["providerID"] == provider && m["modelID"] == name)
+            .ok_or_else(|| invalid("Choose an available model"))?;
+        if !requested["variant"].is_null()
+            && !found["variants"]
+                .as_array()
+                .is_some_and(|levels| levels.contains(&requested["variant"]))
+        {
+            return Err(invalid("Choose a thinking level supported by this model"));
+        }
+    }
+    if !args["agent"].is_null()
+        && args["agent"] != ""
+        && !catalog["modes"]
+            .as_array()
+            .is_some_and(|m| m.contains(&args["agent"]))
+    {
+        return Err(invalid("Choose an available harness mode"));
+    }
+    Ok(())
+}
+
+pub(super) fn acknowledged(reply: &Value, setting: &str, value: &str) -> super::Result<()> {
+    if option(reply, setting)["currentValue"] != value {
+        return Err(super::invalid(
+            "OMP did not confirm the requested model, mode or thinking level",
+        ));
+    }
+    Ok(())
+}

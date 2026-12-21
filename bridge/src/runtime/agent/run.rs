@@ -261,8 +261,19 @@ impl Agent {
             self.connect(&id, None).await?;
             id
         };
+        let entry = self.new_entry(&id, args);
+        // Do not publish the conversation until the harness confirms its
+        // configuration. Failed startup must not leave an empty list item.
+        let result = self.configure(&id, args, entry).await;
+        if result.is_err() {
+            self.detach(&id).await;
+        }
+        result
+    }
+
+    fn new_entry(&self, id: &str, args: &Value) -> Entry {
         let now = now_ms();
-        let mut state = self.state.lock_or_recover();
+        let state = self.state.lock_or_recover();
         let catalog = &state.catalog;
         let model = catalog["models"].as_array().and_then(|models| {
             models
@@ -283,8 +294,8 @@ impl Agent {
             .chars()
             .take(200)
             .collect();
-        let e = Entry {
-            native: state.live[&id].native.clone(),
+        Entry {
+            native: state.live[id].native.clone(),
             title,
             created: now,
             updated: now,
@@ -294,34 +305,23 @@ impl Agent {
             mode: catalog["mode"].as_str().unwrap_or_default().into(),
             started: false,
             receipts: Default::default(),
-        };
-        let summary = e.summary(&id, &self.profile.directory);
-        self.update(&mut state, &id, Some(e))?;
-        Ok(summary)
+        }
     }
 
-    async fn select(&self, id: &str, args: &Value) -> Result<()> {
-        let (mut entry, wire) = {
+    async fn configure(&self, id: &str, args: &Value, mut entry: Entry) -> Result<Value> {
+        let wire = {
             let mut state = self.state.lock_or_recover();
-            let entry = state.session(id)?.clone();
+            catalog::validate(&state.catalog, args)?;
             let s = state.ready(id)?;
             if s.run.is_some() {
                 return Err(busy());
             }
-            (entry, s.wire.clone())
+            s.wire.clone()
         };
         let model = &args["model"];
         if !model.is_null() {
             let provider = string(model, "providerID")?;
             let name = string(model, "modelID")?;
-            if !self.state.lock_or_recover().catalog["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|m| m["providerID"] == provider && m["modelID"] == name)
-            {
-                return Err(invalid("Choose an available model"));
-            }
             if self.pi() {
                 wire.request("set_model", json!({"provider":provider,"modelId":name}))
                     .await?;
@@ -340,6 +340,17 @@ impl Agent {
                     wire.request("set_thinking_level", json!({"level":level}))
                         .await?;
                 }
+                let actual = wire.request("get_state", json!({})).await?;
+                if actual["model"]["provider"] != provider
+                    || actual["model"]["id"] != name
+                    || model["variant"]
+                        .as_str()
+                        .is_some_and(|v| actual["thinkingLevel"] != v)
+                {
+                    return Err(invalid(
+                        "Pi did not confirm the requested model or thinking level",
+                    ));
+                }
             } else {
                 let set = |key: &str, value: &str| json!({"sessionId":entry.native,"configId":key,"value":value});
                 let info = wire
@@ -348,10 +359,12 @@ impl Agent {
                         set("model", &format!("{provider}/{name}")),
                     )
                     .await?;
-                self.state.lock_or_recover().catalog = catalog::omp(&info);
+                catalog::acknowledged(&info, "model", &format!("{provider}/{name}"))?;
                 if let Some(level) = model["variant"].as_str() {
-                    wire.request("session/set_config_option", set("thinking", level))
+                    let actual = wire
+                        .request("session/set_config_option", set("thinking", level))
                         .await?;
+                    catalog::acknowledged(&actual, "thinking", level)?;
                 }
             }
             entry.model = json!({"providerID":provider,"modelID":name});
@@ -362,14 +375,18 @@ impl Agent {
         if let Some(agent) = args["agent"].as_str().filter(|v| !v.is_empty())
             && !self.pi()
         {
-            wire.request(
-                "session/set_config_option",
-                json!({"sessionId":entry.native,"configId":"mode","value":agent}),
-            )
-            .await?;
+            let actual = wire
+                .request(
+                    "session/set_config_option",
+                    json!({"sessionId":entry.native,"configId":"mode","value":agent}),
+                )
+                .await?;
+            catalog::acknowledged(&actual, "mode", agent)?;
             entry.mode = agent.into();
         }
-        self.update(&mut self.state.lock_or_recover(), id, Some(entry))
+        let summary = entry.summary(id, &self.profile.directory);
+        self.update(&mut self.state.lock_or_recover(), id, Some(entry))?;
+        Ok(summary)
     }
 }
 
@@ -433,17 +450,11 @@ impl Agent {
         if self.stopped.load(Ordering::Acquire) {
             return Err(failure("This harness was stopped"));
         }
+        if matches!(method, "agent.create" | "agent.send" | "agent.select") {
+            catalog::validate(&self.state.lock_or_recover().catalog, args)?;
+        }
         if method == "agent.create" {
-            let entry = self.create(args).await?;
-            let new_id = string(&entry, "id")?;
-            if !args["model"].is_null() || !args["agent"].is_null() {
-                self.select(new_id, args).await?;
-            }
-            return Ok(self
-                .state
-                .lock_or_recover()
-                .session(new_id)?
-                .summary(new_id, &self.profile.directory));
+            return self.create(args).await;
         }
         let entry = self.state.lock_or_recover().session(id)?.clone();
         match method {
@@ -477,7 +488,7 @@ impl Agent {
             }
             "agent.select" => {
                 self.load(id).await?;
-                self.select(id, args).await?;
+                self.configure(id, args, entry).await?;
             }
             "agent.send" => {
                 let request = string(args, "requestId")?;
@@ -496,7 +507,7 @@ impl Agent {
                     ));
                 }
                 self.load(id).await?;
-                self.select(id, args).await?;
+                self.configure(id, args, entry).await?;
                 let bound = check()
                     .ok_or_else(|| invalid("The browser request ended during model selection"))?;
                 self.send(id, &bound, args, activity, ops).await?;

@@ -121,3 +121,19 @@ fn interrupted_turns_survive_replay_without_storing_a_second_transcript() {
     assert!(history.messages()[1]["info"]["error"].is_object());
     assert_eq!(history.messages()[1]["info"]["parentID"], "msg_unwritten");
 }
+
+#[test]
+fn a_selection_is_checked_before_creating_or_switching_a_session() {
+    let catalog = json!({"models":[{"providerID":"test","modelID":"m","variants":["low","high"]}],"modes":["default","plan"]});
+    let model = json!({"providerID":"test","modelID":"m","variant":"high"});
+    catalog::validate(&catalog, &json!({"model":model,"agent":"plan"})).unwrap();
+    for selection in [
+        json!({"model":{"providerID":"test","modelID":"missing"}}),
+        json!({"model":{"providerID":"test","modelID":"m","variant":"unsupported"}}),
+        json!({"agent":"stale-mode"}),
+        json!({"agent":42}),
+        json!({"model":true}),
+    ] {
+        assert!(catalog::validate(&catalog, &selection).is_err());
+    }
+}
