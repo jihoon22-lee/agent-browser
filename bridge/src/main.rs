@@ -17,7 +17,7 @@ enum Command {
         #[arg(long)]
         port: Option<u16>,
     },
-    /// Run the MCP stdio server that OpenCode launches.
+    /// Run the browser MCP stdio server for the selected harness.
     Mcp,
     /// Print the pairing token, or open a short pairing window for the fixed extension id.
     Pair {
@@ -38,14 +38,14 @@ enum Command {
         #[arg(long)]
         port: Option<u16>,
     },
-    /// Inspect configuration and runtime health without starting OpenCode.
+    /// Inspect runtime health and settings without starting a model session.
     Doctor {
         #[arg(long)]
         json: bool,
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Manage OpenCode profiles without exposing saved secrets.
+    /// Manage OpenCode, Pi and OMP profiles without exposing saved secrets.
     Profile {
         #[command(subcommand)]
         command: ProfileCommand,
@@ -55,7 +55,7 @@ enum Command {
         #[arg(long)]
         profile: String,
     },
-    /// Manage only Bridge-owned OpenCode runtime processes.
+    /// Manage OpenCode servers and check Pi or OMP startup.
     Runtime {
         #[command(subcommand)]
         command: RuntimeCommand,
@@ -64,12 +64,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum RuntimeCommand {
-    /// Stop all verified managed runtimes; external servers are left untouched.
+    /// Stop verified managed servers. Use the extension to stop Pi or OMP.
     StopAll {
         #[arg(long)]
         json: bool,
     },
-    /// Start or reuse a saved runtime, without printing credentials.
+    /// Start or reuse OpenCode, or probe Pi or OMP without keeping a worker running.
     Start {
         #[arg(long)]
         profile: String,
