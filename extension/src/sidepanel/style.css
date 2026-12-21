@@ -598,6 +598,11 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .multitab-list { list-style: none; margin: 0; padding: 0; max-height: 150px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .multitab-item-text { display: flex; flex-direction: column; min-width: 0; }
 .multitab-item-text strong, .multitab-item-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-diff-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.page-diff-item { padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); display: flex; flex-direction: column; gap: 3px; }
+.page-diff-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.page-diff-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-diff-result { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 
 /* Request & Permission Cards (visually distinct from A2UI) */
 .request-card { padding: 13px; margin: 12px 0; border: 1px solid var(--accent); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }

@@ -336,6 +336,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })().catch(() => sendResponse({ ok: false }));
     return true;
   }
+  if (msg?.kind === "page-diff-capture") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) {
+        throw new Error("일반 HTTP(S) 페이지에서만 스냅샷 비교를 사용할 수 있습니다.");
+      }
+      const [res] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          const clone = document.body?.cloneNode(true) as HTMLElement | null;
+          if (clone) {
+            for (const pw of clone.querySelectorAll('input[type="password"]')) pw.remove();
+          }
+          const rawText = clone?.innerText ?? document.body?.innerText ?? "";
+          const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 400);
+          const tables = [...document.querySelectorAll("table")].slice(0, 10).map(table => {
+            const trs = [...table.querySelectorAll("tr")];
+            const firstRow = trs[0];
+            const columns = firstRow
+              ? [...firstRow.querySelectorAll("th,td")].slice(0, 20).map(c => (c.textContent ?? "").trim().slice(0, 120))
+              : [];
+            const rows = trs.slice(1, 81).map(tr =>
+              [...tr.querySelectorAll("td,th")].slice(0, 20).map(c => (c.textContent ?? "").trim().slice(0, 200)),
+            );
+            return { columns, rows };
+          });
+          return { tabId: 0, title: document.title, url: location.href, lines, tables };
+        },
+      });
+      if (!res?.result) throw new Error("페이지 내용을 읽지 못했습니다.");
+      sendResponse({ ok: true, result: { ...res.result, tabId: tab.id } });
+    })().catch(error => sendResponse({ ok: false, error: { message: error instanceof Error ? error.message : "페이지 캡처 실패" } }));
+    return true;
+  }
   if (msg?.kind === "multi-tab-list") {
     void (async () => {
       const allTabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
