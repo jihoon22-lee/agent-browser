@@ -76,7 +76,7 @@ impl Agent {
         let args = vec![
             "acp".into(),
             "--config".into(),
-            local_path(&self.profile, &self.config)?,
+            local_path(&self.profile, &self.config.path)?,
         ];
         let w = Wire::spawn(self, key(), args, None)?;
         let init=w.request("initialize",json!({"protocolVersion":1,"clientInfo":{"name":"AgentBrowser","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{"elicitation":{"form":{}}}})).await?;
@@ -103,7 +103,7 @@ impl Agent {
             "--session-dir".into(),
             local_path(&self.profile, &self.root.join("pi"))?,
             "-e".into(),
-            local_path(&self.profile, &self.config)?,
+            local_path(&self.profile, &self.config.path)?,
         ];
         if let Some(entry) = entry {
             args.push(

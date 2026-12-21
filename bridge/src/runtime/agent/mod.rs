@@ -43,6 +43,7 @@ fn store_key(p: &Profile) -> String {
         .collect()
 }
 mod events;
+mod overlay;
 mod pointer;
 use pointer::PointerProof;
 mod run;
@@ -371,7 +372,7 @@ pub(crate) struct Agent {
     profile: Profile,
     home: PathBuf,
     root: PathBuf,
-    config: PathBuf,
+    config: overlay::Overlay,
     port: u16,
     links: Option<Arc<Links>>,
     state: Mutex<State>,
@@ -543,8 +544,7 @@ impl Agent {
         std::fs::create_dir_all(&root)
             .map_err(os_failure("Cannot create the harness data directory"))?;
         let instance = key();
-        let config = root.join(format!("{}.{}", instance, if pi { "mjs" } else { "yml" }));
-        write_config(&config, pi)?;
+        let config = overlay::Overlay::create(&root, &instance, pi)?;
         let (change, _) = watch::channel(1);
         let agent = Arc::new(Self {
             instance,
@@ -616,37 +616,6 @@ impl Agent {
         });
     }
 }
-impl Drop for Agent {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.config);
-    }
-}
-
-fn write_config(path: &Path, pi: bool) -> Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(os_failure("Cannot create the harness overlay"))?;
-    let text = if pi {
-        include_str!("pi.mjs")
-    } else {
-        include_str!("omp.yml")
-    };
-    if let Err(e) = file.write_all(text.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(os_failure("Cannot write the harness overlay")(e));
-    }
-    Ok(())
-}
-
 impl Agent {
     pub(super) fn checks(&self) -> Vec<Value> {
         let state = self.state.lock_or_recover();

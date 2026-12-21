@@ -1,5 +1,5 @@
 import {expect,test} from "@playwright/test";
-import {mkdir,writeFile} from "node:fs/promises";
+import {mkdir,writeFile,readdir,readFile,appendFile} from "node:fs/promises";
 import {join} from "node:path";
 import {ROOT,startWorld,type World} from "./harness";
 
@@ -66,6 +66,36 @@ for(const name of ["pi","omp"] as const){
       await expect(world.admin("agent.state",active)).rejects.toThrow();
     }finally{
       await world.admin("runtime.stop",{profileId:"stdio-"+name}).catch(()=>{});
+      await world.stop();
+    }
+  });
+}
+
+for(const name of ["pi","omp"] as const) {
+  test("stdio "+name+" preserves edits and cleans only unmodified, owned overlays after a crash", async()=>{
+    const world=await startWorld();
+    const profileId="stdio-"+name;
+    try {
+      const {scope,panel}=await fixture(world,name);
+      await panel.close();
+      const parent=join(world.bridge.home,"agents");
+      const roots=(await readdir(parent,{withFileTypes:true})).filter(e=>e.isDirectory());
+      expect(roots).toHaveLength(1);
+      const root=join(parent,roots[0].name);
+      const ext=name==="pi"?".mjs":".yml";
+      const edited=scope.instance+ext, abandoned="ag_"+"a".repeat(32)+ext;
+      const data=await readFile(join(root,edited));
+      await appendFile(join(root,edited),"\n# user changed this\n");
+      await writeFile(join(root,abandoned),data);
+      await writeFile(join(root,"ag_notes"+ext),data);
+      await world.admin("runtime.stop",{profileId});
+      await world.admin("runtime.ensure",{profileId});
+      await world.admin("runtime.stop",{profileId});
+      const files=(await readdir(root)).filter(e=>e.endsWith(ext));
+      expect(files.sort()).toEqual([edited,"ag_notes"+ext].sort());
+      expect(await readFile(join(root,edited),"utf8")).toContain("user changed this");
+    } finally {
+      await world.admin("runtime.stop",{profileId}).catch(()=>{});
       await world.stop();
     }
   });
