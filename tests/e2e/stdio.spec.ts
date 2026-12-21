@@ -59,9 +59,16 @@ for(const name of ["pi","omp"] as const){
       expect((await world.admin("agent.state",{...active,messageID})).delivery).toBe("completed");
       await expect.poll(async()=> (await world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.get("panelBrowserRequest"))).panelBrowserRequest).toBeUndefined();
       expect(await panel.evaluate(() => (globalThis as any).submittedInstance)).toBe(scope.instance);
-      await panel.close();
+      // Removal by a second panel must clear this panel's stale selection.
       await world.admin("agent.remove",active);
       expect(await world.admin("agent.sessions",scope)).toEqual([]);
+      const key="recentSession:"+scope.profileId;
+      await expect.poll(async()=>panel.evaluate(async key=>(await (globalThis as any).chrome.storage.local.get(key))[key],key),{timeout:4500}).toBe("");
+      await expect(panel.locator("body")).not.toContainText("이 프로필에서 대화를 찾지 못했습니다");
+      await panel.getByRole("tab",{name:"세션",exact:true}).click();
+      await panel.getByRole("button",{name:"새 세션",exact:true}).click();
+      await expect(panel.getByRole("textbox",{name:"메시지",exact:true})).toBeEditable();
+      await panel.close();
       await world.admin("runtime.stop",{profileId:scope.profileId});
       await expect(world.admin("agent.state",active)).rejects.toThrow();
     }finally{

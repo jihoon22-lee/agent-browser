@@ -50,3 +50,24 @@ it("enables Pi pointer checks only with an explicit Bridge capability",()=>{
   expect(pi.capabilities.pointerEvidence).toBe(true);
   expect(omp.capabilities.pointerEvidence).toBe(false);
 });
+
+it("synchronizes native index changes independently of worker liveness", async () => {
+  const controller = new AbortController();
+  const events: any[] = [];
+  const snapshots = [
+    { seq: 1, indexRevision: 0, index: [{ id: "one", title: "처음" }], sessions: { one: {} } },
+    { seq: 2, indexRevision: 0, sessions: {} },
+    { seq: 3, indexRevision: 1, index: [{ id: "one", title: "수정" }, { id: "two" }], sessions: {} },
+    { seq: 4, indexRevision: 2, index: [{ id: "two" }], sessions: {} },
+  ];
+  const client = createAgentClient({ ...info, rpc: async () => {
+    const next = snapshots.shift();
+    if (!next) controller.abort();
+    return { ...next, online: true };
+  } });
+  await client.events(event => events.push(event), () => {}, controller.signal);
+  const actions = events.filter(item => item.type !== "agent.refresh");
+  expect(actions.map(item => item.type)).toEqual(["session.updated", "session.created", "session.deleted"]);
+  expect(actions[0].properties.info.title).toBe("수정");
+  expect(actions[2].properties.sessionID).toBe("one");
+});

@@ -94,7 +94,15 @@ export class StdioClient implements AgentClient {
   async getSessionStatuses() { return (await this.state()).sessions; }
   async switchModel(sessionId:string,model:ModelSelection) { await this.call("select",{sessionId,model}); }
   async switchAgent(sessionId:string,agent:string) { await this.call("select",{sessionId,agent}); }
-  async listMessages(sessionId:string) { return this.call<UiMessage[]>("messages",{sessionId}); }
+  async listMessages(sessionId:string) {
+    try {
+      return await this.call<UiMessage[]>("messages",{sessionId});
+    } catch (error) {
+      // A second panel can remove a conversation during a pending refresh.
+      if ((error as {code?:string})?.code === "INVALID_PARAMS") await this.getSession(sessionId);
+      throw error;
+    }
+  }
   async sendPrompt(sessionId:string,input:SendPromptInput) {
     let files: ReturnType<typeof attachments>;
     try { files=attachments(input.files ?? []); }
@@ -118,11 +126,27 @@ export class StdioClient implements AgentClient {
     await this.call("reply",{sessionId:request.sessionID,questionId:request.id,answer:reply});
   }
   async events(onEvent:(event:NormalizedEvent)=>void,onConnection:(connected:boolean)=>void,signal:AbortSignal) {
-    let after: number|undefined;
+    let after: number|undefined, indexRevision: number|undefined;
+    let previous: Map<string,Data> | undefined;
     while (!signal.aborted) {
-      const next:Data = await this.call("events",{after});
+      const next:Data = await this.call("events",{after,indexRevision});
       if (signal.aborted) break;
       if (!next.online) throw new Error("하네스 프로세스가 종료되었습니다.");
+      if (Array.isArray(next.index)) {
+        const index = new Map<string,Data>(next.index.map((row:Data)=>[row.id,row]));
+        if (previous) {
+          for (const sessionID of previous.keys()) {
+            if (!index.has(sessionID)) onEvent({type:"session.deleted",properties:{sessionID}});
+          }
+          for (const [id,info] of index) {
+            const old = previous.get(id);
+            if (!old) onEvent({type:"session.created",properties:{info}});
+            else if (JSON.stringify(old) !== JSON.stringify(info)) onEvent({type:"session.updated",properties:{info}});
+          }
+        }
+        previous = index;
+        indexRevision = next.indexRevision;
+      }
       if (after === undefined) onConnection(true);
       else if (next.seq !== after) onEvent({type:"agent.refresh",properties:next});
       after = next.seq;

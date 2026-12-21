@@ -309,6 +309,7 @@ impl Session {
 struct State {
     catalog: Value,
     entries: BTreeMap<String, Entry>,
+    index_revision: u64,
     live: BTreeMap<String, Session>,
     omp: Option<Arc<Wire>>,
     spare: Option<String>,
@@ -495,6 +496,19 @@ impl Agent {
             }
         }
         self.persist(&entries)?;
+        // A terminal receipt or streaming update does not change the list.
+        let changed = match (state.entries.get(id), entries.get(id)) {
+            (Some(before), Some(after)) => {
+                before.updated != after.updated
+                    || before.title != after.title
+                    || before.mode != after.mode
+                    || before.model != after.model
+            }
+            _ => true,
+        };
+        if changed {
+            state.index_revision += 1;
+        }
         state.entries = entries;
         self.touch();
         Ok(())

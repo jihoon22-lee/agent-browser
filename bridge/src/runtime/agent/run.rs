@@ -416,6 +416,16 @@ impl Agent {
 }
 
 impl Agent {
+    fn index(&self, state: &State) -> Value {
+        let mut list = state.entries.iter().collect::<Vec<_>>();
+        list.sort_by_key(|(_, e)| std::cmp::Reverse(e.updated));
+        Value::Array(
+            list.into_iter()
+                .map(|(id, e)| e.summary(id, &self.profile.directory))
+                .collect(),
+        )
+    }
+
     pub(crate) async fn request(
         self: &Arc<Self>,
         method: &str,
@@ -432,14 +442,7 @@ impl Agent {
         match method {
             "agent.catalog" => return Ok(self.state.lock_or_recover().catalog.clone()),
             "agent.sessions" => {
-                let state = self.state.lock_or_recover();
-                let mut list = state.entries.iter().collect::<Vec<_>>();
-                list.sort_by_key(|(_, e)| std::cmp::Reverse(e.updated));
-                return Ok(Value::Array(
-                    list.into_iter()
-                        .map(|(key, e)| e.summary(key, &self.profile.directory))
-                        .collect(),
-                ));
+                return Ok(self.index(&self.state.lock_or_recover()));
             }
             "agent.state" if args.get("messageID").is_some() => {
                 let message = string(args, "messageID")?;
@@ -458,6 +461,14 @@ impl Agent {
                 let mut result = {
                     let state = self.state.lock_or_recover();
                     let mut snapshot = state.state(*rx.borrow());
+                    // Snapshot the durable list only when it changed. Absence
+                    // from the live worker map alone never means removal.
+                    if method == "agent.events" {
+                        snapshot["indexRevision"] = json!(state.index_revision);
+                        if args["indexRevision"].as_u64() != Some(state.index_revision) {
+                            snapshot["index"] = self.index(&state);
+                        }
+                    }
                     snapshot["mcp"] = json!(
                         state
                             .live

@@ -265,7 +265,11 @@ export function useWorkbench() {
         const metadata = refreshDetails ? ++metadataRevision.current : metadataRevision.current;
         if (refreshDetails) void api.getSession(id).then(info => {
           if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current && info?.id === id) mergeSessions([info]);
-        }).catch(value => { if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) fail(value); });
+        }).catch(value => {
+          if (revision !== epoch.current || id !== selected.current || metadata !== metadataRevision.current) return;
+          if (value instanceof SessionNotFound) removeSession(id);
+          else fail(value);
+        });
         if (refreshDetails) {
           void api.getTodos(id).then(value => {
             if (revision === epoch.current && id === selected.current && metadata === metadataRevision.current) setTodos(value);
@@ -300,8 +304,12 @@ export function useWorkbench() {
         dispatch({ type: "messages", sessionID: id, messages, ...(older !== undefined ? { older } : {}) }); remember(messages, api);
         replacedMessages = true;
       }
-    } catch (value) { if (revision === epoch.current) fail(value); }
-    finally {
+    } catch (value) {
+      if (revision === epoch.current && id === selected.current) {
+        if (value instanceof SessionNotFound) removeSession(id);
+        else fail(value);
+      }
+    } finally {
       if (revision === epoch.current) {
         const events = buffered.current; buffered.current = []; syncing.current = false;
         if (!replacedMessages) {
@@ -343,7 +351,7 @@ export function useWorkbench() {
         }
       }
     }
-  }, [refreshSessions, refreshJobs, queueDelta, flushDeltas]);
+  }, [refreshSessions, refreshJobs, queueDelta, flushDeltas, removeSession]);
   const watchResponse = useCallback(() => {
     responseWatch.current = { epoch: epoch.current, sessionID: selected.current, until: Date.now() + 15_000 };
     setWatchRevision(value => value + 1);
