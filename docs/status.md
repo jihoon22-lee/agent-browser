@@ -2,6 +2,18 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.11.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-22)
+
+[PR #105](https://github.com/jihoon22-lee/agent-browser/pull/105)를 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/6a98420f01a031d10facd3419306e320d0a55af9)하고 `6a98420f01a031d10facd3419306e320d0a55af9`에 주석 태그를 붙였다. [v0.11.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.11.0)을 한국 시각 2026-12-22 00:57:15에 최신 릴리스로 한 번 게시했다. 계획 원장은 [단일 릴리스 계획](plans/0110.md)이다.
+
+- [PR 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50834342228)와 [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50836992194)에서 Linux·Windows 13개 작업을 모두 통과했다. (Linux 단위/계약/린트, Linux Chromium E2E 3샤드, Windows Rust 단위/통합, Windows 릴리스 빌드/패키징, Windows Chrome E2E 2샤드, Windows PowerShell 5.1 설치/패키지 회귀, Windows 네이티브 설치기/GUI 회귀)
+- main의 Windows 빌드에서 내려받은 ZIP과 `SHA256SUMS`를 게시했다. ZIP은 4,800,636바이트이며 SHA-256은 `120f5f488d6b2d41be5921a2727f6d0f4b0167aa464deb2b1138d86e1bc9bb8e`이다. 두 실행 파일에는 Authenticode 서명이 없다. `gh release download v0.11.0`으로 두 파일을 다시 받아 main CI 원본·GitHub 자산 해시와 바이트 단위 일치를 확인했다. `package-manifest.json` 48개 파일(확장 25개 파일, `canvas.js`·`src/canvas/index.html` 포함, 불일치 0건), 확장 권한(`contextMenus` 추가), 제3자 고지 188건을 검증했다.
+- 로컬 검증: 확장 `tsc --noEmit` + Vite + content 빌드(`sidepanel.js` 260.25 kB, `canvas.js` 2.48 kB, 지연 청크 `chunks/a2ui-*.js` 539.40 kB, `content.js` 100.15 kB), Biome 린트 294파일, Vitest 129파일 1,705건 + 스트레스 3건 통과. Rust `cargo test --offline --locked -p agent-browser-bridge`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` 통과. Node 합성 회귀 180건, `ci-checks.test.mjs` 8건, `package_release_test.py` 4건, 문서 링크 검사 통과. Linux Chromium E2E(`workbench.spec.ts`, `workbench-v2.spec.ts` 38건, `panel-save.spec.ts`, `panel-tools.spec.ts`, `panel-picker.spec.ts`, `panel-projects.spec.ts`, `stdio.spec.ts`, `extension-lifecycle.spec.ts`) 및 WSL → Windows `browser-bridge.exe` `interop-check.mjs`(일반 경로·한글 공백 경로) 통과.
+- 이 PC의 실행 중인 작업과 연결된 Chrome이 모두 0건임을 확인한 뒤 한국 시각 2026-12-22 00:57:59에 기존 Windows 설치(`C:\Users\USER\AppData\Local\AgentBrowser`)를 검증된 게시본으로 업데이트했다. 설치 전후 설치 ID(`66f2e6619f4f426cbc521188a5dee9f0`), 포트(`4317`), 페어링 대상 확장 ID, `config.json`, `data\config.json`, `data\runtime.json`, `data\.agent-browser-data-owner.json`, 자동 시작 바로 가기(`AgentBrowser.lnk`) 해시·대상·인수·작업 폴더가 모두 유지됐다. 설치된 47개 파일의 SHA-256을 `package-manifest.json`과 대조해 불일치 0건을 확인했고, 실행 중인 `browser-bridge.exe` 버전(`0.11.0`)을 확인했다.
+- 운영 설치의 `diagnose.ps1 -Json` 결과는 `ok: true`, 버전 `0.11.0`, 오류 0건이다. 사용자 Chrome과 OpenCode가 연결되지 않은 상태의 경고 4건(`extension`, `opencode`, `mcp`, `model`)은 업데이트 전후 동일했다.
+- 미검증 항목: 사용자 Chrome 운영 프로필에서의 실제 모델 호출, 라이브 웹사이트 탐색, 로그아웃 후 재로그인, v0.10.0 대비 Windows Chrome 조작 지연(p95) 재측정(이번 릴리스는 확장 사이드패널·캔버스·배경 UI 계층 중심 변경이며 `content.js`의 읽기 전용 강조 분기 외 조작 경로 변경은 없음). 사용자 Chrome의 확장 버전이 `0.10.0`으로 남아 있으면 개발자 모드가 켜진 `chrome://extensions`에서 새로고침한다.
+- 임시 다운로드·압축 해제 폴더를 모두 삭제했고, 임시 경로를 참조하는 Windows 프로세스가 0건임을 확인했다. 병합된 `feat/v0.11.0-rich-ui-workflows` 브랜치를 로컬과 원격에서 삭제했다.
+
 ## v0.10.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-21)
 
 [PR #104](https://github.com/jihoon22-lee/agent-browser/pull/104)를 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/be0695cb493ce5d87bffda39d6cbd27d65a7136f)하고 `be0695cb493ce5d87bffda39d6cbd27d65a7136f`에 주석 태그를 붙였다. [v0.10.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.10.0)을 한국 시각 2026-12-21 13:13:23에 최신 릴리스로 한 번 게시했다.
