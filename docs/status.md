@@ -66,6 +66,12 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 - Linux에서 `cargo test --offline --locked -p agent-browser-bridge` 508건을 통과했다. 나머지 한 항목은 동시 초기화 검사가 별도 프로세스로 호출하는 보조 함수다. `cargo fmt --all -- --check`와 전체 대상 Clippy 경고 오류 처리 통과. 확장 Vitest 1,681건과 스트레스 3건, 확장 빌드·린트 통과.
 - 최종 로컬 ZIP에서 `node windows-run.ts --exe <Bridge> --extension <확장> -- --config native-harness.config.ts` 33건 통과. 실행 경로 6건, 대화 이력·승인 4건, 취소·늦은 응답 4건, 혼합 동시 작업 2건, 질문·권한 4건, 설정 탐색 1건, 프로세스 6건, 모델 선택·스트리밍 4건, Pi 좌표 근거 2건이다. `AB_TEST_DOWNLOADS=1`의 파일·입력·프레임·캡처 6건도 통과했다.
+- PowerShell 5.1에서 `harness-profiles`, `recovery-package`, `wsl-settings`, `jsonc`, `diagnostics`, `security-review`, `install`, `runtime-cleanup`, `package`의 9개 검사 스크립트를 격리 실행했다. 초기 복구 시험은 실행기 종료로 중단돼 해당 합성 소유 기록을 시험 전 상태로 복원하고 제거했다. 새 임시 폴더에서 다시 실행해 설치·업데이트·제거 29건, 소유 프로세스 정리 4건, ZIP 재현성과 필수 문서 포함 6건 등 모두 통과했다.
+- `node tests/e2e/interop-check.mjs --exe <Windows Bridge>`의 일반·한글 공백 경로에서 MCP·자동 시작·종료와 시험 프로세스·임시 홈 정리를 확인했다. `bridge/tests/windows-runtime.mjs`의 모의 관리 서버에서 Windows·WSL 정상 연결과 재시작, WSL v1 및 v2 일시 장애 복구, 시작 중 조기 종료 5건 통과.
+- 임시 폴더에서 v0.9.5를 설치하고 자동 시작 바로 가기, 합성 프로필과 별도 사용자 파일을 만든 후 최종 로컬 ZIP으로 업데이트했다. 파일 41개의 해시와 설치 ID·포트·설정·프로필·소유 기록·바로 가기 유지, 실제 프로세스와 리스너, 진단 오류 없음, 사용자 파일 보존과 제거를 확인했다.
+- Linux Chromium 156.0.8078.4에서 `pnpm --filter agent-browser-e2e exec playwright test` 기본 369건 통과. 기본 실행에서 건너뛴 9건은 다운로드 3건, 북마크 2건, BFCache 4건으로 조건을 켜서 각각 통과했다.
+- Windows Chrome 159.0.8154.108에서도 기본 369건과 다운로드 3·북마크 2·BFCache 4건을 통과했다. `request-target.windows.mjs` 14개 확인과 `iframe.windows.mjs`의 프레임 3개 시나리오 통과. `release-upgrade.windows.mjs`로 v0.9.5 → v0.10.0 업데이트 후 확장 자동 갱신, 원래 탭과 입력값 유지, 설정 보존과 진단을 확인했다.
+- 설치 회귀 실행 후 임시 폴더를 삭제해도 가짜 설치 한 건이 HKCU에 남았다. 수정 전 재현한 뒤 다른 데이터 폴더를 사용하는 프로세스 시험이 끝나면 시험 설치본을 제거하고 등록 정보까지 사라졌는지 검사하도록 고쳤다. 이번 검증에서 만든 항목만 정리했다. `install.tests.ps1 -WslDistribution Ubuntu`의 실제 프로세스 포함 30건이 통과했고 이번 시험 폴더에 해당하는 등록과 실행 중인 프로세스 모두 0건을 확인했다.
 
 ## v0.9.5 — 게시 및 이 PC 운영 배포 완료 (2026-12-20)
 
