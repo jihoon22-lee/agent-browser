@@ -135,26 +135,35 @@ async fn wsl(name: &str, query: &Query) -> Result<Vec<PathBuf>, RpcError> {
             return Err(invalid("Invalid WSL distribution or user"));
         }
     }
-    let mut cmd = tokio::process::Command::new(process::wsl_executable());
-    cmd.args(["--distribution", distribution]);
-    if let Some(user) = query.user.as_deref() {
-        cmd.args(["--user", user]);
-    }
-    cmd.args(["--exec","/bin/sh","-c",r#"
+    let search = || async {
+        let mut cmd = tokio::process::Command::new(process::wsl_executable());
+        cmd.args(["--distribution", distribution]);
+        if let Some(user) = query.user.as_deref() {
+            cmd.args(["--user", user]);
+        }
+        cmd.args(["--exec","/bin/sh","-c",r#"
 name=$1
 for p in "$(command -v "$name")" "$HOME/.$name/bin/$name" "$HOME/.local/bin/$name" "$HOME/.bun/bin/$name" "$HOME/.npm-global/bin/$name" /usr/local/bin/"$name" "$HOME"/.nvm/versions/node/*/bin/"$name"; do
   case "$p" in /*) if [ -f "$p" ] && [ -x "$p" ]; then printf '%s\0' "$p"; fi;; esac
 done
 "#,"agent-browser-discover",name]).kill_on_drop(true)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let Ok(Some((Some(0), paths))) =
-        tokio::time::timeout(Duration::from_secs(15), limited_output(cmd, 65536)).await
-    else {
-        return Err(failure(
-            "Cannot search the selected WSL distribution. Check its name and user.",
-        ));
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        match tokio::time::timeout(Duration::from_secs(15), limited_output(cmd, 65536)).await {
+            Ok(Some((Some(0), paths))) => Some(paths),
+            _ => None,
+        }
+    };
+    let paths = match search().await {
+        Some(paths) => paths,
+        None => {
+            // Retry only this read-only probe after a transient WSL startup failure.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            search().await.ok_or_else(|| {
+                failure("Cannot search the selected WSL distribution. Check its name and user.")
+            })?
+        }
     };
     let mut out = Vec::new();
     for path in paths

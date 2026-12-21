@@ -178,24 +178,39 @@ impl Agent {
         Ok(catalog::omp(&info))
     }
     pub(super) async fn connect(self: &Arc<Self>, id: &str, entry: Option<&Entry>) -> Result<()> {
-        let launch = format!(
-            "{}{}",
-            if self.pi() { PI_PREFIX } else { PREFIX },
-            Uuid::new_v4().simple()
-        );
         let start = async {
-            let catalog = if self.pi() {
-                self.connect_pi(id, entry, &launch).await?
-            } else {
-                self.connect_omp(id, entry, &launch).await?
+            // Interop can lose the first MCP process even after the CLI has
+            // returned a valid catalog. Only retry the link before publication
+            // and before any prompt. Never retry a user action or a model call.
+            let mut attempt = 0;
+            let catalog = loop {
+                let launch = format!(
+                    "{}{}",
+                    if self.pi() { PI_PREFIX } else { PREFIX },
+                    Uuid::new_v4().simple()
+                );
+                let catalog = if self.pi() {
+                    self.connect_pi(id, entry, &launch).await?
+                } else {
+                    self.connect_omp(id, entry, &launch).await?
+                };
+                if !catalog["models"]
+                    .as_array()
+                    .is_some_and(|models| !models.is_empty())
+                {
+                    return Err(failure("No configured models available in this harness"));
+                }
+                match self.wait_link(&launch).await {
+                    Ok(()) => break catalog,
+                    Err(error) if attempt != 0 || self.stopped.load(Ordering::Acquire) => {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        self.discard_startup(id, entry).await;
+                        attempt += 1;
+                    }
+                }
             };
-            if !catalog["models"]
-                .as_array()
-                .is_some_and(|models| !models.is_empty())
-            {
-                return Err(failure("No configured models available in this harness"));
-            }
-            self.wait_link(&launch).await?;
             let mut state = self.state.lock_or_recover();
             let session = state
                 .live
@@ -216,9 +231,19 @@ impl Agent {
             .await
             .unwrap_or_else(|_| Err(failure("Harness startup timed out")));
         if result.is_err() {
-            self.detach(id).await;
+            self.discard_startup(id, entry).await;
         }
         result
+    }
+
+    async fn discard_startup(&self, id: &str, entry: Option<&Entry>) {
+        if entry.is_some() && !self.pi() {
+            // session/load replaces its MCP configuration. Closing a saved
+            // but unprompted OMP conversation can delete the original stub.
+            self.state.lock_or_recover().live.remove(id);
+        } else {
+            self.detach(id).await;
+        }
     }
 
     pub(super) async fn detach(&self, id: &str) {

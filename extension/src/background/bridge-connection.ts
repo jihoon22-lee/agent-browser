@@ -42,6 +42,8 @@ const MANAGEMENT_TIMEOUT_MS: Record<string, number> = {
   // A stalled signal and the next state read can each take 15 seconds.
   "runtime.stop": 60_000,
   "profile.delete": 60_000,
+  // WSL discovery permits two read-only probes of up to 15 seconds each.
+  "profile.discover": 40_000,
   "profile.save": 30_000,
 };
 const MAX_BACKOFF_MS = 30_000;

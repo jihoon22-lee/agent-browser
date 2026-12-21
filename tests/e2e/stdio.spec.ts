@@ -199,3 +199,18 @@ test("stdio omp retires a session without an acknowledged cancellation before re
     await world.stop();
   }
 });
+
+for (const name of ["pi", "omp"] as const) {
+  test("stdio " + name + " recovers a missing first MCP link before any send", async () => {
+    const world = await startWorld();
+    try {
+      const { scope, panel } = await fixture(world, name, "first-proxy");
+      expect((await world.admin("agent.state", scope)).mcp).toBe(true);
+      expect(await world.admin("agent.sessions", scope)).toEqual([]);
+      await panel.close();
+    } finally {
+      await world.admin("runtime.stop", { profileId: "stdio-" + name }).catch(() => {});
+      await world.stop();
+    }
+  });
+}

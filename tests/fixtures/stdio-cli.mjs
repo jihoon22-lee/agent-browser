@@ -1,5 +1,6 @@
 // Minimal, offline protocol doubles for portable CI. The MCP client still
 // connects through the exact proxy command and environment supplied by Bridge.
+import { existsSync,writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { McpDriver } from "../e2e/mcp-driver.ts";
 
@@ -28,6 +29,10 @@ const configOptions = [
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 let proxy;
 async function connect(server) {
+  if (fault === "first-proxy" && !existsSync("unavailable-once")) {
+    writeFileSync("unavailable-once", "test", {flag:"wx"});
+    return;
+  }
   if (server.args.length !== 1 || server.args[0] !== "mcp") throw Error("Expected a stdio proxy");
   const env = pi ? server.env : Object.fromEntries(server.env.map(({ name, value }) => [name, value]));
   if (!env.AGENT_BROWSER_RUNTIME_ID?.startsWith("ab-agent-")) throw Error("Missing proxy binding");
@@ -101,7 +106,7 @@ try {
         break;
       case "session/close":
         blocked = false;
-        await proxy.stop();
+        await proxy?.stop();
         reply({});
         break;
       case "prompt":

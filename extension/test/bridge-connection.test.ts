@@ -547,7 +547,7 @@ describe("management request deadlines", () => {
     };
     return { conn, ws };
   }
-  it.each([["runtime.status", 60000], ["runtime.ensure", 150000], ["doctor.run", 120000], ["runtime.stop", 60000], ["profile.save", 30000], ["profile.delete", 60000]] as const)("allows %s its startup/management deadline", async (method, deadline) => {
+  it.each([["runtime.status", 60000], ["runtime.ensure", 150000], ["doctor.run", 120000], ["runtime.stop", 60000], ["profile.discover", 40000], ["profile.save", 30000], ["profile.delete", 60000]] as const)("allows %s its startup/management deadline", async (method, deadline) => {
     const { conn } = await withHeartbeat();
     let outcome: unknown;
     const pending = conn.request(method, { profileId: "fixture" }).then(value => { outcome = value; }, error => { outcome = error; });
