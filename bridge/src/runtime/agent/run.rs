@@ -221,7 +221,7 @@ impl Agent {
         result
     }
 
-    async fn detach(&self, id: &str) {
+    pub(super) async fn detach(&self, id: &str) {
         let old = self.state.lock_or_recover().live.remove(id);
         if let Some(s) = old {
             if self.pi() {
@@ -234,37 +234,58 @@ impl Agent {
             }
         }
     }
-    async fn load(self: &Arc<Self>, id: &str) -> Result<()> {
-        let entry = {
+    async fn load(self: &Arc<Self>, id: &str, for_action: bool) -> Result<()> {
+        let (entry, retire) = {
             let mut state = self.state.lock_or_recover();
             let entry = state.session(id)?.clone();
-            if let Some(s) = state.live.get_mut(id)
-                && s.wire.alive()
-                && !s.loading
-            {
-                s.last = Instant::now();
-                return Ok(());
+            let mut retire = None;
+            if let Some(s) = state.live.get_mut(id) {
+                if for_action && s.run.is_some() {
+                    return Err(busy());
+                }
+                if s.wire.alive() && !s.loading {
+                    // Reading the final status of an interrupted turn must not
+                    // start a new process or drop a still active prompt.
+                    if !for_action || (!s.retire && self.linked(&s.launch)) {
+                        s.last = Instant::now();
+                        return Ok(());
+                    }
+                    if s.retire && !self.pi() {
+                        retire = Some(s.wire.clone());
+                    }
+                }
             }
-            entry
+            (entry, retire)
         };
-        self.detach(id).await;
+        if let Some(wire) = retire {
+            // session/cancel is a notification. An unacknowledged prompt may
+            // still send events on this ACP ID. Require close before session/load.
+            wire.request("session/close", json!({"sessionId":entry.native}))
+                .await
+                .map_err(|_| failure("OMP stopped responding. Stop this harness and reconnect."))?;
+        }
+        if self.pi() {
+            self.detach(id).await;
+        } else {
+            // A healthy OMP session/load can replace its MCP connection directly.
+            // Closing an unused conversation here could delete its empty stub.
+            self.state.lock_or_recover().live.remove(id);
+        }
         self.connect(id, Some(&entry)).await
     }
     async fn create(self: &Arc<Self>, args: &Value) -> Result<Value> {
-        let spare = {
-            let mut state = self.state.lock_or_recover();
-            state
-                .spare
-                .take()
-                .filter(|id| state.live.get(id).is_some_and(|s| s.wire.alive()))
-        };
-        let id = if let Some(spare) = spare {
-            spare
-        } else {
-            let id = key();
+        let spare = self.state.lock_or_recover().spare.take();
+        let id = spare.unwrap_or_else(key);
+        let usable = self
+            .state
+            .lock_or_recover()
+            .live
+            .get(&id)
+            .is_some_and(|s| s.wire.alive() && self.linked(&s.launch));
+        if !usable {
+            self.detach(&id).await;
             self.connect(&id, None).await?;
-            id
-        };
+        }
         let entry = self.new_entry(&id, args);
         // Do not publish the conversation until the harness confirms its
         // configuration. Failed startup must not leave an empty list item.
@@ -464,15 +485,17 @@ impl Agent {
         if method == "agent.create" {
             return self.create(args).await;
         }
-        let entry = self.state.lock_or_recover().session(id)?.clone();
+        self.state.lock_or_recover().session(id)?;
         match method {
             "agent.rename" => {
                 let title = string(args, "title")?.trim();
                 if title.is_empty() || title.len() > 800 {
                     return Err(invalid("Enter a short conversation title"));
                 }
+                let mut state = self.state.lock_or_recover();
+                let entry = state.session(id)?.clone();
                 self.update(
-                    &mut self.state.lock_or_recover(),
+                    &mut state,
                     id,
                     Some(Entry {
                         title: title.into(),
@@ -491,11 +514,12 @@ impl Agent {
                 self.detach(id).await;
             }
             "agent.messages" => {
-                self.load(id).await?;
+                self.load(id, false).await?;
                 return Ok(self.state.lock_or_recover().ready(id)?.history.messages());
             }
             "agent.select" => {
-                self.load(id).await?;
+                self.load(id, true).await?;
+                let entry = self.state.lock_or_recover().session(id)?.clone();
                 self.configure(id, args, entry).await?;
             }
             "agent.send" => {
@@ -514,7 +538,8 @@ impl Agent {
                         "This browser request no longer belongs to the session",
                     ));
                 }
-                self.load(id).await?;
+                self.load(id, true).await?;
+                let entry = self.state.lock_or_recover().session(id)?.clone();
                 self.configure(id, args, entry).await?;
                 let bound = check()
                     .ok_or_else(|| invalid("The browser request ended during model selection"))?;
@@ -553,6 +578,7 @@ impl Agent {
         {
             return Err(invalid("Unsupported image attachment"));
         }
+        let (sender, retired) = oneshot::channel();
         let (wire, pending) = {
             let mut state = self.state.lock_or_recover();
             let mut entry = state.session(id)?.clone();
@@ -605,6 +631,7 @@ impl Agent {
                 image,
                 pointer: PointerProof::default(),
                 _activity: activity,
+                _pending: sender,
                 request: bound.id.clone(),
                 client: bound.client.clone(),
                 message: message.into(),
@@ -647,7 +674,10 @@ impl Agent {
             let agent = self.clone();
             let (id, message) = (id.to_owned(), message.to_owned());
             tokio::spawn(async move {
-                let result = pending.wait(Duration::from_secs(3600)).await;
+                let result = tokio::select! {
+                    _ = retired => return,
+                    result = pending.wait(Duration::from_secs(3600)) => result,
+                };
                 match result {
                     Ok(r) => {
                         let error = match r["stopReason"].as_str() {
@@ -674,6 +704,9 @@ impl Agent {
         if let Some(s) = state.live.get_mut(id)
             && s.run.as_ref().is_some_and(|r| r.message == message)
         {
+            if !self.pi() && usage.is_none() {
+                s.retire = true;
+            }
             if let Some(u) = usage {
                 s.history.usage(&u["inputTokens"], &u["outputTokens"]);
             }
@@ -728,6 +761,7 @@ impl Agent {
                         .as_ref()
                         .is_some_and(|r| r.message == message && r.cancelling)
                 {
+                    s.retire = true;
                     s.done(Some(
                         "Cancellation was not acknowledged. Check the page before continuing.",
                     ));

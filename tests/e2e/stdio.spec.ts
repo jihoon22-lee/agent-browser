@@ -5,7 +5,7 @@ import {ROOT,startWorld,type World} from "./harness";
 
 // Portable CI coverage of the Bridge pipes and real worker-to-MCP connection.
 // Native release checks (native-harness.config.ts) exercise the installed CLIs.
-async function fixture(world:World,harness:"pi"|"omp") {
+async function fixture(world:World,harness:"pi"|"omp",fault="none") {
   const windows=process.platform==="win32";
   const executable=join(world.bridge.home,harness+(windows?".cmd":".sh"));
   const directory=join(world.bridge.home,"test project");
@@ -13,7 +13,7 @@ async function fixture(world:World,harness:"pi"|"omp") {
   const wrapper=windows?'@echo off\r\n"%FIXTURE_NODE%" "%FIXTURE_WORKER%" %*\r\n':'#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_WORKER" "$@"\n';
   await writeFile(executable,wrapper,{mode:0o700});
   const profile={id:"stdio-"+harness,kind:"windows",name:harness,harness,directory,executable,env:{
-    FIXTURE_NODE:process.execPath,FIXTURE_WORKER:join(ROOT,"tests","fixtures","stdio-cli.mjs"),FIXTURE_CLI:harness,
+    FIXTURE_NODE:process.execPath,FIXTURE_WORKER:join(ROOT,"tests","fixtures","stdio-cli.mjs"),FIXTURE_CLI:harness,FIXTURE_FAULT:fault,
   }};
   await world.admin("profile.save",{profile,makeDefault:true});
   const info=await world.admin("runtime.ensure",{profileId:profile.id});
@@ -22,7 +22,7 @@ async function fixture(world:World,harness:"pi"|"omp") {
   expect(info.baseUrl).toBeUndefined();
   const panel=await world.context.newPage();
   await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);
-  return {scope:{profileId:profile.id,instance:info.instance},panel};
+  return {directory,scope:{profileId:profile.id,instance:info.instance},panel};
 }
 
 for(const name of ["pi","omp"] as const){
@@ -100,3 +100,47 @@ for(const name of ["pi","omp"] as const) {
     }
   });
 }
+
+const fixtureModel = {providerID:"demo",modelID:"fixture"};
+for(const name of ["pi","omp"] as const){
+  test("stdio "+name+" reconnects the conversation when only its MCP proxy exits", async()=>{
+    const world=await startWorld();
+    try{
+      const {scope,panel}=await fixture(world,name,"lost-proxy");
+      await panel.close();
+      const {id:sessionId}=await world.admin("agent.create",{...scope,model:fixtureModel});
+      await expect.poll(async()=> (await world.admin("agent.state",scope)).mcp).toBe(false);
+      await world.admin("agent.select",{...scope,sessionId,model:fixtureModel});
+      expect((await world.admin("agent.state",scope)).mcp).toBe(true);
+      expect((await world.admin("agent.sessions",scope)).map((s:any)=>s.id)).toEqual([sessionId]);
+    }finally{
+      await world.admin("runtime.stop",{profileId:"stdio-"+name}).catch(()=>{});
+      await world.stop();
+    }
+  });
+}
+
+test("stdio omp retires a session without an acknowledged cancellation before reuse",async()=>{
+  const world=await startWorld();
+  try{
+    const {scope,panel,directory}=await fixture(world,"omp","missing-cancel");
+    const {id:sessionId}=await world.admin("agent.create",scope);
+    const active={...scope,sessionId};
+    const page=await world.open("quality.html");
+    const lease={...active,directory,requestId:crypto.randomUUID(),messageId:"msg_"+crypto.randomUUID()};
+    const target={tabId:await world.tabId(page),windowId:1};
+    const prepared=await panel.evaluate(args=>(globalThis as any).chrome.runtime.sendMessage({kind:"request-prepare",...args}),{lease,target});
+    expect(prepared.ok).toBe(true);
+    const prompt={...active,requestId:lease.requestId,messageID:lease.messageId,text:"Test cancellation"};
+    await world.admin("agent.send",prompt);
+    expect((await world.admin("agent.cancel",active)).cancelled).toBe(true);
+    await expect.poll(async()=> (await world.admin("agent.state",prompt)).delivery,{timeout:16000}).toBe("interrupted");
+    await world.admin("agent.select",{...active,model:fixtureModel});
+    expect((await world.admin("agent.state",scope)).mcp).toBe(true);
+    expect((await world.admin("agent.messages",active)).at(-1).info.error).toBeDefined();
+    await expect(world.admin("agent.send",prompt)).rejects.toThrow();
+  } finally {
+    await world.admin("runtime.stop",{profileId:"stdio-omp"}).catch(()=>{});
+    await world.stop();
+  }
+});

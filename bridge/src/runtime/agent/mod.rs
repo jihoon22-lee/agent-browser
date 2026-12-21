@@ -255,6 +255,8 @@ struct Run {
     image: bool,
     pointer: PointerProof,
     _activity: FileLock,
+    // Dropping the run releases a pending ACP prompt, including an ignored cancel.
+    _pending: oneshot::Sender<()>,
     request: String,
     client: String,
     message: String,
@@ -268,6 +270,7 @@ struct Session {
     run: Option<Run>,
     loading: bool,
     failed: bool,
+    retire: bool,
     revision: u64,
     last: Instant,
     asks: BTreeMap<String, Ask>,
@@ -282,6 +285,7 @@ impl Session {
             run: None,
             loading: true,
             failed: false,
+            retire: false,
             revision: 0,
             last: Instant::now(),
             asks: BTreeMap::new(),
@@ -574,6 +578,14 @@ impl Agent {
     async fn close(&self) {
         self.stopped.store(true, Ordering::Release);
         let _serial = self.serial.lock().await;
+        // ACP keeps empty stubs across restarts. Discard only the unclaimed
+        // catalog probe, never a user-created conversation.
+        if !self.pi() {
+            let spare = self.state.lock_or_recover().spare.take();
+            if let Some(id) = spare {
+                let _ = tokio::time::timeout(Duration::from_secs(2), self.detach(&id)).await;
+            }
+        }
         let workers = {
             let mut state = self.state.lock_or_recover();
             let sessions = std::mem::take(&mut state.live);
