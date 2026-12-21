@@ -132,8 +132,6 @@ export function RecoveryCard({issue,chosen,disabled,onResume,onRead}:Props) {
       { label: "마지막 검증", value: issue.last ? stepName(issue.last) : "확인된 조건 없음" },
       { label: "중단 단계", value: `${stepName(issue)} · ${issue.unknown ? "실행 불확실" : issue.code}` },
     ]} />
-    <p className="sr-only">마지막 검증 · {issue.last ? stepName(issue.last) : "확인된 조건 없음"}</p>
-    <p className="sr-only">{stepName(issue)} · {issue.unknown ? "실행 불확실" : issue.code}</p>
     {issue.manualReload && <CalloutWidget title="수동 새로고침 필요" text="입력 동작이 중단됐습니다. 먼저 Chrome에서 직접 내용을 확인하고 저장한 뒤 해당 탭을 새로고침하세요." tone="danger" />}
     <p className="muted">이미 실행됐을 수 있는 조작은 반복하지 마세요. 아래 작업 대상을 선택하고 확인한 뒤 남은 작업만 새로 요청할 수 있습니다.</p>
     <button type="button" disabled={disabled || reading} onClick={() => void preview()}>{reading ? "확인 중…" : "현재 화면 확인"}</button>

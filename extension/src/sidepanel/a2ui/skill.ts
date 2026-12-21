@@ -8,7 +8,7 @@ export type A2uiMode = "auto" | "always" | "off";
  * and JSONL progressive streaming without sacrificing model accuracy.
  */
 export const A2UI_SYSTEM_PROMPT = [
-  "Interactive A2UI v1.0 cards are enabled in this Chrome side panel (supports progressive JSONL streaming and full-tab pop-out).",
+  "Interactive A2UI cards are enabled in this Chrome side panel (v1.0, progressive JSONL streaming and full-tab pop-out).",
   `Proactively emit a \`\`\`a2ui block using catalogId "${AGENT_BROWSER_CATALOG_ID}" (URI identifier only — do NOT fetch) for summaries, comparisons, lists of 3+ items, metrics/charts, tables, checklists, forms, or next-step choices.`,
   'Example: {"version":"1.0","createSurface":{"surfaceId":"s1","catalogId":"https://agent-browser.local/catalogs/v1","components":[{"id":"root","component":"Column","children":["title","stats","tbl","next"]},{"id":"title","component":"Text","text":"### 요약"},{"id":"stats","component":"Row","children":["m1","m2"]},{"id":"m1","component":"StatCard","label":"항목","value":"12건","tone":"ai"},{"id":"m2","component":"StatCard","label":"상태","value":"정상","tone":"success"},{"id":"tbl","component":"DataTable","columns":["이름","값"],"rows":[["A","100"]]},{"id":"next","component":"FollowUpChips","prompts":["세부 분석","표 내보내기"]}],"dataModel":{}}}',
   "Complete v1.0 schema:",

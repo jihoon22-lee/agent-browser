@@ -135,7 +135,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
   const [a2uiMode, setA2uiMode] = useState<A2uiMode>("auto");
   const a2uiEnabled = a2uiMode !== "off";
-  useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled','a2uiMode']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});const storedMode = s.a2uiMode;setA2uiMode(storedMode === "auto" || storedMode === "always" || storedMode === "off" ? storedMode : (s.a2uiEnabled === false ? "off" : "auto"));}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled||changes.a2uiMode))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
+  useEffect(()=>{let live=true;const update=(overrideEnabled?: boolean)=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled','a2uiMode']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});if(overrideEnabled===true){setA2uiMode(prev=>prev==="off"?"auto":prev);return;}if(overrideEnabled===false){setA2uiMode("off");return;}const storedMode = s.a2uiMode;setA2uiMode(storedMode === "auto" || storedMode === "always" || storedMode === "off" ? storedMode : (s.a2uiEnabled === false ? "off" : "auto"));}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled||changes.a2uiMode)){const overrideEnabled = changes.a2uiEnabled && !changes.a2uiMode ? changes.a2uiEnabled.newValue !== false : undefined;update(overrideEnabled);}};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
   const chooseA2uiMode = (mode: A2uiMode) => {
     setA2uiMode(mode);
     const enabled = mode !== "off";
@@ -1078,12 +1078,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           <button
             type="button"
             className="quiet"
-            aria-label="대화 내 검색"
+            aria-label="대화 내 찾기"
             aria-expanded={sessionSearchOpen}
-            title="대화·도구 결과 검색"
+            title="대화·도구 결과 찾기"
             onClick={() => setSessionSearchOpen(v => !v)}
           >
-            검색
+            찾기
           </button>
         )}
         {currentSession?.id && <SessionMenu label="현재 세션 작업" actions={sessionActions(currentSession, "header")} />}</div>
