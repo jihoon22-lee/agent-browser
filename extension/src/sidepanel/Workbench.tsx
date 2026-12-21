@@ -40,6 +40,8 @@ import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } f
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/action";
 import { ArtifactCard } from "./ArtifactCard";
 import { A2UI_SKILL_MARKDOWN, buildA2uiSystemPrompt, type A2uiMode } from "./a2ui/skill";
+import { collectSessionSurfaces, openCanvasSurface, pinnedStorageKey, syncCanvasSurface } from "./a2ui/surface-store";
+import { PinnedSurfacesTray } from "./PinnedSurfacesTray";
 
 export type WorkspaceView = "chat" | "sessions" | "browser";
 const FAVORITE_MODELS = "★ 즐겨찾기";
@@ -204,6 +206,79 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     })().catch(()=>{});
     return ()=>{control.cancelled=true;};
   },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const openedCanvasIds = useRef(new Set<string>());
+  const sessionSurfaces = useMemo(() => collectSessionSurfaces(messages), [messages]);
+  const pinnedSurfaceSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedSurfaces = useMemo(
+    () => pinnedIds.map(id => sessionSurfaces.get(id)).filter((item): item is NonNullable<typeof item> => Boolean(item)),
+    [pinnedIds, sessionSurfaces],
+  );
+
+  useEffect(() => {
+    let live = true;
+    if (!wb.sessionId || !chrome.storage?.session) {
+      setPinnedIds([]);
+      return;
+    }
+    const key = pinnedStorageKey(wb.sessionId);
+    void chrome.storage.session.get(key).then(saved => {
+      if (!live) return;
+      const list = saved[key];
+      setPinnedIds(Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : []);
+    }).catch(() => {
+      if (live) setPinnedIds([]);
+    });
+    return () => { live = false; };
+  }, [wb.sessionId]);
+
+  useEffect(() => {
+    if (!wb.sessionId || openedCanvasIds.current.size === 0) return;
+    for (const surfaceId of openedCanvasIds.current) {
+      const rec = sessionSurfaces.get(surfaceId);
+      if (!rec) continue;
+      void syncCanvasSurface({
+        sessionId: wb.sessionId,
+        surfaceId,
+        title: currentSession?.title || "AgentBrowser 캔버스",
+        source: rec.mergedSource,
+        updatedAt: Date.now(),
+      }).catch(() => {});
+    }
+  }, [wb.sessionId, sessionSurfaces, currentSession?.title]);
+
+  useEffect(() => {
+    const onMessage = (msg: Data) => {
+      if (msg?.kind !== "canvas-action" || msg.sessionId !== wb.sessionId) return;
+      if (msg.actionKind === "a2ui" && msg.action) messageHandlers.current.a2uiAction(msg.action);
+      else if (msg.actionKind === "send" && typeof msg.text === "string") messageHandlers.current.sendPrompt(msg.text);
+      else if (msg.actionKind === "draft" && typeof msg.text === "string") messageHandlers.current.draftPrompt(msg.text);
+    };
+    chrome.runtime?.onMessage?.addListener(onMessage);
+    return () => chrome.runtime?.onMessage?.removeListener(onMessage);
+  }, [wb.sessionId]);
+
+  const togglePinSurface = useCallback((_source: string, surfaceId: string) => {
+    if (!wb.sessionId) return;
+    setPinnedIds(prev => {
+      const next = prev.includes(surfaceId) ? prev.filter(id => id !== surfaceId) : [...prev, surfaceId];
+      void chrome.storage?.session?.set({ [pinnedStorageKey(wb.sessionId)]: next }).catch(() => {});
+      return next;
+    });
+  }, [wb.sessionId]);
+
+  const popOutSurface = useCallback((source: string, surfaceId: string) => {
+    const sid = wb.sessionId || "default";
+    openedCanvasIds.current.add(surfaceId);
+    const merged = sessionSurfaces.get(surfaceId)?.mergedSource ?? source;
+    void openCanvasSurface({
+      sessionId: sid,
+      surfaceId,
+      title: currentSession?.title || "AgentBrowser 캔버스",
+      source: merged,
+    }).catch(() => {});
+  }, [wb.sessionId, sessionSurfaces, currentSession?.title]);
+
   const usage = useMemo(() => computeUsage(messages as MessageRecord[], model as ModelInfo | undefined, wb.sessionId), [messages, model, wb.sessionId]);
   useEffect(() => { setDirectory(wb.directory); setSessionSearch(""); }, [wb.directory, wb.profileId]);
   const draftKey = JSON.stringify([wb.profileId, wb.directory, wb.sessionId]);
@@ -879,6 +954,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         <div className="notice">이전 메시지로 되돌린 상태입니다. 새 메시지를 보내 이어갈 수 있습니다. <button onClick={() => void perform(async () => { await api().unrevertSession(requireSessionId()); await wb.resync(); })}>되돌리기 취소</button></div>
       ))}
       {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{!native && model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
+      <PinnedSurfacesTray
+        surfaces={pinnedSurfaces}
+        onUnpin={id => togglePinSurface("", id)}
+        onPopOut={popOutSurface}
+        onAction={onA2uiAction}
+        onSendPrompt={onSendPromptText}
+        onDraftPrompt={onDraftPromptText}
+      />
       <div className="viewport-wrap">
       <div className="message-viewport" ref={messageViewport} onScroll={event => {
         if (view !== "chat" || drawer !== null) return;
@@ -908,6 +991,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 onA2uiAction={onA2uiAction}
                 onSendPrompt={onSendPromptText}
                 onDraftPrompt={onDraftPromptText}
+                onPopOutA2ui={popOutSurface}
+                onPinA2ui={togglePinSurface}
+                pinnedSurfaceIds={pinnedSurfaceSet}
                 retryText={turn.retryText}
                 onRetry={onRetry}
               />}

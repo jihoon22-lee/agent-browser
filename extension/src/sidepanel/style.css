@@ -588,6 +588,11 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .a2ui-shot-thumb img { width: 54px; height: 34px; object-fit: cover; border-radius: 4px; }
 .composer-selectors select.a2ui-mode-select { flex: none; width: auto; max-width: 76px; padding: 3px 5px; font-size: 11px; }
 .activity-stat-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+.pinned-tray { flex: none; margin: 0 12px 6px; border: 1px solid var(--ai); border-radius: 10px; background: var(--ai-surface); overflow: hidden; }
+.pinned-tray-toggle { width: 100%; min-height: 28px; padding: 4px 9px; border: 0; border-radius: 0; background: transparent; display: flex; align-items: center; gap: 6px; font-size: 11.5px; text-align: left; }
+.pinned-tray-toggle .rotated { transform: rotate(90deg); }
+.pinned-tray-toggle small { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pinned-tray-list { max-height: 32dvh; overflow: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 6px; background: var(--base); border-top: 1px solid var(--line); }
 
 /* Request & Permission Cards (visually distinct from A2UI) */
 .request-card { padding: 13px; margin: 12px 0; border: 1px solid var(--accent); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }

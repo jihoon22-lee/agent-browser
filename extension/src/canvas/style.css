@@ -1,0 +1,71 @@
+html, body, #root {
+  height: auto;
+  min-height: 100%;
+  overflow: auto;
+}
+
+.canvas-page {
+  min-height: 100vh;
+  background: var(--base);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 24px;
+  background: var(--canvas);
+  border-bottom: 1px solid var(--line);
+}
+
+.canvas-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.canvas-brand h1 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.canvas-status {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.canvas-content {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 20px 24px 48px;
+}
+
+.canvas-content .a2ui-shell {
+  margin: 0;
+}
+
+.canvas-content .rich-table-scroll {
+  max-height: 62vh;
+}
+
+.canvas-content .a2ui-shot-base {
+  max-height: 60vh;
+}
+
+.canvas-empty {
+  padding: 40px 20px;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
