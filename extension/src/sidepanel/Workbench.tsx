@@ -10,6 +10,7 @@ import { availableModels, activeMention, commandAnchor, commandBaseline, command
 import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
+import { AssistantTurnView } from "./TurnActivityGroup";
 import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { useTheme } from "../theme/themes";
@@ -864,7 +865,19 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {!history.cursor && history.ended && <p className="muted history-end">대화의 처음입니다.</p>}
       </div>}
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
-          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} canEditHistory={!native} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
+          {turn.user
+            ? turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={false} onOpenFile={onOpenFile} canEditHistory={!native} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} commandLabel={commandLabels.get(message.info.id)} />)
+            : <AssistantTurnView
+                messages={turn.messages}
+                enableA2ui={a2uiEnabled}
+                isStreaming={turnIndex === turns.length - 1 && (running || typeof turn.messages.at(-1)?.info.time?.completed !== "number")}
+                onOpenFile={onOpenFile}
+                onFork={onFork}
+                onRevert={onRevert}
+                onA2uiAction={onA2uiAction}
+                retryText={turn.retryText}
+                onRetry={onRetry}
+              />}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
       {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}

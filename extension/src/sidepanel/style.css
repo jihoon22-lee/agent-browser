@@ -184,6 +184,29 @@ code, pre { font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regul
 .markdown tr:last-child td { border-bottom: 0; }
 .markdown td:last-child, .markdown th:last-child { border-right: 0; }
 
+/* Turn Activity Group (Collapsible Tool + Reasoning + Short Narration) */
+.activity-group { margin: 6px 0 8px; border: 1px solid var(--line); border-radius: 11px; background: var(--canvas); overflow: hidden; }
+.activity-group.tone-running { border-color: var(--ai); background: var(--ai-surface); }
+.activity-group.tone-error { border-color: var(--danger); }
+.activity-group.tone-warn { border-color: var(--warning); }
+.activity-group-toggle { width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: 0; background: transparent; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
+.activity-group-toggle:hover:not(:disabled) { background: var(--hover); }
+.activity-group-toggle:focus-visible { outline-offset: -2px; }
+.activity-group-main { display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1; }
+.activity-group-chevron { flex: none; margin-top: 3px; color: var(--muted); }
+.activity-group-chevron.rotated { transform: rotate(90deg); }
+.activity-group-titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.activity-group-headline { font-size: 11.5px; font-weight: 650; color: var(--text); }
+.activity-group.tone-error .activity-group-headline { color: var(--danger); }
+.activity-group-breakdown { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-group-meta { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.activity-group-pill { font-size: 10.5px; padding: 1px 6px; border-radius: 99px; background: var(--surface); border: 1px solid var(--line); color: var(--text); font-weight: 600; }
+.activity-group-live-preview { padding: 4px 8px 6px; border-top: 1px solid var(--line); background: var(--base); }
+.activity-group-body { padding: 6px 8px 8px; border-top: 1px solid var(--line); background: var(--base); }
+.activity-narration { margin: 4px 0; padding: 4px 8px; font-size: 11.5px; color: var(--muted); border-left: 2px solid var(--line); white-space: pre-wrap; }
+.activity-group-footer { display: flex; justify-content: flex-end; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.activity-extract-btn { font-size: 11px; min-height: 24px; padding: 2px 8px; }
+
 /* Tool Step Rail & Cards */
 .tool-step-rail { margin: 6px 0; }
 .nested-calls { margin: 4px 0 6px 12px; }

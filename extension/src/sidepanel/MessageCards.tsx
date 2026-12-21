@@ -62,7 +62,7 @@ function FileResult({ part, onOpenFile }: { part: Data; onOpenFile?: (part: Data
     {href ? <a href={href} download={data ? downloadName : undefined} target={data ? undefined : "_blank"} rel="noopener noreferrer">{part.filename ?? "첨부 결과 열기"}</a> : <span>{part.filename ?? "파일 결과"} · 서버 경로: {url}{onOpenFile && (url.startsWith("file:") || part.source?.path) && <button onClick={() => onOpenFile(part)}>서버 파일 열기</button>}</span>}
   </div>;
 }
-function formatDuration(start: unknown, end: unknown): string {
+export function formatDuration(start: unknown, end: unknown): string {
   if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end) || end < start) return "";
   const ms = Math.round(end - start);
   if (ms < 1000) return `${ms}ms`;
@@ -92,7 +92,7 @@ function BatchStepsPreview({ steps, outcome }: { steps: Data[]; outcome: Data | 
     </ol>
   );
 }
-function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; autoExpandError?: boolean; onOpenFile?: (part: Data) => void }) {
+export function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: Data; autoExpandError?: boolean; onOpenFile?: (part: Data) => void }) {
   const state = part.state ?? {}, raw = state.status === "error" ? state.error ?? state.output : state.output ?? state.error, outcome = reportedOutcome(state);
   const issue = problem(outcome);
   const status = issue ? "error" : outcome?.verified?.noEffect === true ? "unconfirmed" : state.status;
@@ -182,7 +182,7 @@ function parseA2uiActionText(text: string): Data | null {
   return { source: "a2ui", actionName, ...(context ? { context } : {}), ...(summary ? { summary } : {}) };
 }
 
-function renderPart(
+export function renderMessagePart(
   part: Data,
   options: { user: boolean; enableA2ui?: boolean; isStreaming?: boolean; autoExpandError?: boolean; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void },
 ): ReactNode {
@@ -234,7 +234,7 @@ export const MessageCard = memo(function MessageCard({ canEditHistory = true, me
   }
   for (let index = 0; index < message.parts.length; index++) {
     const part = message.parts[index]!;
-    const node = renderPart(part, { user, enableA2ui, isStreaming, autoExpandError: index >= lastRecovery, onOpenFile, onA2uiAction });
+    const node = renderMessagePart(part, { user, enableA2ui, isStreaming, autoExpandError: index >= lastRecovery, onOpenFile, onA2uiAction });
     if (node !== null) rendered.push({ key: part.id ?? index, type: part.type, node });
   }
   // Group consecutive tool parts visually into a connected step rail.
