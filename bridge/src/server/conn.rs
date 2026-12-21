@@ -60,6 +60,7 @@ impl Role {
                     | "request.end"
                     | "browser.use"
                     | "profile.list"
+                    | "profile.discover"
                     | "profile.save"
                     | "profile.delete"
                     | "runtime.ensure"
@@ -1464,6 +1465,7 @@ async fn management_request(
         "settings.get" => state.runtime.settings(),
         "settings.set" => state.runtime.save_settings(params),
         "profile.list" => state.runtime.list(),
+        "profile.discover" => crate::runtime::discovery::discover(params).await,
         "profile.save" => {
             let profile =
                 serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))

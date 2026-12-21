@@ -1,6 +1,7 @@
 pub(crate) mod agent;
 use crate::MutexExt;
 mod diagnostics;
+pub(crate) mod discovery;
 mod http;
 mod process;
 pub mod profile;

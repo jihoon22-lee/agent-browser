@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { DEFAULT_BRIDGE_URL, type ConnStatus } from "../background/bridge-connection";
 import { bridgeRequest, codeOf, type Data } from "../sidepanel/workbench-state";
 import { validatePairing, profilePayload, type ProfileForm, passwordDropped, formFromProfile, withProfileId } from "./profile-form";
+import { HarnessSearch } from "./HarnessSearch";
 import { DoctorChecks } from "./DoctorChecks";
 import { ErrorNotice } from "../sidepanel/ErrorNotice";
 import "./style.css";
@@ -106,6 +107,12 @@ export function App() {
         <label>실행 방식<select value={form.kind} onChange={e => field("kind", e.target.value)}><option value="windows">Windows 네이티브</option><option value="wsl">WSL</option>{!native && <option value="external">이미 실행 중인 서버</option>}</select></label>
         {form.kind !== "external" ? <label>{harnessName(form.harness) + " 실행 파일의 절대 경로"}<input value={form.executable} onChange={e => field("executable", e.target.value)} placeholder={native ? (form.kind === "wsl" ? "/home/user/.local/bin/" + form.harness : "C:\\Tools\\" + form.harness + ".exe") : form.kind === "wsl" ? "/home/user/.opencode/bin/opencode" : "C:\\Tools\\opencode.exe"} /></label> : <label>서버 주소<input value={form.baseUrl} onChange={e => field("baseUrl", e.target.value)} /></label>}
         {form.kind === "wsl" && <div className="grid"><label>WSL 배포판<input value={form.distribution} onChange={e => field("distribution", e.target.value)} placeholder="Ubuntu" /></label><label>WSL 사용자(선택)<input value={form.user} onChange={e => field("user", e.target.value)} /></label></div>}
+        {form.kind !== "external" && <HarnessSearch
+          key={JSON.stringify([form.id, form.harness, form.kind, form.distribution, form.user, editing])}
+          form={form}
+          disabled={busy || !connected}
+          choose={path => field("executable", path)}
+        />}
         <label>작업 디렉터리<input value={form.directory} onChange={e => field("directory", e.target.value)} placeholder={form.kind === "wsl" ? "/home/user/project" : "C:\\Work\\project"} /></label>
         <details><summary>{native ? "환경변수" : "인증·환경변수·포트"}</summary><p>민감한 값은 목록에 표시하지 않습니다. 같은 하네스를 편집할 때 비워 두면 저장된 값을 유지합니다.</p>
           {!native && <>

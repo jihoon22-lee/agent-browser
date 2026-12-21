@@ -67,7 +67,7 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록 |
+| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.discover`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록 |
 | Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` |
 | serve → Extension | `browser.*` 명령(`browser.click` 등) |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
@@ -105,6 +105,7 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 | 메서드 | params | 성공 result |
 |---|---|---|
+| `profile.discover` | `{harness,kind,distribution?,user?}` | Windows 또는 명시한 WSL 배포판에서 해당 CLI 경로 목록 `{executables:string[]}`. 사용자가 검색을 눌렀을 때만 요청한다. 후보를 실행하거나 설정을 저장하지 않는다. |
 | `profile.list` | `{}` | `{profiles:[프로필 요약...], defaultProfileId}` |
 | `profile.save` | `{profile:프로필, makeDefault?:boolean}` | `{profile:프로필 요약}` |
 | `profile.delete` | `{profileId:string}` | `{deleted:true}` |

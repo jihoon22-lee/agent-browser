@@ -125,3 +125,20 @@ it("selects a local Pi or OMP harness without any OpenCode server credentials",a
   expect(saved.harness).toBe("pi");
   expect(saved).not.toHaveProperty("username");
 });
+
+it("shows discovered harnesses for selection and never overwrites a path during a search", async()=>{
+  await render();
+  const picker=host.querySelector<HTMLSelectElement>('[aria-label="하네스"]')!;
+  await act(async()=>{picker.value="pi";picker.dispatchEvent(new Event("change",{bubbles:true}));});
+  await fill("Pi 실행 파일의 절대 경로","C:\\Custom\\pi.exe");
+  const path=host.querySelector<HTMLInputElement>('input[placeholder="C:\\\\Tools\\\\pi.exe"]')!;
+  send.mockResolvedValueOnce({ok:true,result:{executables:["C:\\Tools\\pi.exe"]}});
+  await act(async()=>button("Pi 실행 파일 찾기").click());
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({method:"profile.discover",params:{harness:"pi",kind:"windows"}}));
+  expect(path.value).toBe("C:\\Custom\\pi.exe");
+  await act(async()=>button("C:\\Tools\\pi.exe").click());
+  expect(path.value).toBe("C:\\Tools\\pi.exe");
+  await act(async()=>{picker.value="omp";picker.dispatchEvent(new Event("change",{bubbles:true}));});
+  expect(host.textContent).not.toContain("C:\\Tools\\pi.exe");
+  expect(send.mock.calls.some(([msg])=>msg.method==="profile.save")).toBe(false);
+});
