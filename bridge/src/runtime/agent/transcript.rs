@@ -4,10 +4,21 @@ use crate::server::now_ms;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
+// Retain complete turns and reserve room for the current prompt, metadata,
+// terminal status and WebSocket envelope within the 16 MiB frame.
+const PAST_BYTES: usize = 8 * 1024 * 1024;
+const PART_BYTES: usize = 4 * 1024 * 1024;
+
+fn size(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(0, |v| v.len() + 1)
+}
+
 #[derive(Default)]
 pub(super) struct Transcript {
     session: String,
     rows: VecDeque<Value>,
+    past: VecDeque<usize>,
+    current_bytes: usize,
     serial: u64,
     part: u64,
 }
@@ -62,23 +73,59 @@ impl Transcript {
         }
     }
     pub fn messages(&self) -> Value {
-        // Leave space for the WebSocket envelope even with large tool results.
-        let mut bytes = 0;
-        let mut rows: Vec<_> = self
-            .rows
-            .iter()
-            .rev()
-            .take_while(|row| {
-                bytes += serde_json::to_vec(row).map(|v| v.len()).unwrap_or_default();
-                bytes <= 16 * 1024 * 1024
-            })
-            .cloned()
-            .collect();
-        rows.reverse();
-        Value::Array(rows)
+        Value::Array(self.rows.iter().cloned().collect())
+    }
+
+    fn archive(&mut self) {
+        if self.rows.is_empty() {
+            return;
+        }
+        self.past
+            .push_back(self.rows.iter().rev().take(2).map(size).sum());
+        self.current_bytes = 0;
+        while self.past.len() >= 100 || self.past.iter().sum::<usize>() > PAST_BYTES {
+            self.past.pop_front();
+            self.rows.pop_front();
+            self.rows.pop_front();
+        }
+    }
+
+    // A turn can contain thousands of large snapshots. Drop older parts in
+    // batches so the newest tool result, final reply and error stay visible.
+    fn account(&mut self, bytes: usize) {
+        self.current_bytes += bytes;
+        let Some(row) = self.rows.back_mut() else {
+            return;
+        };
+        let message = row["info"]["id"].clone();
+        let Some(parts) = row["parts"].as_array_mut() else {
+            return;
+        };
+        if self.current_bytes <= PART_BYTES && parts.len() <= 2048 {
+            return;
+        }
+        let mut keep = 0;
+        self.current_bytes = 0;
+        for part in parts.iter().rev().take(1024) {
+            let n = size(part);
+            if keep > 0 && self.current_bytes + n > PART_BYTES / 2 {
+                break;
+            }
+            self.current_bytes += n;
+            keep += 1;
+        }
+        parts.drain(..parts.len() - keep);
+        let notice = json!({
+            "id":format!("shortened_{}",self.serial),"type":"text",
+            "messageID":message,"sessionID":self.session,
+            "text":"대화가 길어 앞부분의 일부 내용을 패널에서 생략했습니다."
+        });
+        self.current_bytes += size(&notice);
+        parts.insert(0, notice);
     }
     pub fn start(&mut self, id: &str, prompt: &str, model: &Value, agent: &str) {
         self.finish(None);
+        self.archive();
         self.serial += 1;
         let session = &self.session;
         let now = now_ms();
@@ -87,9 +134,6 @@ impl Transcript {
             "parts":[{"id":format!("p_{id}"),"messageID":id,"sessionID":session,"type":"text","text":clip(prompt,256*1024)}]}));
         self.rows.push_back(json!({"info":{"id":assistant,"sessionID":session,"role":"assistant","parentID":id,"agent":agent,
             "providerID":model["providerID"],"modelID":model["modelID"],"time":{"created":now}},"parts":[]}));
-        while self.rows.len() > 200 {
-            self.rows.pop_front();
-        }
     }
     fn replay_user(&mut self, s: &str) {
         let (id, user) = user_prompt(s);
@@ -104,10 +148,10 @@ impl Transcript {
         part["id"] = json!(format!("part_{}", self.part));
         part["messageID"] = row["info"]["id"].clone();
         part["sessionID"] = json!(self.session);
-        if let Some(parts) = row["parts"].as_array_mut()
-            && parts.len() < 2048
-        {
+        if let Some(parts) = row["parts"].as_array_mut() {
+            let n = size(&part);
             parts.push(part);
+            self.account(n);
         }
     }
     fn delta(&mut self, kind: &str, text: &str) {
@@ -123,22 +167,26 @@ impl Transcript {
             && let Value::String(current) = &mut last["text"]
         {
             if current.len() < 512 * 1024 {
-                current.push_str(
-                    &text[..text.floor_char_boundary((512 * 1024 - current.len()).min(text.len()))],
-                );
+                let end = text.floor_char_boundary((512 * 1024 - current.len()).min(text.len()));
+                current.push_str(&text[..end]);
+                // Account for JSON escapes without re-encoding the full message.
+                self.account(serde_json::to_vec(&text[..end]).map_or(0, |v| v.len() - 2));
             }
             return;
         }
         self.add(json!({"type":kind,"text":clip(text,512*1024)}));
     }
     fn tool(&mut self, id: &Value, name: &Value, input: &Value) {
+        if !id.as_str().is_some_and(|s| s.len() <= 1024) {
+            return;
+        }
         let input = if serde_json::to_vec(input).is_ok_and(|v| v.len() <= 64 * 1024) {
             input.clone()
         } else {
             json!({})
         };
         self.add(
-            json!({"type":"tool","tool":tool_label(name.as_str().unwrap_or("tool")),"callID":id,
+            json!({"type":"tool","tool":clip(tool_label(name.as_str().unwrap_or("tool")),512),"callID":id,
             "state":{"status":"running","input":input,"time":{"start":now_ms()}}}),
         );
     }
@@ -157,7 +205,10 @@ impl Transcript {
             st["time"]["end"] = json!(now_ms());
             let text = text_of(raw);
             st["status"] = json!(if failed { "error" } else { "completed" });
-            st[if failed { "error" } else { "output" }] = json!(clip(&text, 96 * 1024));
+            let key = if failed { "error" } else { "output" };
+            st[key] = json!(clip(&text, 96 * 1024));
+            let added = size(&st[key]) + 64;
+            self.account(added);
         }
     }
     pub fn finish(&mut self, error: Option<&str>) {

@@ -191,3 +191,55 @@ fn native_receipt_polling_does_not_need_a_live_worker_or_transcript() {
     assert_eq!(state.delivery("s", "m"), "completed");
     assert_eq!(state.delivery("s", "another"), "unseen");
 }
+
+#[test]
+fn large_tool_results_keep_the_latest_prompt_answer_and_failure_visible_as_a_pair() {
+    let mut t = Transcript::new("fixture");
+    t.start("msg_old", "old", &Value::Null, "");
+    t.start("msg_large", "한글 질문", &Value::Null, "");
+    // Escaping in the actual JSON frame matters as well as the raw byte count.
+    let output = json!([{"text":"\u{0001}한글".repeat(14500)}]);
+    for i in 0..120 {
+        t.omp_update(
+            &json!({"sessionUpdate":"tool_call","toolCallId":i.to_string(),"name":"test"}),
+            false,
+        );
+        t.omp_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":i.to_string(),"status":"completed","content":output}),false);
+    }
+    t.omp_update(
+        &json!({"sessionUpdate":"agent_message_chunk","content":{"text":"최종 응답"}}),
+        false,
+    );
+    t.finish(Some("interrupted"));
+    let rows = t.messages();
+    let rows = rows.as_array().unwrap();
+    assert!(rows.len() >= 2 && rows.len().is_multiple_of(2));
+    let latest = rows.last().unwrap();
+    assert_eq!(rows[rows.len() - 2]["parts"][0]["text"], "한글 질문");
+    assert_eq!(latest["info"]["parentID"], "msg_large");
+    assert_eq!(latest["info"]["error"]["data"]["message"], "interrupted");
+    let parts = latest["parts"].as_array().unwrap();
+    assert!(parts[0]["text"].as_str().unwrap().contains("생략"));
+    assert_eq!(parts.last().unwrap()["text"], "최종 응답");
+    assert_eq!(parts[parts.len() - 2]["callID"], "119");
+    assert!(serde_json::to_vec(&rows).unwrap().len() < 16 * 1024 * 1024);
+}
+
+#[test]
+fn many_history_turns_drop_oldest_whole_turns_while_retaining_the_latest() {
+    let mut t = Transcript::new("fixture");
+    for i in 0..124 {
+        t.start(&format!("msg_{i}"), "question", &Value::Null, "");
+        t.omp_update(
+            &json!({"sessionUpdate":"agent_message_chunk","content":{"text":"답".repeat(60000)}}),
+            false,
+        );
+        t.finish(None);
+    }
+    let rows = t.messages();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.first().unwrap()["info"]["role"], "user");
+    assert_eq!(rows.last().unwrap()["info"]["parentID"], "msg_123");
+    assert!(rows.len() < 200 && rows.len().is_multiple_of(2));
+    assert!(serde_json::to_vec(&rows).unwrap().len() < 16 * 1024 * 1024);
+}
