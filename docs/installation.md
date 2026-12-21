@@ -37,9 +37,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir 
 
 ## 실행 환경과 진단
 
-Options에서 기존 Windows OpenCode의 절대 실행 경로와 작업 디렉터리, 또는 WSL 배포판·Linux 절대 경로를 저장한다. Windows `.cmd`와 `.bat` 런처도 지원한다. 외부 서버 주소는 path가 없는 origin으로 지정하고, 원격 서버에는 HTTPS를 사용한다. 관리 서버에는 프로세스별 인증과 브라우저 MCP overlay를 제공하며, 외부 서버는 기존 인증·MCP 등록을 사용한다.
+설치 마법사 또는 Options에서 OpenCode, Pi, OMP를 고른다. 기존 Windows 실행 파일과 작업 디렉터리, 또는 WSL 배포판·Linux 절대 경로를 저장한다. PowerShell의 `-Harness`와 `-WorkDirectory` 등은 [설치 안내](../README-install.md)를 참고한다. 검색은 실행 파일의 경로만 수집한다. 사용자가 연결을 선택하면 버전과 실행에 필요한 응답을 확인한다. 기존 하네스와 모델을 자동 설치하지 않는다. Windows `.cmd`와 `.bat` 런처도 지원한다. 외부 서버 주소는 path가 없는 origin으로 지정하고, 원격 서버에는 HTTPS를 사용한다. 관리 서버에는 프로세스별 인증과 브라우저 MCP overlay를 제공하며, 외부 서버는 기존 인증·MCP 등록을 사용한다.
 
-패널에서 프로필을 선택하면 Bridge가 서버를 시작하거나 검증된 기존 서버를 재사용한다. 표시된 CLI 연결 명령은 동일한 서버에 attach하며 비밀번호를 명령 문자열에 넣지 않는다. 관리 프로필 수정 전에는 Options에서 해당 런타임을 중지한다. 사용 중인 OpenCode를 강제로 재설치하거나 다른 버전으로 전환하지 않는다.
+패널에서 OpenCode 프로필을 선택하면 Bridge가 서버를 시작하거나 검증된 기존 서버를 재사용한다. 표시된 CLI 연결 명령은 동일한 서버에 attach하며 비밀번호를 명령 문자열에 넣지 않는다. 관리 프로필 수정 전에는 Options에서 해당 런타임을 중지한다. 사용 중인 OpenCode를 강제로 재설치하거나 다른 버전으로 전환하지 않는다.
+
+Pi·OMP는 실행 중인 브라우저 요청에 대해 파일 핸들을 유지한다. 설치기는 설치 잠금을 잡은 뒤 해당 핸들이 남아 있으면 업데이트와 제거를 보류한다. 대화를 마친 후 다시 실행한다. 목록에서 제거와 일반 제거는 하네스의 원본 대화를 보존한다. 설치 데이터를 명시적으로 지우면 Pi의 전용 세션 파일도 지워진다.
 
 `doctor --json`과 Options 진단은 관리 OpenCode 서버를 새로 시작하거나 모델 추론을 수행하지 않는다. 실행 파일 버전과 WSL 전제 조건은 짧은 프로세스로 검사하므로 WSL 배포판 자체가 시작될 수 있다. 공유에는 원본 doctor 출력 대신 diagnose.cmd의 필터된 보고서를 사용한다. 실행 파일·v1 API·MCP·모델 메타데이터 결과를 구분하며, 실제 추론 성공 여부는 배포 후 사용자 확인 대상으로 남긴다. CLI에서 설치 데이터를 명시할 때에는 `browser-bridge.exe --home <설치 경로>\data doctor --json`을 사용한다. 설치 경로에 공백이 있으면 인수를 따옴표로 감싼다.
 

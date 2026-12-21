@@ -1,7 +1,7 @@
 # 개발·변경 안내
 
 먼저 [AGENTS.md](AGENTS.md), 요구사항 원장 [handoff](docs/handoff.md),
-현재 [상태](docs/status.md)를 읽습니다. OpenCode 계약은 저장된 1.18.29 명세가 우선이며 v2 API를 사용하지 않습니다.
+현재 [상태](docs/status.md)를 읽습니다. OpenCode 계약은 버전별 저장 명세를 우선합니다. Pi RPC와 OMP ACP의 [지원 범위](docs/harness-compatibility.md)를 확인합니다.
 
 ## 준비와 검증
 
@@ -14,7 +14,7 @@ Linux E2E 개발 환경은 `pnpm --filter agent-browser-e2e exec playwright inst
 [테스트 문서](docs/testing.md)를 따릅니다. Linux Bridge는 테스트용이며 Windows 지원의 증거가 아닙니다.
 Windows exe는 실제 Windows 프로세스와 Chrome에서 검사합니다.
 
-사용자의 전역 OpenCode 설정을 바꾸지 않습니다. 실제 모델 검증이 별도로 요청되지 않았다면
+사용자의 전역 OpenCode·Pi·OMP 설정을 바꾸지 않습니다. 실제 모델 검증이 별도로 요청되지 않았다면
 결정적 fixture만 사용합니다. 모델 테스트를 수행할 때도 검증된 Zen 무료 모델만 사용하고 유료 fallback을 두지 않습니다.
 토큰·실제 대화·업무 페이지·개인 설정을 테스트나 산출물에 포함하지 않습니다.
 
