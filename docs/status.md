@@ -74,6 +74,11 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - 설치 회귀 실행 후 임시 폴더를 삭제해도 가짜 설치 한 건이 HKCU에 남았다. 수정 전 재현한 뒤 다른 데이터 폴더를 사용하는 프로세스 시험이 끝나면 시험 설치본을 제거하고 등록 정보까지 사라졌는지 검사하도록 고쳤다. 이번 검증에서 만든 항목만 정리했다. `install.tests.ps1 -WslDistribution Ubuntu`의 실제 프로세스 포함 30건이 통과했고 이번 시험 폴더에 해당하는 등록과 실행 중인 프로세스 모두 0건을 확인했다.
 - Node의 합성 과제에서 탭이 없는 경우 거절되면서도 결과 디렉터리가 하나 남았다. 단독 실행 전후의 디렉터리 집합 대조로 재현했다. 거절 시 생성된 시험 결과도 종료 시 제거하도록 수정하고 단독 1건과 Node 전체 180건을 다시 실행했다. 모두 통과했고 두 실행 모두 추가되거나 사라진 결과 디렉터리가 없었다.
 
+### PR 패키지와 설치 검사
+
+- [PR #104의 첫 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50719481319)에서 GUI 작업이 새 프로필 검사를 PowerShell 7에서 직접 실행해 실패했다. Windows PowerShell 5.1과 .NET Framework를 사용하는 설치 스크립트의 `Directory.GetAccessControl`을 찾지 못했다. 이 단계에서 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`로 프로필 검사를 실행하고 반환 코드를 확인하도록 수정했다. 설치본과 폴더 권한 처리는 변경하지 않았다. actionlint 1.7.12와 실제 Windows에서 PR 패키지를 사용한 프로필 검사 통과, 없는 패키지에서는 실패 전달을 확인했다.
+- 첫 PR의 Windows 빌드에서 내려받은 ZIP 해시와 매니페스트 41건, 확장 18개 파일, 제3자 고지의 일치를 확인했다. 이 ZIP과 별도 시드 121로 실제 Windows Chrome에서 Windows·WSL의 세 하네스와 합성 응답을 연결했다. 각 조합 6종씩 총 36건과 조건 198개를 통과했다. 앞의 720건과 별도다.
+
 ### Windows Chrome 지연 비교
 
 v0.9.5 게시본과 v0.10.0 로컬 패키지(`2eb1d73`)를 Windows x64의 동일한 Chrome 159.0.8154.108 및 Node 24.18.1에서 비교했다. `windows-run.ts --exe <Bridge> --extension <확장> -- --config metrics.config.ts`에 각 패키지를 지정했다. `2cbc82d`의 수집기와 합성 페이지를 고정하고 `AB_METRICS_REQUIRE_QUALITY=1`을 사용했다.

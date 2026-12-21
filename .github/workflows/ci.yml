@@ -418,7 +418,9 @@ jobs:
           $fixture=Join-Path $env:USERPROFILE ('Documents\ab-test-' + [guid]::NewGuid().ToString('N').Substring(0,12))
           $package=Join-Path $fixture 'package'
           Expand-Archive -LiteralPath (Get-ChildItem release/agent-browser-*-windows-x64.zip | Select-Object -First 1).FullName -DestinationPath $package
-          .\tests\install\harness-profiles.tests.ps1 -PackageDir $package
+          # The packaged setup scripts use Windows PowerShell 5.1 and .NET Framework.
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\harness-profiles.tests.ps1 -PackageDir $package
+          if ($LASTEXITCODE -ne 0) { throw 'Harness profile regression failed' }
           $testExe=Join-Path $fixture 'InstallerTestRunner.exe'
           .\tests\install\compile-regressions.ps1 -OutputFile $testExe
           & $testExe $package (Join-Path $package 'AgentBrowser-Setup.exe') (Join-Path $fixture 'cases')
