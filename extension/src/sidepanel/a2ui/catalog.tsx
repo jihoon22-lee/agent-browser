@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { z } from "zod";
 import { createComponentImplementation, useA2uiSurface, type ReactCatalogComponent } from "@a2ui/react";
 import { Catalog, type ComponentApi } from "@a2ui/web_core/catalog";
@@ -30,7 +30,29 @@ import { safeLink } from "../safe-link";
 import { ArtifactCard } from "../ArtifactCard";
 import { isSafeRasterDataUrl } from "./action";
 import { AGENT_BROWSER_CATALOG_ID } from "./parser";
+import { ChartWidget, GaugeWidget, SegmentedBarWidget, type WidgetTone } from "./widgets/Charts";
+import {
+  AccordionWidget,
+  CalloutWidget,
+  ChecklistWidget,
+  CodeBlockWidget,
+  ComparisonWidget,
+  TimelineWidget,
+} from "./widgets/DocWidgets";
+import {
+  ActionBarWidget,
+  ElementLinkWidget,
+  FollowUpChipsWidget,
+  ScreenshotCompareWidget,
+} from "./widgets/InteractiveWidgets";
 export { ArtifactCard };
+
+export type A2uiPanelActions = {
+  onSendPrompt?: (text: string) => void;
+  onDraftPrompt?: (text: string) => void;
+};
+
+export const A2uiPanelActionsContext = createContext<A2uiPanelActions>({});
 
 const ToneSchema = z.enum(["neutral", "accent", "ai", "success", "warning", "danger"]).optional();
 
@@ -546,6 +568,285 @@ export const StepListComponent = createComponentImplementation(StepListApi, ({ p
   );
 });
 
+// 10. Chart: pure SVG bar / line / pie / donut / sparkline chart
+export const ChartApi = {
+  name: "Chart",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    type: z.enum(["bar", "line", "pie", "donut", "sparkline"]).optional(),
+    labels: z.array(z.string()).max(60),
+    series: z.array(z.object({
+      name: z.string(),
+      values: z.array(z.number()).max(60),
+      tone: ToneSchema,
+    })).max(6),
+    unit: CommonSchemas.DynamicString.optional(),
+    caption: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
+export const ChartComponent = createComponentImplementation(ChartApi, ({ props }) => (
+  <ChartWidget
+    title={props.title}
+    type={props.type ?? "bar"}
+    labels={props.labels ?? []}
+    series={props.series ?? []}
+    unit={props.unit}
+    caption={props.caption}
+  />
+));
+
+// 11. Gauge: pure SVG semi-circle dial
+export const GaugeApi = {
+  name: "Gauge",
+  schema: z.object({
+    label: CommonSchemas.DynamicString,
+    value: CommonSchemas.DynamicNumber,
+    min: CommonSchemas.DynamicNumber.optional(),
+    max: CommonSchemas.DynamicNumber.optional(),
+    unit: CommonSchemas.DynamicString.optional(),
+    caption: CommonSchemas.DynamicString.optional(),
+    tone: ToneSchema,
+  }),
+};
+
+export const GaugeComponent = createComponentImplementation(GaugeApi, ({ props }) => (
+  <GaugeWidget
+    label={props.label}
+    value={props.value ?? 0}
+    min={props.min}
+    max={props.max}
+    unit={props.unit}
+    caption={props.caption}
+    tone={props.tone as WidgetTone | undefined}
+  />
+));
+
+// 12. SegmentedBar: proportional stacked shares bar
+export const SegmentedBarApi = {
+  name: "SegmentedBar",
+  schema: z.object({
+    label: CommonSchemas.DynamicString.optional(),
+    parts: z.array(z.object({
+      label: z.string(),
+      value: z.number(),
+      tone: ToneSchema,
+    })).max(12),
+    unit: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
+export const SegmentedBarComponent = createComponentImplementation(SegmentedBarApi, ({ props }) => (
+  <SegmentedBarWidget label={props.label} parts={props.parts ?? []} unit={props.unit} />
+));
+
+// 13. Callout: semantic highlight alert/note box
+export const CalloutApi = {
+  name: "Callout",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    text: CommonSchemas.DynamicString,
+    tone: ToneSchema,
+  }),
+};
+
+export const CalloutComponent = createComponentImplementation(CalloutApi, ({ props }) => (
+  <CalloutWidget title={props.title} text={props.text} tone={props.tone as WidgetTone | undefined} />
+));
+
+// 14. Accordion: collapsible detail sections
+export const AccordionApi = {
+  name: "Accordion",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    items: z.array(z.object({
+      title: z.string(),
+      body: z.string(),
+      open: z.boolean().optional(),
+      badge: z.string().optional(),
+    })).max(30),
+  }),
+};
+
+export const AccordionComponent = createComponentImplementation(AccordionApi, ({ props }) => (
+  <AccordionWidget title={props.title} items={props.items ?? []} />
+));
+
+// 15. CodeBlock: copyable, wrappable code snippet
+export const CodeBlockApi = {
+  name: "CodeBlock",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    code: CommonSchemas.DynamicString,
+    language: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
+export const CodeBlockComponent = createComponentImplementation(CodeBlockApi, ({ props }) => (
+  <CodeBlockWidget title={props.title} code={props.code} language={props.language} />
+));
+
+// 16. Timeline: chronological event list
+export const TimelineApi = {
+  name: "Timeline",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    items: z.array(z.object({
+      time: z.string().optional(),
+      title: z.string(),
+      detail: z.string().optional(),
+      tone: ToneSchema,
+    })).max(50),
+  }),
+};
+
+export const TimelineComponent = createComponentImplementation(TimelineApi, ({ props }) => (
+  <TimelineWidget title={props.title} items={props.items ?? []} />
+));
+
+// 17. Comparison: structured side-by-side criterion comparison
+export const ComparisonApi = {
+  name: "Comparison",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    leftLabel: CommonSchemas.DynamicString,
+    rightLabel: CommonSchemas.DynamicString,
+    rows: z.array(z.object({
+      criterion: z.string(),
+      left: z.string(),
+      right: z.string(),
+      winner: z.enum(["left", "right", "tie"]).optional(),
+    })).max(40),
+  }),
+};
+
+export const ComparisonComponent = createComponentImplementation(ComparisonApi, ({ props }) => (
+  <ComparisonWidget
+    title={props.title}
+    leftLabel={props.leftLabel}
+    rightLabel={props.rightLabel}
+    rows={props.rows ?? []}
+  />
+));
+
+// 18. Checklist: interactive user-checkable list
+export const ChecklistApi = {
+  name: "Checklist",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    items: z.array(z.object({
+      id: z.string().optional(),
+      label: z.string(),
+      detail: z.string().optional(),
+      checked: z.boolean().optional(),
+    })).max(50),
+  }),
+};
+
+export const ChecklistComponent = createComponentImplementation(ChecklistApi, ({ props }) => (
+  <ChecklistWidget title={props.title} items={props.items ?? []} />
+));
+
+// 19. FollowUpChips: clickable follow-up prompts (transparent prompt preview)
+export const FollowUpChipsApi = {
+  name: "FollowUpChips",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    prompts: z.array(z.union([
+      z.string(),
+      z.object({
+        label: z.string(),
+        prompt: z.string().optional(),
+        mode: z.enum(["send", "draft"]).optional(),
+      }),
+    ])).max(12),
+  }),
+};
+
+export const FollowUpChipsComponent = createComponentImplementation(FollowUpChipsApi, ({ props }) => {
+  const { onSendPrompt, onDraftPrompt } = useContext(A2uiPanelActionsContext);
+  return (
+    <FollowUpChipsWidget
+      title={props.title}
+      prompts={props.prompts ?? []}
+      onSendPrompt={onSendPrompt}
+      onDraftPrompt={onDraftPrompt}
+    />
+  );
+});
+
+// 20. ActionBar: zero-roundtrip local client actions
+export const ActionBarApi = {
+  name: "ActionBar",
+  schema: z.object({
+    actions: z.array(z.object({
+      label: z.string(),
+      kind: z.enum(["copy", "export", "draft", "focusTab", "highlightElement"]),
+      text: z.string().optional(),
+      filename: z.string().optional(),
+      mime: z.string().optional(),
+      tabId: z.number().optional(),
+      ref: z.string().optional(),
+      query: z.string().optional(),
+      variant: z.enum(["default", "primary"]).optional(),
+    })).max(8),
+  }),
+};
+
+export const ActionBarComponent = createComponentImplementation(ActionBarApi, ({ props }) => {
+  const { onDraftPrompt } = useContext(A2uiPanelActionsContext);
+  return <ActionBarWidget actions={props.actions ?? []} onDraftPrompt={onDraftPrompt} />;
+});
+
+// 21. ElementLink: read-only highlight & scroll to live page element
+export const ElementLinkApi = {
+  name: "ElementLink",
+  schema: z.object({
+    label: CommonSchemas.DynamicString,
+    subtitle: CommonSchemas.DynamicString.optional(),
+    tabId: CommonSchemas.DynamicNumber.optional(),
+    ref: z.string().optional(),
+    query: z.string().optional(),
+    url: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
+export const ElementLinkComponent = createComponentImplementation(ElementLinkApi, ({ props }) => (
+  <ElementLinkWidget
+    label={props.label}
+    subtitle={props.subtitle}
+    tabId={props.tabId}
+    ref={props.ref}
+    query={props.query}
+    url={props.url}
+  />
+));
+
+// 22. ScreenshotCompare: safe raster before/after wipe, toggle & filmstrip
+const ShotFrameSchema = z.object({
+  src: z.string(),
+  label: z.string().optional(),
+});
+
+export const ScreenshotCompareApi = {
+  name: "ScreenshotCompare",
+  schema: z.object({
+    title: CommonSchemas.DynamicString.optional(),
+    before: ShotFrameSchema.optional(),
+    after: ShotFrameSchema.optional(),
+    frames: z.array(ShotFrameSchema).max(12).optional(),
+  }),
+};
+
+export const ScreenshotCompareComponent = createComponentImplementation(ScreenshotCompareApi, ({ props }) => (
+  <ScreenshotCompareWidget
+    title={props.title}
+    before={props.before}
+    after={props.after}
+    frames={props.frames}
+  />
+));
+
 const SAFE_BASIC_V1_COMPONENTS: ReactCatalogComponent[] = [
   A2uiText,
   SafeImageComponent,
@@ -575,6 +876,19 @@ const CUSTOM_COMPONENTS: ReactCatalogComponent[] = [
   DiffPreviewComponent,
   ArtifactEmbedComponent,
   StepListComponent,
+  ChartComponent,
+  GaugeComponent,
+  SegmentedBarComponent,
+  CalloutComponent,
+  AccordionComponent,
+  CodeBlockComponent,
+  TimelineComponent,
+  ComparisonComponent,
+  ChecklistComponent,
+  FollowUpChipsComponent,
+  ActionBarComponent,
+  ElementLinkComponent,
+  ScreenshotCompareComponent,
 ];
 
 /** Hardened v0.9 catalog: drops Video/AudioPlayer and replaces Image, TextField, and Modal with safe implementations. */

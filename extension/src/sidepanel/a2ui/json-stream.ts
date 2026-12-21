@@ -122,3 +122,52 @@ export function extractJsonStream(text: string): unknown[] | null {
   }
   return values.length > 0 ? values : null;
 }
+
+/**
+ * Best-effort progressive extractor for a still-streaming A2UI code block.
+ * Returns all complete top-level JSON objects/arrays parsed so far, stopping cleanly
+ * at an incomplete trailing object instead of failing the entire prefix.
+ */
+export function extractPartialJsonStream(text: string): unknown[] {
+  const cleaned = stripTrailingCommasAndComments(text);
+  const values: unknown[] = [];
+  let i = 0;
+  while (i < cleaned.length) {
+    while (i < cleaned.length && /\s/.test(cleaned[i]!)) i++;
+    if (i >= cleaned.length) break;
+    const ch = cleaned[i]!;
+    if (ch !== "{" && ch !== "[") break;
+    const start = i;
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (; i < cleaned.length; i++) {
+      const c = cleaned[i]!;
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (c === "\\") escaped = true;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') {
+        inStr = true;
+      } else if (c === "{" || c === "[") {
+        depth++;
+      } else if (c === "}" || c === "]") {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    }
+    if (depth !== 0) break;
+    try {
+      const val = JSON.parse(cleaned.slice(start, i));
+      if (Array.isArray(val)) values.push(...val);
+      else if (isRecord(val) && Array.isArray(val.messages)) values.push(...val.messages);
+      else values.push(val);
+    } catch {
+      break;
+    }
+  }
+  return values;
+}

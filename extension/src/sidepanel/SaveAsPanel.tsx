@@ -2,14 +2,21 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import type { AgentClient, Data } from "../agents/types";
 import { CopyButton } from "./CopyButton";
 import { CHECKS, conflictOf, needsComparison, needsField, savePlan, type Check, type SaveForm, type SavePlan } from "./save-as";
+import { buildAiRefinePrompt, type WorkflowDraft } from "./workflow-extract";
 import "./panel-tools.css";
 
 const errorText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
+export type SaveAsPanelHandle = {
+  appendText: (text: string) => void;
+  loadWorkflow: (draft: WorkflowDraft) => void;
+};
+
 type Props = {
   pickRef?: Ref<(text: string) => void>;
+  panelRef?: Ref<SaveAsPanelHandle>;
   api?: AgentClient;
-  apiVersion: "v1" | "v2";
+  apiVersion: "v1" | "v2" | "native";
   /** The connection's revision: a reconnect (another profile or project folder) drops the preview. */
   revision: number;
   directory?: string;
@@ -17,6 +24,7 @@ type Props = {
   commands: Data[];
   skills: Data[];
   refreshCommands(): Promise<Data[] | undefined>;
+  onRefineWithAi?: (prompt: string) => void;
 };
 /** What was shown, frozen: confirming writes exactly this, through this client, or nothing. */
 type Preview = { plan: SavePlan; mode: "write" | "copy"; api: AgentClient; revision: number };
@@ -24,9 +32,10 @@ type Saved = { name: string; kind: SavePlan["kind"]; path: string; listed?: bool
 
 const V1_NOTE = "OpenCode v1에는 파일을 쓰는 API가 없어 패널이 저장하지 않습니다. 위 경로에 이 내용으로 파일을 직접 만드세요. v1에서는 새 커맨드·스킬 파일이 OpenCode를 다시 시작한 뒤에야 목록에 나타납니다.";
 const V2_NOTE = "이 OpenCode 서버에서 파일 쓰기 API를 확인하지 못해 패널이 저장하지 않습니다. 위 경로에 이 내용으로 파일을 직접 만들면 약 1초 안에 목록에 나타납니다.";
+const NATIVE_NOTE = "Pi·OMP 환경에서는 아래 내용을 복사해 프로젝트의 스킬/프롬프트 파일로 저장해 재사용할 수 있습니다.";
 
 /** Tools drawer: save a prompt as this project's command or skill file, after showing the exact path and content. */
-export function SaveAsPanel({ pickRef, api, apiVersion, revision, directory, lastUserText, commands, skills, refreshCommands }: Props) {
+export function SaveAsPanel({ pickRef, panelRef, api, apiVersion, revision, directory, lastUserText, commands, skills, refreshCommands, onRefineWithAi }: Props) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<SaveForm>({ kind: "command", name: "", description: "", content: "" });
   const [preview, setPreview] = useState<Preview>();
@@ -58,20 +67,37 @@ export function SaveAsPanel({ pickRef, api, apiVersion, revision, directory, las
   const generation = useRef(0);
   const edit = (patch: Partial<SaveForm>) => { generation.current++; setForm(current => ({ ...current, ...patch })); setPreview(undefined); setError(""); };
   const section = useRef<HTMLDetailsElement>(null);
-  useImperativeHandle(pickRef, () => text => {
-    // Invalidate an in-flight preview and append without losing edits or the chosen kind.
+  const focusName = () => {
+    if (section.current) section.current.open = true;
+    window.requestAnimationFrame?.(() => {
+      if (!section.current?.open) return;
+      section.current.scrollIntoView?.({ block: "start" });
+      section.current.querySelector<HTMLInputElement>('input[aria-label="이름"]')?.focus({ preventScroll: true });
+    });
+  };
+  const appendText = (text: string) => {
     generation.current++;
     setPreview(undefined); setSaved(undefined); setError("");
     setForm(current => current.content.includes(text) ? current : {
       ...current, content: current.content.trim() ? current.content.trimEnd() + "\n\n" + text : text,
     });
-    if (section.current) section.current.open = true;
-    window.requestAnimationFrame?.(() => {
-      if (!section.current?.open) return;
-      section.current.scrollIntoView?.({block:"start"});
-      section.current.querySelector<HTMLInputElement>('input[aria-label="이름"]')?.focus({preventScroll:true});
-    });
-  }, []);
+    focusName();
+  };
+  const loadWorkflow = (draft: WorkflowDraft) => {
+    generation.current++;
+    setPreview(undefined); setSaved(undefined); setError("");
+    setForm(current => ({
+      ...current,
+      kind: "skill",
+      name: current.name.trim() || draft.name,
+      description: draft.description,
+      content: draft.content,
+      ...(draft.expected ? { expected: draft.expected } : {}),
+    }));
+    focusName();
+  };
+  useImperativeHandle(pickRef, () => appendText, []);
+  useImperativeHandle(panelRef, () => ({ appendText, loadWorkflow }), []);
   const stale = (shown: Preview) => shown.api !== api || shown.revision !== revision;
 
   async function showPreview() {
@@ -132,6 +158,16 @@ export function SaveAsPanel({ pickRef, api, apiVersion, revision, directory, las
     </fieldset>
     <div className="save-actions">
       <button type="button" disabled={!lastUserText || busy} onClick={() => edit({ content: lastUserText })}>최근 내 메시지 가져오기</button>
+      {onRefineWithAi && (
+        <button
+          type="button"
+          className="quiet"
+          disabled={!form.content.trim() || busy}
+          onClick={() => onRefineWithAi(buildAiRefinePrompt({ name: form.name || "workflow", description: form.description, content: form.content, expected: form.expected, stepCount: 0 }))}
+        >
+          AI로 다듬기
+        </button>
+      )}
       <button type="button" disabled={busy} onClick={() => void showPreview()}>미리 보기</button>
     </div>
     {error && <p className="save-error" role="alert">{error}</p>}
@@ -141,7 +177,7 @@ export function SaveAsPanel({ pickRef, api, apiVersion, revision, directory, las
       <pre>{plan.content}</pre>
       {preview.mode === "write"
         ? <div className="save-actions"><button type="button" disabled={busy} onClick={() => setPreview(undefined)}>취소</button><button type="button" className="primary" disabled={busy} onClick={() => void write(preview)}>이 내용으로 저장</button></div>
-        : <><p className="save-note">{apiVersion === "v1" ? V1_NOTE : V2_NOTE}</p><div className="save-actions"><CopyButton text={plan.absolute ?? plan.relative} label="경로 복사" /><CopyButton text={plan.content} label="내용 복사" /></div></>}
+        : <><p className="save-note">{apiVersion === "native" ? NATIVE_NOTE : apiVersion === "v1" ? V1_NOTE : V2_NOTE}</p><div className="save-actions"><CopyButton text={plan.absolute ?? plan.relative} label="경로 복사" /><CopyButton text={plan.content} label="내용 복사" /></div></>}
     </div>}
     {saved && <p className="save-status" role="status">{saved.listed === false
       ? <>저장했지만 아직 목록에 없습니다: <code>{saved.path}</code> 잠시 뒤 커맨드·스킬 목록을 다시 확인하세요.</>

@@ -1,6 +1,7 @@
 import type { Data } from "../agents/types";
 import type { computeUsage } from "../agents/opencode-v1/usage";
 import { THEMES, themeNames, themeTokens } from "../theme/themes";
+import { GaugeWidget } from "./a2ui/widgets/Charts";
 
 export type UsageSummary = ReturnType<typeof computeUsage>;
 
@@ -32,9 +33,24 @@ export function UsagePanel({
   canCompact,
   onCompact,
 }: UsagePanelProps) {
+  const contextPct = usage.context.tokens !== null && usage.context.limit && usage.context.limit > 0
+    ? Math.min(100, Math.round((usage.context.tokens / usage.context.limit) * 100))
+    : null;
   return (
-    <details className="workspace-section">
+    <details className="workspace-section" data-surface-origin="panel">
       <summary>사용량·컨텍스트</summary>
+      {contextPct !== null && (
+        <div className="usage-gauge-wrap">
+          <GaugeWidget
+            label="컨텍스트 사용률"
+            value={contextPct}
+            max={100}
+            unit="%"
+            tone={contextPct >= 85 ? "danger" : contextPct >= 70 ? "warning" : "ai"}
+            caption={`${usage.context.tokens!.toLocaleString()} / ${usage.context.limit!.toLocaleString()}`}
+          />
+        </div>
+      )}
       <dl className="usage">
         <dt>최근 호출</dt>
         <dd>{tokenLine(usage.latest)}{usage.latestCost !== null ? ` · 비용 ${formatCost(usage.latestCost)}` : ""}</dd>

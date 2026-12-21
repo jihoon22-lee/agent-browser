@@ -1,6 +1,7 @@
 import { visualTarget } from './visual-target';
 import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
+import { highlight } from "./highlight";
 import { takeSnapshot } from "./snapshot";
 import { clearFrameHit, coveringFramePlace, frameHitFor, reaches, reachableOverlayRef, resetTyped, runAction, topAt } from "./actions";
 import { ownPlace } from "./frame-place";
@@ -49,6 +50,35 @@ if (!window.__agentBrowserContent) {
         const within = hit && !isDisabled(el) && reaches(hit, el);
         sendResponse({ ok: (!msg.focus || Boolean(focused && composedContains(el, focused))) && (!msg.point || within) });
       } catch { sendResponse({ ok: false }); }
+      return;
+    }
+    if (msg?.kind === "highlight-element") {
+      try {
+        let el: Element | null = null;
+        if (typeof msg.ref === "string" && msg.ref.trim()) {
+          try { el = resolveRef(msg.ref.trim(), false); } catch { el = null; }
+        }
+        if (!el && typeof msg.query === "string" && msg.query.trim()) {
+          const needle = msg.query.trim().toLowerCase();
+          const candidates = document.querySelectorAll("a,button,input,select,textarea,[role],h1,h2,h3,h4,th,td,li,p,label");
+          for (const node of candidates) {
+            const label = (node.getAttribute("aria-label") || node.textContent || "").trim().toLowerCase();
+            if (label && label.includes(needle)) {
+              const rect = node.getBoundingClientRect();
+              if (rect.width > 0 && rect.height > 0) { el = node; break; }
+            }
+          }
+        }
+        if (!el) { sendResponse({ ok: false }); return; }
+        if (typeof (el as HTMLElement).scrollIntoView === "function") {
+          (el as HTMLElement).scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        const clear = highlight(el);
+        setTimeout(clear, 2500);
+        sendResponse({ ok: true });
+      } catch {
+        sendResponse({ ok: false });
+      }
       return;
     }
     if (msg?.kind === "cancel") {

@@ -1,8 +1,9 @@
 import manifest from "../public/manifest.json";
 import { harnessName } from "../src/agents/harness";
 
-it("asks for the debugger permission and offers tab groups only as optional", () => {
+it("asks for the debugger and contextMenus permissions and offers tab groups only as optional", () => {
   expect(manifest.permissions).toContain("debugger");
+  expect(manifest.permissions).toContain("contextMenus");
   expect(manifest.optional_permissions).toContain("tabGroups");
   expect(manifest.permissions).not.toContain("tabGroups");
 });

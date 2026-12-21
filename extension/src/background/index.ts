@@ -22,6 +22,8 @@ import { operationChanges, sameTargets, statusOperations, type LiveOperation } f
 import { acceptTrustedRequest } from './trusted-message';
 import { groupTargets, loadGroupState, saveGroupState, chromeGroups, syncGroup, type GroupState } from './tab-groups';
 import { contextTab } from './context-tab';
+import { PENDING_CONTEXT_ACTION_KEY, handleContextMenuClick, registerContextMenus } from './context-menus';
+import { extractMultiTabContext, type MultiTabListEntry } from './multi-tab';
 import { applyBadge, badgeFor } from './badge';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
 
@@ -145,11 +147,36 @@ const requests=panelRequests((method,params)=>conn.request(method,params),()=>ch
     : chrome.storage.session.remove("panelRequestAttention");
   void write.catch(()=>{previousAttention=undefined;});
 });
-chrome.runtime.onStartup.addListener(() => { void ready.then(() => conn.ensure()); });
+chrome.runtime.onStartup.addListener(() => { registerContextMenus(); void ready.then(() => conn.ensure()); });
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+  registerContextMenus();
   void ready.then(() => conn.ensure());
+});
+chrome.contextMenus?.onClicked?.addListener((info, tab) => {
+  void handleContextMenuClick(info, tab, {
+    openPanel: async windowId => {
+      if (windowId !== undefined && chrome.sidePanel?.open) {
+        await chrome.sidePanel.open({ windowId });
+      }
+    },
+    executeScript: async (tabId, reference) =>
+      chrome.scripting.executeScript({
+        target: { tabId },
+        args: [reference],
+        func: (ref: string) => {
+          const text = ref === "selection" ? getSelection()?.toString() ?? "" : document.body?.innerText ?? "";
+          return { title: document.title, url: location.href, text: text.slice(0, 16000), length: text.length };
+        },
+      }),
+    setSession: async payload => {
+      await chrome.storage.session.set({ [PENDING_CONTEXT_ACTION_KEY]: payload });
+    },
+    sendMessage: async message => {
+      await chrome.runtime.sendMessage(message);
+    },
+  }).catch(() => {});
 });
 // Alarms wake a suspended worker; the timer makes completion prompt while the
 // WebSocket keeps it alive. Neither path starts an unavailable OpenCode profile.
@@ -281,6 +308,118 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.kind === "reconnect") { void ready.then(() => { conn.stop(); conn.start(); }); sendResponse({ ok: true }); return; }
   if (msg?.kind === "profiles-changed") { sendResponse({ ok: true }); return; }
   if (msg?.kind === "get-conn-status") { sendResponse(lastStatus); return; }
+  if (msg?.kind === "highlight-element") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) {
+        sendResponse({ ok: false });
+        return;
+      }
+      if (tab.windowId !== undefined) void chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
+      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      let res = await chrome.tabs.sendMessage(tab.id, {
+        kind: "highlight-element",
+        ...(typeof msg.ref === "string" ? { ref: msg.ref } : {}),
+        ...(typeof msg.query === "string" ? { query: msg.query } : {}),
+      }).catch(() => null);
+      if (!res) {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+        res = await chrome.tabs.sendMessage(tab.id, {
+          kind: "highlight-element",
+          ...(typeof msg.ref === "string" ? { ref: msg.ref } : {}),
+          ...(typeof msg.query === "string" ? { query: msg.query } : {}),
+        }).catch(() => null);
+      }
+      sendResponse({ ok: res?.ok === true });
+    })().catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg?.kind === "page-diff-capture") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) {
+        throw new Error("일반 HTTP(S) 페이지에서만 스냅샷 비교를 사용할 수 있습니다.");
+      }
+      const [res] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          const clone = document.body?.cloneNode(true) as HTMLElement | null;
+          if (clone) {
+            for (const pw of clone.querySelectorAll('input[type="password"]')) pw.remove();
+          }
+          const rawText = clone?.innerText ?? document.body?.innerText ?? "";
+          const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 400);
+          const tables = [...document.querySelectorAll("table")].slice(0, 10).map(table => {
+            const trs = [...table.querySelectorAll("tr")];
+            const firstRow = trs[0];
+            const columns = firstRow
+              ? [...firstRow.querySelectorAll("th,td")].slice(0, 20).map(c => (c.textContent ?? "").trim().slice(0, 120))
+              : [];
+            const rows = trs.slice(1, 81).map(tr =>
+              [...tr.querySelectorAll("td,th")].slice(0, 20).map(c => (c.textContent ?? "").trim().slice(0, 200)),
+            );
+            return { columns, rows };
+          });
+          return { tabId: 0, title: document.title, url: location.href, lines, tables };
+        },
+      });
+      if (!res?.result) throw new Error("페이지 내용을 읽지 못했습니다.");
+      sendResponse({ ok: true, result: { ...res.result, tabId: tab.id } });
+    })().catch(error => sendResponse({ ok: false, error: { message: error instanceof Error ? error.message : "페이지 캡처 실패" } }));
+    return true;
+  }
+  if (msg?.kind === "multi-tab-list") {
+    void (async () => {
+      const allTabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] });
+      const groupTitles = new Map<number, string>();
+      const hasGroups = await chrome.permissions.contains({ permissions: ["tabGroups"] }).catch(() => false);
+      if (hasGroups && chrome.tabGroups?.query) {
+        const groupsList = await chrome.tabGroups.query({}).catch(() => []);
+        for (const g of groupsList) {
+          if (typeof g.id === "number" && g.title) groupTitles.set(g.id, g.title);
+        }
+      }
+      const tabs: MultiTabListEntry[] = allTabs
+        .filter((t): t is chrome.tabs.Tab & { id: number; url: string } => typeof t.id === "number" && typeof t.url === "string")
+        .map(t => ({
+          id: t.id,
+          title: t.title || t.url,
+          url: t.url,
+          windowId: t.windowId,
+          groupId: typeof t.groupId === "number" && t.groupId >= 0 ? t.groupId : undefined,
+          groupTitle: typeof t.groupId === "number" ? groupTitles.get(t.groupId) : undefined,
+          active: t.active,
+        }));
+      sendResponse({ ok: true, result: { tabs } });
+    })().catch(error => sendResponse({ ok: false, error: { message: error instanceof Error ? error.message : "탭 목록 조회 실패" } }));
+    return true;
+  }
+  if (msg?.kind === "multi-tab-extract" && Array.isArray(msg.tabIds)) {
+    void (async () => {
+      const result = await extractMultiTabContext(msg.tabIds as number[], {
+        getTab: id => chrome.tabs.get(id),
+        readTabText: async id => {
+          const [res] = await chrome.scripting.executeScript({
+            target: { tabId: id },
+            func: () => {
+              const clone = document.body?.cloneNode(true) as HTMLElement | null;
+              if (clone) {
+                for (const pw of clone.querySelectorAll('input[type="password"]')) pw.remove();
+              }
+              return { title: document.title, url: location.href, text: clone?.innerText ?? document.body?.innerText ?? "" };
+            },
+          });
+          return res?.result ?? null;
+        },
+      });
+      sendResponse({ ok: true, result });
+    })().catch(error => sendResponse({ ok: false, error: { message: error instanceof Error ? error.message : "멀티탭 읽기 실패" } }));
+    return true;
+  }
   if (msg?.kind === "browser-context" && ["current-tab", "selection"].includes(msg.reference)) {
     void (async () => {
       const status = lastStatus.state === "connected" ? await conn.request("status.get", {}) as Parameters<typeof contextTab>[0] : undefined;

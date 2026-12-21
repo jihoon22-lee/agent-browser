@@ -13,7 +13,7 @@ import {
   V09_LEGACY_CATALOG_ID,
 } from "./constants";
 import { autoBindFormInputs } from "./form-bind";
-import { extractJsonStream, stripTrailingCommasAndComments } from "./json-stream";
+import { extractJsonStream, extractPartialJsonStream, stripTrailingCommasAndComments } from "./json-stream";
 import {
   createIdRegistry,
   isInlineComponent,
@@ -589,4 +589,31 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   }
 
   return { ok: true, messages, warnings: [...new Set(warnings)] };
+}
+
+/**
+ * Progressive parser for an open, still-streaming ```a2ui block.
+ * Extracts completed top-level JSONL/multi-object messages (or completed components inside
+ * an open components[] array) and feeds them through `parseA2uiBlock`. Returns null when
+ * no complete component has arrived yet so callers can show a skeleton shimmer.
+ */
+export function parseA2uiStreaming(raw: string): ParsedA2uiPayload | null {
+  const text = raw.trim();
+  if (!text || text.length > MAX_PAYLOAD_BYTES) return null;
+  const partialItems = extractPartialJsonStream(text);
+  if (partialItems.length > 0) {
+    const parsed = parseA2uiBlock(JSON.stringify(partialItems));
+    if (parsed.ok) return parsed;
+  }
+  // Single-envelope streaming fallback: salvage already-completed component objects from `"components":[{...}, ...`.
+  const compKey = /"components"\s*:\s*\[/.exec(text);
+  if (compKey) {
+    const slice = text.slice(compKey.index + compKey[0].length);
+    const completed = extractPartialJsonStream(slice.replace(/^\s*,/, "").replace(/,\s*(?=\{)/g, "\n"));
+    if (completed.length > 0) {
+      const parsed = parseA2uiBlock(JSON.stringify({ components: completed }));
+      if (parsed.ok) return parsed;
+    }
+  }
+  return null;
 }

@@ -918,6 +918,259 @@ export function sanitizeComponents(
         break;
       }
 
+      case "Chart": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        if (copy.unit !== undefined) copy.unit = coerceDynamicString(copy.unit, "");
+        if (copy.caption !== undefined) copy.caption = coerceDynamicString(copy.caption, "");
+        const chartTypes = new Set(["bar", "line", "pie", "donut", "sparkline"]);
+        const rawType = typeof copy.type === "string" ? copy.type.trim().toLowerCase() : "bar";
+        copy.type = chartTypes.has(rawType) ? rawType : "bar";
+        const rawLabels = Array.isArray(copy.labels) ? copy.labels.slice(0, 60) : [];
+        copy.labels = rawLabels.map(l => String(unwrapLiteral(l) ?? "").slice(0, 80));
+        const rawSeries = Array.isArray(copy.series) ? copy.series.slice(0, 6) : [];
+        copy.series = rawSeries.map((s: unknown, idx: number) => {
+          if (typeof s === "number" || Array.isArray(s)) {
+            const vals = Array.isArray(s) ? s : [s];
+            return { name: `시리즈 ${idx + 1}`, values: vals.slice(0, 60).map(v => Number(v) || 0) };
+          }
+          if (isRecord(s)) {
+            const tone = normalizeTone(s.tone);
+            const vals = Array.isArray(s.values) ? s.values.slice(0, 60) : [];
+            return {
+              name: String(s.name ?? s.label ?? `시리즈 ${idx + 1}`).slice(0, 80),
+              values: vals.map(v => {
+                const n = Number(unwrapLiteral(v));
+                return Number.isFinite(n) ? n : 0;
+              }),
+              ...(tone ? { tone } : {}),
+            };
+          }
+          return { name: `시리즈 ${idx + 1}`, values: [] };
+        });
+        break;
+      }
+
+      case "Gauge": {
+        copy.label = coerceDynamicString(copy.label ?? copy.title ?? "지표", "지표");
+        copy.value = coerceDynamicNumber(copy.value, 0);
+        if (copy.min !== undefined) copy.min = coerceDynamicNumber(copy.min, 0);
+        if (copy.max !== undefined) copy.max = coerceDynamicNumber(copy.max, 100);
+        if (copy.unit !== undefined) copy.unit = coerceDynamicString(copy.unit, "%");
+        if (copy.caption !== undefined) copy.caption = coerceDynamicString(copy.caption, "");
+        const tone = normalizeTone(copy.tone ?? copy.variant);
+        if (tone) copy.tone = tone;
+        else delete copy.tone;
+        break;
+      }
+
+      case "SegmentedBar": {
+        if (copy.label !== undefined || copy.title !== undefined) copy.label = coerceDynamicString(copy.label ?? copy.title, "");
+        if (copy.unit !== undefined) copy.unit = coerceDynamicString(copy.unit, "");
+        const rawParts = Array.isArray(copy.parts) ? copy.parts.slice(0, 12) : [];
+        copy.parts = rawParts.map((p: unknown, idx: number) => {
+          if (isRecord(p)) {
+            const tone = normalizeTone(p.tone);
+            const val = Number(unwrapLiteral(p.value));
+            return {
+              label: String(p.label ?? p.name ?? `항목 ${idx + 1}`).slice(0, 80),
+              value: Number.isFinite(val) && val >= 0 ? val : 0,
+              ...(tone ? { tone } : {}),
+            };
+          }
+          return { label: `항목 ${idx + 1}`, value: 0 };
+        });
+        break;
+      }
+
+      case "Callout": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        copy.text = coerceDynamicString(copy.text ?? copy.body ?? copy.content ?? copy.message ?? "", "");
+        const tone = normalizeTone(copy.tone ?? copy.variant ?? copy.severity);
+        if (tone) copy.tone = tone;
+        else delete copy.tone;
+        break;
+      }
+
+      case "Accordion": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        const rawItems = Array.isArray(copy.items) ? copy.items.slice(0, 30) : [];
+        copy.items = rawItems.map((it: unknown, idx: number) => {
+          if (isRecord(it)) {
+            return {
+              title: String(it.title ?? it.label ?? `항목 ${idx + 1}`).slice(0, 160),
+              body: String(it.body ?? it.text ?? it.content ?? "").slice(0, 8000),
+              ...(it.open === true ? { open: true } : {}),
+              ...(typeof it.badge === "string" && it.badge ? { badge: it.badge.slice(0, 40) } : {}),
+            };
+          }
+          return { title: `항목 ${idx + 1}`, body: String(it ?? "").slice(0, 8000) };
+        });
+        break;
+      }
+
+      case "CodeBlock": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        if (copy.language !== undefined || copy.lang !== undefined) {
+          copy.language = coerceDynamicString(copy.language ?? copy.lang, "");
+        }
+        const rawCode = unwrapLiteral(copy.code ?? copy.text ?? copy.content ?? "");
+        copy.code = typeof rawCode === "string" ? rawCode.slice(0, 40_000) : JSON.stringify(rawCode ?? "", null, 2).slice(0, 40_000);
+        break;
+      }
+
+      case "Timeline": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        const rawItems = Array.isArray(copy.items) ? copy.items.slice(0, 50) : [];
+        copy.items = rawItems.map((it: unknown, idx: number) => {
+          if (isRecord(it)) {
+            const tone = normalizeTone(it.tone);
+            return {
+              title: String(it.title ?? it.label ?? `단계 ${idx + 1}`).slice(0, 160),
+              ...(typeof it.time === "string" && it.time ? { time: it.time.slice(0, 60) } : {}),
+              ...(typeof it.detail === "string" && it.detail ? { detail: it.detail.slice(0, 400) } : {}),
+              ...(tone ? { tone } : {}),
+            };
+          }
+          return { title: String(it ?? `단계 ${idx + 1}`).slice(0, 160) };
+        });
+        break;
+      }
+
+      case "Comparison": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        copy.leftLabel = coerceDynamicString(copy.leftLabel ?? copy.left ?? "항목 A", "항목 A");
+        copy.rightLabel = coerceDynamicString(copy.rightLabel ?? copy.right ?? "항목 B", "항목 B");
+        const rawRows = Array.isArray(copy.rows) ? copy.rows.slice(0, 40) : [];
+        const winners = new Set(["left", "right", "tie"]);
+        copy.rows = rawRows.map((row: unknown, idx: number) => {
+          if (isRecord(row)) {
+            const w = typeof row.winner === "string" && winners.has(row.winner) ? row.winner : undefined;
+            return {
+              criterion: String(row.criterion ?? row.label ?? row.name ?? `기준 ${idx + 1}`).slice(0, 120),
+              left: String(row.left ?? "").slice(0, 400),
+              right: String(row.right ?? "").slice(0, 400),
+              ...(w ? { winner: w } : {}),
+            };
+          }
+          return { criterion: `기준 ${idx + 1}`, left: "", right: "" };
+        });
+        break;
+      }
+
+      case "Checklist": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        const rawItems = Array.isArray(copy.items) ? copy.items.slice(0, 50) : [];
+        copy.items = rawItems.map((it: unknown, idx: number) => {
+          if (typeof it === "string") return { label: it.slice(0, 200), checked: false };
+          if (isRecord(it)) {
+            return {
+              ...(typeof it.id === "string" && it.id ? { id: it.id.slice(0, 60) } : {}),
+              label: String(it.label ?? it.title ?? `항목 ${idx + 1}`).slice(0, 200),
+              ...(typeof it.detail === "string" && it.detail ? { detail: it.detail.slice(0, 300) } : {}),
+              checked: it.checked === true,
+            };
+          }
+          return { label: `항목 ${idx + 1}`, checked: false };
+        });
+        break;
+      }
+
+      case "FollowUpChips": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        const rawPrompts = Array.isArray(copy.prompts) ? copy.prompts.slice(0, 12) : [];
+        copy.prompts = rawPrompts
+          .map((p: unknown) => {
+            if (typeof p === "string") return p.trim().slice(0, 240);
+            if (isRecord(p)) {
+              const label = String(p.label ?? p.prompt ?? "").trim().slice(0, 120);
+              const prompt = String(p.prompt ?? p.label ?? "").trim().slice(0, 400);
+              if (!label || !prompt) return null;
+              return {
+                label,
+                prompt,
+                ...(p.mode === "draft" ? { mode: "draft" } : {}),
+              };
+            }
+            return null;
+          })
+          .filter(Boolean);
+        break;
+      }
+
+      case "ActionBar": {
+        const validKinds = new Set(["copy", "export", "draft", "focusTab", "highlightElement"]);
+        const rawActions = Array.isArray(copy.actions) ? copy.actions.slice(0, 8) : [];
+        copy.actions = rawActions
+          .map((act: unknown) => {
+            if (!isRecord(act)) return null;
+            const kind = typeof act.kind === "string" && validKinds.has(act.kind) ? act.kind : null;
+            const label = String(act.label ?? "").trim().slice(0, 80);
+            if (!kind || !label) return null;
+            return {
+              label,
+              kind,
+              ...(typeof act.text === "string" ? { text: act.text.slice(0, 20_000) } : {}),
+              ...(typeof act.filename === "string" ? { filename: act.filename.slice(0, 120) } : {}),
+              ...(typeof act.mime === "string" ? { mime: act.mime.slice(0, 80) } : {}),
+              ...(typeof act.tabId === "number" && Number.isInteger(act.tabId) && act.tabId > 0 ? { tabId: act.tabId } : {}),
+              ...(typeof act.ref === "string" ? { ref: act.ref.slice(0, 80) } : {}),
+              ...(typeof act.query === "string" ? { query: act.query.slice(0, 200) } : {}),
+              ...(act.variant === "primary" ? { variant: "primary" } : {}),
+            };
+          })
+          .filter(Boolean);
+        break;
+      }
+
+      case "ElementLink": {
+        copy.label = coerceDynamicString(copy.label ?? copy.title ?? "요소 보기", "요소 보기");
+        if (copy.subtitle !== undefined) copy.subtitle = coerceDynamicString(copy.subtitle, "");
+        if (copy.tabId !== undefined) {
+          const n = coerceDynamicNumber(copy.tabId, NaN);
+          if (typeof n === "number" && Number.isInteger(n) && n > 0) copy.tabId = n;
+          else delete copy.tabId;
+        }
+        if (typeof copy.ref === "string") copy.ref = copy.ref.slice(0, 80);
+        else delete copy.ref;
+        if (typeof copy.query === "string") copy.query = copy.query.slice(0, 200);
+        else delete copy.query;
+        if (typeof copy.url === "string" && !isSafeHttpOrRasterImageUrl(copy.url, false)) {
+          warnings.push("안전하지 않은 URL이 ElementLink에서 제거되었습니다.");
+          delete copy.url;
+        }
+        break;
+      }
+
+      case "ScreenshotCompare": {
+        if (copy.title !== undefined) copy.title = coerceDynamicString(copy.title, "");
+        const cleanFrame = (frame: unknown) => {
+          if (!isRecord(frame) || typeof frame.src !== "string") return undefined;
+          const src = frame.src.trim();
+          if (!/^data:image\/(png|jpeg|webp|gif);base64,/i.test(src)) {
+            warnings.push("ScreenshotCompare에서 안전하지 않거나 원격인 이미지 URL을 제외했습니다.");
+            return undefined;
+          }
+          return {
+            src,
+            ...(typeof frame.label === "string" && frame.label ? { label: frame.label.slice(0, 80) } : {}),
+          };
+        };
+        if (copy.before !== undefined) {
+          const b = cleanFrame(copy.before);
+          if (b) copy.before = b; else delete copy.before;
+        }
+        if (copy.after !== undefined) {
+          const a = cleanFrame(copy.after);
+          if (a) copy.after = a; else delete copy.after;
+        }
+        if (Array.isArray(copy.frames)) {
+          copy.frames = copy.frames.slice(0, 12).map(cleanFrame).filter(Boolean);
+        } else {
+          delete copy.frames;
+        }
+        break;
+      }
+
       default:
         break;
     }

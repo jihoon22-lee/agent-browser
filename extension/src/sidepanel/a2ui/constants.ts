@@ -128,10 +128,28 @@ export const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: R
   paragraph: { target: "Text" },
   markdown: { target: "Text" },
   label: { target: "Text" },
-  alert: { target: "Text" },
-  callout: { target: "Text" },
-  banner: { target: "Text" },
-  codeblock: { target: "Text" },
+  alert: { target: "Callout" },
+  callout: { target: "Callout" },
+  banner: { target: "Callout" },
+  codeblock: { target: "CodeBlock" },
+  code: { target: "CodeBlock" },
+  accordion: { target: "Accordion" },
+  collapsible: { target: "Accordion" },
+  timeline: { target: "Timeline" },
+  comparison: { target: "Comparison" },
+  compare: { target: "Comparison" },
+  chart: { target: "Chart" },
+  barchart: { target: "Chart", preset: { type: "bar" } },
+  linechart: { target: "Chart", preset: { type: "line" } },
+  piechart: { target: "Chart", preset: { type: "pie" } },
+  sparkline: { target: "Chart", preset: { type: "sparkline" } },
+  gauge: { target: "Gauge" },
+  segmentedbar: { target: "SegmentedBar" },
+  followupchips: { target: "FollowUpChips" },
+  followups: { target: "FollowUpChips" },
+  actionbar: { target: "ActionBar" },
+  elementlink: { target: "ElementLink" },
+  screenshotcompare: { target: "ScreenshotCompare" },
   vstack: { target: "Column" },
   stack: { target: "Column" },
   container: { target: "Column" },
@@ -173,7 +191,7 @@ export const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: R
   diff: { target: "DiffPreview" },
   artifact: { target: "ArtifactEmbed" },
   steps: { target: "StepList" },
-  checklist: { target: "StepList" },
+  checklist: { target: "Checklist" },
   input: { target: "TextField" },
   textinput: { target: "TextField" },
   textarea: { target: "TextField", preset: { variant: "longText" } },
@@ -183,7 +201,11 @@ export const COMPONENT_TYPE_ALIASES: Record<string, { target: string; preset?: R
   dropdown: { target: "ChoicePicker", preset: { variant: "mutuallyExclusive" } },
 };
 
-export const CUSTOM_COMPONENT_NAMES = new Set(["StatCard", "Badge", "KeyValue", "DataTable", "TabLink", "ProgressBar", "DiffPreview", "ArtifactEmbed", "StepList"]);
+export const CUSTOM_COMPONENT_NAMES = new Set([
+  "StatCard", "Badge", "KeyValue", "DataTable", "TabLink", "ProgressBar", "DiffPreview", "ArtifactEmbed", "StepList",
+  "Chart", "Gauge", "SegmentedBar", "Callout", "Accordion", "CodeBlock", "Timeline", "Comparison", "Checklist",
+  "FollowUpChips", "ActionBar", "ElementLink", "ScreenshotCompare",
+]);
 export const FORM_INPUT_COMPONENTS = new Set(["TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
 export const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 export const CHECKABLE_COMPONENTS = new Set(["Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput"]);
@@ -213,6 +235,19 @@ export const STRICT_ALLOWED_KEYS: Record<string, Set<string>> = {
   DiffPreview: new Set(["title", "file", "additions", "deletions", "patch", "before", "after", "weight"]),
   ArtifactEmbed: new Set(["title", "kind", "mime", "url", "text", "filename", "caption", "weight"]),
   StepList: new Set(["title", "steps", "weight"]),
+  Chart: new Set(["title", "type", "labels", "series", "unit", "caption", "weight"]),
+  Gauge: new Set(["label", "value", "min", "max", "unit", "caption", "tone", "weight"]),
+  SegmentedBar: new Set(["label", "parts", "unit", "weight"]),
+  Callout: new Set(["title", "text", "tone", "weight"]),
+  Accordion: new Set(["title", "items", "weight"]),
+  CodeBlock: new Set(["title", "code", "language", "weight"]),
+  Timeline: new Set(["title", "items", "weight"]),
+  Comparison: new Set(["title", "leftLabel", "rightLabel", "rows", "weight"]),
+  Checklist: new Set(["title", "items", "weight"]),
+  FollowUpChips: new Set(["title", "prompts", "weight"]),
+  ActionBar: new Set(["actions", "weight"]),
+  ElementLink: new Set(["label", "subtitle", "tabId", "ref", "query", "url", "weight"]),
+  ScreenshotCompare: new Set(["title", "before", "after", "frames", "weight"]),
 };
 export const KNOWN_COMPONENT_NAMES = new Set(Object.keys(STRICT_ALLOWED_KEYS));
 export const ENVELOPE_KEYS = new Set(["id", "component"]);
