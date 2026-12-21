@@ -202,6 +202,9 @@ impl Agent {
             }
             session.loading = false;
             session.history.finish(None);
+            if let Some(entry) = entry {
+                session.history.restore_receipts(entry);
+            }
             state.catalog = catalog;
             Ok(())
         };
@@ -290,6 +293,7 @@ impl Agent {
                 .unwrap_or_default(),
             mode: catalog["mode"].as_str().unwrap_or_default().into(),
             started: false,
+            receipts: Default::default(),
         };
         let summary = e.summary(&id, &self.profile.directory);
         self.update(&mut state, &id, Some(e))?;
@@ -542,6 +546,7 @@ impl Agent {
                     "The session's browser MCP connection has closed. Reconnect.",
                 ));
             }
+            entry.submitted(message)?;
             if !ops.claim_harness(bound) {
                 return Err(invalid("This prompt was already submitted or cancelled"));
             }
@@ -634,8 +639,7 @@ impl Agent {
             if let Some(u) = usage {
                 s.history.usage(&u["inputTokens"], &u["outputTokens"]);
             }
-            s.done(error);
-            self.touch();
+            self.settle(&mut state, id, error);
         }
     }
 

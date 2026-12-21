@@ -94,3 +94,30 @@ fn several_prompts_block_an_update_until_the_last_one_finishes() {
     file.unlock().unwrap();
     active_run(tmp.path()).unwrap();
 }
+
+#[test]
+fn interrupted_turns_survive_replay_without_storing_a_second_transcript() {
+    let mut entry = Entry::default();
+    entry.submitted("msg_lost").unwrap();
+    assert!(entry.submitted("msg_lost").is_err());
+    entry.submitted("msg_ok").unwrap();
+    entry.completed("msg_ok");
+    let payload = serde_json::to_string(&entry).unwrap();
+    assert!(!payload.contains("private prompt"));
+    let entry: Entry = serde_json::from_str(&payload).unwrap();
+    let mut history = Transcript::new("fixture");
+    history.start("msg_lost", "private prompt", &Value::Null, "");
+    history.start("msg_ok", "new request", &Value::Null, "");
+    history.finish(None);
+    history.restore_receipts(&entry);
+    assert!(history.messages()[1]["info"]["error"].is_object());
+    assert!(history.messages()[3]["info"]["error"].is_null());
+    assert_eq!(history.messages().as_array().unwrap().len(), 4);
+
+    let mut entry = Entry::default();
+    entry.submitted("msg_unwritten").unwrap();
+    let mut history = Transcript::new("fixture");
+    history.restore_receipts(&entry);
+    assert!(history.messages()[1]["info"]["error"].is_object());
+    assert_eq!(history.messages()[1]["info"]["parentID"], "msg_unwritten");
+}

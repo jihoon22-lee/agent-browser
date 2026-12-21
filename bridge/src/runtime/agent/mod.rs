@@ -2,7 +2,7 @@ use super::profile::{Harness, Profile, invalid};
 use super::storage::failure;
 use crate::rpc::RpcError;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 mod catalog;
 #[cfg(test)]
 mod tests;
@@ -165,6 +165,15 @@ impl Pool {
     }
 }
 
+// Native transcripts do not always record that a process crashed or was
+// cancelled. Store only a bounded set of panel message IDs and completion
+// acknowledgements, never a second copy of prompts, replies, or tool data.
+#[derive(Clone, Serialize, Deserialize)]
+struct Receipt {
+    message: String,
+    completed: bool,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Entry {
     native: String,
@@ -175,8 +184,30 @@ struct Entry {
     mode: String,
     #[serde(default)]
     started: bool,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    receipts: VecDeque<Receipt>,
 }
 impl Entry {
+    fn submitted(&mut self, message: &str) -> Result<()> {
+        if self.receipts.iter().any(|r| r.message == message) {
+            return Err(invalid("This panel message has already been submitted"));
+        }
+        self.receipts.push_back(Receipt {
+            message: message.to_owned(),
+            completed: false,
+        });
+        while self.receipts.len() > 100 {
+            self.receipts.pop_front();
+        }
+        Ok(())
+    }
+
+    fn completed(&mut self, message: &str) {
+        if let Some(r) = self.receipts.back_mut().filter(|r| r.message == message) {
+            r.completed = true;
+        }
+    }
+
     fn summary(&self, id: &str, directory: &str) -> Value {
         json!({"id":id,"title":self.title,"directory":directory,"model":self.model,"agent":self.mode,"time":{"created":self.created,"updated":self.updated}})
     }
@@ -420,6 +451,26 @@ impl Agent {
         self.touch();
         Ok(())
     }
+    // A crash or cancellation leaves a negative receipt. Only an acknowledged
+    // successful terminal event can turn it positive, before releasing activity.
+    fn settle(&self, state: &mut State, id: &str, mut error: Option<&str>) {
+        if error.is_none()
+            && let Some(run) = state.live.get(id).and_then(|s| s.run.as_ref())
+            && !run.cancelling
+            && let Some(mut entry) = state.entries.get(id).cloned()
+        {
+            entry.completed(&run.message);
+            if self.update(state, id, Some(entry)).is_err() {
+                error = Some(
+                    "The completion status could not be saved. Check the page before retrying.",
+                );
+            }
+        }
+        if let Some(s) = state.live.get_mut(id) {
+            s.done(error);
+        }
+        self.touch();
+    }
     async fn open(m: &Manager, p: &Profile) -> Result<Arc<Self>> {
         p.validate()?;
         let lease = m.agent_lock(&p.id)?;
@@ -439,6 +490,10 @@ impl Agent {
         if state.entries.iter().any(|(id, e)| {
             !crate::server::binding::session_id(id)
                 || !crate::server::binding::session_id(&e.native)
+                || e.receipts.len() > 100
+                || e.receipts
+                    .iter()
+                    .any(|r| !crate::server::binding::session_id(&r.message))
         }) {
             return Err(invalid("Invalid harness session index"));
         }

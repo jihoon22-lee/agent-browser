@@ -178,6 +178,34 @@ impl Transcript {
             }
         }
     }
+    pub fn restore_receipts(&mut self, entry: &super::Entry) {
+        const MESSAGE: &str =
+            "이전 요청의 완료를 확인하지 못했습니다. 다시 시도하기 전에 페이지 상태를 확인하세요.";
+        for receipt in entry.receipts.iter().filter(|r| !r.completed) {
+            if let Some(row) = self
+                .rows
+                .iter_mut()
+                .find(|row| row["info"]["parentID"] == receipt.message)
+            {
+                row["info"]["error"] =
+                    json!({"name":"HarnessInterrupted","data":{"message":MESSAGE}});
+            } else if entry
+                .receipts
+                .back()
+                .is_some_and(|r| r.message == receipt.message)
+            {
+                // The worker may have died before it could flush the last prompt.
+                self.start(
+                    &receipt.message,
+                    "기록되지 않은 요청",
+                    &entry.model,
+                    &entry.mode,
+                );
+                self.finish(Some(MESSAGE));
+            }
+        }
+    }
+
     pub fn pi_history(&mut self, messages: &Value) {
         for m in messages.as_array().into_iter().flatten() {
             match m["role"].as_str() {

@@ -207,7 +207,9 @@ impl Agent {
                     } else {
                         None
                     };
-                    s.done(error);
+                    let session = id.clone();
+                    self.settle(&mut state, &session, error);
+                    return;
                 }
                 Some("message_end") if msg["message"]["role"] == "assistant" => {
                     s.failed = msg["message"]["stopReason"] == "error";
