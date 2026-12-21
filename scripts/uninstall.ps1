@@ -65,6 +65,7 @@ try {
     catch { throw 'Another installer is using this directory. Wait for it to finish.' }
     $lockedState = Read-InstallState $root
     if (-not $lockedState -or $lockedState.UpdatedAt -ne $state.UpdatedAt) { throw 'Installation changed while uninstall was preparing; try again.' }
+    Assert-NoActiveHarnessPrompt $state
     # Under the lock: the modified files are exactly the ones planned, so nothing edited meanwhile is deleted.
     $lockedCheck = Get-OwnedFileCheck $root $state
     if (@($lockedCheck.Modified).Count -ne $modifiedPaths.Count -or $lockedCheck.StartupModified -ne $check.StartupModified) { throw 'Installation changed while uninstall was preparing; try again.' }

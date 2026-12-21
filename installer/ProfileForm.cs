@@ -23,6 +23,7 @@ namespace AgentBrowser.Installer {
                 var args=new List<string>{"--distribution",candidate.Distribution};if(!String.IsNullOrWhiteSpace(candidate.User))args.AddRange(new []{"--user",candidate.User});args.AddRange(new []{"--exec","/usr/bin/test","-d",directory});NativeIO.RunChecked(NativeIO.WslExe,args);
             }
             var profile=new Dictionary<string,object>{{"id",id},{"name",name},{"kind",candidate.Kind},{"executable",candidate.Executable},{"directory",directory}};
+            if(candidate.Harness!="opencode")profile.Add("harness",candidate.Harness);
             if(candidate.Kind=="wsl"){profile.Add("distribution",candidate.Distribution);if(!String.IsNullOrWhiteSpace(candidate.User))profile.Add("user",candidate.User);}
             return profile;
         }
@@ -33,8 +34,9 @@ namespace AgentBrowser.Installer {
             object profiles;if(listed==null||!listed.TryGetValue("profiles",out profiles)||!(profiles is System.Collections.IEnumerable))return null;
             var compare=candidate.Kind=="windows"?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
             foreach(var item in ((System.Collections.IEnumerable)profiles).OfType<Dictionary<string,object>>()) {
-                if(Text(item,"kind")!=candidate.Kind||String.IsNullOrEmpty(Text(item,"id"))||!String.Equals(Text(item,"executable"),candidate.Executable,compare)||!String.Equals(Text(item,"directory"),directory,compare))continue;
+                if((Text(item,"harness")??"opencode")!=candidate.Harness||Text(item,"kind")!=candidate.Kind||String.IsNullOrEmpty(Text(item,"id"))||!String.Equals(Text(item,"executable"),candidate.Executable,compare)||!String.Equals(Text(item,"directory"),directory,compare))continue;
                 if(candidate.Kind=="wsl"&&!String.Equals(Text(item,"distribution"),candidate.Distribution,StringComparison.OrdinalIgnoreCase))continue;
+                if(candidate.Kind=="wsl"&&!String.Equals(Text(item,"user")??"",candidate.User??"",StringComparison.Ordinal))continue;
                 return item;
             }
             return null;
@@ -62,10 +64,12 @@ namespace AgentBrowser.Installer {
             var run=BridgeControl.Run(state,new []{"runtime","start","--profile",id},BridgeControl.RuntimeStartMs);
             Dictionary<string,object> result=null;try{result=NativeIO.Json.Deserialize<Dictionary<string,object>>(run.Output);}catch(Exception){/* Failures before startup print no JSON. */}
             object stateValue=null,version=null,error=null;if(result!=null){result.TryGetValue("state",out stateValue);result.TryGetValue("version",out version);result.TryGetValue("error",out error);}
+            bool probe=result!=null&&result.ContainsKey("probeOnly")&&true.Equals(result["probeOnly"]);
+            if(probe&&run.ExitCode==0&&stateValue as string=="ready")return "✓ 하네스 연결을 확인했습니다. 패널에서 대화를 시작하세요.";
             if(run.ExitCode==0&&stateValue as string=="ready")return "✓ 저장했습니다. OpenCode "+(version as string)+"가 시작됐고 브라우저 도구 연결을 확인했습니다.";
             string reason=error as string??(String.IsNullOrEmpty(run.Error)?"상태: "+(stateValue as string??"알 수 없음"):run.Error);
             string friendly=Friendly.Message(new IOException(reason));
-            return "저장했지만 OpenCode를 시작하지 못했습니다.\r\n"+(friendly==reason?"실행 파일·작업 폴더를 확인한 뒤 [저장하고 연결 확인]을 다시 누르거나, Chrome 설정의 [시작·연결 확인]으로 재시도하세요.\r\n(원문: "+reason+")":friendly);
+            return "저장했지만 실행 환경을 시작하지 못했습니다.\r\n"+(friendly==reason?"실행 파일·작업 폴더를 확인한 뒤 [저장하고 연결 확인]을 다시 누르거나, Chrome 설정의 [시작·연결 확인]으로 재시도하세요.\r\n(원문: "+reason+")":friendly);
         }
     }
 }

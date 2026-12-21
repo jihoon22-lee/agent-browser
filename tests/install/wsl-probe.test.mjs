@@ -31,3 +31,18 @@ test("the WSL probe finds OpenCode installed through nvm or bun without a login 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("WSL discovery reports Pi and OMP as separate executable kinds without starting either", () => {
+  const home=mkdtempSync(join(tmpdir(),"ab-native-"));
+  try{
+    const folder=join(home,".local","bin");
+    mkdirSync(folder,{recursive:true});
+    for(const name of ["pi","omp"]){
+      const bin=join(folder,name);
+      writeFileSync(bin,"#!/bin/sh\nexit 42\n");
+      chmodSync(bin,0o700);
+    }
+    const result=execFileSync("/bin/sh",["-c",match[1].replaceAll('""','"').replaceAll("\r\n","\n")],{env:{HOME:home,PATH:"/usr/bin:/bin"},encoding:"utf8"});
+    for(const name of ["pi","omp"])assert.ok(result.split("\n").includes(name.toUpperCase()+"\t"+join(folder,name)));
+  }finally{rmSync(home,{recursive:true,force:true});}
+});

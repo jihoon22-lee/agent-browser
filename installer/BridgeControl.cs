@@ -164,6 +164,15 @@ namespace AgentBrowser.Installer {
             }throw new IOException("Bridge process disappeared during startup.");
             }
         }
+        // The caller holds the installation lock. New prompts check that lock
+        // after opening their shared handle, so none can race this check.
+        public static void RequireIdleHarness(InstallState state) {
+            string path=Path.Combine(state.DataDir,"agents","active.lock");
+            if(!File.Exists(path))return;
+            NativeIO.PlainPath(path);
+            try { using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None)) {} }
+            catch(IOException) { throw new IOException("Pi·OMP 작업이 끝났는지 확인할 수 없습니다. 패널에서 진행 중인 작업을 마치고 다시 시도하세요."); }
+        }
         public static void RequireIdleRuntimes(InstallState state) {
             NativeIO.PlainPath(state.DataDir);
             string path=Path.Combine(state.DataDir,"runtime.json");if(!File.Exists(path))return;

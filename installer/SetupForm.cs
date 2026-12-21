@@ -15,7 +15,7 @@ namespace AgentBrowser.Installer {
         readonly NumericUpDown port=new NumericUpDown();
         readonly CheckBox start=new CheckBox(),startup=new CheckBox(),register=new CheckBox();
         readonly Button prepare=new Button(),apply=new Button(),back=new Button(),cancel=new Button(),discover=new Button(),add=new Button(),manage=new Button();
-        readonly ComboBox runtimeKind=new ComboBox(),runtimeDistribution=new ComboBox(),runtimeCandidates=new ComboBox();
+        readonly ComboBox runtimeHarness=new ComboBox(),runtimeKind=new ComboBox(),runtimeDistribution=new ComboBox(),runtimeCandidates=new ComboBox();
         readonly TextBox runtimeExecutable=new TextBox(),runtimeDirectory=new TextBox();
         readonly Button startDistribution=new Button(),rediscoverRuntime=new Button(),browseRuntimeDirectory=new Button(),saveRuntime=new Button();
         readonly Button browseConfig=new Button(),removeRegistration=new Button();
@@ -51,7 +51,7 @@ namespace AgentBrowser.Installer {
         /// The committed result shown on page 2 while [다음] still has to open the connection steps.
         string pendingResult;
         static readonly Color Ink=Color.FromArgb(28,33,40),Muted=Notice.Routine,Accent=Color.FromArgb(0,103,192),Border=Color.FromArgb(214,218,224);
-        static readonly string[] InstallSteps={"설치","확장 추가","Chrome 연결","OpenCode","완료"},RemoveSteps={"제거","완료"};
+        static readonly string[] InstallSteps={"설치","확장 추가","Chrome 연결","실행 환경","완료"},RemoveSteps={"제거","완료"};
         static string DefaultFolder {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentBrowser");}}
         static string Arg(string[] args,string name,string fallback) {int index=Array.IndexOf(args,name);return index>=0&&index+1<args.Length?args[index+1]:fallback;}
         static int ParsePort(string text,int fallback) {int value;return Int32.TryParse(text,out value)&&value>=1&&value<=65535?value:fallback;}
@@ -110,7 +110,7 @@ namespace AgentBrowser.Installer {
             var line=new Panel{BackColor=Border,Height=1,Dock=DockStyle.Bottom};Controls.Add(line);
             var panels=new[]{welcome,input,review,connection,pairing,runtime,done};var names=new[]{"WelcomePanel","SettingsPanel","PreviewPanel","ConnectionPanel","PairingPanel","RuntimePanel","DonePanel"};
             for(int i=0;i<panels.Length;i++)Position(this,panels[i],names[i],32,132,656,panels[i]==runtime?372:308);
-            LabelAt(welcome,"기존 OpenCode를 Chrome에서 사용할 수 있도록 설치합니다.\r\n\r\n설치가 끝나면 Chrome 확장 추가와 연결 설정을\r\n차례대로 안내합니다.",0,4,656,104);
+            LabelAt(welcome,"OpenCode, Pi, OMP를 Chrome에서 사용할 수 있도록 설치합니다.\r\n\r\n설치가 끝나면 Chrome 확장 추가와 연결 설정을\r\n차례대로 안내합니다.",0,4,656,104);
             LabelAt(welcome,"수행할 작업",0,134,146);Position(welcome,operation,"Operation",154,130,240);operation.DropDownStyle=ComboBoxStyle.DropDownList;operation.Items.AddRange(new object[]{"설치","업데이트","제거"});operation.SelectedIndex=0;
             LabelAt(welcome,"기존 설치",0,178,146);Position(welcome,installs,"ExistingInstallations",154,174,502);installs.DropDownStyle=ComboBoxStyle.DropDownList;installs.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;installs.SelectedIndexChanged+=delegate{if(installs.SelectedItem!=null){folder.Text=(string)installs.SelectedItem;LoadState();}};
             manage.Text="기존 설치의 연결 설정...";Position(welcome,manage,"ManageConnection",154,222,240,34);manage.Click+=async delegate{await OpenSetup();};
@@ -158,12 +158,21 @@ namespace AgentBrowser.Installer {
             var copyUrl=new Button{Text="주소 복사"};Position(pairing,copyUrl,"CopyPairingUrl",496,198,160,32);copyUrl.Anchor=AnchorStyles.Top|AnchorStyles.Right;copyUrl.Click+=delegate{CopyText(pairingUrl.Text,"Bridge 주소를 복사했습니다.");};
             pairingToken.ReadOnly=true;pairingToken.UseSystemPasswordChar=true;Position(pairing,pairingToken,"PairingToken",0,238,480);pairingToken.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             var copyToken=new Button{Text="토큰 복사"};Position(pairing,copyToken,"CopyPairingToken",496,236,160,32);copyToken.Anchor=AnchorStyles.Top|AnchorStyles.Right;copyToken.Click+=delegate{CopyText(pairingToken.Text,"토큰을 복사했습니다. Chrome 확장 옵션에 붙여 넣으세요.");};
-            LabelAt(runtime,"사용할 OpenCode를 확인하고 [저장하고 연결 확인]을 누르세요.",0,0,656,28);
+            LabelAt(runtime,"하네스",0,4,142);
+            Position(runtime,runtimeHarness,"RuntimeHarness",150,0,160);
+            runtimeHarness.DropDownStyle=ComboBoxStyle.DropDownList;
+            runtimeHarness.Items.AddRange(new object[]{"OpenCode","Pi","OMP"});runtimeHarness.SelectedIndex=0;
+            runtimeHarness.SelectedIndexChanged+=async delegate{
+                savedRuntimeId=null;
+                runtimeCandidates.Items.Clear();runtimeExecutable.Clear();runtimeResult.Clear();
+                if(page==6&&!Has(args,"--no-discover"))await DiscoverRuntime(null);
+            };
+            LabelAt(runtime,"기존 설치를 선택하세요.",326,4,330,28);
             LabelAt(runtime,"실행 방식",0,40,142);Position(runtime,runtimeKind,"RuntimeKind",150,36,160);runtimeKind.DropDownStyle=ComboBoxStyle.DropDownList;runtimeKind.Items.AddRange(new object[]{"Windows","WSL"});runtimeKind.SelectedIndex=0;runtimeKind.SelectedIndexChanged+=delegate{SyncRuntimeMode();};
             LabelAt(runtime,"WSL 배포판",326,40,100);Position(runtime,runtimeDistribution,"RuntimeDistribution",440,36,216);runtimeDistribution.DropDownStyle=ComboBoxStyle.DropDown;runtimeDistribution.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             rediscoverRuntime.Text="다시 찾기";Position(runtime,rediscoverRuntime,"RediscoverRuntime",150,72,160,30);rediscoverRuntime.Click+=async delegate{await DiscoverRuntime(null);};
             startDistribution.Text="배포판 켜고 찾기";Position(runtime,startDistribution,"StartDistribution",440,72,216,30);startDistribution.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;startDistribution.Click+=async delegate{await DiscoverRuntime(runtimeDistribution.Text);};
-            LabelAt(runtime,"찾은 OpenCode",0,112,142);Position(runtime,runtimeCandidates,"RuntimeCandidates",150,108,506);runtimeCandidates.DropDownStyle=ComboBoxStyle.DropDownList;runtimeCandidates.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;runtimeCandidates.SelectedIndexChanged+=delegate{UseRuntimeCandidate();};
+            LabelAt(runtime,"찾은 실행 파일",0,112,142);Position(runtime,runtimeCandidates,"RuntimeCandidates",150,108,506);runtimeCandidates.DropDownStyle=ComboBoxStyle.DropDownList;runtimeCandidates.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;runtimeCandidates.SelectedIndexChanged+=delegate{UseRuntimeCandidate();};
             LabelAt(runtime,"실행 파일",0,148,142);Position(runtime,runtimeExecutable,"RuntimeExecutable",150,144,506);runtimeExecutable.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             LabelAt(runtime,"작업 폴더",0,184,142);Position(runtime,runtimeDirectory,"RuntimeDirectory",150,180,390);runtimeDirectory.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             browseRuntimeDirectory.Text="폴더 선택";Position(runtime,browseRuntimeDirectory,"BrowseRuntimeDirectory",548,178,108,32);browseRuntimeDirectory.Anchor=AnchorStyles.Top|AnchorStyles.Right;browseRuntimeDirectory.Click+=delegate{if(runtimeKind.SelectedIndex==1){status.Text="WSL 작업 폴더는 /home/<사용자>/project 같은 Linux 경로로 입력하세요.";return;}using(var dialog=new FolderBrowserDialog{Description="OpenCode 작업 폴더",SelectedPath=NearestExistingDirectory(runtimeDirectory.Text)})if(dialog.ShowDialog(this)==DialogResult.OK)runtimeDirectory.Text=dialog.SelectedPath;};
@@ -179,7 +188,7 @@ namespace AgentBrowser.Installer {
             // A check that failed leads straight to its step without leaving a blank gap when one button is hidden.
             doneActions.FlowDirection=FlowDirection.LeftToRight;doneActions.WrapContents=false;doneActions.Margin=Padding.Empty;doneActions.Padding=Padding.Empty;Position(done,doneActions,"DoneActions",76,242,446,40);doneActions.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             fixChrome.Text="Chrome 연결 단계로";fixChrome.Margin=new Padding(0,0,12,0);Position(doneActions,fixChrome,"FixChrome",0,0,190,34);fixChrome.Visible=false;fixChrome.Click+=delegate{if(EnterConnection())status.Clear();};
-            fixRuntime.Text="OpenCode 설정으로";fixRuntime.Margin=Padding.Empty;Position(doneActions,fixRuntime,"FixRuntime",0,0,190,34);fixRuntime.Visible=false;fixRuntime.Click+=async delegate{SetPage(6);status.Clear();await EnterRuntimePage();};
+            fixRuntime.Text="실행 환경 설정";fixRuntime.Margin=Padding.Empty;Position(doneActions,fixRuntime,"FixRuntime",0,0,190,34);fixRuntime.Visible=false;fixRuntime.Click+=async delegate{SetPage(6);status.Clear();await EnterRuntimePage();};
             recheck.Text="다시 확인";Position(done,recheck,"Recheck",536,244,120,34);recheck.Anchor=AnchorStyles.Top|AnchorStyles.Right;recheck.Click+=async delegate{await RunDoneChecks();};
             Position(this,status,"Status",32,450,656,44);
             var footer=new Panel{BackColor=Color.FromArgb(246,247,249)};footer.SetBounds(0,508,720,56);Controls.Add(footer);
@@ -239,8 +248,8 @@ namespace AgentBrowser.Installer {
         void SetPage(int value){
             revision++;page=value;pendingResult=null;welcome.Visible=page==0;input.Visible=page==1;review.Visible=page==2||page==3;connection.Visible=page==4;pairing.Visible=page==5;runtime.Visible=page==6;done.Visible=page==7;
             preview.Visible=page==2;installing.Visible=progress.Visible=page==3;
-            heading.Text=new[]{"AgentBrowser 설치","설치 위치 선택","설치 준비 완료","설치 중","Chrome 확장 추가","Chrome 연결","OpenCode 설정","설정 완료"}[page];
-            steps.Text=new[]{"설치 마법사에 오신 것을 환영합니다.","프로그램을 설치할 폴더를 선택하세요.","아래 내용을 확인한 뒤 [설치]를 누르세요.","잠시 기다려 주세요.","Chrome에서 한 번만 진행하면 됩니다.","추가한 확장 프로그램과 연결합니다.","기존 OpenCode의 실행 환경을 선택합니다.","AgentBrowser를 사용할 준비가 되었습니다."}[page];
+            heading.Text=new[]{"AgentBrowser 설치","설치 위치 선택","설치 준비 완료","설치 중","Chrome 확장 추가","Chrome 연결","실행 환경 설정","설정 완료"}[page];
+            steps.Text=new[]{"설치 마법사에 오신 것을 환영합니다.","프로그램을 설치할 폴더를 선택하세요.","아래 내용을 확인한 뒤 [설치]를 누르세요.","잠시 기다려 주세요.","Chrome에서 한 번만 진행하면 됩니다.","추가한 확장 프로그램과 연결합니다.","사용할 하네스와 작업 폴더를 선택합니다.","AgentBrowser를 사용할 준비가 되었습니다."}[page];
             if(operation.SelectedIndex==2&&page>=2){heading.Text=page==7?"제거 완료":"AgentBrowser 제거";steps.Text=page==7?"페어링과 프로필 데이터는 보존했습니다.":"제거할 설치 위치를 확인하세요.";}
             back.Visible=page==1||page==2||page==5||page==6||page==7;if(page!=5)CancelPairingWait();prepare.Visible=page==0||page==1||page==4||page==5||page==6;apply.Visible=page==2;apply.Text=operation.SelectedIndex==2?"제거":operation.SelectedIndex==1?"업데이트":"설치";
             if(page==2)steps.Text="아래 내용을 확인한 뒤 ["+apply.Text+"]를 누르세요.";

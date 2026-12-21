@@ -417,6 +417,7 @@ namespace AgentBrowser.Installer {
                 try {
                     if(HashOrMissing(Path.Combine(root,StateName))!=p.StateHash) throw new IOException("Installation changed after preview. Preview it again.");
                     Owned(p.Old);
+                    if(p.Old!=null)BridgeControl.RequireIdleHarness(p.Old);
                     if(p.Old!=null) {var ownerRecord=Read<Dictionary<string,string>>(Path.Combine(p.Old.DataDir,".agent-browser-data-owner.json"));if(ownerRecord["Product"]!=Product||ownerRecord["InstallId"]!=p.Old.InstallId)throw new IOException("Existing data ownership changed. No process or data was changed.");}
                     foreach(var change in p.Changes) if(HashOrMissing(change.Path)!=change.Expected) throw new IOException("A file changed after preview: "+change.Path);
                     foreach(var keep in p.Keep) if(HashOrMissing(keep.Path)!=keep.Sha256) throw new IOException("A file changed after preview: "+keep.Path);

@@ -30,11 +30,16 @@ namespace AgentBrowser.Installer {
             report.ChromeConnected=Pairing.Connected(status,extensionId);report.NeedsChrome=!report.ChromeConnected;
             // A paired extension that is not connected right now is usually a closed Chrome, or Chrome still reconnecting after an update.
             lines.Add(report.ChromeConnected?"✓ Chrome 확장이 연결되었습니다.":known?"• Chrome이 아직 연결되지 않았습니다. Chrome을 열면 자동으로 연결됩니다.":"✗ Chrome 확장이 연결되지 않았습니다. [Chrome 연결 단계로]를 누르세요.");
-            var runtimes=Checks(doctor).Where(c=>c.ContainsKey("id")&&c["id"] as string=="opencode").ToList();
-            if(runtimes.Count==0){report.NeedsRuntime=true;lines.Add("✗ 저장된 실행 환경이 없습니다. [OpenCode 설정으로]를 누르세요.");}
+            var runtimes=Checks(doctor).Where(c=>c.ContainsKey("id")&&(c["id"] as string=="opencode"||c["id"] as string=="harness")).ToList();
+            if(runtimes.Count==0){report.NeedsRuntime=true;lines.Add("✗ 저장된 실행 환경이 없습니다. [실행 환경 설정]을 누르세요.");}
             foreach(var check in runtimes){
                 string state=check.ContainsKey("status")?check["status"] as string:null;
                 if(state!="ok"&&state!="warning")report.NeedsRuntime=true;
+                if(state=="ok"&&check["id"] as string=="harness"){
+                    object name;check.TryGetValue("harness",out name);
+                    lines.Add("✓ "+(name as string=="pi"?"Pi":"OMP")+" 실행 파일을 확인했습니다. 패널에서 대화를 열면 모델과 브라우저 도구가 연결됩니다.");
+                    continue;
+                }
                 lines.Add(state=="ok"?"✓ 실행 환경이 준비되었습니다.":state=="warning"?"• 실행 환경을 저장했습니다. 패널에서 처음 보낼 때 시작합니다.":"✗ 실행 환경 오류: "+(check.ContainsKey("message")?check["message"]:"")+" — Chrome 설정의 [시작·연결 확인]으로 확인하세요.");
             }
             foreach(var check in Checks(doctor).Where(c=>c.ContainsKey("id")&&c["id"] as string=="mcp"&&c.ContainsKey("status")&&c["status"] as string=="ok"))lines.Add("✓ 브라우저 도구(MCP)가 연결되었습니다.");

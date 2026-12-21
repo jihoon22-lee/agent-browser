@@ -8,6 +8,10 @@ param(
     [string]$OpenCodeConfig,
     [ValidateSet('windows','wsl')][string]$OpenCodeKind = 'windows',
     [string]$Distribution,
+    [ValidateSet('opencode','pi','omp')][string]$Harness,
+    [ValidateSet('windows','wsl')][string]$HarnessKind = 'windows',
+    [string]$HarnessExecutable,
+    [string]$WorkDirectory,
     [switch]$NoStart,
     [switch]$NoStartup,
     [switch]$RegisterMissing,
@@ -18,7 +22,93 @@ $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 -File can evaluate advanced-script defaults before $PSScriptRoot is available.
 if (-not $PSBoundParameters.ContainsKey('PackageDir')) { $PackageDir = $PSScriptRoot }
 . (Join-Path $PSScriptRoot 'installer-common.ps1')
+function Resolve-HarnessProfile {
+    if (-not $Harness) {
+        if ($HarnessExecutable -or $WorkDirectory -or $HarnessKind -ne 'windows') { throw 'Specify -Harness with the harness profile options.' }
+        return
+    }
+    if (-not $WorkDirectory) { throw 'Specify an existing -WorkDirectory for the harness profile.' }
+    $name = $Harness.ToLowerInvariant()
+    $kind = $HarnessKind.ToLowerInvariant()
+    $profile = [ordered]@{
+        id = 'managed-' + [guid]::NewGuid().ToString('N')
+        name = $name + ' (' + $kind + ')'
+        kind = $kind
+        directory = $WorkDirectory
+    }
+    $profile.harness = $name
+    $exe = $HarnessExecutable
+    if ($kind -eq 'wsl') {
+        if (-not $Distribution -or $Distribution.StartsWith('-') -or -not $WorkDirectory.StartsWith('/')) {
+            throw 'WSL profiles require -Distribution and an absolute Linux -WorkDirectory.'
+        }
+        $probe = @'
+set -eu
+[ -d "$1" ] || exit 2
+exe="$2"
+if [ "$exe" = auto ]; then
+    exe=$(command -v "$3" || true)
+    if [ -z "$exe" ]; then
+        for bin in "$HOME/.local/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.opencode/bin"; do
+            if [ -x "$bin/$3" ]; then exe="$bin/$3"; break; fi
+        done
+    fi
+fi
+[ -f "$exe" ] && [ -x "$exe" ] || exit 3
+printf '%s' "$exe"
+'@
+        if (-not $exe) { $exe = 'auto' }
+        $wsl = Join-Path ([Environment]::GetFolderPath('System')) 'wsl.exe'
+        $argsList = @('--distribution',$Distribution,'--exec','/bin/sh','-c',($probe.Replace([string][char]13,'')),'agent-browser-profile',$WorkDirectory,$exe,$name)
+        $check = Invoke-NativeCapture $wsl $argsList ([IO.Path]::GetTempPath()) -ReturnResult
+        if ($check.ExitCode -ne 0 -or -not $check.Stdout.StartsWith('/')) {
+            throw 'Check the WSL distribution, working directory and executable. You can specify -HarnessExecutable with an absolute Linux path.'
+        }
+        $exe = $check.Stdout
+        $profile.distribution = $Distribution
+    } else {
+        if ($WorkDirectory -notmatch '^[a-zA-Z]:[\\/]' -or -not (Test-Path -LiteralPath $WorkDirectory -PathType Container)) { throw 'Choose an existing absolute Windows -WorkDirectory.' }
+        $profile.directory = [IO.Path]::GetFullPath($WorkDirectory)
+        if (-not $exe) {
+            $command = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Path -match '\.(exe|cmd|bat)$' } | Select-Object -First 1
+            $exe = $command.Path
+            if (-not $exe) {
+                foreach ($folder in @('.local\bin','.bun\bin','.opencode\bin','AppData\Roaming\npm',"AppData\Local\Programs\$name")) {
+                    foreach ($ext in @('exe','cmd','bat')) {
+                        $candidate = Join-Path $env:USERPROFILE "$folder\$name.$ext"
+                        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $exe = $candidate; break }
+                    }
+                    if ($exe) { break }
+                }
+            }
+        }
+        if (-not $exe -or $exe -notmatch '^[a-zA-Z]:[\\/].+\.(exe|cmd|bat)$' -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw 'Specify -HarnessExecutable with an existing absolute Windows path (.exe, .cmd or .bat).'
+        }
+        $exe = [IO.Path]::GetFullPath($exe)
+    }
+    $profile.executable = $exe
+    return $profile
+}
+
+# Never rewrite a summary from profile list. It intentionally omits environment values.
+function Save-HarnessProfile($State,$Profile) {
+    $list = Invoke-BridgeCapture $State @('profile','list','--json') | ConvertFrom-Json
+    $comparison = if ($Profile.kind -eq 'wsl') { [StringComparison]::Ordinal } else { [StringComparison]::OrdinalIgnoreCase }
+    foreach ($existing in $list.profiles) {
+        if ($existing.kind -ne $Profile.kind -or $existing.harness -ne $Profile.harness -or $existing.user) { continue }
+        if ($existing.distribution -ne $Profile.distribution) { continue }
+        if ([string]::Equals($existing.executable,$Profile.executable,$comparison) -and [string]::Equals($existing.directory,$Profile.directory,$comparison)) { return $existing.id }
+    }
+    $file = Join-Path $State.DataDir ('.installer-profile-' + [guid]::NewGuid().ToString('N') + '.json')
+    Write-Utf8Atomic $file (ConvertTo-Json $Profile) 'missing'
+    try { $null = Invoke-BridgeCapture $State @('profile','save','--file',$file,'--default','--create-only') }
+    finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    return $Profile.id
+}
+
 $manifest = Read-VerifiedPackage $PackageDir
+$requestedProfile = Resolve-HarnessProfile
 $root = Assert-InstallRoot $InstallDir
 $packageFull = Get-FullPath $PackageDir
 if ($packageFull -eq $root -or $packageFull.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Extract the release to a separate directory, then install into the dedicated AgentBrowser directory.' }
@@ -205,6 +295,7 @@ try {
         if (-not $keepSet.Contains($path) -and -not ($owned.Contains([string]$file.Path) -and (Get-FileSha256 $path) -eq $owned[[string]$file.Path])) { throw 'Installation changed while setup was preparing; run setup again.' }
     }
     if ($lockedCheck.StartupModified -ne $check.StartupModified) { throw 'Installation changed while setup was preparing; run setup again.' }
+    Assert-NoActiveHarnessPrompt $old
     $changesRuntime=$old -and ((Get-FullPath $old.CurrentExe) -ne (Get-FullPath $state.CurrentExe) -or [int]$old.Port -ne [int]$state.Port)
     if($changesRuntime){Assert-NoManagedRuntimeForScriptUpdate $old}
     Set-PrivateDataDirectory $dataDir $installId
@@ -274,6 +365,7 @@ try {
         $running = Start-OwnedBridge $state -Transaction $transaction
         $startedNew = -not $running.reused
     }
+    $profileId = if ($requestedProfile) { Save-HarnessProfile $state $requestedProfile }
     $committed = $true
     try {
         $regKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\AgentBrowser\Installations\' + $state.InstallId)
@@ -295,12 +387,13 @@ try {
         Write-Host ('Chrome: load the unpacked extension from ' + (Join-Path $root 'extension'))
         Write-Host ('Pairing: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'show-pairing.ps1') + '"')
         Write-Host ('Bridge URL: ws://127.0.0.1:' + $state.Port + '/extension')
-        Write-Host 'In Options, create a Windows or WSL profile for your existing OpenCode installation and working directory.'
-        Write-Host 'Existing model/provider/auth/session settings are preserved. No OpenCode installation or model request was performed.'
+        if ($profileId) { Write-Host ('Harness profile: ' + $profileId) }
+        else { Write-Host 'Choose OpenCode, Pi or OMP and a Windows or WSL working directory in Options.' }
+        Write-Host 'Existing model/provider/auth/session settings are preserved. No harness installation or model request was performed.'
         if ($old) { Write-Host 'Reload AgentBrowser in chrome://extensions after this update.' }
         Write-KeptSummary $kept $skipped
     }
-    [pscustomobject]@{ Installed=$true; Version=$state.Version; InstallDir=$root; ExtensionDir=(Join-Path $root 'extension'); Startup=$startupPath; Running=$running; McpFragment=(Join-Path $root 'examples\mcp-windows.json'); Kept=$kept.ToArray(); Skipped=$skipped.ToArray() }
+    [pscustomobject]@{ Installed=$true; ProfileId=$profileId; Version=$state.Version; InstallDir=$root; ExtensionDir=(Join-Path $root 'extension'); Startup=$startupPath; Running=$running; McpFragment=(Join-Path $root 'examples\mcp-windows.json'); Kept=$kept.ToArray(); Skipped=$skipped.ToArray() }
 } catch {
     $failure = $_
     if ($transaction -and -not $committed) {
