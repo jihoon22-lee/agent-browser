@@ -578,7 +578,17 @@ try {
                 Assert ($null -eq (Get-AdoptedBridgeProcess $tokenState)) 'A serve of another data folder was adopted'
                 Assert (-not (Stop-OwnedBridge $tokenState) -and -not $foreign.HasExited) 'A serve of another data folder was stopped'
                 Assert (-not (Test-Path -LiteralPath (Join-Path $tokenState.DataDir '.installer-bridge-process.json'))) 'A marker was written for a serve of another data folder'
-            } finally { if (-not $foreign.HasExited) { $foreign.Kill(); $null=$foreign.WaitForExit(5000) }; Remove-Item -LiteralPath (Join-Path $tokenState.DataDir 'serve.pid') -Force -ErrorAction SilentlyContinue }
+            } finally {
+                try {
+                    if (-not $foreign.HasExited) { $foreign.Kill(); $null=$foreign.WaitForExit(5000) }
+                } finally { $foreign.Dispose() }
+                Remove-Item -LiteralPath (Join-Path $tokenState.DataDir 'serve.pid') -Force -ErrorAction SilentlyContinue
+                # Uninstall while the fixture still has its installation state.
+                # Deleting the temporary directory alone leaves a registry entry.
+                $null=& (Join-Path $package1 'uninstall.ps1') -InstallDir $tokenInstall -RemoveData -Quiet
+            }
+            $registration=Join-Path 'HKCU:\Software\AgentBrowser\Installations' $tokenState.InstallId
+            Assert (-not (Test-Path -LiteralPath $registration)) 'The isolated token check left a stale installation registration'
         }
         Case 'a Bridge restarted without a marker is adopted for update and uninstall' {
             $loneInstall=Join-Path $testRoot 'unmarked bridge install'; $activeInstalls.Add($loneInstall); $lonePort=Free-Port
