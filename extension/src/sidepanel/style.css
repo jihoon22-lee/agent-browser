@@ -593,6 +593,11 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .pinned-tray-toggle .rotated { transform: rotate(90deg); }
 .pinned-tray-toggle small { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pinned-tray-list { max-height: 32dvh; overflow: auto; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 6px; background: var(--base); border-top: 1px solid var(--line); }
+.multitab-picker { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--raised); display: flex; flex-direction: column; gap: 6px; }
+.multitab-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.multitab-list { list-style: none; margin: 0; padding: 0; max-height: 150px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+.multitab-item-text { display: flex; flex-direction: column; min-width: 0; }
+.multitab-item-text strong, .multitab-item-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Request & Permission Cards (visually distinct from A2UI) */
 .request-card { padding: 13px; margin: 12px 0; border: 1px solid var(--accent); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }

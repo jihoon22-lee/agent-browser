@@ -12,7 +12,8 @@
     "sidePanel",
     "alarms",
     "webNavigation",
-    "debugger"
+    "debugger",
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"
