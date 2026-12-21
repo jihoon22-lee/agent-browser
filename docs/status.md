@@ -2,7 +2,19 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.10.0 개발 중 (2026-12-21)
+## v0.10.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-21)
+
+[PR #104](https://github.com/jihoon22-lee/agent-browser/pull/104)를 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/be0695cb493ce5d87bffda39d6cbd27d65a7136f)하고 `be0695cb493ce5d87bffda39d6cbd27d65a7136f`에 주석 태그를 붙였다. [v0.10.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.10.0)을 한국 시각 2026-12-21 13:13:23에 최신 릴리스로 한 번 게시했다.
+
+- PowerShell 실행 환경을 바로잡은 [수정본 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50721122762)와 검증 기록을 반영한 [최종 PR 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50722651451)에서 각각 13개 작업을 통과했다. [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50724184368)도 13건 통과. PR과 병합 커밋의 파일이 일치한다. main의 Windows 빌드에서 `gh run download`로 받은 ZIP과 `SHA256SUMS`를 게시했다.
+- ZIP은 4,765,445바이트이며 SHA-256은 `391467725e348e7d3b874d13925763378296dbc24541823eed6314e859390b82`이다. 두 실행 파일에는 Authenticode 서명이 없다. `gh release download v0.10.0`으로 두 파일을 다시 받아 main CI 원본·GitHub 자산 해시와 대조했다. 매니페스트 41개 파일과 확장 파일 18개, 문서·잠금 파일 및 제3자 고지 188건을 검증했다. 게시 본문, 문서 링크와 태그가 가리키는 커밋도 대조했다.
+- 게시 전후 격리한 Windows Chrome 159.0.8154.108에서 `release-upgrade.windows.mjs`로 v0.9.5 → v0.10.0 업데이트를 각각 검증했다. 확장 자동 갱신, 기존 탭·입력값·설정 유지와 진단을 확인했다. 게시한 ZIP을 다시 풀어 Windows와 WSL에서 실제 세 하네스와 로컬 합성 응답 서버를 연결했다. 패널의 원래 탭 확인·읽기·한글 입력 6건을 통과했다.
+- main ZIP의 첫 하네스 실행은 33건 중 29건 통과했다. WSL에서 Pi·OMP 버전 확인 2건과 OpenCode 실행 전 검사 1건이 실패했고 혼합 작업의 시험용 서버 응답 1건을 해석하지 못했다. OpenCode의 오류 코드는 `WSL_PROBE_TIMEOUT`이었다. 같은 시각 WSL 소켓 지연 로그가 있었으나 평상시에도 나온 메시지여서 단일 원인으로 단정하지 않았다. 호스트 설정 변경 없이 `wsl.exe --distribution Ubuntu --exec /bin/echo WSL_OK` 직접 실행 12건, 같은 ZIP의 실패한 4건을 따로 확인한 후 새 시험 폴더에서 통합 33건과 파일·입력 등 6건을 연속으로 통과했다.
+- 이 PC의 실행 중인 작업과 연결된 Chrome이 모두 0건임을 재확인하고 한국 시각 2026-12-21 13:15:33에 기존 Windows 설치를 게시본으로 업데이트했다. 설치 전후 설치 ID·포트·페어링 설정·런타임 설정·데이터 소유 기록·자동 시작 대상 및 인수와 작업 폴더가 유지됐다. 바로 가기의 파일 해시도 유지됐다. 설치된 41개 파일을 대조했고, 별도 조회로 실행 중인 Bridge 버전·리스너·페어링과 수정된 설치 파일 0건을 확인했다.
+- 운영 설치의 `doctor --json` 오류는 0건이다. 사용자 Chrome과 OpenCode가 연결되지 않은 상태로 확장·OpenCode·MCP·모델 경고 4건은 전후 동일했다. 이 프로필의 실제 대화, 모델 호출과 로그아웃 후 재로그인은 확인하지 않았다. 사용자 Chrome의 확장 버전이 이전 버전이면 개발자 모드가 켜진 `chrome://extensions`에서 새로고침한다.
+- 시험 폴더를 사용하는 Windows 프로세스와 설치 등록이 모두 0건임을 확인했다. Windows·WSL의 임시 설치, 격리 프로필, 합성 시험 결과·로그, 내려받은 검증용 파일과 이번 실행의 임시 잠금 파일을 제거했다. 병합된 작업 브랜치를 로컬과 원격에서 삭제했다.
+
+### 개발 및 호환성 검증
 
 [단일 릴리스 계획](plans/0100.md). v0.9.5 게시 ZIP과 Pi 1.10.0·OMP 19.8.0·OpenCode 2.6.3의 공식 Windows x64 파일을 각 GitHub Release 자산 SHA-256과 대조했다.
 
