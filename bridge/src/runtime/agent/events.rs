@@ -22,7 +22,7 @@ impl Ask {
     pub fn permission(&self) -> bool {
         self.view["kind"] == "permission"
     }
-    fn answer(self, w: &Wire, answer: &Value) -> Result<()> {
+    pub(super) fn answer(self, w: &Wire, answer: &Value) -> Result<()> {
         match self.target {
             Target::Browser(tx) => tx
                 .send(answer["confirm"] == true)

@@ -420,7 +420,7 @@ impl Agent {
                 return Ok(result);
             }
             "agent.reply" => return self.reply(id, args, client),
-            "agent.cancel" => return self.cancel(id, client).await,
+            "agent.cancel" => return self.cancel(id, client, None),
             _ => {}
         }
         // Serialize cold loads and model changes. Events, approval replies and cancellation
@@ -479,24 +479,23 @@ impl Agent {
                 let request = string(args, "requestId")?;
                 let activity = active_run(&self.home)?;
                 let check = || {
-                    ops.request_binding(request).is_some_and(|b| {
+                    ops.request_binding(request).filter(|b| {
                         b.scope.session == id
                             && b.scope.profile == self.profile.id
                             && b.scope.directory == self.profile.directory
                             && b.client == client
                     })
                 };
-                if !check() {
+                if check().is_none() {
                     return Err(invalid(
                         "This browser request no longer belongs to the session",
                     ));
                 }
                 self.load(id).await?;
                 self.select(id, args).await?;
-                if !check() {
-                    return Err(invalid("The browser request ended during model selection"));
-                }
-                self.send(id, request, client, args, activity).await?;
+                let bound = check()
+                    .ok_or_else(|| invalid("The browser request ended during model selection"))?;
+                self.send(id, &bound, args, activity, ops).await?;
             }
             _ => return Err(invalid("Unknown harness request")),
         }
@@ -506,10 +505,10 @@ impl Agent {
     async fn send(
         self: &Arc<Self>,
         id: &str,
-        request: &str,
-        client: &str,
+        bound: &BoundRequest,
         args: &Value,
         activity: FileLock,
+        ops: &OperationGate,
     ) -> Result<()> {
         let message = string(args, "messageID")?;
         if !crate::server::binding::session_id(message) {
@@ -531,7 +530,7 @@ impl Agent {
         {
             return Err(invalid("Unsupported image attachment"));
         }
-        let (wire, native) = {
+        let (wire, pending) = {
             let mut state = self.state.lock_or_recover();
             let mut entry = state.session(id)?.clone();
             let s = state.ready(id)?;
@@ -542,6 +541,9 @@ impl Agent {
                 return Err(failure(
                     "The session's browser MCP connection has closed. Reconnect.",
                 ));
+            }
+            if !ops.claim_harness(bound) {
+                return Err(invalid("This prompt was already submitted or cancelled"));
             }
             if !entry.started && entry.title == "새 대화" {
                 entry.title = text
@@ -560,20 +562,35 @@ impl Agent {
             s.failed = false;
             s.run = Some(Run {
                 _activity: activity,
-                request: request.into(),
-                client: client.into(),
+                request: bound.id.clone(),
+                client: bound.client.clone(),
                 message: message.into(),
                 cancelling: false,
             });
             s.revision += 1;
             self.touch();
-            (s.wire.clone(), s.native.clone())
+            let sent = if self.pi() {
+                s.wire
+                    .begin("prompt", json!({"message":prompt,"images":images}))
+            } else {
+                let mut blocks = vec![json!({"type":"text","text":prompt})];
+                blocks.extend(images);
+                s.wire.begin(
+                    "session/prompt",
+                    json!({"sessionId":s.native,"prompt":blocks}),
+                )
+            };
+            match sent {
+                Ok(pending) => (s.wire.clone(), pending),
+                Err(e) => {
+                    s.done(Some("The harness could not accept this prompt"));
+                    self.touch();
+                    return Err(e);
+                }
+            }
         };
         if self.pi() {
-            if let Err(error) = wire
-                .request("prompt", json!({"message":prompt,"images":images}))
-                .await
-            {
+            if let Err(error) = pending.wait(Duration::from_secs(40)).await {
                 self.finish(
                     id,
                     message,
@@ -585,14 +602,9 @@ impl Agent {
             }
         } else {
             let agent = self.clone();
-            let mut blocks = vec![json!({"type":"text","text":prompt})];
-            blocks.extend(images);
             let (id, message) = (id.to_owned(), message.to_owned());
             tokio::spawn(async move {
-                let params = json!({"sessionId":native,"prompt":blocks});
-                let result = wire
-                    .call("session/prompt", params, Duration::from_secs(3600))
-                    .await;
+                let result = pending.wait(Duration::from_secs(3600)).await;
                 match result {
                     Ok(r) => {
                         let error = match r["stopReason"].as_str() {
@@ -627,8 +639,13 @@ impl Agent {
         }
     }
 
-    async fn cancel(self: &Arc<Self>, id: &str, client: &str) -> Result<Value> {
-        let (wire, native, message) = {
+    pub(super) fn cancel(
+        self: &Arc<Self>,
+        id: &str,
+        client: &str,
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        let (message, notified) = {
             let mut state = self.state.lock_or_recover();
             state.session(id)?;
             let Some(s) = state.live.get_mut(id) else {
@@ -642,16 +659,22 @@ impl Agent {
                     "Only the owning Chrome profile may cancel this request",
                 ));
             }
+            if run.cancelling || expected.is_some_and(|id| id != run.request) {
+                return Ok(json!({"cancelled":false}));
+            }
             run.cancelling = true;
-            s.asks.clear();
+            let notified = if self.pi() {
+                s.wire.notify("abort", json!({}))
+            } else {
+                s.wire
+                    .notify("session/cancel", json!({"sessionId":s.native}))
+            };
+            for ask in std::mem::take(&mut s.asks).into_values() {
+                let _ = ask.answer(&s.wire, &Value::Null);
+            }
             self.touch();
-            (s.wire.clone(), s.native.clone(), run.message.clone())
+            (run.message.clone(), notified)
         };
-        if self.pi() {
-            wire.notify("abort", json!({}))?;
-        } else {
-            wire.notify("session/cancel", json!({"sessionId":native}))?;
-        }
         let agent = Arc::downgrade(self);
         let id = id.to_string();
         tokio::spawn(async move {
@@ -673,6 +696,7 @@ impl Agent {
                 }
             }
         });
+        notified?;
         Ok(json!({"cancelled":true}))
     }
 }

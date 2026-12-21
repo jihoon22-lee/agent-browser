@@ -60,6 +60,7 @@ export async function setupHarness(world:World,name:string,wsl:boolean) {
     const info=await world.admin("runtime.ensure",{profileId});
     expect(info.state,info.error).toBe("ready");
     console.log("Harness connected",profileId,info.version,Math.round(performance.now()-begin),"ms");
+    await world.adminPage.evaluate(profileId=>(globalThis as any).chrome.storage.local.set({lastProfileId:profileId}),profileId);
     const panel=await world.context.newPage();
     await panel.setViewportSize({width:430,height:900});
     await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);

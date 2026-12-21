@@ -146,3 +146,115 @@ for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=
     });
   }
 }
+
+for (const name of (process.env.AB_HARNESSES??"pi,omp").split(",").filter(n=>n!=="opencode")) {
+  for (const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+    test(name+" "+os+" stops outstanding confirmation and rejects late approvals",async()=>{
+      const world=await startWorld();
+      let h: Harness | undefined;
+      try {
+        h=await setupHarness(world,name,os==="wsl");
+        const {panel,profileId,info}=h;
+        const scope={profileId,instance:info.instance};
+        const page=await world.open("quality.html");
+        await world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.set({confirmHighRisk:true}));
+        await page.evaluate(()=>{document.body.innerHTML='<button onclick="this.textContent=\'removed\'">Delete draft</button>';});
+        const turn=await startTurn(h,page,"Wait for the owner.");
+        const {operationId}=await turn.call("browser_tabs",{action:"attach"});
+        expect(operationId).toBeTruthy();
+        const sessionId=(await world.admin("agent.sessions",scope))[0].id;
+        // Hold the model inside this tool call. Cancellation must reach the CLI
+        // even after the side panel that submitted the message closes.
+        void turn.call("browser_click",{operationId,find:"Delete draft"}).catch(()=>{});
+        const card=panel.getByRole("article",{name:"브라우저 작업 확인"});
+        await expect(card).toBeVisible({timeout:10000});
+        const questionId=(await world.admin("agent.state",scope)).questions[0].id;
+        await panel.close();
+        expect((await world.admin("operation.abort",{operationId})).aborted).toBe(true);
+        await expect.poll(async()=>{
+          const state=await world.admin("agent.state",scope);
+          return [state.questions.length,state.sessions[sessionId]?.type];
+        },{timeout:12000}).toEqual([0,"idle"]);
+        await expect(world.admin("agent.reply",{...scope,sessionId,questionId,answer:{confirm:true}})).rejects.toThrow();
+        await expect(page.getByRole("button")).toHaveText("Delete draft");
+        const messages=await world.admin("agent.messages",{...scope,sessionId});
+        expect(messages.at(-1).info.error).toBeTruthy();
+      }finally{await h?.close();await world.stop();}
+    });
+  }
+}
+
+// One OMP process with two conversations plus Pi and OpenCode. Keep model
+// requests open so these really contend for the same Chrome instance.
+if (!process.env.AB_HARNESSES || ["opencode","pi","omp"].every(n=>process.env.AB_HARNESSES!.split(",").includes(n))) {
+  for(const os of (process.env.AB_PLATFORMS??"windows,wsl").split(",")){
+    test("mixed harnesses enforce ownership across four conversations on "+os,async()=>{
+      const world=await startWorld();
+      const active: Harness[]=[];
+      try {
+        const open=async(name:string)=>{
+          const h=await setupHarness(world,name,os==="wsl");
+          active.push(h);
+          return h;
+        };
+        const start=async(h:Harness,tag:string)=>{
+          const page=await world.open("quality.html?turn="+tag);
+          const turn=await startTurn(h,page,"Work only in "+tag);
+          const tabId=await world.tabId(page);
+          const attached=await turn.call("browser_tabs",{action:"attach",tabId});
+          expect(attached.ok,JSON.stringify(attached.error)).toBeTruthy();
+          const operationId=attached.operationId!;
+          const sessionId=await h.panel.evaluate(async p=>(await (globalThis as any).chrome.storage.local.get(p))[p],"recentSession:"+h.profileId);
+          return {h,page,turn,tabId,operationId,sessionId};
+        };
+        const pi=await start(await open("pi"),"first");
+        const omp=await open("omp");
+        const a=await start(omp,"second");
+        const b=await start(omp,"third");
+        const oc=await start(await open("opencode"),"fourth");
+        const all=[pi,a,b,oc];
+        expect(new Set(all.map(item=>item.operationId)).size).toBe(4);
+        const storage=async()=>world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.get(["clientId","panelBrowserRequest"]));
+        const {clientId,panelBrowserRequest}=await storage();
+        expect(panelBrowserRequest.length).toBe(4);
+        const fifth=await world.adminPage.evaluate(lease=>(globalThis as any).chrome.runtime.sendMessage({kind:"request-prepare",target:null,lease:{...lease,requestId:crypto.randomUUID(),sessionId:"ses_fifth",messageId:"msg_fifth"}}),panelBrowserRequest[0]);
+        expect(fifth.ok).toBe(false);
+        expect((await storage()).panelBrowserRequest.length).toBe(4);
+        expect((await world.mcp.call("browser_tabs",{action:"release",operationId:pi.operationId})).ok).toBe(false);
+        expect((await b.turn.call("browser_fill",{operationId:a.operationId,find:"Name",text:"wrong"})).ok).toBe(false);
+        expect((await pi.turn.call("browser_tabs",{action:"attach",tabId:a.tabId})).ok).toBe(false);
+        await expect(a.page.locator("#name")).toHaveValue("");
+        const owned={operationId:a.operationId,clientId};
+        await world.admin("operation.pause",owned);
+        const pending=a.turn.call("browser_snapshot",{operationId:a.operationId});
+        expect(await Promise.race([pending.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),500))])).toBe(false);
+        await world.admin("operation.resume",owned);
+        expect((await pending).error?.code).toBe("STALE_ELEMENT");
+        await world.restartWorker();
+        for(const item of all){
+          const snapshot=await item.turn.call("browser_snapshot",{operationId:item.operationId});
+          expect(snapshot.data?.tabId,JSON.stringify(snapshot.error)).toBe(item.tabId);
+          const ref=snapshot.data.frames.flatMap((f:any)=>f.elements).find((e:any)=>e.name==="Name").ref;
+          const write=await item.turn.call("browser_fill",{operationId:item.operationId,ref,text:"only "+item.tabId});
+          expect(write.ok,JSON.stringify(write.error)).toBe(true);
+          await expect(item.page.locator("#name")).toHaveValue("only "+item.tabId);
+        }
+        await world.admin("operation.abort",{operationId:b.operationId});
+        const states=async(h:Harness)=>(await world.admin("agent.state",{profileId:h.profileId,instance:h.info.instance})).sessions;
+        await expect.poll(async()=> (await states(omp))[b.sessionId]?.type).toBe("idle");
+        expect((await states(omp))[a.sessionId].type).toBe("busy");
+        expect((await states(pi.h))[pi.sessionId].type).toBe("busy");
+        expect((await a.turn.call("browser_snapshot",{operationId:a.operationId})).ok).toBe(true);
+        await oc.turn.finish("OpenCode done");
+        await world.admin("operation.abort");
+        for(const item of [pi,a]){
+          await expect.poll(async()=> (await states(item.h))[item.sessionId]?.type).toBe("idle");
+        }
+        for(const item of all)await expect(item.page.locator("#name")).toHaveValue("only "+item.tabId);
+      }finally{
+        await Promise.allSettled(active.map(h=>h.close()));
+        await world.stop();
+      }
+    });
+  }
+}

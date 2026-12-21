@@ -124,6 +124,8 @@ impl ToolOutcome {
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
     pub runtime_id: Option<String>,
+    /// Internal binding for a single managed Pi/OMP turn, including batch steps.
+    pub turn: Option<String>,
     pub cwd: Option<String>,
     pub connection_id: Option<String>,
     /// The OpenCode session making this call, when its MCP client names it (v2 does on every call).
@@ -242,6 +244,7 @@ async fn managed_tool(
     // No session metadata or confirmation supplied by the model can change this binding.
     let mut caller = Caller {
         session: Some(owner.session.clone()),
+        turn: Some(owner.request.clone()),
         answer: None,
         elicit: true,
         ..caller.clone()
@@ -599,6 +602,27 @@ async fn run_as(
         Ok(bound) => bound,
         Err(failed) => return *failed,
     };
+    if !state.ops.allows_turn(
+        caller.turn.as_deref(),
+        args["requestId"].as_str(),
+        args["operationId"].as_str(),
+    ) || caller.turn.as_deref().is_some_and(|id| {
+        !caller
+            .runtime_id
+            .as_deref()
+            .and_then(|launch| state.runtime.agents.owner(launch))
+            .is_some_and(|owner| owner.request == id)
+    }) {
+        return ToolOutcome::rejected(
+            name,
+            None,
+            RpcError::new(
+                ErrorCode::OperationInvalid,
+                Retry::Never,
+                "Browser request belongs to a different or finished harness turn",
+            ),
+        );
+    }
     // A session's first page call makes its operation itself; what it attached goes into the result.
     let first_attached = if own && !implicit {
         match attach_for_first_call(state, caller, name, &mut args).await {

@@ -154,6 +154,8 @@ struct RequestTarget {
     scope: Option<RequestScope>,
     /// The panel lets this request run beside other conversations' requests.
     concurrent: bool,
+    /// The sole Pi/OMP prompt was admitted. A retried begin must not reset it.
+    harness: bool,
     /// Another request ran beside this one: its id-less calls are no longer bound by guesswork.
     overlapped: bool,
 }
@@ -256,7 +258,7 @@ impl OperationGate {
     ) -> Result<(), RpcError> {
         let mut g = self.inner.lock_or_recover();
         if let Some(r) = g.request(id) {
-            if r.client == client {
+            if r.client == client && r.scope == scope {
                 return Ok(());
             }
             return Err(RpcError::new(
@@ -308,6 +310,7 @@ impl OperationGate {
             tab,
             scope,
             concurrent,
+            harness: false,
             overlapped,
         });
         Ok(())
@@ -354,6 +357,52 @@ impl OperationGate {
     pub fn request_binding(&self, id: &str) -> Option<BoundRequest> {
         let g = self.inner.lock_or_recover();
         g.request(id).and_then(|r| Self::binding_of(&g, r))
+    }
+
+    /// Atomically consume the right to submit a single stdio prompt. It lasts
+    /// until request.end even if the model finishes before Chrome gets the ack.
+    pub(crate) fn claim_harness(&self, bound: &BoundRequest) -> bool {
+        let mut gate = self.inner.lock_or_recover();
+        let Some(target) = gate
+            .requests
+            .iter_mut()
+            .find(|target| target.id == bound.id)
+        else {
+            return false;
+        };
+        if target.harness
+            || target.client != bound.client
+            || target.scope.as_ref() != Some(&bound.scope)
+        {
+            return false;
+        }
+        target.harness = true;
+        true
+    }
+
+    /// Explicit IDs and resolved aliases follow the same ownership rules as
+    /// implicit ones. Only serve sets turn, from the calling worker's launch.
+    pub(crate) fn allows_turn(
+        &self,
+        turn: Option<&str>,
+        request: Option<&str>,
+        operation: Option<&str>,
+    ) -> bool {
+        let gate = self.inner.lock_or_recover();
+        if let Some(id) = turn {
+            if !gate.request(id).is_some_and(|r| r.harness) || request.is_some_and(|r| r != id) {
+                return false;
+            }
+            return operation
+                .and_then(|op| gate.op(op))
+                .is_none_or(|op| op.request.as_deref() == Some(id));
+        }
+        let foreign = |id: &str| gate.request(id).is_some_and(|r| r.harness);
+        !request.is_some_and(foreign)
+            && !operation
+                .and_then(|id| gate.op(id))
+                .and_then(|op| op.request.as_deref())
+                .is_some_and(foreign)
     }
 
     /// Every open panel request whose runtime session the panel named.

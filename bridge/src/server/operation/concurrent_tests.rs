@@ -320,3 +320,42 @@ fn abort_user_reports_cleared_unattached_requests_and_abort_client_reaps_orphans
     assert!(g.all().is_empty());
     assert!(g.bound_request().is_none());
 }
+
+#[test]
+fn a_native_turn_is_consumed_once_and_its_ids_are_private_to_its_proxy() {
+    let gate = two();
+    let scope = |session: &str| {
+        Some(RequestScope {
+            profile: "work".into(),
+            directory: "/work".into(),
+            session: session.into(),
+        })
+    };
+    gate.begin_request_with("x", "browser", Some(1), scope("pi"), true)
+        .unwrap();
+    gate.begin_request_with("y", "browser", Some(2), scope("oc"), true)
+        .unwrap();
+    let x = gate.request_binding("x").unwrap();
+    let mut other = x.clone();
+    other.scope.session = "different".into();
+    assert!(!gate.claim_harness(&other));
+    assert!(gate.claim_harness(&x));
+    assert!(!gate.claim_harness(&x));
+    gate.begin_request_with("x", "browser", Some(1), scope("pi"), true)
+        .unwrap();
+    assert!(!gate.claim_harness(&x));
+    assert!(
+        gate.begin_request_with("x", "browser", Some(1), scope("changed"), true)
+            .is_err()
+    );
+    let first = gate.attach_request(1, "browser", Some("x")).unwrap();
+    let second = gate.attach_request(2, "browser", Some("y")).unwrap();
+    assert!(gate.allows_turn(Some("x"), Some("x"), Some(&first.id)));
+    assert!(!gate.allows_turn(None, Some("x"), None));
+    assert!(!gate.allows_turn(None, None, Some(&first.id)));
+    assert!(!gate.allows_turn(Some("x"), None, Some(&second.id)));
+    assert!(!gate.allows_turn(Some("x"), Some("y"), None));
+    assert!(gate.allows_turn(None, Some("y"), Some(&second.id)));
+    gate.cancel_request("x", "browser").unwrap();
+    assert!(!gate.allows_turn(Some("x"), None, None));
+}

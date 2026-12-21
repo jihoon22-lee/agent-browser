@@ -390,6 +390,7 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
                     .stayed_away_since(&orphan_client, conn)
                 {
                     let (aborted, cleared) = orphan_state.ops.abort_client(&orphan_client);
+                    orphan_state.runtime.agents.cancel_ended(&orphan_state.ops);
                     if !aborted.is_empty() || cleared {
                         tracing::info!(client_id = %orphan_client, ops = aborted.len(), cleared_requests = cleared, "reaped orphaned browser state after disconnect");
                         orphan_state.broadcast_status();
@@ -1299,6 +1300,9 @@ async fn extension_request(
             };
             match result {
                 Ok(operation) => {
+                    if method == "request.end" && params["abort"] == true {
+                        state.runtime.agents.cancel_ended(&state.ops);
+                    }
                     if let Some(op) = operation {
                         state.registry.notify_for(
                             &op.client_id,
@@ -1373,6 +1377,7 @@ async fn extension_request(
         "operation.abort" => {
             let operation_id = params.get("operationId").and_then(Value::as_str);
             let (aborted, cleared_requests) = state.ops.abort_user_with_requests(operation_id);
+            state.runtime.agents.cancel_ended(&state.ops);
             // The closed operation's owner receives cancellation, never a later selection.
             for op in &aborted {
                 state.registry.notify_for(

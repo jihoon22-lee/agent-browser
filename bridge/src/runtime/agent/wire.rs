@@ -229,12 +229,9 @@ impl Wire {
             self.write(json!({"jsonrpc":"2.0","method":method,"params":params}))
         }
     }
-    pub async fn call(
-        &self,
-        method: &str,
-        mut params: Value,
-        timeout: Duration,
-    ) -> Result<Value, RpcError> {
+    // Enqueue synchronously while the caller holds the session lock. A Stop
+    // that sees the run must be ordered *after* the prompt on this same pipe.
+    pub fn begin(self: &Arc<Self>, method: &str, mut params: Value) -> Result<Pending, RpcError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let msg = if self.pi {
             params["type"] = json!(method);
@@ -245,15 +242,35 @@ impl Wire {
         };
         let (tx, rx) = oneshot::channel();
         self.pending.lock_or_recover().insert(id.clone(), tx);
-        let _pending = Pending(self, &id);
+        let pending = Pending {
+            wire: self.clone(),
+            id,
+            rx,
+        };
         self.write(msg)?;
-        let mut response = tokio::time::timeout(timeout, rx)
+        Ok(pending)
+    }
+    pub async fn request(self: &Arc<Self>, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.begin(method, params)?
+            .wait(Duration::from_secs(40))
+            .await
+    }
+}
+
+pub(super) struct Pending {
+    wire: Arc<Wire>,
+    id: String,
+    rx: oneshot::Receiver<Value>,
+}
+impl Pending {
+    pub async fn wait(mut self, timeout: Duration) -> Result<Value, RpcError> {
+        let mut response = tokio::time::timeout(timeout, &mut self.rx)
             .await
             .map_err(|_| failure("Harness reply timed out"))?
             .map_err(|_| failure("The harness stopped before answering"))?;
-        if self.pi && response["success"] == true {
+        if self.wire.pi && response["success"] == true {
             Ok(response["data"].take())
-        } else if !self.pi && response.get("result").is_some() {
+        } else if !self.wire.pi && response.get("result").is_some() {
             Ok(response["result"].take())
         } else {
             Err(failure(
@@ -261,15 +278,11 @@ impl Wire {
             ))
         }
     }
-    pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.call(method, params, Duration::from_secs(40)).await
-    }
 }
 
 // Also remove the waiter if the parent request is cancelled before a reply.
-struct Pending<'a>(&'a Wire, &'a str);
-impl Drop for Pending<'_> {
+impl Drop for Pending {
     fn drop(&mut self) {
-        self.0.pending.lock_or_recover().remove(self.1);
+        self.wire.pending.lock_or_recover().remove(&self.id);
     }
 }

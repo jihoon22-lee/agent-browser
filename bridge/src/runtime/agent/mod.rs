@@ -110,6 +110,28 @@ impl Pool {
         }
         None
     }
+    /// A closed browser gate must cancel waiting CLI work even when the
+    /// originating panel has gone away. Never cancel a newer run of that session.
+    pub(crate) fn cancel_ended(&self, ops: &crate::server::operation::OperationGate) {
+        let agents: Vec<_> = self.0.lock_or_recover().values().cloned().collect();
+        for agent in agents {
+            let ended: Vec<_> = agent
+                .state
+                .lock_or_recover()
+                .live
+                .iter()
+                .filter_map(|(id, s)| {
+                    let r = s.run.as_ref()?;
+                    (!r.cancelling && ops.request_binding(&r.request).is_none())
+                        .then(|| (id.clone(), r.client.clone(), r.request.clone()))
+                })
+                .collect();
+            for (id, client, request) in ended {
+                let _ = agent.cancel(&id, &client, Some(&request));
+            }
+        }
+    }
+
     pub fn ids(&self) -> Vec<String> {
         self.0.lock_or_recover().keys().cloned().collect()
     }
@@ -223,8 +245,12 @@ impl Session {
         }
     }
     fn done(&mut self, reason: Option<&str>) {
-        if self.run.take().is_some() {
-            self.history.finish(reason);
+        if let Some(run) = self.run.take() {
+            self.history.finish(if run.cancelling {
+                Some("The request was cancelled")
+            } else {
+                reason
+            });
             self.asks.clear();
             self.revision += 1;
             self.last = Instant::now();
