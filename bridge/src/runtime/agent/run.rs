@@ -477,6 +477,7 @@ impl Agent {
             }
             "agent.send" => {
                 let request = string(args, "requestId")?;
+                let activity = active_run(&self.home)?;
                 let check = || {
                     ops.request_binding(request).is_some_and(|b| {
                         b.scope.session == id
@@ -495,7 +496,7 @@ impl Agent {
                 if !check() {
                     return Err(invalid("The browser request ended during model selection"));
                 }
-                self.send(id, request, client, args).await?;
+                self.send(id, request, client, args, activity).await?;
             }
             _ => return Err(invalid("Unknown harness request")),
         }
@@ -508,6 +509,7 @@ impl Agent {
         request: &str,
         client: &str,
         args: &Value,
+        activity: FileLock,
     ) -> Result<()> {
         let message = string(args, "messageID")?;
         if !crate::server::binding::session_id(message) {
@@ -557,6 +559,7 @@ impl Agent {
             s.history.start(message, text, &entry.model, &entry.mode);
             s.failed = false;
             s.run = Some(Run {
+                _activity: activity,
                 request: request.into(),
                 client: client.into(),
                 message: message.into(),

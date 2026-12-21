@@ -57,3 +57,40 @@ fn access_keys_bind_the_physical_storage_and_never_expose_values() {
     moved.directory = "/b".into();
     assert_ne!(store_key(&p), store_key(&moved));
 }
+
+#[tokio::test]
+async fn another_bridge_cannot_change_a_live_harness_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = Manager::new(tmp.path().into(), 4317);
+    let p:Profile=serde_json::from_value(json!({"id":"shared","kind":"wsl","harness":"pi","directory":"/work","distribution":"Ubuntu","name":"test","executable":"/usr/bin/pi"})).unwrap();
+    manager.save(p.clone(), true).unwrap();
+    let second = Manager::new(tmp.path().into(), 4317);
+    let guard = manager.agent_lock(&p.id).unwrap();
+    assert!(second.agent_lock(&p.id).is_err());
+    assert!(second.save(p.clone(), false).is_err());
+    assert!(second.stop(&p.id).await.is_err());
+    assert!(second.delete(&p.id).await.is_err());
+    drop(guard);
+    second.save(p.clone(), false).unwrap();
+    second.delete(&p.id).await.unwrap();
+}
+
+#[test]
+fn several_prompts_block_an_update_until_the_last_one_finishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = active_run(tmp.path()).unwrap();
+    let second = active_run(tmp.path()).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tmp.path().join("agents/active.lock"))
+        .unwrap();
+    assert!(file.try_lock().is_err());
+    drop(first);
+    assert!(file.try_lock().is_err());
+    drop(second);
+    file.try_lock().unwrap();
+    assert!(active_run(tmp.path()).is_err());
+    file.unlock().unwrap();
+    active_run(tmp.path()).unwrap();
+}

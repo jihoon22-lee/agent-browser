@@ -48,7 +48,7 @@ mod wire;
 use super::{
     Links, Manager, process,
     profile::Kind,
-    storage::{os_failure, write_private_json},
+    storage::{FileLock, os_failure, write_private_json},
 };
 use crate::{
     MutexExt,
@@ -160,7 +160,36 @@ impl Entry {
     }
 }
 
+// Setup holds the installation lock while checking this file for open handles.
+// Acquire in the reverse order without waiting so a late prompt cannot slip in
+// between the installer's check and process shutdown. OS locks die with the PID.
+fn active_run(home: &Path) -> Result<FileLock> {
+    let dir = home.join("agents");
+    std::fs::create_dir_all(&dir).map_err(os_failure("Cannot create harness data directory"))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("active.lock"))
+        .map_err(os_failure("Cannot record harness activity"))?;
+    file.try_lock_shared()
+        .map_err(|_| invalid("Finish the AgentBrowser installation before sending a request"))?;
+    #[cfg(windows)]
+    if let Some(root) = home.parent()
+        && home.join(".agent-browser-data-owner.json").is_file()
+        && let Err(error) = std::fs::File::open(root.join(".agent-browser-install.lock"))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(invalid(
+            "Finish the AgentBrowser installation before sending a request",
+        ));
+    }
+    Ok(FileLock(file))
+}
+
 struct Run {
+    _activity: FileLock,
     request: String,
     client: String,
     message: String,
@@ -261,6 +290,7 @@ pub(crate) struct Agent {
     serial: tokio::sync::Mutex<()>,
     change: watch::Sender<u64>,
     stopped: AtomicBool,
+    lease: Mutex<Option<FileLock>>,
 }
 
 fn key() -> String {
@@ -366,6 +396,7 @@ impl Agent {
     }
     async fn open(m: &Manager, p: &Profile) -> Result<Arc<Self>> {
         p.validate()?;
+        let lease = m.agent_lock(&p.id)?;
         let version = version(p).await?;
         let root = m.home.join("agents").join(store_key(p));
         let pi = p.harness == Harness::Pi;
@@ -404,6 +435,7 @@ impl Agent {
             serial: Default::default(),
             change,
             stopped: false.into(),
+            lease: Mutex::new(Some(lease)),
         });
         // Both catalogs require a real session. Keep the probe available to the first
         // user-created conversation instead of starting a second process on submit.
@@ -429,6 +461,7 @@ impl Agent {
             }
         };
         futures_util::future::join_all(workers.iter().map(|w| w.close())).await;
+        self.lease.lock_or_recover().take();
     }
     fn reap(agent: &Arc<Self>) {
         if !agent.pi() {

@@ -268,11 +268,7 @@ impl Manager {
     ) -> Result<Value, RpcError> {
         profile.validate()?;
         let _operation = self.operation_lock(&profile.id)?;
-        if self.agents.get(&profile.id).is_some() {
-            return Err(invalid(
-                "Stop the managed harness before editing its profile",
-            ));
-        }
+        let _agent = self.agent_lock(&profile.id)?;
         self.store.update(|config| {
             if create_only && config.profiles.contains_key(&profile.id) {
                 return Err(invalid(
@@ -335,7 +331,21 @@ impl Manager {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    // The short operation lock serializes changes. The second lock lives for as
+    // long as a stdio profile is open, even in a different Bridge process.
+    fn agent_lock(&self, id: &str) -> Result<storage::FileLock, RpcError> {
+        self.try_profile_lock(id, "agent.lock")?.ok_or_else(|| {
+            invalid("Stop the managed harness in extension Options before changing its profile")
+        })
+    }
     fn try_operation_lock(&self, id: &str) -> Result<Option<storage::FileLock>, RpcError> {
+        self.try_profile_lock(id, "lock")
+    }
+    fn try_profile_lock(
+        &self,
+        id: &str,
+        suffix: &str,
+    ) -> Result<Option<storage::FileLock>, RpcError> {
         if id.is_empty()
             || id.len() > 64
             || !id
@@ -355,7 +365,7 @@ impl Manager {
             options.mode(0o600);
         }
         let file = options
-            .open(directory.join(format!("{id}.lock")))
+            .open(directory.join(format!("{id}.{suffix}")))
             .map_err(os_failure("Cannot open profile operation lock"))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(storage::FileLock(file))),
@@ -996,6 +1006,10 @@ impl Manager {
     }
     async fn stop_inner(&self, profile: &Profile) -> Result<Value, RpcError> {
         if !profile.harness.opencode() {
+            if self.agents.get(&profile.id).is_none() {
+                let _agent = self.agent_lock(&profile.id)?;
+                return Ok(json!({"stopped":false}));
+            }
             return self.agents.stop(&profile.id).await;
         }
         if profile.kind == Kind::External {
