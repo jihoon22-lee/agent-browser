@@ -66,7 +66,8 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       runtime=await runtimeStatus(lease.profileId,shared);
     }
     if(runtime===null||runtime?.state==='stopped')return {kind:'gone'};
-    if(runtime?.state==='error')return {kind:'error'};
+    if(runtime?.state==='error')return lease.instance?{kind:'gone'}:{kind:'error'};
+    if(lease.instance && runtime?.state==='ready' && lease.instance!==runtime.instance)return {kind:'gone'};
     if(runtime?.state!=='ready')throw Error('실행 환경의 상태를 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
     return {kind:'ready',api:createAgentClient({...runtime,directory:lease.directory,rpc:call})};
   };
@@ -86,6 +87,15 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     // Only a user-initiated new request may clear it; background polling retains it.
     if(found.kind==='error')return unattended?null:{abort:true};
     const api=found.api;
+    if (api.getDelivery) {
+      const receipt=await api.getDelivery(saved.sessionId,saved.messageId);
+      if (receipt==="completed") return {abort:false};
+      if (receipt==="gone" || receipt==="interrupted") return {abort:true};
+      // A cold native load can take longer than OpenCode's orphan grace
+      // window. Keep the owner until the full agent.send deadline has elapsed.
+      if (receipt==="unseen" && typeof saved.createdAt==="number" && Date.now()-saved.createdAt>=150_000) return {abort:true};
+      return null;
+    }
     // Messages first, then the state: idle read after a reply proves that run ended. Read the other way
     // round, an idle state from before the run began could be paired with its first, unfinished reply.
     const messages=await api.listMessages(saved.sessionId).catch(error=>{

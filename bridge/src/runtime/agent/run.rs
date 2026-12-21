@@ -420,6 +420,10 @@ impl Agent {
                         .collect(),
                 ));
             }
+            "agent.state" if args.get("messageID").is_some() => {
+                let message = string(args, "messageID")?;
+                return Ok(json!({"delivery":self.state.lock_or_recover().delivery(id,message)}));
+            }
             "agent.state" | "agent.events" => {
                 let mut rx = self.change.subscribe();
                 if method == "agent.events"

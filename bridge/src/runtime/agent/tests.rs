@@ -175,3 +175,19 @@ fn pi_pointer_needs_the_actual_model_call_and_matching_in_flight_arguments() {
     proof.start(&start);
     assert!(!proof.matches(&args));
 }
+
+#[test]
+fn native_receipt_polling_does_not_need_a_live_worker_or_transcript() {
+    let mut state = State::default();
+    assert_eq!(state.delivery("s", "m"), "gone");
+    let mut entry = Entry::default();
+    state.entries.insert("s".into(), entry.clone());
+    assert_eq!(state.delivery("s", "m"), "unseen");
+    entry.submitted("m").unwrap();
+    state.entries.insert("s".into(), entry.clone());
+    assert_eq!(state.delivery("s", "m"), "interrupted");
+    entry.completed("m");
+    state.entries.insert("s".into(), entry);
+    assert_eq!(state.delivery("s", "m"), "completed");
+    assert_eq!(state.delivery("s", "another"), "unseen");
+}

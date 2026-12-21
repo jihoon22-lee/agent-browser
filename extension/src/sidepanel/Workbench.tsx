@@ -1,3 +1,4 @@
+import { LocalPromptError } from "../agents/stdio";
 import { harnessName, stdioHarness } from "../agents/harness";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/opencode-v1/capabilities";
@@ -5,7 +6,7 @@ import { selectAttachments } from "../background/uploads";
 import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
-import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, codeOf, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
@@ -452,7 +453,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       const targetPromise = resume ? reviewedTarget(target,resume.review) : resolveRequestTarget(target);
       targetPromise.catch(()=>{});
       const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
-      const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId};
+      const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId,...(native ? {instance:wb.runtime?.instance} : {})};
       const command = isOverride ? null : /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(textToSend.trim());
       let commandList = wb.commands;
       const prepare=async()=>{
@@ -528,7 +529,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     } catch (error) {
       // Only explicit admission failures prove the mutation was not accepted.
       // Transport failures and 5xx retain the token until completion or Stop.
-      if(attempt.submitted&&error instanceof OpenCodeApiError&&[400,401,403,404,409,422,502].includes(error.status)) {
+      const refused = native
+        ? error instanceof LocalPromptError || ["INVALID_PARAMS","BROWSER_BUSY"].includes(codeOf(error) ?? "")
+        : error instanceof OpenCodeApiError && [400,401,403,404,409,422,502].includes(error.status);
+      if(attempt.submitted && refused) {
         try { await discard(); } catch(cleanup) { if(current())wb.setError(String(cleanup));return; }
       }
       if(!attempt.submitted&&!attempt.cancelled&&chrome.storage.local){

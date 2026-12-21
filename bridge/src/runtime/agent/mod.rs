@@ -320,6 +320,26 @@ impl State {
             .filter(|s| !s.loading && s.wire.alive())
             .ok_or_else(|| failure("The harness session is offline"))
     }
+    // The service worker can reconcile a lease without loading a session,
+    // fetching a transcript, or reviving a worker that was idle or stopped.
+    fn delivery(&self, session: &str, message: &str) -> &'static str {
+        let Some(entry) = self.entries.get(session) else {
+            return "gone";
+        };
+        if self
+            .live
+            .get(session)
+            .and_then(|s| s.run.as_ref())
+            .is_some_and(|r| r.message == message)
+        {
+            return "busy";
+        }
+        match entry.receipts.iter().rev().find(|r| r.message == message) {
+            Some(r) if r.completed => "completed",
+            Some(_) => "interrupted",
+            None => "unseen",
+        }
+    }
     fn state(&self, seq: u64) -> Value {
         let mut sessions = serde_json::Map::new();
         let mut questions = vec![];

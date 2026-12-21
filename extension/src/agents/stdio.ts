@@ -44,6 +44,9 @@ export class StdioClient implements AgentClient {
   private state() {
     return this.pending ??= this.call("state").finally(() => { this.pending = undefined; });
   }
+  async getDelivery(sessionId:string,messageID:string){
+    return (await this.call("state",{sessionId,messageID})).delivery;
+  }
   async detectCapabilities() { return this.capabilities; }
 
   async getProviderCatalog() {
@@ -93,7 +96,12 @@ export class StdioClient implements AgentClient {
   async switchAgent(sessionId:string,agent:string) { await this.call("select",{sessionId,agent}); }
   async listMessages(sessionId:string) { return this.call<UiMessage[]>("messages",{sessionId}); }
   async sendPrompt(sessionId:string,input:SendPromptInput) {
-    const {images,notes}=attachments(input.files ?? []);
+    let files: ReturnType<typeof attachments>;
+    try { files=attachments(input.files ?? []); }
+    catch(error) {
+      throw new LocalPromptError(error instanceof TypeError ? "첨부한 텍스트를 UTF-8로 읽지 못했습니다." : error instanceof Error ? error.message : "메시지 첨부를 확인하세요.");
+    }
+    const {images,notes}=files;
     if (!input.requestId) throw new Error("브라우저 작업 요청이 만료됐습니다.");
     const instructions=[input.system,...(input.instructions??[]).map(i=>i.value)].filter(Boolean).join("\n");
     await this.call("send",{sessionId,requestId:input.requestId,messageID:input.messageID,model:input.model,agent:input.agent,
@@ -140,4 +148,5 @@ export class StdioClient implements AgentClient {
   unrevertSession=unsupported;
 }
 
+export class LocalPromptError extends Error {}
 export class SessionNotFound extends Error {}

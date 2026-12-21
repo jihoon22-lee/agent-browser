@@ -141,6 +141,7 @@ export interface AgentClient {
   readonly directory: string;
   readonly capabilities: RuntimeCapabilities;
 
+  getDelivery?(sessionId:string,messageID:string):Promise<"busy"|"completed"|"interrupted"|"gone"|"unseen">;
   detectCapabilities(): Promise<RuntimeCapabilities>;
   /** v2: adds the capabilities the Bridge does not report (`automation`) without delaying detectCapabilities. */
   detectPanelCapabilities?(): Promise<RuntimeCapabilities>;
