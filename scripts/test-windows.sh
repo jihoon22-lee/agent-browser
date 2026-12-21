@@ -28,7 +28,7 @@ cpSync(join(root,'tests/e2e'),join(dest,'tests/e2e'),{recursive:true,filter:p=>!
 cpSync(join(root,'tests/fixtures'),join(dest,'tests/fixtures'),{recursive:true});
 // Only the runner and its source dependencies. Do not copy live results or user configuration.
 for(const name of [
- 'runner-lib.mjs','runner-v2.mjs','run-agent.mjs','mcp-probe.mjs','metrics.mjs','pricing.mjs',
+ 'runner-lib.mjs','runner-v2.mjs','run-agent.mjs','mcp-probe.mjs','native-report.mjs','metrics.mjs','pricing.mjs',
  'prompt.md','goal-prompt.md','task-tab.mjs','task-tab.d.mts','workspace/opencode.json.template',
  'tasks/index.mjs','tasks/index.d.mts','tasks/common.mjs','tasks/board-collect.mjs','tasks/compare-cart.mjs',
  'tasks/inbox-track.mjs','tasks/order-form.mjs','tasks/search-detail.mjs','tasks/settings-tabs.mjs',

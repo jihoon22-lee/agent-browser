@@ -1,20 +1,20 @@
-import {execFile} from "node:child_process";
-import {promisify} from "node:util";
-import {readFile} from "node:fs/promises";
-import {basename,dirname,join} from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 type Profile = {
-  home:string;
-  profileId:string;
-  distribution:string;
-  executable:string;
-  wsl:boolean;
-  work:string;
+  home: string;
+  profileId: string;
+  distribution: string;
+  executable: string;
+  wsl: boolean;
+  work: string;
 };
 
 // Test-only samples of the harness process, excluding Chrome, Bridge, MCP
 // proxies and model fixtures. No command line or environment is logged.
-const windows=String.raw`
+const windows = String.raw`
 $ErrorActionPreference="Stop"
 $exe=$env:FIXTURE_EXE
 $owned=Join-Path $env:FIXTURE_HOME "agents"
@@ -39,7 +39,7 @@ if($hits.Count -ne 1){throw "Expected exactly one active worker in the test home
 [long]$hits[0].WorkingSet64
 if($crash){$hits[0].Kill();$null=$hits[0].WaitForExit(5000)}
 `;
-const linux=String.raw`
+const linux = String.raw`
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
 const [work,exe,crash]=process.argv.slice(1);
 const here=realpathSync(work), image=realpathSync(exe);
@@ -52,20 +52,54 @@ const pid=workers[0];
 console.log(Number(readFileSync("/proc/"+pid+"/status","utf8").match(/VmRSS:\s*(\d+) kB/)[1])*1024);
 if(crash==="yes" && owned(pid))process.kill(Number(pid),"SIGKILL");
 `;
-export async function workerRss(h:Profile,crash=false){
-  if(!/^AgentBrowser-dev-e2e-[\w-]+$/.test(basename(dirname(h.home)))||basename(h.home)!=="home"||
-    (crash&&!/^(pi|omp)-(win|wsl)$/.test(h.profileId))){
+export async function workerRss(h: Profile, crash = false) {
+  if (
+    !/^AgentBrowser-dev-e2e-[\w-]+$/.test(basename(dirname(h.home))) ||
+    basename(h.home) !== "home" ||
+    (crash && !/^(pi|omp)-(win|wsl)$/.test(h.profileId))
+  ) {
     throw Error("Expected a disposable Playwright harness");
   }
-  const system=join(process.env.SystemRoot!,"System32");
-  const run=promisify(execFile);
-  const terminate=crash?"yes":"no";
-  const opts={windowsHide:true,timeout:15000};
-  if(h.wsl){
-    const {stdout}=await run(join(system,"wsl.exe"),["--distribution",h.distribution,"--exec","/usr/bin/node","--input-type=module","-e",linux,h.work,h.executable,terminate],opts);
+  const system = join(process.env.SystemRoot!, "System32");
+  const run = promisify(execFile);
+  const terminate = crash ? "yes" : "no";
+  const opts = { windowsHide: true, timeout: 15000 };
+  if (h.wsl) {
+    const { stdout } = await run(
+      join(system, "wsl.exe"),
+      [
+        "--distribution",
+        h.distribution,
+        "--exec",
+        "/usr/bin/node",
+        "--input-type=module",
+        "-e",
+        linux,
+        h.work,
+        h.executable,
+        terminate,
+      ],
+      opts,
+    );
     return Number(stdout.trim());
   }
-  const record=h.profileId==="opencode-win"?JSON.parse(await readFile(join(h.home,"runtime.json"),"utf8")).runtimes[h.profileId]:undefined;
-  const {stdout}=await run(join(system,"WindowsPowerShell","v1.0","powershell.exe"),["-NoProfile","-NonInteractive","-Command",windows],{...opts,env:{...process.env,FIXTURE_HOME:h.home,FIXTURE_EXE:h.executable,FIXTURE_PID:String(record?.server?.pid??record?.launcher?.pid??""),FIXTURE_CRASH:terminate}});
+  const record =
+    h.profileId === "opencode-win"
+      ? JSON.parse(await readFile(join(h.home, "runtime.json"), "utf8")).runtimes[h.profileId]
+      : undefined;
+  const { stdout } = await run(
+    join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", windows],
+    {
+      ...opts,
+      env: {
+        ...process.env,
+        FIXTURE_HOME: h.home,
+        FIXTURE_EXE: h.executable,
+        FIXTURE_PID: String(record?.server?.pid ?? record?.launcher?.pid ?? ""),
+        FIXTURE_CRASH: terminate,
+      },
+    },
+  );
   return Number(stdout.trim());
 }

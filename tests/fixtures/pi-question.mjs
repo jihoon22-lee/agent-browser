@@ -4,10 +4,10 @@ export default function question(pi) {
     name: "fixture_question",
     label: "Fixture question",
     description: "Ask for a synthetic value through Pi RPC",
-    parameters: {type:"object", properties:{}},
+    parameters: { type: "object", properties: {} },
     async execute(_callId, _params, _signal, _update, ctx) {
       const value = await ctx.ui.input("시험 항목", "합성 값");
-      return {content:[{type:"text",text:value ?? "declined"}],details:{}};
-    }
+      return { content: [{ type: "text", text: value ?? "declined" }], details: {} };
+    },
   });
 }
