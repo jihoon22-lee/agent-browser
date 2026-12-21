@@ -39,7 +39,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - Windows OpenCode 1.18.29, Linux 1.18.29와 2.5.1은 공식 릴리스의 자산 해시와 대조했다. 초기 후보의 Windows Chrome 실제 사이드 패널에서 OpenCode v1.18.29의 Windows·WSL 각각 탭 여정 12건을 합성 응답으로 통과했다. WSL 2.5.1로 탭·입력과 파일·프레임·캡처 회귀 2건 통과.
 - 설치기에서 선택한 WSL CLI의 버전을 확인하는 수동 검사에 OpenCode 1.18.29 하드코딩이 남아 있었다. 기대 버전을 인수로 지정해 OpenCode 2.6.3, Pi 1.10.0, OMP 19.8.0 후보를 선택하기 전에는 실행하지 않고 선택한 뒤 확인하는 검사가 통과했다. 별도 격리 설치에서 v0.9.5의 실행 중인 WSL OpenCode 1.18.29를 새 후보로 업데이트하고 세션, 프로필과 페어링, 새 Bridge의 MCP 연결을 확인했다.
 - 여러 Windows 검사를 동시에 실행하던 중 WSL interop의 연결 실패와 실행기 종료가 발생했다. 이때의 부분 결과는 전체 통과로 집계하지 않았다. 실행 파일 탐색에 15초가 걸릴 수 있는데 확장은 10초만 기다리던 문제와 최초 MCP 연결이 누락된 경우를 따로 재현했다. 읽기 전용 탐색과 최초 MCP 연결을 각각 한 번 더 시도한다. 프롬프트와 브라우저 조작은 재전송하지 않는다. 수정 후 확장 검사 56건과 최초 MCP 연결 누락 시험 2건 통과.
-- 첫 Windows 후보의 설치 엔진 검사 86건, 마법사 36건, 관리 폴더 3건 통과. Windows에서 설치 첫 화면, 고급 설정과 실행 환경 설정의 한글과 버튼 배치를 다시 확인했다. 10·12.5·15·20pt 네 조건의 배치 검사가 통과했다. 관리 경로 설치·실행·재설치·제거와 설정·디렉터리 권한 보존을 확인했다. PowerShell에서도 Windows Pi·OMP와 Ubuntu Pi 탐색·등록·활성 작업 차단·제거를 확인했다.
+- 첫 Windows 후보의 설치 엔진 검사 85건(배포 경계 7건 포함), 마법사 36건, 관리 폴더 3건 통과. Windows에서 설치 첫 화면, 고급 설정과 실행 환경 설정의 한글과 버튼 배치를 다시 확인했다. 10·12.5·15·20pt 네 조건의 배치 검사가 통과했다. 관리 경로 설치·실행·재설치·제거와 설정·디렉터리 권한 보존을 확인했다. PowerShell에서도 Windows Pi·OMP와 Ubuntu Pi 탐색·등록·활성 작업 차단·제거를 확인했다.
 - 이전 유휴 시험은 패널을 닫은 경우다. 추가로 Windows와 WSL의 Pi에서 패널을 연 채로 930초 후 워커와 MCP가 정리됐을 때 같은 대화가 계속 선택돼 있었다. 이어서 새 요청을 보내고 이전과 새 문답 한 쌍씩을 확인했다. 실제 Windows Chrome에서 Pi·OMP의 제출·삭제 승인 카드와 여러 프로필에서 실행한 대화 4개가 표시된 목록도 다시 확인했다.
 - Linux에서 고정한 actionlint 1.7.12, Node 회귀 180건, 문서 검사용 테스트와 로컬·배포물 내부 링크, Python 패키지 검사 4건, TypeScript와 직접 import 검사 통과. Chrome 확장 설명에서 누락된 Pi와 OMP 이름을 보완하고 매니페스트 검사 2건 통과.
 - Linux의 실제 OpenCode 1.18.29, 2.5.1과 2.6.3을 각각 새 작업 폴더와 임시 설정으로 실행했다. `node --experimental-transform-types tests/integration/opencode-v1-api.mjs --opencode <실행 파일>`과 v2용 `opencode-v2-api.mjs`에서 모델 호출 없이 각각 14·10·10개 항목 통과.
@@ -78,6 +78,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 - [PR #104의 첫 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50719481319)에서 GUI 작업이 새 프로필 검사를 PowerShell 7에서 직접 실행해 실패했다. Windows PowerShell 5.1과 .NET Framework를 사용하는 설치 스크립트의 `Directory.GetAccessControl`을 찾지 못했다. 이 단계에서 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`로 프로필 검사를 실행하고 반환 코드를 확인하도록 수정했다. 설치본과 폴더 권한 처리는 변경하지 않았다. actionlint 1.7.12와 실제 Windows에서 PR 패키지를 사용한 프로필 검사 통과, 없는 패키지에서는 실패 전달을 확인했다.
 - 첫 PR의 Windows 빌드에서 내려받은 ZIP 해시와 매니페스트 41건, 확장 18개 파일, 제3자 고지의 일치를 확인했다. 이 ZIP과 별도 시드 121로 실제 Windows Chrome에서 Windows·WSL의 세 하네스와 합성 응답을 연결했다. 각 조합 6종씩 총 36건과 조건 198개를 통과했다. 앞의 720건과 별도다.
+- 같은 Windows ZIP에서 `AB_GUARD_SAMPLES=100`으로 Chrome의 `action-guards.spec.ts`와 `user-confirmation.spec.ts`를 실행했다. 반복 대상 20종 × 100회에서 실패 0건이었다. 실제 이벤트를 센 14종 1,400회에서 의도하지 않은 동작이 없었다. U03은 대상마다 한 번만 승인한 뒤 같은 응답의 재사용과 대상 교체 시 추가 클릭이 없음을 확인했다. 편집한 탭 닫기와 페이지 이탈 승인 U01·U02도 각각 통과했다.
 
 ### Windows Chrome 지연 비교
 
