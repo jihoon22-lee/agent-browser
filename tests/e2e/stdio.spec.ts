@@ -1,0 +1,64 @@
+import {expect,test} from "@playwright/test";
+import {mkdir,writeFile} from "node:fs/promises";
+import {join} from "node:path";
+import {ROOT,startWorld,type World} from "./harness";
+
+// Portable CI coverage of the Bridge pipes and real worker-to-MCP connection.
+// Native release checks (native-harness.config.ts) exercise the installed CLIs.
+async function fixture(world:World,harness:"pi"|"omp") {
+  const windows=process.platform==="win32";
+  const executable=join(world.bridge.home,harness+(windows?".cmd":".sh"));
+  const directory=join(world.bridge.home,"test project");
+  await mkdir(directory);
+  const wrapper=windows?'@echo off\r\n"%FIXTURE_NODE%" "%FIXTURE_WORKER%" %*\r\n':'#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_WORKER" "$@"\n';
+  await writeFile(executable,wrapper,{mode:0o700});
+  const profile={id:"stdio-"+harness,kind:"windows",name:harness,harness,directory,executable,env:{
+    FIXTURE_NODE:process.execPath,FIXTURE_WORKER:join(ROOT,"tests","fixtures","stdio-cli.mjs"),FIXTURE_CLI:harness,
+  }};
+  await world.admin("profile.save",{profile,makeDefault:true});
+  const info=await world.admin("runtime.ensure",{profileId:profile.id});
+  expect(info.state,info.error).toBe("ready");
+  expect(info.harness).toBe(harness);
+  expect(info.baseUrl).toBeUndefined();
+  const panel=await world.context.newPage();
+  await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);
+  return {scope:{profileId:profile.id,instance:info.instance},panel};
+}
+
+for(const name of ["pi","omp"] as const){
+  test("stdio "+name+" flows through the panel, session-specific proxy and live Chrome tab",async()=>{
+    const world=await startWorld();
+    try{
+      const {scope,panel}=await fixture(world,name);
+      const page=await world.open("quality.html");
+      const catalog=await world.admin("agent.catalog",scope);
+      expect(catalog.models[0].modelID).toBe("fixture");
+      expect(JSON.stringify(catalog)).not.toContain("private-fixture");
+      await expect(world.admin("agent.create",{...scope,model:{providerID:"demo",modelID:"absent"}})).rejects.toThrow();
+      expect(await world.admin("agent.sessions",scope)).toEqual([]);
+      await panel.getByRole("tab",{name:"세션",exact:true}).click();
+      await panel.getByRole("button",{name:"새 세션",exact:true}).click();
+      await panel.getByRole("textbox",{name:"메시지",exact:true}).fill("이름 칸을 채워줘");
+      await page.bringToFront();
+      await panel.getByRole("button",{name:"보내기",exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
+      await expect(page.locator("#name")).toHaveValue("도구 호출 성공");
+      await expect(panel.locator(".turn.assistant")).toContainText("입력 확인 완료");
+      const sessionId=(await world.admin("agent.sessions",scope))[0].id;
+      const active={...scope,sessionId};
+      const history=await world.admin("agent.messages",active);
+      expect(history[0].parts[0].text).toBe("이름 칸을 채워줘");
+      expect(history[1].info.error).toBeUndefined();
+      const messageID=history[0].info.id;
+      expect((await world.admin("agent.state",{...active,messageID})).delivery).toBe("completed");
+      await expect.poll(async()=> (await world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.get("panelBrowserRequest"))).panelBrowserRequest).toBeUndefined();
+      await panel.close();
+      await world.admin("agent.remove",active);
+      expect(await world.admin("agent.sessions",scope)).toEqual([]);
+      await world.admin("runtime.stop",{profileId:scope.profileId});
+      await expect(world.admin("agent.state",active)).rejects.toThrow();
+    }finally{
+      await world.admin("runtime.stop",{profileId:"stdio-"+name}).catch(()=>{});
+      await world.stop();
+    }
+  });
+}
