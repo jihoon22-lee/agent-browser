@@ -48,6 +48,8 @@ import { PENDING_CONTEXT_ACTION_KEY, type ContextMenuActionPayload } from "../ba
 import { formatMultiTabAttachment, type MultiTabItem } from "../background/multi-tab";
 import { MultiTabPicker } from "./MultiTabPicker";
 import { PageDiffPanel } from "./PageDiffPanel";
+import { SessionSearchBar, searchSessionMessages } from "./SessionSearchBar";
+import { buildA2uiHtmlReport, buildSessionHtmlReport } from "./report-export";
 
 export type WorkspaceView = "chat" | "sessions" | "browser";
 const FAVORITE_MODELS = "★ 즐겨찾기";
@@ -333,6 +335,61 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     })().catch(() => {});
   }, []);
 
+  const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
+  const [sessionSearchQuery, setSessionSearchQuery] = useState("");
+  const [sessionSearchIdx, setSessionSearchIdx] = useState(0);
+  const [bookmarkedMsgIds, setBookmarkedMsgIds] = useState<string[]>([]);
+
+  const searchResult = useMemo(
+    () => (sessionSearchOpen ? searchSessionMessages(messages, sessionSearchQuery) : { matches: [], groupIdsToOpen: new Set<string>() }),
+    [sessionSearchOpen, messages, sessionSearchQuery],
+  );
+
+  useEffect(() => {
+    setSessionSearchIdx(0);
+  }, [sessionSearchQuery, wb.sessionId]);
+
+  useEffect(() => {
+    let live = true;
+    if (!wb.sessionId || !chrome.storage?.session) {
+      setBookmarkedMsgIds([]);
+      return;
+    }
+    const key = `bookmarkedTurns:${wb.sessionId}`;
+    void chrome.storage.session.get(key).then(saved => {
+      if (!live) return;
+      const list = saved[key];
+      setBookmarkedMsgIds(Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : []);
+    }).catch(() => {
+      if (live) setBookmarkedMsgIds([]);
+    });
+    return () => { live = false; };
+  }, [wb.sessionId]);
+
+  const toggleBookmark = useCallback((messageId: string) => {
+    if (!wb.sessionId) return;
+    setBookmarkedMsgIds(prev => {
+      const next = prev.includes(messageId) ? prev.filter(id => id !== messageId) : [...prev, messageId];
+      void chrome.storage?.session?.set?.({ [`bookmarkedTurns:${wb.sessionId}`]: next }).catch(() => {});
+      return next;
+    });
+  }, [wb.sessionId]);
+
+  const scrollToMessage = useCallback((messageId: string) => {
+    const viewport = messageViewport.current;
+    if (!viewport) return;
+    const node = viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape ? CSS.escape(messageId) : messageId}"]`);
+    node?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  }, []);
+
+  const exportA2uiCardReport = useCallback((source: string, surfaceId: string) => {
+    const title = `${currentSession?.title || "AgentBrowser"} · ${surfaceId}`;
+    const html = buildA2uiHtmlReport(title, source);
+    const safeName = `${surfaceId.replace(/[^a-zA-Z0-9_-]+/g, "_")}-report.html`;
+    download(safeName, html, "text/html;charset=utf-8");
+    setNotice(`${safeName} 정적 HTML 리포트를 내보냈습니다.`);
+  }, [currentSession?.title]);
+
   const togglePinSurface = useCallback((_source: string, surfaceId: string) => {
     if (!wb.sessionId) return;
     setPinnedIds(prev => {
@@ -519,15 +576,17 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     // Remove only this row; reconnecting the runtime would blank and reload every list.
     wb.removeSession(session.id); await wb.refreshSessions();
   }
-  async function exportSession(session: Data, format: "json" | "md") {
+  async function exportSession(session: Data, format: "json" | "md" | "html") {
     const list = session.id === wb.sessionId ? messages : await api().listMessages(session.id);
     const name = session.title ?? "session";
     if (format === "json") download(`${name}.json`, JSON.stringify({ session, messages: list }, null, 2), "application/json");
+    else if (format === "html") download(`${name}-report.html`, buildSessionHtmlReport(name, list), "text/html;charset=utf-8");
     else download(`${name}.md`, list.map(message => `## ${message.info.role}\n\n${messageText(message)}`).join("\n\n"), "text/markdown");
   }
   const sessionActions = (session: Data, place: "list" | "header"): SessionAction[] => [
     { label: "이름 변경", run: () => setRenaming({ id: session.id, place }) },
     ...(!native ? [{ label: "전체 분기", run: () => void perform(() => forkSession(undefined, session)) }] : []),
+    { label: "HTML 리포트 내보내기", run: () => void perform(() => exportSession(session, "html")) },
     { label: "JSON 내보내기", run: () => void perform(() => exportSession(session, "json")) },
     { label: "Markdown 내보내기", run: () => void perform(() => exportSession(session, "md")) },
     { label: native ? "목록에서 제거" : "삭제", confirm: native ? "목록에서 이 대화를 제거할까요? 하네스의 원본 이력은 유지됩니다." : "이 세션과 대화 기록을 삭제할까요? 필요하면 먼저 내보내세요.", run: () => void perform(() => deleteSession(session)) },
@@ -563,7 +622,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           setNotice(`A2UI 리치 카드 모드를 '${nextMode === "auto" ? "자동" : nextMode === "always" ? "적극" : "끄기"}'로 전환했습니다.`);
         }
         if (cmdName === "export") {
-          if (currentSession) void perform(() => exportSession(currentSession, "md"));
+          if (currentSession) void perform(() => exportSession(currentSession, arg === "html" ? "html" : arg === "json" ? "json" : "md"));
           else setNotice("내보낼 대화가 없습니다.");
         }
         return;
@@ -1015,7 +1074,49 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           </button>
         )}
         <span className={`status-pill ${running ? "busy" : ""}`} role="status">{sessionStatus?.type === "busy" ? "응답 중" : sessionStatus?.type === "retry" ? `재시도 ${sessionStatus.attempt ?? ""}` : wb.sessionId ? "대기" : "세션 없음"}</span>
+        {wb.sessionId && (
+          <button
+            type="button"
+            className="quiet"
+            aria-label="대화 내 검색"
+            aria-expanded={sessionSearchOpen}
+            title="대화·도구 결과 검색"
+            onClick={() => setSessionSearchOpen(v => !v)}
+          >
+            검색
+          </button>
+        )}
         {currentSession?.id && <SessionMenu label="현재 세션 작업" actions={sessionActions(currentSession, "header")} />}</div>
+      <SessionSearchBar
+        open={sessionSearchOpen}
+        query={sessionSearchQuery}
+        matchCount={searchResult.matches.length}
+        activeIndex={Math.min(sessionSearchIdx, Math.max(0, searchResult.matches.length - 1))}
+        onQueryChange={setSessionSearchQuery}
+        onPrev={() => {
+          if (!searchResult.matches.length) return;
+          const next = (sessionSearchIdx - 1 + searchResult.matches.length) % searchResult.matches.length;
+          setSessionSearchIdx(next);
+          scrollToMessage(searchResult.matches[next]!.messageId);
+        }}
+        onNext={() => {
+          if (!searchResult.matches.length) return;
+          const next = (sessionSearchIdx + 1) % searchResult.matches.length;
+          setSessionSearchIdx(next);
+          scrollToMessage(searchResult.matches[next]!.messageId);
+        }}
+        onClose={() => { setSessionSearchOpen(false); setSessionSearchQuery(""); }}
+      />
+      {bookmarkedMsgIds.length > 0 && (
+        <div className="bookmark-strip" aria-label="책갈피한 응답">
+          <small className="muted">책갈피:</small>
+          {bookmarkedMsgIds.map((id, idx) => (
+            <button key={id} type="button" className="quiet bookmark-chip" onClick={() => scrollToMessage(id)}>
+              ★ #{idx + 1}
+            </button>
+          ))}
+        </div>
+      )}
       {currentSession?.parentID && <div className="session-breadcrumb"><button className="quiet" onClick={() => void perform(selectParent)}>상위 세션으로</button><span title={wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}>{wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}</span></div>}
       {sessionError && <ErrorNotice message={sessionError} onDismiss={wb.clearSessionError} />}
       {stage === "runtime-failed" && turns.length > 0 && <div className="notice" role="status">{harnessLabel} 연결이 끊겼습니다. 대화 내용은 그대로 있습니다. <button onClick={retryRuntime}>다시 시도</button></div>}
@@ -1082,6 +1183,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 messages={turn.messages}
                 enableA2ui={a2uiEnabled}
                 isStreaming={turnIndex === turns.length - 1 && (running || typeof turn.messages.at(-1)?.info.time?.completed !== "number")}
+                forceOpenGroupIds={searchResult.groupIdsToOpen}
                 onOpenFile={onOpenFile}
                 onFork={onFork}
                 onRevert={onRevert}
@@ -1091,6 +1193,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 onPopOutA2ui={popOutSurface}
                 onPinA2ui={togglePinSurface}
                 pinnedSurfaceIds={pinnedSurfaceSet}
+                onExportA2uiReport={exportA2uiCardReport}
                 onExtractWorkflow={(items: TurnPartItem[]) => {
                   const extracted = extractWorkflowDraft(items, turn.retryText);
                   openDrawer("tools");
@@ -1099,7 +1202,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 retryText={turn.retryText}
                 onRetry={onRetry}
               />}
-          {!turn.user && <TurnCopy messages={turn.messages} />}
+          {!turn.user && <TurnCopy messages={turn.messages} bookmarked={bookmarkedMsgIds.includes(turn.key)} onToggleBookmark={wb.sessionId ? () => toggleBookmark(turn.key) : undefined} />}
         </div>)}
       {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
         onResume={(text,review)=>send(text,{resume:{key:reviewKey,review}})} />}
@@ -1333,7 +1436,17 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   </div>;
 }
 
-const TurnCopy = memo(function TurnCopy({ messages }: { messages: UiMessage[] }) {
+const TurnCopy = memo(function TurnCopy({ messages, bookmarked, onToggleBookmark }: { messages: UiMessage[]; bookmarked?: boolean; onToggleBookmark?: () => void }) {
   const text = messages.map(messageText).filter(value => value.trim()).join("\n\n");
-  return text ? <footer className="turn-actions"><CopyButton text={text} className="quiet" /></footer> : null;
+  if (!text && !onToggleBookmark) return null;
+  return (
+    <footer className="turn-actions">
+      {text && <CopyButton text={text} className="quiet" />}
+      {onToggleBookmark && (
+        <button type="button" className="quiet" aria-pressed={bookmarked === true} onClick={onToggleBookmark}>
+          {bookmarked ? "★ 책갈피됨" : "☆ 책갈피"}
+        </button>
+      )}
+    </footer>
+  );
 });
