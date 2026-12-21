@@ -34,8 +34,10 @@ import { AutomationPanel } from "./AutomationPanel";
 import { ProjectList } from "./ProjectList";
 import { ElementPicker, PickedChip } from "./ElementPicker";
 import { pickedChip } from "./element-pick";
-import { SaveAsPanel } from "./SaveAsPanel";
+import { SaveAsPanel, type SaveAsPanelHandle } from "./SaveAsPanel";
 import { latestUserText, pickedInstruction } from "./save-as";
+import { extractWorkflowDraft } from "./workflow-extract";
+import type { TurnPartItem } from "./activity-grouping";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/action";
 import { ArtifactCard } from "./ArtifactCard";
@@ -62,10 +64,13 @@ const BUILTIN_COMMANDS: Record<string, string> = {
   new: "새 대화 시작",
   sessions: "세션 목록 보기",
   models: "모델 선택으로 이동",
+  ui: "A2UI 리치 카드 모드 전환 (/ui auto|always|off)",
+  export: "현재 대화 리포트 내보내기",
   skills: "스킬 목록 열기",
   commands: "커맨드 목록 열기",
   compact: "현재 대화 컨텍스트 압축",
 };
+const NATIVE_BUILTIN_COMMANDS = new Set(["new", "sessions", "models", "ui", "export"]);
 function renderDiffLines(text: string) {
   return text.split("\n").map((line, i) => {
     const cls = line.startsWith("+++") || line.startsWith("---") ? "diff-meta"
@@ -146,6 +151,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const { theme, chooseTheme } = useTheme();
   const [drawer, setDrawer] = useState<"environment" | "tools" | "theme" | null>(null);
   const savePick = useRef<((text: string) => void) | null>(null);
+  const savePanelRef = useRef<SaveAsPanelHandle | null>(null);
   const drawerTrigger = useRef<HTMLButtonElement | null>(null), drawerClose = useRef<HTMLButtonElement | null>(null);
   const drawerTitle = drawer === "tools" ? "작업 도구" : drawer === "theme" ? "화면 테마" : "실행 설정";
   const openDrawer = (next: "environment" | "tools" | "theme", trigger?: HTMLButtonElement) => { drawerTrigger.current = trigger ?? null; setDrawer(next); onViewChange("chat"); };
@@ -468,12 +474,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return () => { stopHandler.current = async () => {}; };
   }, [stopHandler, wb.abortKnown]);
   useEffect(() => { void chrome.storage.local.get("modelFavorites").then(saved => { if (Array.isArray(saved.modelFavorites)) setFavorites(saved.modelFavorites); }).catch(() => {}); }, []);
-  const mention = native ? undefined : activeMention(draft);
+  const mention = activeMention(draft);
   useEffect(() => {
-    let active = true; if (mention === undefined || !wb.client.current) { setFiles([]); return; }
+    let active = true; if (native || mention === undefined || !wb.client.current) { setFiles([]); return; }
     const timer = setTimeout(() => { void wb.client.current!.findFiles(mention, 12).then(next => { if (active) setFiles(next); }).catch(() => { if (active) setFiles([]); }); }, 200);
     return () => { active = false; clearTimeout(timer); };
-  }, [mention, wb.runtime]);
+  }, [native, mention, wb.runtime]);
   async function perform(action: () => Promise<void>) { const current = wb.captureScope(); wb.setError(""); try { await action(); } catch (error) { if (current()) wb.fail(error); } }
   const api = () => { if (!wb.client.current) throw new Error("먼저 실행 환경을 연결하세요."); return wb.client.current; };
   const requireSessionId = () => { if (!wb.sessionId) throw new Error("세션을 선택하거나 새로 만드세요."); return wb.sessionId; };
@@ -537,15 +543,31 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const filesToSend = isOverride ? [] : attachments;
     if (sendLock.current || (!textToSend.trim() && !filesToSend.length)) return;
     const current = wb.captureScope();
-    const ui = isOverride ? null : /^\/(new|sessions|models|skills|commands)\s*$/.exec(textToSend.trim());
+    const ui = isOverride ? null : /^\/(new|sessions|models|skills|commands|ui|export)(?:\s+(\S+))?\s*$/.exec(textToSend.trim());
     if (ui) {
-      // Cleared before it runs: /new changes the session, and the command must not stay behind as the old session's draft.
-      setDraft(""); previousDraft.current = { ...previousDraft.current, draft: "" };
-      if (ui[1] === "new") { let created: Data | undefined; await perform(async () => { created = await createSession(); }); if (!created && current()) setDraft(value => value || draft); }
-      if (ui[1] === "sessions") onViewChange("sessions");
-      if (ui[1] === "models") { setDrawer(null); modelSelect.current?.focus(); }
-      if (ui[1] === "skills" || ui[1] === "commands") { setPalette(ui[1]); setPaletteOpen(true); openDrawer("tools"); }
-      return;
+      const cmdName = ui[1]!;
+      const arg = ui[2]?.toLowerCase();
+      if (native && !NATIVE_BUILTIN_COMMANDS.has(cmdName)) {
+        // Fall through to standard native unsupported command message below.
+      } else {
+        setDraft(""); previousDraft.current = { ...previousDraft.current, draft: "" };
+        if (cmdName === "new") { let created: Data | undefined; await perform(async () => { created = await createSession(); }); if (!created && current()) setDraft(value => value || draft); }
+        if (cmdName === "sessions") onViewChange("sessions");
+        if (cmdName === "models") { setDrawer(null); modelSelect.current?.focus(); }
+        if (cmdName === "skills" || cmdName === "commands") { setPalette(cmdName); setPaletteOpen(true); openDrawer("tools"); }
+        if (cmdName === "ui") {
+          const nextMode: A2uiMode = arg === "auto" || arg === "always" || arg === "off"
+            ? arg
+            : a2uiMode === "auto" ? "always" : a2uiMode === "always" ? "off" : "auto";
+          chooseA2uiMode(nextMode);
+          setNotice(`A2UI 리치 카드 모드를 '${nextMode === "auto" ? "자동" : nextMode === "always" ? "적극" : "끄기"}'로 전환했습니다.`);
+        }
+        if (cmdName === "export") {
+          if (currentSession) void perform(() => exportSession(currentSession, "md"));
+          else setNotice("내보낼 대화가 없습니다.");
+        }
+        return;
+      }
     }
     if (!wb.sessionId) {
       // The first message creates its session; the typed draft moves with it and the effect below sends it there.
@@ -967,11 +989,16 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return { showTab, showSel, showMultiTab, matchedAgents };
   }, [mention, native, wb.agents, files]);
   const commandSuggestions = useMemo(() => {
-    if (native || mention !== undefined || !draft.startsWith("/") || /\s/.test(draft)) return null;
+    if (mention !== undefined || !draft.startsWith("/") || /\s/.test(draft)) return null;
     const query = draft.slice(1).toLowerCase();
     const descByName = new Map<string, string>(Object.entries(BUILTIN_COMMANDS));
-    for (const item of wb.commands) if (typeof item.description === "string" && item.description) descByName.set(item.name, item.description);
-    const matched = [...new Set([...Object.keys(BUILTIN_COMMANDS), ...wb.commands.map(item => item.name)])]
+    if (!native) {
+      for (const item of wb.commands) if (typeof item.description === "string" && item.description) descByName.set(item.name, item.description);
+    }
+    const baseNames = native
+      ? [...NATIVE_BUILTIN_COMMANDS]
+      : [...new Set([...Object.keys(BUILTIN_COMMANDS), ...wb.commands.map(item => item.name)])];
+    const matched = baseNames
       .filter(name => name.toLowerCase().includes(query))
       .slice(0, 15)
       .map(name => ({ name, description: descByName.get(name) ?? "" }));
@@ -1064,6 +1091,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 onPopOutA2ui={popOutSurface}
                 onPinA2ui={togglePinSurface}
                 pinnedSurfaceIds={pinnedSurfaceSet}
+                onExtractWorkflow={(items: TurnPartItem[]) => {
+                  const extracted = extractWorkflowDraft(items, turn.retryText);
+                  openDrawer("tools");
+                  savePanelRef.current?.loadWorkflow(extracted);
+                }}
                 retryText={turn.retryText}
                 onRetry={onRetry}
               />}
@@ -1145,7 +1177,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             event.preventDefault();
             void perform(() => addFiles(pasted));
           }}
-          onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder={native ? "무엇을 할까요? Shift+Enter 줄바꿈" : "무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈"} rows={2} />
+          onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder={native ? "무엇을 할까요? @브라우저참조 · /패널명령 · Shift+Enter 줄바꿈" : "무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈"} rows={2} />
         {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.showMultiTab && <button type="button" role="option" onClick={() => { setDraft(value => replaceMention(value, "")); setMultiTabOpen(true); }}>@열린탭들 · 멀티탭 일괄 첨부·비교</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         <MultiTabPicker
           open={multiTabOpen}
@@ -1267,7 +1299,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     : null;
   // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
   // mounted across a reconnect (another project folder), which drops only its preview.
-  const saveAsPanel = wb.profileId && wb.apiVersion ? <SaveAsPanel pickRef={savePick} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
+  const saveAsPanel = wb.profileId && (wb.apiVersion || native) ? <SaveAsPanel pickRef={savePick} panelRef={savePanelRef} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion ?? "native"} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} onRefineWithAi={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => chooseA2uiMode(event.target.checked ? "auto" : "off")} /><span>에이전트가 비교 카드·대시보드·차트·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <label>리치 카드 강도
