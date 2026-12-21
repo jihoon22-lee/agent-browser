@@ -142,3 +142,16 @@ it("shows discovered harnesses for selection and never overwrites a path during 
   expect(host.textContent).not.toContain("C:\\Tools\\pi.exe");
   expect(send.mock.calls.some(([msg])=>msg.method==="profile.save")).toBe(false);
 });
+
+it.each(["omp", "pi"])("labels stopping a %s profile as a harness action", async harness => {
+  const original = send.getMockImplementation() as (message: any) => Promise<any>;
+  send.mockImplementation(async message => {
+    const answer = await original(message);
+    if (message.method === "profile.list") answer.result.profiles[0].harness = harness;
+    return answer;
+  });
+  await render();
+  expect(button("서버 중지")).toBeUndefined();
+  await act(async () => button("하네스 중지").click());
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ method: "runtime.stop", params: { profileId: "native" } }));
+});

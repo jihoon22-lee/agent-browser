@@ -39,6 +39,13 @@ for(const name of ["pi","omp"] as const){
       await panel.getByRole("tab",{name:"세션",exact:true}).click();
       await panel.getByRole("button",{name:"새 세션",exact:true}).click();
       await panel.getByRole("textbox",{name:"메시지",exact:true}).fill("이름 칸을 채워줘");
+      await panel.evaluate(() => {
+        const host = globalThis as any;
+        host.chrome.storage.onChanged.addListener((changes: any, area: string) => {
+          const saved = changes.panelBrowserRequest?.newValue;
+          if (area === "local" && saved) host.submittedInstance = saved.instance;
+        });
+      });
       await page.bringToFront();
       await panel.getByRole("button",{name:"보내기",exact:true}).evaluate((b:HTMLButtonElement)=>b.click());
       await expect(page.locator("#name")).toHaveValue("도구 호출 성공");
@@ -51,6 +58,7 @@ for(const name of ["pi","omp"] as const){
       const messageID=history[0].info.id;
       expect((await world.admin("agent.state",{...active,messageID})).delivery).toBe("completed");
       await expect.poll(async()=> (await world.adminPage.evaluate(()=>(globalThis as any).chrome.storage.local.get("panelBrowserRequest"))).panelBrowserRequest).toBeUndefined();
+      expect(await panel.evaluate(() => (globalThis as any).submittedInstance)).toBe(scope.instance);
       await panel.close();
       await world.admin("agent.remove",active);
       expect(await world.admin("agent.sessions",scope)).toEqual([]);

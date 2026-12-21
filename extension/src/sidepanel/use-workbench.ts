@@ -430,7 +430,7 @@ export function useWorkbench() {
       setCapabilities(api.capabilities);
       capabilitiesRef.current = api.capabilities;
       setDirectory(actualDirectory);
-      setRuntime({ profileId: id, harness: info.harness ?? "opencode", state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
+      setRuntime({ profileId: id, instance: info.instance, harness: info.harness ?? "opencode", state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
       if (api.apiVersion === "v1") void readVcs();
       void api.detectCapabilities().then(caps => {
         if (revision !== epoch.current) return;
