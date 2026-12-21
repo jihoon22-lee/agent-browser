@@ -543,3 +543,49 @@ describe('OpenCode v2 runtime support', () => {
     expect(storage.panelBrowserRequest).toBeUndefined();
   });
 });
+
+it("publishes only per-request waiting reasons across harnesses, even if one probe fails", async()=>{
+  storage.panelBrowserRequest=["x","y","z"].map(id=>({...lease(id),profileId:id}));
+  call.mockImplementation(async(method,params)=>{
+    const id=params.profileId;
+    if(id==="x")throw Error("offline");
+    if(method==="runtime.status")return {profileId:id,instance:"instance",harness:id==="y"?"pi":"omp",state:"ready",directory:"/fixture"};
+    if(method==="agent.state")return {
+      questions:[{id:"other",sessionID:"session-other",title:"never store this"},...(id==="y"?[{sessionID:"session-y"}]:[])],
+      permissions:id==="z"?[{sessionID:"session-z"}]:[],
+    };
+    return {};
+  });
+  const publish=vi.fn();
+  const requests=panelRequests(call,()=>true,publish);
+  await expect(requests.attention()).resolves.toEqual({waiting:true,kind:"question"});
+  expect(publish).toHaveBeenLastCalledWith({y:"question",z:"permission"});
+  storage.panelBrowserRequest=[];
+  await requests.attention();
+  expect(publish).toHaveBeenLastCalledWith({});
+});
+
+it.each([["busy",false],["completed",true],["interrupted",true],["gone",true],["unseen",false]] as const)(
+  "reconciles a native %s receipt without loading or restarting a worker",async(delivery,close)=>{
+    const saved={...lease("pi"),createdAt:Date.now()-45000,instance:"run"};
+    storage.panelBrowserRequest=saved;
+    call.mockImplementation(async(method:string)=> {
+      if(method==="runtime.status")return {state:"ready",harness:"pi",instance:"run",profileId:saved.profileId,directory:"/fixture"};
+      if(method==="agent.state")return {delivery};
+      if(method==="request.end")return {};
+      throw Error("Must not resurrect a conversation during background polling");
+    });
+    await panelRequests(call).reconcile();
+    expect(call).toHaveBeenCalledWith("agent.state",expect.objectContaining({sessionId:saved.sessionId,messageID:saved.messageId}));
+    expect(call.mock.calls.some(([key])=>key==="request.end")).toBe(close);
+    expect(storage.panelBrowserRequest).toEqual(close?undefined:saved);
+  }
+);
+
+it("retires a lease when its stdio runtime instance has been replaced",async()=>{
+  storage.panelBrowserRequest={...lease("pi"),instance:"old"};
+  call.mockImplementation(async method=>method==="runtime.status"?{state:"ready",harness:"pi",instance:"new",profileId:"native",directory:"/fixture"}:{});
+  await panelRequests(call).resume();
+  expect(call).toHaveBeenCalledWith("request.end",expect.objectContaining({requestId:"pi",abort:true}));
+  expect(storage.panelBrowserRequest).toBeUndefined();
+});

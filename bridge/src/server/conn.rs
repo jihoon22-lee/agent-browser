@@ -60,6 +60,7 @@ impl Role {
                     | "request.end"
                     | "browser.use"
                     | "profile.list"
+                    | "profile.discover"
                     | "profile.save"
                     | "profile.delete"
                     | "runtime.ensure"
@@ -68,6 +69,18 @@ impl Role {
                     | "doctor.run"
                     | "settings.get"
                     | "settings.set"
+                    | "agent.catalog"
+                    | "agent.sessions"
+                    | "agent.create"
+                    | "agent.rename"
+                    | "agent.remove"
+                    | "agent.select"
+                    | "agent.messages"
+                    | "agent.send"
+                    | "agent.cancel"
+                    | "agent.events"
+                    | "agent.state"
+                    | "agent.reply"
             ),
             Role::Mcp => matches!(
                 method,
@@ -378,6 +391,7 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
                     .stayed_away_since(&orphan_client, conn)
                 {
                     let (aborted, cleared) = orphan_state.ops.abort_client(&orphan_client);
+                    orphan_state.runtime.agents.cancel_ended(&orphan_state.ops);
                     if !aborted.is_empty() || cleared {
                         tracing::info!(client_id = %orphan_client, ops = aborted.len(), cleared_requests = cleared, "reaped orphaned browser state after disconnect");
                         orphan_state.broadcast_status();
@@ -789,6 +803,19 @@ pub(super) fn abort_created_operation(state: &ServerState, operation_id: &str) {
     state.broadcast_status();
 }
 
+// A selected model's name alone does not establish the model that made a
+// coordinate call. Only Pi reports the assistant model and the active call ID.
+fn hidden_for(caller: &router::Caller, hidden: &[String]) -> Vec<String> {
+    let mut names = hidden.to_vec();
+    if caller.runtime_id.as_deref().is_some_and(|id| {
+        crate::runtime::agent::managed(id) && !crate::runtime::agent::pi_proxy(id)
+    }) && !names.iter().any(|s| s == "browser_pointer")
+    {
+        names.push("browser_pointer".into());
+    }
+    names
+}
+
 async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
     use futures_util::{
         future::{AbortHandle, Abortable},
@@ -828,7 +855,7 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                 }
                 if method == "tools.watch" {
                     watching = true;
-                    let reply = Envelope::ok(id, json!({"hidden": *hidden.borrow_and_update()}));
+                    let reply = Envelope::ok(id, json!({"hidden": hidden_for(caller,&hidden.borrow_and_update())}));
                     if !send(ws, &reply).await { break; }
                     continue;
                 }
@@ -872,7 +899,7 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
             }
             changed = hidden.changed(), if watching => {
                 if changed.is_err() { watching = false; continue; }
-                let event = Envelope::evt("tools.changed", json!({"hidden": *hidden.borrow_and_update()}));
+                let event = Envelope::evt("tools.changed", json!({"hidden": hidden_for(caller,&hidden.borrow_and_update())}));
                 if !send(ws, &event).await { break; }
             }
             Some((id, result)) = pending.next(), if !pending.is_empty() => {
@@ -1020,7 +1047,7 @@ async fn serve_extension(
                     Envelope::Res { .. } => state.registry.handle_response(conn, env),
                     Envelope::Req { id, method, params, .. } => {
                         let auth_client = state.registry.client_id_of(conn);
-                        if Role::Extension.allows(&method) && (method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run") {
+                        if Role::Extension.allows(&method) && (method.starts_with("agent.") || method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run") {
                             let Ok(permit) = mgmt_slots.clone().try_acquire_owned() else {
                                 let reply = Envelope::err(id, RpcError::new(ErrorCode::BrowserBusy, Retry::Safe, "Too many concurrent management requests."));
                                 if !send(ws, &reply).await { break; }
@@ -1128,6 +1155,24 @@ async fn extension_request(
     params: &Value,
     authenticated_client: Option<&str>,
 ) -> Envelope {
+    if method.starts_with("agent.") && Role::Extension.allows(method) {
+        let Some(agent) = params["profileId"]
+            .as_str()
+            .and_then(|p| state.runtime.agents.get(p))
+        else {
+            return Envelope::err(
+                id,
+                crate::runtime::profile::invalid("The harness profile is offline"),
+            );
+        };
+        let Some(client) = authenticated_client else {
+            return forbidden(id, method);
+        };
+        return match agent.request(method, params, client, &state.ops).await {
+            Ok(v) => Envelope::ok(id, v),
+            Err(e) => Envelope::err(id, e),
+        };
+    }
     if method.starts_with("profile.")
         || method.starts_with("runtime.")
         || method.starts_with("settings.")
@@ -1254,6 +1299,9 @@ async fn extension_request(
             };
             match result {
                 Ok(operation) => {
+                    if method == "request.end" && params["abort"] == true {
+                        state.runtime.agents.cancel_ended(&state.ops);
+                    }
                     if let Some(op) = operation {
                         state.registry.notify_for(
                             &op.client_id,
@@ -1328,6 +1376,7 @@ async fn extension_request(
         "operation.abort" => {
             let operation_id = params.get("operationId").and_then(Value::as_str);
             let (aborted, cleared_requests) = state.ops.abort_user_with_requests(operation_id);
+            state.runtime.agents.cancel_ended(&state.ops);
             // The closed operation's owner receives cancellation, never a later selection.
             for op in &aborted {
                 state.registry.notify_for(
@@ -1414,6 +1463,7 @@ async fn management_request(
         "settings.get" => state.runtime.settings(),
         "settings.set" => state.runtime.save_settings(params),
         "profile.list" => state.runtime.list(),
+        "profile.discover" => crate::runtime::discovery::discover(params).await,
         "profile.save" => {
             let profile =
                 serde_json::from_value(params.get("profile").cloned().unwrap_or(Value::Null))

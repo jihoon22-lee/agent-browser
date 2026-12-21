@@ -80,3 +80,14 @@ it("transitions QuestionCard between form and choice payloads without violating 
   await act(async () => root.render(createElement(QuestionCard, { request: formReq, onReply, onReplyForm })));
   expect(host.textContent).toContain("폼");
 });
+
+it("explains a one-time OMP permission without persistent OpenCode actions", async () => {
+  const onReply = vi.fn(async () => {});
+  const request = {id:"ask",permission:"echo fixture",onceOnly:true,patterns:["echo fixture"]};
+  await act(async()=>root.render(createElement(PermissionCard,{request,onReply})));
+  expect(host.textContent).not.toContain("OpenCode");
+  expect(host.textContent).not.toContain("규칙 기억");
+  expect(host.textContent).toContain("이번 요청");
+  await act(async()=>host.querySelector<HTMLButtonElement>("button.primary")!.click());
+  expect(onReply).toHaveBeenCalledWith(request,"once");
+});

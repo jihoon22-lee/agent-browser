@@ -5,16 +5,17 @@
 ```text
 Windows Chrome
   └─ Chrome Extension (MV3)
-       ├─ Side Panel ── HTTP + SSE ──> OpenCode serve (v1, Basic 인증)
+       ├─ Side Panel ── HTTP + SSE ──> OpenCode serve (v1/v2, Basic 인증)
        │                               Windows / WSL / 기존 외부 서버
        ├─ Options / Service Worker
        │    ↕ ws://127.0.0.1:4317/extension
        │  browser-bridge.exe serve   (해당 사용자·설정·포트의 상주 프로세스)
        │    ├─ 프로필 저장, 관리 OpenCode 시작·재사용·종료·진단
+       │    ├─ Pi RPC 대화 워커 / OMP ACP 프로필 프로세스 (stdio)
        │    ↕ ws://127.0.0.1:4317/mcp-proxy
-       │  browser-bridge.exe mcp     (OpenCode 연결마다 실행, stdout은 MCP 전용)
+       │  browser-bridge.exe mcp     (하네스 MCP 연결마다 실행, stdout은 MCP 전용)
        │    ↕ MCP stdio
-       │  OpenCode (WSL에서도 interop으로 같은 Windows exe 실행)
+       │  OpenCode / Pi / OMP (WSL에서도 interop으로 같은 Windows exe 실행)
        └─ Content Scripts ── 선택한 작업 탭의 DOM 읽기·조작
 ```
 
@@ -22,15 +23,20 @@ Windows Chrome
 
 | 목적 | 경로와 책임 |
 |---|---|
-| 대화·모델·세션·질문·권한 | Side Panel → OpenCode HTTP API/SSE. OpenCode가 에이전트 실행과 모델 호출을 담당 |
-| 브라우저 도구 | OpenCode → MCP stdio → Bridge mcp → Bridge serve → Extension SW → content script |
-| 실행 환경 | Options/Side Panel → SW → 인증된 Bridge RPC → 저장된 프로필에 따라 OpenCode 관리 |
+| OpenCode 대화와 모델 | Side Panel → OpenCode HTTP API/SSE |
+| Pi·OMP 대화와 모델 | Side Panel → SW → 인증된 Bridge 관리 연결 → Pi RPC 또는 OMP ACP |
+| 브라우저 도구 | 선택한 하네스 → MCP stdio → Bridge mcp → Bridge serve → Extension SW → content script |
+| 실행 환경 | Options/Side Panel → SW → 인증된 Bridge RPC → 저장된 프로필에 따라 하네스 관리 |
 | CLI와 패널 병행 | Bridge `attach --profile` → 같은 관리 OpenCode 서버에 기존 CLI 연결 |
 | 설치·로그인 시작 | PowerShell 설치 스크립트 → 사용자 Startup 바로가기 → Bridge `start` |
 
 Bridge는 LLM을 직접 호출하거나 별도 에이전트 하네스를 구현하지 않는다. Extension은 설정된 loopback Bridge에 접속하며 MCP 서버를 자동 검색하지 않는다. HTTP/SSE 어댑터는 서버 버전에 따라 하나만 고른다. v1(1.18~1.19) 서버에는 non-`/api` 경로만, v2(2.4+) 서버에는 `/api/*` 경로만 쓰고, `/tui/*`와 공유 API는 어느 쪽에서도 쓰지 않는다.
 
 ## 실행 프로필과 프로세스 수명
+
+브라우저가 선택한 프로필의 `harness`가 없으면 OpenCode를 사용한다. [Pi·OMP 실행 계약](harness-compatibility.md)에 stdio 명령, 대화 범위, 프로세스 소유권과 취소 시 처리를 정리했다. Pi와 OMP는 프로필의 실행 파일과 작업 폴더를 사용하며 서버 주소·포트를 받지 않는다. `runtime.ensure`가 제공하는 `instance`가 바뀌면 이전 연결의 요청은 거부된다. 별도 ACP 게이트웨이나 브라우저 엔진은 없다.
+
+### OpenCode 관리 서버
 
 `bridge/src/runtime/`이 Windows, WSL, 외부 서버 프로필을 관리한다. `runtime.json`에는 프로필·기본 프로필 ID·관리 런타임 소유권을 저장한다. 프로필 작업 잠금과 설정 쓰기 잠금은 별도 CLI 프로세스에서도 적용된다. 관리 런타임 기록이 있는 프로필은 먼저 중지한 뒤 수정한다.
 
@@ -77,4 +83,4 @@ Bridge가 종료되어도 관리 OpenCode는 유지되므로 Bridge 재시작·�
 | OpenCode v1(non-`/api`)·v2(`/api/*`) 어댑터를 서버 버전으로 자동 선택 | 설치된 1.18.29·2.4.5 명세 및 handoff 요구사항(2026-12-06 사용자 결정) |
 | Windows exe를 WSL에서 cargo-xwin(msvc)으로 빌드 | Windows용 단일 Bridge 산출물. 실제 Windows 검증은 별도 기록 |
 | 고정 확장 ID `icgmjjcpnaenpfjfoggnaodeaidbnihl` | manifest의 공개 `key`로 압축해제 로드의 Origin 유지. 개인키는 저장하지 않음 |
-| 기존 OpenCode와 설정 사용 | 제품이 OpenCode를 재설치·업그레이드하거나 런타임 의존성을 다운로드하지 않음 |
+| 기존 하네스와 설정 사용 | 제품이 하네스를 재설치·업그레이드하거나 런타임 의존성을 다운로드하지 않음 |

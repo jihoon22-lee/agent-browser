@@ -169,17 +169,21 @@ namespace AgentBrowser.Installer {
             var extra=notices.Where(n=>!String.IsNullOrWhiteSpace(n)).ToList();
             return extra.Count>0?text+"\r\n"+String.Join("\r\n",extra):text;
         }
+        string RuntimeHarness { get { return runtimeHarness.SelectedIndex==1?"pi":runtimeHarness.SelectedIndex==2?"omp":"opencode"; } }
         async Task DiscoverRuntime(string distribution){
             if(discoveringRuntime)return;discoveringRuntime=true;
-            startDistribution.Enabled=false;rediscoverRuntime.Enabled=false;runtimeResult.Text="OpenCode 위치를 확인하고 있습니다…";
+            string harness=RuntimeHarness,label=runtimeHarness.Text;
+            string before=runtimeExecutable.Text;
+            runtimeHarness.Enabled=startDistribution.Enabled=rediscoverRuntime.Enabled=saveRuntime.Enabled=false;
+            runtimeResult.Text=label+" 위치를 확인하고 있습니다…";
             try{
                 var explicitStart=distribution!=null;
                 var name=explicitStart?DistributionToStart(distribution,runtimeDistribution.Items.Cast<object>().Select(i=>i.ToString()),stoppedDistributions):null;
                 if(explicitStart&&name==null){runtimeResult.Fail("켜고 찾을 WSL 배포판 이름을 입력하세요.");return;}
                 var found=await Task.Run(()=>{
-                    if(!explicitStart)return Discovery.Find();
+                    if(!explicitStart)return Discovery.Find(harness);
                     // A stopped distribution may take a while to boot.
-                    var single=new DiscoveryResult();single.Distributions.Add(name);single.OpenCode.AddRange(Discovery.FindWsl(name,null,60000));return single;
+                    var single=new DiscoveryResult();single.Distributions.Add(name);single.OpenCode.AddRange(Discovery.FindWsl(name,null,60000,harness));return single;
                 });
                 if(IsDisposed||Disposing)return;
                 foreach(var d in found.Distributions)if(!runtimeDistribution.Items.Cast<object>().Any(x=>String.Equals(x.ToString(),d,StringComparison.OrdinalIgnoreCase)))runtimeDistribution.Items.Add(d);
@@ -187,10 +191,10 @@ namespace AgentBrowser.Installer {
                 else stoppedDistributions.RemoveAll(d=>String.Equals(d,name,StringComparison.OrdinalIgnoreCase));
                 if(explicitStart)runtimeDistribution.Text=name;
                 runtimeCandidates.Items.Clear();foreach(var c in found.OpenCode)runtimeCandidates.Items.Add(c);
-                if(runtimeCandidates.Items.Count>0)runtimeCandidates.SelectedIndex=0;
-                runtimeResult.Text=DiscoveryMessage(runtimeCandidates.Items.Count,found.Notices);
+                if(runtimeCandidates.Items.Count>0&&runtimeExecutable.Text==before)runtimeCandidates.SelectedIndex=0;
+                runtimeResult.Text=DiscoveryMessage(runtimeCandidates.Items.Count,found.Notices).Replace("OpenCode",label);
             }catch(Exception error){if(!IsDisposed&&!Disposing)runtimeResult.Fail(Friendly.Message(error));}
-            finally{discoveringRuntime=false;if(!IsDisposed&&!Disposing){rediscoverRuntime.Enabled=true;SyncRuntimeMode();}}
+            finally{discoveringRuntime=false;if(!IsDisposed&&!Disposing){runtimeHarness.Enabled=rediscoverRuntime.Enabled=saveRuntime.Enabled=true;SyncRuntimeMode();}}
         }
         void UseRuntimeCandidate(){
             var c=runtimeCandidates.SelectedItem as OpenCodeCandidate;if(c==null)return;
@@ -203,17 +207,17 @@ namespace AgentBrowser.Installer {
             return chosen!=null&&kind=="wsl"&&chosen.Kind=="wsl"&&chosen.Executable==executable&&String.Equals(chosen.Distribution,distribution,StringComparison.OrdinalIgnoreCase)?chosen.User:null;
         }
         async Task SaveRuntime(){
-            if(working)return;working=true;cancellation=new CancellationTokenSource();var token=cancellation.Token;saveRuntime.Enabled=false;prepare.Enabled=false;back.Enabled=false;runtimeResult.Text="실행 환경을 확인하고 있습니다…";
+            if(working)return;working=true;cancellation=new CancellationTokenSource();var token=cancellation.Token;runtimeHarness.Enabled=saveRuntime.Enabled=rediscoverRuntime.Enabled=false;prepare.Enabled=false;back.Enabled=false;runtimeResult.Text="실행 환경을 확인하고 있습니다…";
             try{
                 string selectedFolder=folder.Text;
                 var chosen=runtimeCandidates.SelectedItem as OpenCodeCandidate;
-                var candidate=new OpenCodeCandidate{Kind=runtimeKind.SelectedIndex==1?"wsl":"windows",Distribution=runtimeDistribution.Text.Trim(),Executable=runtimeExecutable.Text.Trim()};
+                var candidate=new OpenCodeCandidate{Harness=RuntimeHarness,Kind=runtimeKind.SelectedIndex==1?"wsl":"windows",Distribution=runtimeDistribution.Text.Trim(),Executable=runtimeExecutable.Text.Trim()};
                 candidate.User=RuntimeUser(chosen,candidate.Kind,candidate.Distribution,candidate.Executable);
                 string directory=runtimeDirectory.Text.Trim();
                 var state=await Task.Run(()=>Verified(selectedFolder),token);
                 if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 bool replace=savedRuntimeId!=null,save=true;
-                string id=savedRuntimeId,name=candidate.Kind=="wsl"?"OpenCode ("+candidate.Distribution+")":"OpenCode (Windows)";
+                string id=savedRuntimeId,name=candidate.Label+" ("+(candidate.Kind=="wsl"?candidate.Distribution:"Windows")+")";
                 if(id==null) {
                     // An earlier wizard run may have saved this same runtime: reuse it instead of adding another.
                     var listed=await Task.Run(()=>NativeIO.Json.Deserialize<Dictionary<string,object>>(BridgeControl.Invoke(state,new[]{"profile","list","--json"})),token);
@@ -234,13 +238,13 @@ namespace AgentBrowser.Installer {
                 await RefreshSavedProfiles();
                 if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 if(Has(args,"--no-runtime-start")){runtimeResult.Text="✓ 저장했습니다. (시작 확인 생략)";return;}
-                runtimeResult.Text="저장했습니다. OpenCode를 시작해 브라우저 연결을 확인하고 있습니다… (최대 2분 30초)";
+                runtimeResult.Text="저장했습니다. 실행 환경을 확인하고 있습니다… (최대 2분 30초)";
                 string started=await Task.Run(()=>ManagedProfile.Start(state,id),token);
                 if(IsDisposed||Disposing||token.IsCancellationRequested)return;
                 if(started.StartsWith("✓"))runtimeResult.Text=started;else runtimeResult.Fail(started);
             }catch(OperationCanceledException){if(!IsDisposed&&!Disposing)runtimeResult.Text="확인을 취소했습니다.";}
             catch(Exception error){if(!IsDisposed&&!Disposing)runtimeResult.Fail(Friendly.Message(error));}
-            finally{working=false;var cts=cancellation;cancellation=null;if(cts!=null)cts.Dispose();if(!IsDisposed&&!Disposing){saveRuntime.Enabled=true;prepare.Enabled=true;back.Enabled=true;}}
+            finally{working=false;var cts=cancellation;cancellation=null;if(cts!=null)cts.Dispose();if(!IsDisposed&&!Disposing){runtimeHarness.Enabled=saveRuntime.Enabled=rediscoverRuntime.Enabled=true;prepare.Enabled=true;back.Enabled=true;}}
         }
         void LoadState(){
             manage.Enabled=false;

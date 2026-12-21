@@ -1,0 +1,9 @@
+# Keep this session's Chrome tools callable by name and bound to its own proxy.
+tools:
+  commands: false
+browser:
+  enabled: false
+mcp:
+  shared: false
+  evalNamespaces: false
+  acpServers: []

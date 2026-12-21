@@ -1,7 +1,6 @@
 # AgentBrowser
 
-기존 OpenCode(v1·v2) 에이전트로 Windows Chrome을 읽고 조작하고, Chrome 사이드 패널에서 작업을 지시·확인·중단하는 도구입니다.
-Windows 네이티브와 WSL OpenCode 모두 같은 Windows Bridge를 사용합니다.
+Windows Chrome에서 **OpenCode, Pi, OMP**에 작업을 맡기고 사이드 패널에서 결과를 확인하거나 중단할 수 있습니다. 지금 쓰는 Chrome 탭과 기존 로그인 환경을 그대로 사용합니다. Windows와 WSL의 에이전트를 같은 Windows Bridge에 연결합니다.
 
 ## 처음 사용하기
 
@@ -12,7 +11,7 @@ Windows 네이티브와 WSL OpenCode 모두 같은 Windows Bridge를 사용합�
 
 설치만 마쳤다면 **Chrome 확장 로드 → 토큰 페어링 → 패널의 실행 환경 선택 → 새 세션** 순서로 진행합니다.
 실행할 버튼과 명령은 [설치·첫 연결 안내](README-install.md)와 [사용 안내](docs/user-guide.md)에 있습니다.
-기존 OpenCode 설치는 필요하지만 Node.js·Rust·Python은 제품 실행에 필요하지 않습니다.
+세 하네스 중 하나를 설치하고 해당 CLI에서 먼저 모델과 인증을 설정하세요. Pi 또는 OMP만 있어도 됩니다. AgentBrowser 자체에는 별도 Node.js·Rust·Python 설치가 필요하지 않습니다.
 
 | 필요한 정보 | 문서 |
 |---|---|
@@ -25,17 +24,17 @@ Windows 네이티브와 WSL OpenCode 모두 같은 Windows Bridge를 사용합�
 
 ## 지원 범위
 
-- Windows x64 Bridge, Chrome MV3 확장, 기존 OpenCode v1(1.18~1.19) 또는 v2(2.4+). 서버 버전을 감지해 맞는 API를 씁니다. Windows와 WSL에서 **1.18.29**, **2.5.1**, **2.6.3**의 API와 스트리밍을 확인했습니다.
+- Windows x64 Bridge와 Chrome MV3 확장. OpenCode v2(2.4+), Pi 1.10.0(RPC), OMP 19.8.0(ACP)을 주력으로 지원합니다. OpenCode v1(1.18~1.19)과 기존 프로필은 유지합니다. 외부 서버와 CLI 연결은 OpenCode 전용입니다.
 - 탭·페이지 읽기/조작, 작업 탭 고정, 중단과 타임라인, Windows/WSL 자동 실행.
 - ARIA 선택 항목 조작, 가린 창의 닫기 후보 안내, 새 문구·요소·필드 상태로 완료 확인 및 중단된 작업의 수동 재개.
 - 선택 요소로 커맨드·스킬 초안 작성, 여러 탭의 표를 CSV·Markdown으로 저장, 집계한 진단 정보 내보내기.
 - [제출·삭제 클릭 전 확인](docs/user-guide.md#제출삭제-클릭-전-확인하기)을 설정 또는 패널에서 켤 수 있습니다. 기본값은 꺼짐입니다.
-- 세션·모델·에이전트·스트리밍, 질문·권한, 파일/브라우저 참조, 사용량·압축·diff·내보내기.
+- 같은 Chrome에서 하네스를 섞어 최대 4개 대화를 서로 다른 탭에서 진행합니다. Pi·OMP는 AgentBrowser가 만든 대화만 관리하고 목록에서 지워도 원본은 보존합니다. 압축·파일 변경·자동화 등은 해당 기능이 있는 OpenCode에서 표시합니다.
 - 사용자 영역 설치, Startup 등록, 수동 업데이트와 소유 파일·프로세스만 제거.
 
 현재는 시험 배포입니다. 결정적 브라우저·API·설치 검증과 실제 모델 판단은 구분합니다.
-실제 모델 작업 수행과 배포 대상 환경은 사용자 검증 대상으로 남아 있습니다. 닫힌 Shadow DOM·canvas 내부·OS 대화상자·대화형 터미널은 지원하지 않습니다.
-세부 호환성은 [OpenCode v1 지원표](docs/opencode-v1-compatibility.md)와 [OpenCode v2 지원표](docs/opencode-v2-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
+실제 모델 작업 수행과 배포 대상 환경은 사용자 검증 대상으로 남아 있습니다. 닫힌 Shadow DOM·canvas 내부의 DOM 탐색, OS 대화상자, 대화형 터미널은 지원하지 않습니다. 이미지와 실제 도구 호출을 확인한 OpenCode·Pi에서는 조건부로 좌표 입력이 가능합니다.
+세부 호환성은 [Pi·OMP 지원표](docs/harness-compatibility.md), [OpenCode v1 지원표](docs/opencode-v1-compatibility.md)와 [OpenCode v2 지원표](docs/opencode-v2-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
 
 ## 개발·검증·배포
 

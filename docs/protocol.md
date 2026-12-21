@@ -67,7 +67,7 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set` |
+| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.discover`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록 |
 | Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` |
 | serve → Extension | `browser.*` 명령(`browser.click` 등) |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
@@ -105,6 +105,7 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 | 메서드 | params | 성공 result |
 |---|---|---|
+| `profile.discover` | `{harness,kind,distribution?,user?}` | Windows 또는 명시한 WSL 배포판에서 해당 CLI 경로 목록 `{executables:string[]}`. 사용자가 검색을 눌렀을 때만 요청한다. 후보를 실행하거나 설정을 저장하지 않는다. |
 | `profile.list` | `{}` | `{profiles:[프로필 요약...], defaultProfileId}` |
 | `profile.save` | `{profile:프로필, makeDefault?:boolean}` | `{profile:프로필 요약}` |
 | `profile.delete` | `{profileId:string}` | `{deleted:true}` |
@@ -113,7 +114,8 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 | 필드 | 의미 |
 |---|---|
-| `executable` | 관리 Windows/WSL OpenCode의 절대 경로. Windows는 `.cmd` 런처도 지원 |
+| `harness` | `opencode`(생략 시 기본), `pi`, `omp`. 외부 서버는 OpenCode 전용 |
+| `executable` | 관리 Windows/WSL 하네스의 절대 경로. Windows는 `.cmd`·`.bat` 런처도 지원 |
 | `distribution`, `user` | WSL 배포판과 선택적 사용자. WSL은 배포판을 명시 |
 | `directory` | 서버에 전달할 작업 경로. 관리 프로필은 해당 OS의 절대 경로 |
 | `env` | 관리 프로세스에 전달할 환경변수 객체. 소유권·서버 인증·WSLENV 예약 키는 거부 |
@@ -145,6 +147,27 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 `doctor.run` 결과는 `{ok:boolean, checks:[...]}`다. 각 check는 `id`, `status`(`ok`/`warning`/`error`), `message`와 필요하면 `profileId`를 가진다. `ok`는 오류가 없다는 뜻이며 경고까지 모두 해소되었다는 뜻은 아니다. 진단은 OpenCode 서버를 새로 시작하거나 모델 요청을 보내지 않는다. 모델 목록 조회와 추론 성공을 구분하며 `inferenceTested:false`를 표시한다.
 
 제품 제거용 `runtime stop-all --json`과 복구용 `runtime start --profile`은 로컬 CLI 명령이며 WebSocket 메서드가 아니다. 전자는 `stoppedProfiles`, `skippedExternal`, `errors`를 출력하고 실패 항목이 있으면 비정상 종료한다. 설치 스크립트는 실제 중지된 프로필만 rollback 대상으로 사용한다.
+
+## Pi·OMP 관리 연결 (v0.10.0)
+
+`runtime.ensure`와 연결을 요청한 `runtime.status`는 Pi·OMP에 `profileId`, `harness`, `directory`, `version`, `state`, `owned`, 실행마다 새로 만든 `instance`를 반환한다. 서버 URL·HTTP 인증·OpenCode API 버전은 없다. 외부 서버나 HTTP 필드는 허용하지 않는다. 기존 OpenCode 프로필은 읽을 때 기본값을 적용하고 프로필 목록에는 종류를 표시한다.
+
+아래 메서드는 인증된 Extension의 내부 화면만 부른다. 모든 요청에 `profileId`와 `instance`가 필요하다. 대화 대상은 이 프로필과 작업 폴더에서 Bridge가 발급한 `sessionId`로 지정한다. Native ID나 다른 프로그램에서 만든 대화 ID를 인수로 받지 않는다.
+
+| 메서드 | 동작 |
+|---|---|
+| `agent.catalog` | 모델·추론 단계와 모드. 주소·키·헤더는 제외 |
+| `agent.sessions`, `agent.create` | 최근 대화순 목록과 생성. 선택한 `title`·`model`·`agent`를 생성 시 적용 |
+| `agent.rename`, `agent.remove` | `title` 변경, 목록에서 제거. 외부 원본을 삭제하지 않음 |
+| `agent.select`, `agent.messages` | 모델·모드 변경, 현재 대화의 메시지와 도구 이력 조회 |
+| `agent.send` | `requestId`·`messageID`·`text`·`instructions`와 선택 모델·이미지. 같은 Chrome의 해당 요청에만 허용. [예제](../protocol/fixtures/req-agent-send.json) |
+| `agent.cancel` | 해당 세션의 후속 브라우저 작업을 차단하고 Pi abort 또는 ACP 취소 전달 |
+| `agent.state`, `agent.events` | 실행·질문·권한 상태. events는 `after`가 최신 seq와 같으면 변경 또는 5초까지 대기하고 [현재 상태](../protocol/fixtures/res-agent-events.json) 반환. 재연결 시 재조회 |
+| `agent.reply` | 같은 세션의 `questionId`에 `answer` 1회. 브라우저 작업은 `{confirm:true}`만 허용 |
+
+Pi 워커와 OMP의 각 ACP 세션에 서로 다른 MCP 실행 ID를 부여한다. 모델이 전달한 세션 식별자에 의존하지 않는다. 브라우저 승인 대기는 최대 40초다. 대화·요청·조작·실제 페이지가 같아야 승인에 따른 1회 실행이 가능하다. Pi는 assistant의 실제 공급자·모델과 이미지 입력 지원, 단일 좌표 도구 호출 ID와 인수를 대조한다. 실행 시작부터 종료 전까지만 일치하는 호출을 허용한다. 확장도 기존 요청·메시지·실행 중인 도구·탭·일회용 캡처를 재확인한다. OMP ACP에는 해당 호출의 모델 근거가 없어 좌표 도구를 목록과 실행 양쪽에서 차단한다.
+
+Bridge의 세션 색인에는 대화 식별자와 표시 정보, 최근 100개 패널 메시지 ID의 완료 여부가 있다. 프롬프트 본문과 도구 결과는 하네스가 저장하는 원본을 다시 읽는다. 종료 신호·연결 끊김·오류로 완료를 확인하지 못한 메시지는 복원 후에도 경고를 표시한다. 세션당 최근 100개 요청과 응답을 패널에 표시한다. 목록에서 제거해도 하네스가 저장한 파일은 유지한다.
 
 ## OpenCode HTTP/SSE와의 구분
 

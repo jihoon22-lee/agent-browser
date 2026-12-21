@@ -9,6 +9,8 @@ using Microsoft.Win32;
 
 namespace AgentBrowser.Installer {
     internal sealed class OpenCodeCandidate {
+        public string Harness="opencode";
+        public string Label {get {return Harness=="pi"?"Pi":Harness=="omp"?"OMP":"OpenCode";}}
         public string Kind, Distribution, User, Home, Executable, Version;public string Error=null;
         public readonly List<string> Settings = new List<string>();
         public override string ToString() { return (Kind=="wsl" ? "WSL · "+Distribution+" · "+User : "Windows")+" · "+Executable; }
@@ -66,19 +68,22 @@ namespace AgentBrowser.Installer {
             }
             return result;
         }
-        public static DiscoveryResult Find() {
+        public static DiscoveryResult Find() {return Find("opencode");}
+        public static DiscoveryResult Find(string harness) {
             var result=InstalledPaths();
             var candidates=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            candidates.Add(Path.Combine(home,@".opencode\bin\opencode.exe"));
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Programs\opencode\opencode.exe"));
+            if(harness!="opencode"&&harness!="pi"&&harness!="omp")throw new ArgumentException("Unknown harness");
+            foreach(var relative in new[]{@"."+harness+@"\bin",@".local\bin",@".bun\bin",@"AppData\Roaming\npm"})
+                foreach(var suffix in new[]{".exe",".cmd",".bat"})candidates.Add(Path.Combine(home,relative,harness+suffix));
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs",harness,harness+".exe"));
             foreach(var directory in (Environment.GetEnvironmentVariable("PATH")??"").Split(';')) {
                 if(String.IsNullOrWhiteSpace(directory)) continue;
-                try { foreach(var name in new [] {"opencode.exe","opencode.cmd","opencode.bat"}) candidates.Add(Path.Combine(directory.Trim('"'),name)); } catch(ArgumentException) { }
+                try { foreach(var name in new [] {harness+".exe",harness+".cmd",harness+".bat"}) candidates.Add(Path.Combine(directory.Trim('"'),name)); } catch(ArgumentException) { }
             }
             foreach(var executable in candidates) if(IsPlainLocalPath(executable,false)) {
-                var candidate=new OpenCodeCandidate { Kind="windows",Home=home,Executable=Path.GetFullPath(executable) };
-                AddConfigFiles(candidate,Path.Combine(home,@".config\opencode"));
+                var candidate=new OpenCodeCandidate { Harness=harness,Kind="windows",Home=home,Executable=Path.GetFullPath(executable) };
+                if(harness=="opencode")AddConfigFiles(candidate,Path.Combine(home,@".config\opencode"));
                 // Enumeration must not execute an unselected PATH candidate.
                 // ManagedProfile.Prepare probes only after the user's Confirm action.
                 result.OpenCode.Add(candidate);
@@ -103,7 +108,7 @@ namespace AgentBrowser.Installer {
                     toProbe.Add(distribution);
                 }
                 if(toProbe.Count>0) {
-                    var probes=toProbe.Select(d=>Task.Run(()=>{try{return new KeyValuePair<List<OpenCodeCandidate>,string>(FindWsl(d,null),null);}catch(Exception error){return new KeyValuePair<List<OpenCodeCandidate>,string>(null,d+": "+error.Message);}})).ToArray();
+                    var probes=toProbe.Select(d=>Task.Run(()=>{try{return new KeyValuePair<List<OpenCodeCandidate>,string>(FindWsl(d,null,15000,harness),null);}catch(Exception error){return new KeyValuePair<List<OpenCodeCandidate>,string>(null,d+": "+error.Message);}})).ToArray();
                     Task.WaitAll(probes);
                     foreach(var probe in probes) {
                         var outcome=probe.Result;
@@ -130,6 +135,16 @@ namespace AgentBrowser.Installer {
                 // a user path into shell syntax, and disables delayed expansion.
                 version=NativeIO.CmdVersion(candidate.Executable);
             } else version=NativeIO.RunChecked(candidate.Executable,new [] {"--version"});
+            if(candidate.Harness!="opencode"){
+                var raw=version.Trim();
+                if(candidate.Harness=="omp"&&raw.StartsWith("omp/"))raw=raw.Substring(4);
+                System.Version parsed;
+                if(!System.Version.TryParse(raw,out parsed)||parsed.Build<0||parsed.Revision>=0||
+                   !(candidate.Harness=="pi"&&parsed.Major==1&&parsed.Minor>=10 ||
+                     candidate.Harness=="omp"&&parsed.Major==19&&parsed.Minor>=8&&version.Trim().StartsWith("omp/")))
+                    throw new IOException(candidate.Label+" 실행 파일과 버전을 확인하세요. Pi 1.10.0 또는 OMP 19.8.0으로 검증했습니다.");
+                candidate.Version=raw;return raw;
+            }
             var match=System.Text.RegularExpressions.Regex.Match(version.Trim(),@"^(?:opencode\s+)?v?([12]\.[0-9A-Za-z.+-]+)$");
             if(!match.Success) throw new IOException("OpenCode v1/v2 실행파일인지 확인하지 못했습니다. nvm·npm으로 설치한 OpenCode라면 로그인 셸 없이 실행할 수 없을 수 있습니다. ~/.opencode/bin/opencode 같은 독립 실행 파일 경로를 사용하세요.");
             version=match.Groups[1].Value;
@@ -143,19 +158,26 @@ printf 'HOME\t%s\n' ""$HOME""
 p=$(command -v opencode || true); [ -z ""$p"" ] || printf 'EXE\t%s\n' ""$p""
 for p in ""$HOME/.opencode/bin/opencode"" ""$HOME/.local/bin/opencode"" ""$HOME/.bun/bin/opencode"" ""$HOME/.npm-global/bin/opencode"" /usr/local/bin/opencode ""$HOME""/.nvm/versions/node/*/bin/opencode; do [ ! -x ""$p"" ] || printf 'EXE\t%s\n' ""$p""; done
 if command -v bash >/dev/null 2>&1; then p=$(bash -lc 'command -v opencode' 2>/dev/null || true); [ -z ""$p"" ] || printf 'EXE\t%s\n' ""$p""; fi
+for h in pi omp; do
+  key=PI; [ ""$h"" != omp ] || key=OMP
+  p=$(command -v ""$h"" || true); [ -z ""$p"" ] || printf '%s\t%s\n' ""$key"" ""$p""
+  for p in ""$HOME/.$h/bin/$h"" ""$HOME/.local/bin/$h"" ""$HOME/.bun/bin/$h"" ""$HOME/.npm-global/bin/$h"" /usr/local/bin/""$h"" ""$HOME""/.nvm/versions/node/*/bin/""$h""; do [ ! -x ""$p"" ] || printf '%s\t%s\n' ""$key"" ""$p""; done
+done
 c=${XDG_CONFIG_HOME:-$HOME/.config}/opencode
 for p in ""$c/opencode.json"" ""$c/opencode.jsonc""; do [ ! -f ""$p"" ] || printf 'CFG\t%s\n' ""$p""; done
 ";
         public static List<OpenCodeCandidate> FindWsl(string distribution,string user) { return FindWsl(distribution,user,15000); }
-        public static List<OpenCodeCandidate> FindWsl(string distribution,string user,int timeout) {
+        public static List<OpenCodeCandidate> FindWsl(string distribution,string user,int timeout) {return FindWsl(distribution,user,timeout,"opencode");}
+        public static List<OpenCodeCandidate> FindWsl(string distribution,string user,int timeout,string harness) {
             var args=new List<string>{"--distribution",distribution};if(!String.IsNullOrEmpty(user)) args.AddRange(new [] {"--user",user});args.AddRange(new [] {"--exec","/bin/sh","-c",WslProbe.Replace("\r\n","\n")});
             var text=NativeIO.RunChecked(NativeIO.WslExe,args,timeout:timeout);
+            string wanted=harness=="opencode"?"EXE":harness.ToUpperInvariant();
             var executables=new HashSet<string>();var configs=new List<string>();string actualUser=null,home=null;
-            foreach(var line in text.Split('\n')) {var parts=line.TrimEnd('\r').Split(new [] {'\t'},2);if(parts.Length!=2) continue;switch(parts[0]) {case "USER":actualUser=parts[1];break;case "HOME":home=parts[1];break;case "EXE":executables.Add(parts[1]);break;case "CFG":configs.Add(parts[1]);break;}}
+            foreach(var line in text.Split('\n')) {var parts=line.TrimEnd('\r').Split(new [] {'\t'},2);if(parts.Length!=2) continue;switch(parts[0]) {case "USER":actualUser=parts[1];break;case "HOME":home=parts[1];break;case "EXE":case "PI":case "OMP":if(parts[0]==wanted&&parts[1].StartsWith("/"))executables.Add(parts[1]);break;case "CFG":if(harness=="opencode")configs.Add(parts[1]);break;}}
             if(String.IsNullOrEmpty(actualUser)||String.IsNullOrEmpty(home)||!home.StartsWith("/")) throw new IOException("WSL 사용자와 홈 경로를 확인하지 못했습니다.");
             var found=new List<OpenCodeCandidate>();
             foreach(var exe in executables) {
-                var item=new OpenCodeCandidate { Kind="wsl",Distribution=distribution,User=actualUser,Home=home,Executable=exe };
+                var item=new OpenCodeCandidate { Harness=harness,Kind="wsl",Distribution=distribution,User=actualUser,Home=home,Executable=exe };
                 foreach(var path in configs) item.Settings.Add(@"\\wsl.localhost\"+distribution+path.Replace('/','\\'));
                 found.Add(item);
             }

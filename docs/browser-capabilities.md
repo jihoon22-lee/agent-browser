@@ -1,5 +1,9 @@
 # 브라우저 작업 지원 범위와 권한
 
+## 하네스별 지원
+
+OpenCode·Pi·OMP 모두 기존 Chrome에서 같은 브라우저 도구를 사용합니다. 여러 대화의 요청 한도와 탭 점유, 신뢰 입력 설정, 업로드 첨부 범위와 다운로드 권한을 공유합니다. Pi는 실제 응답 모델과 현재 도구 호출을 대조한 뒤 좌표 입력을 허용합니다. OMP는 호출별 실행 모델 근거가 없어 좌표 도구가 표시되지 않습니다. 스크린샷, DOM 조작과 PDF 저장은 그대로 지원합니다.
+
 ## 이번 후속 보완의 원인
 
 이전 new 도구는 operationId와 일반 웹페이지의 snapshot을 모두 요구하고 HTTP(S) URL만 받았다. Chrome 새 탭 화면에서는 attach도 거부되어 시작 경로가 막혔다. 실제 MCP→Windows Bridge→확장→Chrome에서 작업 없는 new는 OPERATION_REQUIRED, attach 직후 new는 STALE_ELEMENT로 실패함을 확인했다.
@@ -37,7 +41,7 @@
 | 슬라이더 | `<input type="range">`는 스냅샷에 role `slider`와 현재 값·`min`·`max`(1이 아니면 `step`)로 나오고, browser_fill에 숫자를 주면 그 값으로 맞춘 뒤 input/change 이벤트를 보낸다. `find`로도 지정할 수 있다 | 브라우저나 페이지가 범위·step에 맞춰 다른 값으로 바꾸면 `verified.matches:false`와 실제 값·범위를 알린다. 숫자가 아니면 INVALID_PARAMS. ARIA `role=slider`로 그린 요소는 fill 대상이 아니며 키 입력이나 클릭으로 움직인다 |
 | ARIA 위젯 | `browser_select`로 ARIA 체크박스·라디오·스위치의 `checked` 상태와 목록·콤보 상자의 `option`을 지정한다. 해당 위젯 내부 또는 명시적으로 연결된 목록의 선택지만 사용하고 결과 상태를 검사한다 | 이름이 중복되거나 선택지가 다른 위젯에 속하면 선택하지 않는다. 페이지가 상태를 갱신하지 않으면 성공으로 간주하지 않는다 |
 | 가림 복구 | 가린 창과 실제로 누를 수 있는 후보를 보여 준다. 다른 출처의 iframe도 가린 문서를 유일하게 식별하면 `frameRef`를 포함한 후보를 돌려준다 | 가린 창을 자동으로 닫거나 동의하지 않는다. 위치나 문서가 모호하면 후보를 연결하지 않는다 |
-| 클릭 전 확인 | 옵션을 켜면 제출·삭제 성격의 단일 클릭을 사용자에게 묻는다. 승인은 원래 대상에 한 번만 적용된다 | [OpenCode v2의 확인 지원](user-guide.md#제출삭제-클릭-전-확인하기)이 필요하다. 대상 분류는 휴리스틱이며 키보드·좌표 조작까지 포괄하지 않는다 |
+| 클릭 전 확인 | 옵션을 켜면 제출·삭제 성격의 단일 클릭을 사용자에게 묻는다. 승인은 원래 대상에 한 번만 적용된다 | [OpenCode v2·Pi·OMP의 클릭 확인 지원](user-guide.md#제출삭제-클릭-전-확인하기)이 필요하다. 대상 분류는 휴리스틱이며 키보드·좌표 조작까지 포괄하지 않는다 |
 | select | option value/label(`<select>`에는 필수, `<select multiple>`은 `checked:false`로 개별 해제와 선택 목록 보고 지원), checkbox/radio 원하는 상태. value·label이 정확히 같은 option이 없으면 대소문자·공백·HTML 엔티티(`&amp;` 등)만 다르게 쓴 label, 그다음 그 글자를 온전한 단어로 포함하는 label이 하나뿐일 때(`5`는 `50`에 맞지 않는다) 그 option을 고르고 `verified.label`로 실제 고른 것을 알린다 | 이미 요청한 체크 상태이면 클릭하지 않고 `executed:"no"`를 반환한다. 다중 선택 일괄 배열 API는 없음. disabled option과 불가능한 radio 해제는 거부. 맞는 option이 둘 이상이거나 없으면 고르지 않고, 요청한 글자와 단어가 가장 많이 겹치는 option부터 20개까지(`optionsTotal`과 함께) 알려 준다 |
 | keyboard | Enter/Tab/Escape/Space/Backspace/Delete/Home/End/PageUp/PageDown/화살표와, modifiers(Control·Shift·Alt·Meta)와 함께 영문·숫자 한 글자. 텍스트 칸에서 Control+A 전체 선택, Delete 삭제, Home/End·좌우 화살표 커서 이동(Shift면 선택 확장), Shift+Tab 이전 칸. 키 이름은 대소문자를 가리지 않고 Down·Up·Left·Right·Return·Esc·Del·Spacebar도 받으며, `Shift+Tab`처럼 key에 함께 쓴 수정키는 modifiers로 읽는다 | 그 밖의 조합은 수정키가 표시된 키 이벤트만 보내고 사이트가 처리한다(`defaultAction:"event-only"`). 글자 입력은 browser_fill. 브라우저 단축키·IME 미지원 |
 | screenshot | 작업 탭이 활성일 때 visible PNG | 필요하면 사용자가 작업 탭을 활성화. 신뢰 입력 사용 시 비활성 작업 탭 캡처 가능. 고급 기능에서 전체/영역 지원. OS UI 미지원 |

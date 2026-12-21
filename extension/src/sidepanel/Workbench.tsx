@@ -1,10 +1,13 @@
+import { LocalPromptError } from "../agents/stdio";
+import { harnessName, stdioHarness } from "../agents/harness";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/opencode-v1/capabilities";
 import { selectAttachments } from "../background/uploads";
 import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
 import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
 import { useWorkbench } from "./use-workbench";
-import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, codeOf, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
+import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
@@ -12,7 +15,7 @@ import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
-import { completedRequest, finishRequest, leaseOf, resolveRequestTarget } from './request-target';
+import { completedRequest, finishRequest, leaseOf, resolveRequestTarget, storedLeases, sameLeaseScope, type RequestLease } from './request-target';
 import { ConfirmHighRiskSetting } from "../options/ConfirmHighRiskSetting";
 import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
 import { sessionActivity } from "./browser-activity";
@@ -74,9 +77,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
-  // This conversation's operation. While only one runs it is shown here only before ownership is known for another session.
-  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId)
-    ?? ((operations?.length ?? 0) <= 1 && oldest && wb.operationOwner(oldest.id) === undefined ? oldest : null);
+  const [requests, setRequests] = useState<RequestLease[]>([]);
+  const scopeNow = {profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
+  const belongsElsewhere = (op: Operation) => requests.some(lease =>
+    (!op.sessionId || lease.sessionId === op.sessionId) && !sameLeaseScope(lease, scopeNow));
+  // An unrecognized operation from another profile must not show a handoff
+  // button or become the fallback target for this conversation's Stop.
+  const operation = operations?.find(op => wb.operationOwner(op.id) === wb.sessionId && (!op.sessionId || !belongsElsewhere(op)))
+    ?? ((operations?.length ?? 0) <= 1 && oldest && !belongsElsewhere(oldest) && wb.operationOwner(oldest.id) === undefined ? oldest : null);
   const [requestHeld,setRequestHeld]=useState(false);
   const [stopping,setStopping]=useState(false);
   // This browser's id, so take-over is offered only for an operation it runs.
@@ -94,7 +102,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   useEffect(()=>{
     let active=true,revision=0;
     const scope={profileId:wb.profileId,directory:wb.directory,sessionId:wb.sessionId};
-    const sync=(stored:unknown)=>{if(active)setRequestHeld(!!leaseOf(stored,scope));};
+    const sync=(stored:unknown)=>{if(active){setRequests(storedLeases(stored));setRequestHeld(!!leaseOf(stored,scope));}};
     const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{
       if(area==='local'&&Object.hasOwn(changes,'panelBrowserRequest')){revision++;sync(changes.panelBrowserRequest?.newValue);}
     };
@@ -136,6 +144,9 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     else if (view === "chat") drawerTrigger.current?.focus();
   }, [drawer]);
   useEffect(() => { if (view !== "chat") setDrawer(null); }, [view]);
+  useEffect(()=>{
+    if (view==="sessions" && requests.length) void chrome.runtime.sendMessage({kind:"request-attention"}).catch(()=>{});
+  },[view,requests.length]);
   const [sessionSearch, setSessionSearch] = useState(""), [directory, setDirectory] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; place: "list" | "header" } | null>(null);
   const [artifact, setArtifact] = useState<Data>();
@@ -161,6 +172,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const selectedControls = useRef({ key: "", dirty: false });
   const responding = useRef(new Set<string>()), composeActive = useRef(false), sendLock = useRef<object | undefined>(undefined);
   const submission=useRef<{key:string;cancelled:boolean;requestId?:string;submitted:boolean}|undefined>(undefined);
+  const harness = wb.runtime?.harness ?? wb.profiles.find(p => p.id === wb.profileId)?.harness;
+  const native = stdioHarness(harness), harnessLabel = harnessName(harness);
   const models = useMemo(() => availableModels(wb.catalog), [wb.catalog]);
   const model = models.find(item => `${item.providerID}/${item.id}` === modelKey);
   const messages = wb.state.messages[wb.sessionId] ?? [];
@@ -303,11 +316,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setAgent(currentSession?.agent ?? lastUser?.agent ?? wb.agents.find(item => !item.hidden && ["primary", "all"].includes(item.mode))?.name ?? "");
   }, [wb.sessionId, wb.profileId, currentSession?.id, currentSession?.model, currentSession?.agent, wb.catalog.default, messages.length, models, wb.agents]);
   useEffect(() => {
-    stopHandler.current = async operationId => { const current = wb.captureScope(); const known = await wb.abortKnown(operationId); if (!current()) return; setNotice(known ? "브라우저 작업과 연결된 OpenCode 세션을 중단했습니다." : "브라우저 작업을 중단했습니다. 외부 CLI 세션은 식별할 수 없어 종료하지 않았습니다."); };
+    stopHandler.current = async operationId => { const current = wb.captureScope(); const known = await wb.abortKnown(operationId); if (!current()) return; setNotice(known ? "브라우저 작업과 연결된 대화를 중단했습니다." : "브라우저 작업을 중단했습니다. 외부 CLI 세션은 식별할 수 없어 종료하지 않았습니다."); };
     return () => { stopHandler.current = async () => {}; };
   }, [stopHandler, wb.abortKnown]);
   useEffect(() => { void chrome.storage.local.get("modelFavorites").then(saved => { if (Array.isArray(saved.modelFavorites)) setFavorites(saved.modelFavorites); }).catch(() => {}); }, []);
-  const mention = activeMention(draft);
+  const mention = native ? undefined : activeMention(draft);
   useEffect(() => {
     let active = true; if (mention === undefined || !wb.client.current) { setFiles([]); return; }
     const timer = setTimeout(() => { void wb.client.current!.findFiles(mention, 12).then(next => { if (active) setFiles(next); }).catch(() => { if (active) setFiles([]); }); }, 200);
@@ -360,10 +373,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   }
   const sessionActions = (session: Data, place: "list" | "header"): SessionAction[] => [
     { label: "이름 변경", run: () => setRenaming({ id: session.id, place }) },
-    { label: "전체 분기", run: () => void perform(() => forkSession(undefined, session)) },
+    ...(!native ? [{ label: "전체 분기", run: () => void perform(() => forkSession(undefined, session)) }] : []),
     { label: "JSON 내보내기", run: () => void perform(() => exportSession(session, "json")) },
     { label: "Markdown 내보내기", run: () => void perform(() => exportSession(session, "md")) },
-    { label: "삭제", confirm: "이 세션과 대화 기록을 삭제할까요? 필요하면 먼저 내보내세요.", run: () => void perform(() => deleteSession(session)) },
+    { label: native ? "목록에서 제거" : "삭제", confirm: native ? "목록에서 이 대화를 제거할까요? 하네스의 원본 이력은 유지됩니다." : "이 세션과 대화 기록을 삭제할까요? 필요하면 먼저 내보내세요.", run: () => void perform(() => deleteSession(session)) },
   ];
   async function selectSession(session: Data) { const selection = wb.selectSession(session), current = wb.captureScope(); await selection; if (current()) { onViewChange("chat"); setDrawer(null); } }
   async function selectParent() { if (!currentSession?.parentID) return; const current = wb.captureScope(), parent = wb.knownSessions[currentSession.parentID] ?? await api().getSession(currentSession.parentID); if (current() && parent?.id) await selectSession(parent); }
@@ -440,7 +453,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       const targetPromise = resume ? reviewedTarget(target,resume.review) : resolveRequestTarget(target);
       targetPromise.catch(()=>{});
       const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
-      const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId};
+      const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId,...(native ? {instance:wb.runtime?.instance} : {})};
       const command = isOverride ? null : /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(textToSend.trim());
       let commandList = wb.commands;
       const prepare=async()=>{
@@ -461,6 +474,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       };
       const modelSel = { providerID: model.providerID, modelID: model.id, ...(variant ? { variant } : {}) };
       if (command) {
+        if (native) throw new Error("이 하네스의 슬래시 명령은 패널에서 지원하지 않습니다.");
         if (command[1] === "compact") await compact();
         else {
           // The cached list can predate the server's (v2 fills it asynchronously, `command.updated` may have been missed):
@@ -505,6 +519,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           files: fileParts,
           agents: agentParts,
           instructions,
+          requestId: attempt.requestId,
           model: modelSel,
           ...(agent ? { agent } : {}),
           ...(opts?.metadata ? { metadata: opts.metadata } : {}),
@@ -514,7 +529,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     } catch (error) {
       // Only explicit admission failures prove the mutation was not accepted.
       // Transport failures and 5xx retain the token until completion or Stop.
-      if(attempt.submitted&&error instanceof OpenCodeApiError&&[400,401,403,404,409,422,502].includes(error.status)) {
+      const refused = native
+        ? error instanceof LocalPromptError || ["INVALID_PARAMS","BROWSER_BUSY"].includes(codeOf(error) ?? "")
+        : error instanceof OpenCodeApiError && [400,401,403,404,409,422,502].includes(error.status);
+      if(attempt.submitted && refused) {
         try { await discard(); } catch(cleanup) { if(current())wb.setError(String(cleanup));return; }
       }
       if(!attempt.submitted&&!attempt.cancelled&&chrome.storage.local){
@@ -702,26 +720,34 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     "bridge-offline": { title: "Bridge에 연결할 수 없습니다", body: "Windows에서 Bridge가 실행 중인지 확인하세요. 꺼져 있으면 설치 폴더의 start-bridge.cmd로 시작한 뒤 다시 연결하세요.", tone: "problem" as const, actions: [{ label: "다시 연결", run: reconnectBridge, primary: true }, { label: "설정 열기", run: openOptions }] },
     "bridge-connecting": { title: "Bridge에 연결하는 중…", tone: "waiting" as const },
     loading: { title: "실행 환경을 불러오는 중…", tone: "waiting" as const },
-    "no-profile": { title: "OpenCode 실행 환경을 추가하세요", body: "기존 OpenCode를 실행할 방법(Windows·WSL·실행 중인 서버)을 설정에서 한 번 등록하면 됩니다.", tone: "setup" as const, actions: [{ label: "실행 환경 추가", run: openOptions, primary: true }] },
-    "choose-profile": { title: "실행 환경을 선택하세요", body: "실행 설정에서 사용할 OpenCode 실행 환경을 고르세요.", tone: "setup" as const, actions: [{ label: "실행 설정 열기", run: (trigger: HTMLButtonElement) => openDrawer("environment", trigger), primary: true }] },
-    starting: { title: "OpenCode를 준비하는 중…", body: "처음 시작할 때는 1분 정도 걸릴 수 있습니다.", tone: "waiting" as const },
-    "runtime-failed": { title: "OpenCode에 연결하지 못했습니다", body: "위 안내를 확인한 뒤 다시 시도하세요.", tone: "problem" as const, actions: [{ label: "다시 시도", run: retryRuntime, primary: true }, { label: "설정 열기", run: openOptions }] },
+    "no-profile": { title: "실행 환경을 추가하세요", body: "설정에서 기존 OpenCode, Pi 또는 OMP를 등록하세요.", tone: "setup" as const, actions: [{ label: "실행 환경 추가", run: openOptions, primary: true }] },
+    "choose-profile": { title: "실행 환경을 선택하세요", body: "실행 설정에서 사용할 실행 환경을 고르세요.", tone: "setup" as const, actions: [{ label: "실행 설정 열기", run: (trigger: HTMLButtonElement) => openDrawer("environment", trigger), primary: true }] },
+    starting: { title: harnessLabel + " 연결 준비 중…", body: "처음 시작할 때는 1분 정도 걸릴 수 있습니다.", tone: "waiting" as const },
+    "runtime-failed": { title: harnessLabel + "에 연결하지 못했습니다", body: "위 안내를 확인한 뒤 다시 시도하세요.", tone: "problem" as const, actions: [{ label: "다시 시도", run: retryRuntime, primary: true }, { label: "설정 열기", run: openOptions }] },
     ready: { title: "브라우저에서 바로 시작하세요", body: "페이지를 읽고, 작업을 맡기고, 결과를 이곳에서 확인하세요.", tone: "ready" as const },
   }[stage];
-  const environmentPanel = <section className="workspace-bar"><h3>OpenCode 연결</h3>
-      <label>실행 환경<select value={wb.profileId} disabled={wb.loading} onChange={event => void wb.connect(event.target.value)}><option value="">환경 선택</option>{wb.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {profile.kind}</option>)}</select></label>
-      {wb.profilesLoaded && !wb.profiles.length && <p className="muted">OpenCode 실행 환경이 없습니다. <button onClick={() => void chrome.runtime.openOptionsPage()}>실행 환경 추가</button></p>}
-      {wb.profileId && <ProjectList api={wb.runtime ? wb.client.current : undefined} revision={wb.connectionRevision} currentDirectory={wb.directory} busy={wb.loading} onSwitch={folder => void wb.connect(wb.profileId, folder)} />}
-      {wb.runtime && <details><summary>프로젝트·실행 정보</summary><label>작업 디렉터리<input value={directory} onChange={event => setDirectory(event.target.value)} /></label><button disabled={wb.loading || !directory.trim()} onClick={() => void wb.connect(wb.profileId, directory)}>디렉터리 적용</button><p>{wb.runtime.owned ? "Bridge가 관리하는 실행 서버" : "기존 서버에 연결"} · {wb.runtime.baseUrl}</p>{wb.runtime.attachCommand && <p>대화형 터미널·외부 편집기: <code>{wb.runtime.attachCommand}</code></p>}</details>}
+  const environmentPanel = <section className="workspace-bar"><h3>{harnessLabel} 연결</h3>
+      <label>실행 환경<select value={wb.profileId} disabled={wb.loading} onChange={event => void wb.connect(event.target.value)}><option value="">환경 선택</option>{wb.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {harnessName(profile.harness)} · {profile.kind}</option>)}</select></label>
+      {wb.profilesLoaded && !wb.profiles.length && <p className="muted">등록한 실행 환경이 없습니다. <button onClick={() => void chrome.runtime.openOptionsPage()}>실행 환경 추가</button></p>}
+      {!native && wb.profileId && <ProjectList api={wb.runtime ? wb.client.current : undefined} revision={wb.connectionRevision} currentDirectory={wb.directory} busy={wb.loading} onSwitch={folder => void wb.connect(wb.profileId, folder)} />}
+      {native && wb.runtime && <p className="muted">작업 폴더 · {wb.directory}<br/>프로필의 실행 파일과 폴더는 확장 설정에서 변경할 수 있습니다.</p>}
+      {!native && wb.runtime && <details><summary>프로젝트·실행 정보</summary><label>작업 디렉터리<input value={directory} onChange={event => setDirectory(event.target.value)} /></label><button disabled={wb.loading || !directory.trim()} onClick={() => void wb.connect(wb.profileId, directory)}>디렉터리 적용</button><p>{wb.runtime.owned ? "Bridge가 관리하는 실행 서버" : "기존 서버에 연결"} · {wb.runtime.baseUrl}</p>{wb.runtime.attachCommand && <p>대화형 터미널·외부 편집기: <code>{wb.runtime.attachCommand}</code></p>}</details>}
     </section>;
   const sessionsPanel = <section className="sessions-panel"><div className="view-heading"><div><span className="eyebrow">CONVERSATIONS</span><h2>세션</h2></div><span className="muted">{wb.sessions.length}개</span></div><form className="toolbar" onSubmit={event => { event.preventDefault(); if (wb.connected) void perform(() => wb.refreshSessions(sessionSearch)); }}><input aria-label="세션 검색" value={sessionSearch} onChange={event => setSessionSearch(event.target.value)} placeholder="세션 검색" /><button type="submit" disabled={!wb.connected}>검색</button><button type="button" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 세션</button></form>
-      <p className="muted session-scope">목록과 검색은 상위 세션 기준입니다. 하위 작업이 있는 세션은 화살표로 펼칠 수 있습니다.</p>
+      {requests.length > 0 && <RunningSessions leases={requests} current={scopeNow} profiles={wb.profiles}
+        sessions={wb.knownSessions} disabled={wb.loading} fail={wb.fail}
+        open={async lease => {
+          if (!sameLeaseScope(lease,scopeNow)) await wb.connect(lease.profileId,lease.directory,lease.sessionId);
+          setDrawer(null);
+          onViewChange("chat");
+        }} />}
+      <p className="muted session-scope">{native ? "이 프로필에서 AgentBrowser로 만든 대화만 표시됩니다." : "목록과 검색은 상위 세션 기준입니다. 하위 작업이 있는 세션은 화살표로 펼칠 수 있습니다."}</p>
       <SessionTree key={wb.connectionRevision} sessions={filteredSessions} selectedId={wb.sessionId} statuses={wb.state.statuses} directory={wb.directory} childIndex={wb.childIndex} ensureChildren={wb.ensureChildren} loadChildren={wb.loadChildren} onSelect={onTreeSelect}
         actions={onTreeActions} renamingId={renaming?.place === "list" ? renaming.id : undefined} onRename={onTreeRename} onRenameEnd={onTreeRenameEnd} />
       {wb.hasMoreSessions && <button disabled={wb.sessionsLoading} onClick={() => void perform(wb.loadMoreSessions)}>{wb.sessionsLoading ? "불러오는 중…" : "더 보기"}</button>}
       {currentSession?.parentID && <div className="notice"><strong>현재 하위 세션: {currentSession.title}</strong><button onClick={() => onViewChange("chat")}>대화 열기</button></div>}
     </section>;
-  const capability = `${{ supported: "이미지 입력 지원", unsupported: "이미지 입력 미지원", unknown: "이미지 지원 정보 없음" }[imageSupport(model)]} · ${imageSupport(model) !== "supported" ? "시각 조작: 이미지 모델 필요" : !advancedAvailable() ? "시각 조작: Chrome 125 이상 필요" : !browserFeatures.advanced || !browserFeatures.trusted ? "시각 조작: 고급 기능·신뢰 입력 설정 필요" : model?.capabilities?.toolcall !== true ? "시각 조작: 도구 호출 지원 확인 필요" : "시각 조작 사용 가능"}`;
+  const capability = `${{ supported: "이미지 입력 지원", unsupported: "이미지 입력 미지원", unknown: "이미지 지원 정보 없음" }[imageSupport(model)]} · ${native && !wb.capabilities.pointerEvidence ? "좌표 조작 미지원" : imageSupport(model) !== "supported" ? "시각 조작: 이미지 모델 필요" : !advancedAvailable() ? "시각 조작: Chrome 125 이상 필요" : !browserFeatures.advanced || !browserFeatures.trusted ? "시각 조작: 고급 기능·신뢰 입력 설정 필요" : model?.capabilities?.toolcall !== true ? "시각 조작: 도구 호출 지원 확인 필요" : "시각 조작 사용 가능"}`;
   // Favorites get their own group first; the rest are grouped by provider so the closed select shows only the model name.
   const modelKeyOf = (item: Data) => `${item.providerID}/${item.id}`;
   const modelGroups = useMemo(() => {
@@ -745,13 +771,13 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <div className="composer-selectors">
         <select ref={modelSelect} aria-label="모델" className="model-select" title={model ? `${model.providerName} · ${model.name ?? model.id}\n${capability}\n다음 메시지부터 적용` : "사용할 모델을 선택하세요"} value={modelKey} onChange={event => choose(() => { setModelKey(event.target.value); setVariant(""); })}><option value="">모델 선택</option>{modelGroups.map(([label, items]) => <optgroup key={label} label={label}>{items.map(item => <option key={modelKeyOf(item)} value={modelKeyOf(item)}>{item.name ?? item.id}{label === FAVORITE_MODELS ? ` · ${item.providerName}` : ""}</option>)}</optgroup>)}</select>
         {Object.keys(model?.variants ?? {}).length > 0 && <select aria-label="모델 variant·추론 옵션" title="모델 variant·추론 옵션" value={variant} onChange={event => choose(() => setVariant(event.target.value))}><option value="">추론 기본</option>{Object.keys(model?.variants ?? {}).map(name => <option key={name} value={name}>추론 {name}</option>)}</select>}
-        <select aria-label="에이전트" title="에이전트" value={agent} onChange={event => choose(() => setAgent(event.target.value))}><option value="">기본 에이전트</option>{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>
+        {(!native || wb.agents.length > 0) && <select aria-label={native ? "OMP 모드" : "에이전트"} title={native ? "OMP 모드" : "에이전트"} value={agent} onChange={event => choose(() => setAgent(event.target.value))}>{!native && <option value="">기본 에이전트</option>}{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}
         <button type="button" className="quiet icon-button" aria-label="모델 검색·즐겨찾기" aria-expanded={modelTools} title="모델 검색·즐겨찾기" onClick={() => { if (modelTools) setModelSearch(""); setModelTools(!modelTools); }}>☆</button>
       </div>
       {selectionPending && <p className="composer-apply" role="status">다음 메시지부터 적용</p>}
       {modelTools && <div className="model-search"><input aria-label="모델 검색" placeholder="모델 검색" value={modelSearch} onChange={event => setModelSearch(event.target.value)} /><button type="button" disabled={!modelKey} onClick={() => { const next = favorites.includes(modelKey) ? favorites.filter(key => key !== modelKey) : [...favorites, modelKey]; setFavorites(next); void chrome.storage.local.set({ modelFavorites: next }); }}>{favorites.includes(modelKey) ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button></div>}
       <p className="composer-capability" title={`${capability} · 다음 메시지부터 적용`}>{capability}</p>
-      {!models.length && <p className="composer-warning">이 환경에 연결·설정된 모델이 없습니다. 기존 OpenCode의 provider 설정을 확인하세요.</p>}
+      {!models.length && <p className="composer-warning">이 환경에 연결·설정된 모델이 없습니다. {harnessLabel}의 모델 설정을 확인하세요.</p>}
     </div>;
   const contextRatio = usage.context.tokens !== null && usage.context.limit ? usage.context.tokens / usage.context.limit : 0;
   const mentionSuggestions = useMemo(() => {
@@ -764,7 +790,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return { showTab, showSel, matchedAgents };
   }, [mention, wb.agents, files]);
   const commandSuggestions = useMemo(() => {
-    if (mention !== undefined || !draft.startsWith("/") || /\s/.test(draft)) return null;
+    if (native || mention !== undefined || !draft.startsWith("/") || /\s/.test(draft)) return null;
     const query = draft.slice(1).toLowerCase();
     const descByName = new Map<string, string>(Object.entries(BUILTIN_COMMANDS));
     for (const item of wb.commands) if (typeof item.description === "string" && item.description) descByName.set(item.name, item.description);
@@ -773,7 +799,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       .slice(0, 15)
       .map(name => ({ name, description: descByName.get(name) ?? "" }));
     return matched.length ? matched : null;
-  }, [mention, draft, wb.commands]);
+  }, [native, mention, draft, wb.commands]);
   const activeSuggestionId = mentionSuggestions ? "composer-mention-list" : commandSuggestions ? "composer-command-list" : undefined;
   const conversationPanel = <section className="conversation" aria-label="대화" hidden={drawer !== null}><div className="section-heading">{renaming?.place === "header" && currentSession?.id === renaming.id
         ? <RenameField initial={currentSession.title ?? ""} onSubmit={title => { setRenaming(null); void perform(() => renameSession(currentSession, title)); }} onCancel={() => setRenaming(null)} />
@@ -788,7 +814,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {currentSession?.id && <SessionMenu label="현재 세션 작업" actions={sessionActions(currentSession, "header")} />}</div>
       {currentSession?.parentID && <div className="session-breadcrumb"><button className="quiet" onClick={() => void perform(selectParent)}>상위 세션으로</button><span title={wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}>{wb.knownSessions[currentSession.parentID]?.title ?? "하위 작업 대화"}</span></div>}
       {sessionError && <ErrorNotice message={sessionError} onDismiss={wb.clearSessionError} />}
-      {stage === "runtime-failed" && turns.length > 0 && <div className="notice" role="status">OpenCode와 연결이 끊겼습니다. 대화 내용은 그대로 있습니다. <button onClick={retryRuntime}>다시 시도</button></div>}
+      {stage === "runtime-failed" && turns.length > 0 && <div className="notice" role="status">{harnessLabel} 연결이 끊겼습니다. 대화 내용은 그대로 있습니다. <button onClick={retryRuntime}>다시 시도</button></div>}
       {heldOperation?.paused && <div className="notice" role="status">브라우저를 직접 조작하는 중입니다. 끝나면 [이어서 진행]을 누르세요. 에이전트는 기다립니다.</div>}
       {currentSession?.revert && (wb.apiVersion === "v2" ? (
         <div className="notice revert-staging-banner" role="region" aria-label="되돌리기 미리보기">
@@ -820,7 +846,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       ) : (
         <div className="notice">이전 메시지로 되돌린 상태입니다. 새 메시지를 보내 이어갈 수 있습니다. <button onClick={() => void perform(async () => { await api().unrevertSession(requireSessionId()); await wb.resync(); })}>되돌리기 취소</button></div>
       ))}
-      {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
+      {contextRatio >= 0.75 && wb.sessionId && <div className="notice context-pressure" role="status"><span>컨텍스트 사용량 {Math.round(contextRatio * 100)}%</span>{!native && model && !running && <button type="button" onClick={() => void perform(compact)}>컨텍스트 압축</button>}</div>}
       <div className="viewport-wrap">
       <div className="message-viewport" ref={messageViewport} onScroll={event => {
         if (view !== "chat" || drawer !== null) return;
@@ -838,7 +864,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {!history.cursor && history.ended && <p className="muted history-end">대화의 처음입니다.</p>}
       </div>}
       {turns.map((turn, turnIndex) => <div key={turn.key} className={`turn ${turn.user ? "user" : "assistant"}`}>
-          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
+          {turn.messages.map((message, index) => <MessageCard key={message.info.id} message={message} continued={index > 0} enableA2ui={a2uiEnabled} isStreaming={!turn.user && turnIndex === turns.length - 1 && index === turn.messages.length - 1 && (running || typeof message.info.time?.completed !== "number")} onOpenFile={onOpenFile} canEditHistory={!native} onFork={onFork} onRevert={onRevert} onA2uiAction={onA2uiAction} retryText={message.info.error ? turn.retryText : undefined} onRetry={onRetry} commandLabel={commandLabels.get(message.info.id)} />)}
           {!turn.user && <TurnCopy messages={turn.messages} />}
         </div>)}
       {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
@@ -917,7 +943,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             event.preventDefault();
             void perform(() => addFiles(pasted));
           }}
-          onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder="무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈" rows={2} />
+          onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder={native ? "무엇을 할까요? Shift+Enter 줄바꿈" : "무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈"} rows={2} />
         {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         {commandSuggestions && <div id="composer-command-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="명령 자동완성">{commandSuggestions.map(item => <button type="button" role="option" key={item.name} onClick={() => { setDraft(`/${item.name} `); composer.current?.focus(); }}><span>/{item.name}</span>{item.description && <small className="suggestion-desc">{item.description}</small>}</button>)}</div>}
         {modelsPanel}
@@ -974,7 +1000,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       sessionTokens={sessionTokens}
       liveSessionCost={liveSessionCost}
       usageLimits={wb.usageLimits}
-      canCompact={Boolean(model && wb.sessionId && !running)}
+      canCompact={Boolean(!native && model && wb.sessionId && !running)}
       onCompact={() => void perform(compact)}
     />
   );
@@ -1032,7 +1058,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     : null;
   // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
   // mounted across a reconnect (another project folder), which drops only its preview.
-  const saveAsPanel = wb.profileId ? <SaveAsPanel pickRef={savePick} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
+  const saveAsPanel = wb.profileId && wb.apiVersion ? <SaveAsPanel pickRef={savePick} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
@@ -1042,8 +1068,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <button type="button" onClick={() => { setDraft("현재 페이지의 핵심 정보를 A2UI 대시보드와 비교 표로 정리해줘"); setDrawer(null); composer.current?.focus(); }}>예시 요청 채우기</button>
     </div>
   </details>;
-  return <div className="workbench" aria-label="OpenCode 작업 공간" hidden={view === "browser"}>
-    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `OpenCode ${wb.runtime?.version ?? ""} 연결됨` : "OpenCode 연결 대기"}</span></div></div>
+  return <div className="workbench" aria-label={harnessLabel+" 작업 공간"} hidden={view === "browser"}>
+    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}</span></div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
@@ -1051,7 +1077,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<ConfirmHighRiskSetting panel />{a2uiPanel}{usagePanel}{savedPermissionsPanel}{tasksPanel}{commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<ConfirmHighRiskSetting panel />{a2uiPanel}{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
       </aside>
     </div>

@@ -31,3 +31,10 @@ $result=ConvertTo-SafeDiagnostic $fixture '0.0.0'
 if($result.checks[4].reason -ne 'PROFILE_OPERATION_IN_PROGRESS'){throw 'Diagnostic report dropped the in-progress operation reason'}
 if($result.checks[5].reason -ne 'unknown'){throw 'Diagnostic report kept an unapproved reason code'}
 Write-Output 'PASS in-progress operation reason is retained while unapproved reasons stay unknown'
+
+$fixture.checks += @(
+    [pscustomobject]@{id='harness';harness='omp';profileId=$private;status='ok';version='19.8.0'},
+    [pscustomobject]@{id='harness';harness=$private;profileId=$private;status='error';version=$private}
+)
+$result=ConvertTo-SafeDiagnostic $fixture '0.0.0'
+if($result.checks[-2].check -cne 'harness' -or $result.checks[-2].harness -cne 'omp' -or ($result|ConvertTo-Json -Depth 8).Contains($private)){throw 'Only recognized harness names may be exported'}

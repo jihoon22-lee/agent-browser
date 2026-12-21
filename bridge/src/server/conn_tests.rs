@@ -128,3 +128,53 @@ async fn pending_begins_does_not_abort_live_task_before_finish() {
     assert!(!pending.is_current("req-1", "rpc-1"));
     task.abort();
 }
+
+#[test]
+fn harness_control_is_extension_only() {
+    for name in [
+        "catalog", "sessions", "create", "rename", "remove", "select", "messages", "send",
+        "cancel", "events", "state", "reply",
+    ] {
+        let method = format!("agent.{name}");
+        assert!(Role::Extension.allows(&method), "{method}");
+        assert!(!Role::Mcp.allows(&method), "{method}");
+    }
+    assert!(!Role::Extension.allows("agent.exec"));
+}
+
+#[tokio::test]
+async fn expired_agent_cannot_reuse_a_panel_request_or_start_an_unrelated_operation() {
+    let home = tempfile::tempdir().unwrap();
+    let state = ServerState::new(
+        home.path().into(),
+        config::load_or_init(home.path()).unwrap(),
+    );
+    let caller = router::Caller {
+        runtime_id: Some("ab-agent-expired".into()),
+        session: Some("ses_1".into()),
+        ..Default::default()
+    };
+    let result =
+        router::call_tool_as(&state, &caller, "browser_tabs", json!({"action":"new"})).await;
+    assert_eq!(result.error.unwrap().code, ErrorCode::OperationInvalid);
+}
+
+#[test]
+fn native_tools_with_no_verified_vision_never_include_pointer() {
+    for initial in [
+        vec![],
+        vec!["browser_dialog".into()],
+        vec!["browser_pointer".into()],
+    ] {
+        let caller = router::Caller {
+            runtime_id: Some("ab-agent-launch".into()),
+            ..Default::default()
+        };
+        let hidden = hidden_for(&caller, &initial);
+        assert_eq!(
+            hidden.iter().filter(|s| **s == "browser_pointer").count(),
+            1
+        );
+        assert_eq!(hidden_for(&router::Caller::default(), &initial), initial);
+    }
+}

@@ -1450,3 +1450,21 @@ it("shows local browser counts and distinguishes the loaded scope from session t
   expect(card?.textContent).toContain("토큰");
   expect(card?.textContent).not.toMatch(/old-value|미리 보기 전용/);
 });
+
+it("opens another running conversation and stops only a specific saved request",async()=>{
+  twoProfiles();
+  const other={profileId:"second",directory:"/fixture",sessionId:"ses-one",requestId:"held-by-second",messageId:"msg-other"};
+  const local=chrome.storage.local.get as ReturnType<typeof vi.fn>,original=local.getMockImplementation() as ()=>Promise<Record<string,unknown>>;
+  local.mockImplementation(async()=>({...await original(),panelBrowserRequest:other}));
+  const changed=new Set<(changes:any,area:string)=>void>();
+  (chrome.storage as any).onChanged={addListener:(fn:any)=>changed.add(fn),removeListener:(fn:any)=>changed.delete(fn)};
+  await render();
+  await act(async()=>{for(const fn of changed)fn({panelRequestAttention:{newValue:{"held-by-second":"permission"}}},"session");});
+  const running=host.querySelector<HTMLElement>('[aria-label="진행 중인 대화"]')!;
+  expect(running?.textContent).toContain("둘째 환경");
+  expect(running.textContent).toContain("권한 확인");
+  await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="중단"]')!.click());
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({kind:"request-cancel",scope:expect.objectContaining({requestId:other.requestId,profileId:"second",sessionId:other.sessionId})});
+  await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="열기"]')!.click());
+  expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({method:"runtime.ensure",params:{profileId:"second"}}));
+});

@@ -28,6 +28,17 @@ namespace AgentBrowser.Installer {
    // An exception on the UI thread must fail its case, not wait in a dialog nobody will click.
    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
    string fixture=args[0],package=args[1];InstallerEngine.PrivateDirectory(fixture);
+   Case("runtime picker supports Pi and OMP and isolates their profile identity",()=>{
+    using(var form=new SetupForm(new[]{"--no-discover","--no-browser-launch"})){
+     var harness=Field<ComboBox>(form,"RuntimeHarness");
+     Assert(harness.Items.Cast<object>().Select(x=>x.ToString()).SequenceEqual(new[]{"OpenCode","Pi","OMP"}),"missing harness options");
+     var exe=Field<TextBox>(form,"RuntimeExecutable");
+     exe.Text="C:\\Tools\\opencode.exe";harness.SelectedIndex=1;
+     Assert(exe.Text=="","old executable carried over to Pi");
+     var summary=Json("{\"profiles\":[{\"id\":\"pi\",\"harness\":\"pi\",\"kind\":\"windows\",\"executable\":\"C:\\\\Tools\\\\a.exe\",\"directory\":\"C:\\\\Work\"}]}");
+     Assert(ManagedProfile.FindSame(summary,new OpenCodeCandidate{Kind="windows",Executable=@"C:\Tools\a.exe"},@"C:\Work")==null,"a Pi profile was reused as OpenCode");
+    }
+   });
    Case("installer errors are shown in Korean with the next action",()=>{
     var text=Friendly.Message(new IOException("Installation ownership marker is invalid."));
     Assert(text.Contains("설치 기록")&&text.Contains("다른 폴더"),text);
@@ -78,6 +89,28 @@ namespace AgentBrowser.Installer {
      form.Close();
     }}finally{Uninstall(root);}
    });
+   Case("Pi and OMP can be saved on the same page without OpenCode",()=>{
+    string root=Path.Combine(fixture,"harness-runtime");
+    try{using(var form=new SetupForm(new[]{"--no-discover","--no-startup","--no-runtime-start","--no-browser-launch","--install-dir",root,"--package-dir",package,"--port",FreePort()})){
+     form.Show();SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());Click(form,"Preview");Invoke(form,"Prepare");Invoke(form,"Apply");
+     Invoke(form,"PreparePairing");Click(form,"Preview");
+     foreach(int index in new[]{1,2,1}){
+      string cmd=Path.Combine(fixture,index==1?"pi.cmd":"omp.cmd");
+      File.WriteAllText(cmd,index==1?"@echo 1.10.0\r\n":"@echo omp/19.8.0\r\n");
+      Field<ComboBox>(form,"RuntimeHarness").SelectedIndex=index;
+      Field<ComboBox>(form,"RuntimeKind").SelectedIndex=0;
+      Field<TextBox>(form,"RuntimeExecutable").Text=cmd;
+      Field<TextBox>(form,"RuntimeDirectory").Text=fixture;
+      Invoke(form,"SaveRuntime");
+      var result=Field<TextBox>(form,"RuntimeResult").Text;
+      Assert(result.Contains("저장했습니다"),result);
+     }
+     var listed=Json(BridgeControl.Invoke(InstallerEngine.State(root),new[]{"profile","list","--json"}));
+     var names=((System.Collections.IEnumerable)listed["profiles"]).OfType<System.Collections.Generic.Dictionary<string,object>>().Select(p=>(string)p["harness"]).OrderBy(x=>x);
+     Assert(names.SequenceEqual(new[]{"omp","pi"}),"switching harness dropped or duplicated a profile");
+     form.Close();
+    }}finally{Uninstall(root);}
+   });
    Case("saved runtime appears in the Bridge profile list and on the page",()=>{
     string root=Path.Combine(fixture,"inline-runtime"),fake=Path.Combine(fixture,"fake-opencode");Directory.CreateDirectory(fake);
     string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho 1.18.29\r\n");
@@ -119,6 +152,15 @@ namespace AgentBrowser.Installer {
     }
     var summary=NativeIO.Json.Deserialize<System.Collections.Generic.Dictionary<string,object>>("{\"profiles\":[{\"id\":\"mine\",\"name\":\"Mine\",\"kind\":\"wsl\",\"distribution\":\"Ubuntu\",\"executable\":\"/opt/opencode\",\"directory\":\"/srv/work\",\"envKeys\":[\"HTTPS_PROXY\"]}]}");
     var wslCandidate=new OpenCodeCandidate{Kind="wsl",Distribution="ubuntu",Executable="/opt/opencode"};
+    var install=InstallerEngine.State(root);
+    var activePath=Path.Combine(install.DataDir,"agents","active.lock");
+    Directory.CreateDirectory(Path.GetDirectoryName(activePath));
+    using(var active=new FileStream(activePath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.ReadWrite)){
+     bool blocked=false;try{Uninstall(root);}catch(IOException ex){blocked=ex.Message.Contains("Pi");}
+     Assert(blocked&&InstallerEngine.State(root)!=null,"an active prompt must prevent uninstallation");
+    }
+    var differentUser=new OpenCodeCandidate{Kind="wsl",Distribution="ubuntu",Executable="/opt/opencode",User="someone-else"};
+    Assert(ManagedProfile.FindSame(summary,differentUser,"/srv/work")==null,"a different WSL account was treated as the same profile");
     var match=ManagedProfile.FindSame(summary,wslCandidate,"/srv/work");
     Assert(match!=null&&(string)match["id"]=="mine"&&!ManagedProfile.WizardCanRewrite(match),"a profile with settings the wizard cannot show must be reused without rewriting it");
     Assert(ManagedProfile.FindSame(summary,wslCandidate,"/srv/other")==null&&ManagedProfile.FindSame(summary,new OpenCodeCandidate{Kind="wsl",Distribution="Debian",Executable="/opt/opencode"},"/srv/work")==null,"a different work folder or distribution was treated as the same profile");
@@ -126,6 +168,8 @@ namespace AgentBrowser.Installer {
    });
    Case("the final page reports real connection checks with next actions",()=>{
     var status=NativeIO.Json.Deserialize<System.Collections.Generic.Dictionary<string,object>>("{\"pairedExtensionId\":\"icgmjjcpnaenpfjfoggnaodeaidbnihl\",\"browsers\":[{\"clientId\":\"c\",\"connected\":true,\"selected\":true}]}");
+    var probe=DoneChecks.Report(status,Json("{\"checks\":[{\"id\":\"harness\",\"harness\":\"pi\",\"status\":\"ok\"}]}"),ExtensionId);
+    Assert(probe.Lines.Any(line=>line.Contains("Pi")&&line.Contains("패널")),"version only must not claim an MCP connection");
     var doctor=NativeIO.Json.Deserialize<System.Collections.Generic.Dictionary<string,object>>("{\"checks\":[{\"id\":\"opencode\",\"status\":\"warning\",\"message\":\"stopped\",\"profileId\":\"p\"},{\"id\":\"mcp\",\"status\":\"warning\",\"message\":\"MCP was not checked\",\"profileId\":\"p\"}]}");
     var lines=DoneChecks.Lines(status,doctor,"icgmjjcpnaenpfjfoggnaodeaidbnihl");
     Assert(lines.Any(l=>l.StartsWith("✓")&&l.Contains("Chrome")),"chrome check");
@@ -224,7 +268,7 @@ namespace AgentBrowser.Installer {
      typeof(SetupForm).GetMethod("SetPage",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(form,new object[]{5});
      Assert(bar.AccessibleName=="5단계 중 3단계: Chrome 연결","pairing step: "+bar.AccessibleName);
      var labels=bar.Controls.OfType<Label>().Select(l=>l.Text).ToList();
-     Assert(labels.Contains("✓ 설치")&&labels.Contains("✓ 확장 추가")&&labels.Contains("3 Chrome 연결")&&labels.Contains("4 OpenCode")&&labels.Contains("5 완료"),"step labels: "+String.Join(" | ",labels));
+     Assert(labels.Contains("✓ 설치")&&labels.Contains("✓ 확장 추가")&&labels.Contains("3 Chrome 연결")&&labels.Contains("4 실행 환경")&&labels.Contains("5 완료"),"step labels: "+String.Join(" | ",labels));
      typeof(SetupForm).GetMethod("SetPage",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(form,new object[]{0});
      Field<ComboBox>(form,"Operation").SelectedIndex=2;
      Assert(bar.AccessibleName=="2단계 중 1단계: 제거","removal steps: "+bar.AccessibleName);

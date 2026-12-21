@@ -36,7 +36,8 @@ const pinTab=async(requestId:string,tabId:number|undefined)=>{
   } catch { /* Without the pin a request is begun again without a tab; nothing else depends on it. */ }
 };
 /** `concurrent` says whether conversations may run browser requests side by side; otherwise any open request blocks a new one, as before. */
-export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false) {
+export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=()=>false,
+  publish?:(reasons:Record<string,"permission"|"question">)=>void) {
   let tail:Promise<unknown>=Promise.resolve();
   const serial=<T>(work:()=>Promise<T>)=>{const next=tail.then(work);tail=next.catch(()=>{});return next;};
   const probes=new Map<string,Promise<RuntimeStatusInfo|null>>();
@@ -65,9 +66,10 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
       runtime=await runtimeStatus(lease.profileId,shared);
     }
     if(runtime===null||runtime?.state==='stopped')return {kind:'gone'};
-    if(runtime?.state==='error')return {kind:'error'};
+    if(runtime?.state==='error')return lease.instance?{kind:'gone'}:{kind:'error'};
+    if(lease.instance && runtime?.state==='ready' && lease.instance!==runtime.instance)return {kind:'gone'};
     if(runtime?.state!=='ready')throw Error('실행 환경의 상태를 아직 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
-    return {kind:'ready',api:createAgentClient({...runtime,directory:lease.directory})};
+    return {kind:'ready',api:createAgentClient({...runtime,directory:lease.directory,rpc:call})};
   };
   const client=async(lease:RequestLease,shared=true)=>{const found=await discover(lease,shared);return found.kind==='ready'?found.api:null;};
   async function end(lease:RequestLease,clientId:string,abort=false) {
@@ -85,6 +87,15 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
     // Only a user-initiated new request may clear it; background polling retains it.
     if(found.kind==='error')return unattended?null:{abort:true};
     const api=found.api;
+    if (api.getDelivery) {
+      const receipt=await api.getDelivery(saved.sessionId,saved.messageId);
+      if (receipt==="completed") return {abort:false};
+      if (receipt==="gone" || receipt==="interrupted") return {abort:true};
+      // A cold native load can take longer than OpenCode's orphan grace
+      // window. Keep the owner until the full agent.send deadline has elapsed.
+      if (receipt==="unseen" && typeof saved.createdAt==="number" && Date.now()-saved.createdAt>=150_000) return {abort:true};
+      return null;
+    }
     // Messages first, then the state: idle read after a reply proves that run ended. Read the other way
     // round, an idle state from before the run began could be paired with its first, unfinished reply.
     const messages=await api.listMessages(saved.sessionId).catch(error=>{
@@ -151,7 +162,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         const saved=(await leases()).find(lease=>lease.requestId===requestId);
         if(!saved||saved.vision?.image!=='supported'||!saved.vision.toolcall)return false;
         const generation=state(saved.profileId).generation;check(saved.profileId,generation);
-        const api=await client(saved);if(!api)return false;
+        const api=await client(saved);if(!api||api.capabilities?.pointerEvidence===false)return false;
         const before=await api.getSessionStatuses({timeoutMs:2000});
         const [messages,catalogue]=await Promise.all([api.listMessages(saved.sessionId,{timeoutMs:2000}),api.getProviderCatalog({timeoutMs:2000})]);
         const after=await api.getSessionStatuses({timeoutMs:2000});
@@ -243,16 +254,26 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
         if(inflight)return inflight;
         const run=(async():Promise<{waiting:boolean;kind?:'question'|'permission'}>=>{
           try {
-            for(const saved of await leases()){
-              const api=await client(saved).catch(()=>null);
-              if(!api)continue;
-              const [questions,permissions]=await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
-              const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
-              // The Bridge's own question about a browser action is a form of no conversation, listed for the request's project.
-              if(mine(questions)||(Array.isArray(questions)&&questions.some(isBrowserConfirmation)))return {waiting:true,kind:'question'};
-              if(mine(permissions))return {waiting:true,kind:'permission'};
+            const reasons: Record<string,"permission"|"question"> = {};
+            const open = await leases();
+            const hints = await Promise.all(open.map(async saved=>{
+              try {
+                const api = await client(saved);
+                if (!api) return;
+                const [questions,permissions] = await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
+                const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
+                const global = Array.isArray(questions) && questions.some(q=>q?.sessionID==="global"&&isBrowserConfirmation(q));
+                if (mine(questions) || global) return "question" as const;
+                if (mine(permissions)) return "permission" as const;
+              } catch { /* Another profile may still need an answer. */ }
+            }));
+            for (const [index,item] of open.entries()) {
+              const reason=hints[index];
+              if (reason) reasons[item.requestId]=reason;
             }
-            return {waiting:false};
+            publish?.(reasons);
+            const kind=hints.find(Boolean);
+            return kind?{waiting:true,kind}:{waiting:false};
           } catch { return {waiting:false}; }
         })().finally(()=>{ if(inflight===run)inflight=null; });
         inflight=run;

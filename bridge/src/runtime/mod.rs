@@ -1,5 +1,7 @@
+pub(crate) mod agent;
 use crate::MutexExt;
 mod diagnostics;
+pub(crate) mod discovery;
 mod http;
 mod process;
 pub mod profile;
@@ -137,6 +139,7 @@ impl Drop for Linked {
 }
 
 pub struct Manager {
+    pub(crate) agents: agent::Pool,
     home: PathBuf,
     port: u16,
     /// Set inside the resident Bridge, which sees the proxies; the CLI cannot and does not judge the link.
@@ -154,6 +157,7 @@ impl Manager {
         let home = crate::config::absolute_home(home);
         Self {
             store: Store::new(home.clone()),
+            agents: Default::default(),
             home,
             port,
             links: None,
@@ -265,6 +269,7 @@ impl Manager {
     ) -> Result<Value, RpcError> {
         profile.validate()?;
         let _operation = self.operation_lock(&profile.id)?;
+        let _agent = self.agent_lock(&profile.id)?;
         self.store.update(|config| {
             if create_only && config.profiles.contains_key(&profile.id) {
                 return Err(invalid(
@@ -283,8 +288,13 @@ impl Manager {
             if let Some(old) = config.profiles.get(&profile.id) {
                 profile.preserve_secrets(old);
                 // Another OpenCode installation may be another version: its recorded one no longer applies.
-                if (old.kind, &old.executable, &old.distribution)
-                    != (profile.kind, &profile.executable, &profile.distribution)
+                if (old.harness, old.kind, &old.executable, &old.distribution)
+                    != (
+                        profile.harness,
+                        profile.kind,
+                        &profile.executable,
+                        &profile.distribution,
+                    )
                 {
                     config.api_versions.remove(&profile.id);
                 }
@@ -322,7 +332,21 @@ impl Manager {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    // The short operation lock serializes changes. The second lock lives for as
+    // long as a stdio profile is open, even in a different Bridge process.
+    fn agent_lock(&self, id: &str) -> Result<storage::FileLock, RpcError> {
+        self.try_profile_lock(id, "agent.lock")?.ok_or_else(|| {
+            invalid("Stop the managed harness in extension Options before changing its profile")
+        })
+    }
     fn try_operation_lock(&self, id: &str) -> Result<Option<storage::FileLock>, RpcError> {
+        self.try_profile_lock(id, "lock")
+    }
+    fn try_profile_lock(
+        &self,
+        id: &str,
+        suffix: &str,
+    ) -> Result<Option<storage::FileLock>, RpcError> {
         if id.is_empty()
             || id.len() > 64
             || !id
@@ -342,7 +366,7 @@ impl Manager {
             options.mode(0o600);
         }
         let file = options
-            .open(directory.join(format!("{id}.lock")))
+            .open(directory.join(format!("{id}.{suffix}")))
             .map_err(os_failure("Cannot open profile operation lock"))?;
         match file.try_lock() {
             Ok(()) => Ok(Some(storage::FileLock(file))),
@@ -386,6 +410,9 @@ impl Manager {
         })
     }
     async fn ensure_inner(&self, profile: &Profile, origin: &str) -> Result<Value, RpcError> {
+        if !profile.harness.opencode() {
+            return self.agents.ensure(self, profile).await;
+        }
         if profile.kind == Kind::External {
             let url = profile.external_url()?.to_string();
             let found = health(
@@ -979,6 +1006,13 @@ impl Manager {
             || stopped
     }
     async fn stop_inner(&self, profile: &Profile) -> Result<Value, RpcError> {
+        if !profile.harness.opencode() {
+            if self.agents.get(&profile.id).is_none() {
+                let _agent = self.agent_lock(&profile.id)?;
+                return Ok(json!({"stopped":false}));
+            }
+            return self.agents.stop(&profile.id).await;
+        }
         if profile.kind == Kind::External {
             return Ok(json!({"stopped":false}));
         }
@@ -1044,7 +1078,7 @@ impl Manager {
             .collect();
         let mut stopped = Vec::new();
         let mut errors = Vec::new();
-        for id in config.runtimes.keys() {
+        for id in config.runtimes.keys().chain(self.agents.ids().iter()) {
             if skipped.contains(id) {
                 continue;
             }
@@ -1281,6 +1315,9 @@ impl Manager {
             return Ok((starting(id, &profile), None));
         };
         let profile = self.profile(id)?; // Re-read under the cross-process lock before persisting ownership.
+        if !profile.harness.opencode() {
+            return Ok((self.agents.get(id).map(|a|a.info()).unwrap_or_else(||json!({"profileId":id,"harness":profile.harness,"state":"stopped","directory":profile.directory,"owned":false})),None));
+        }
         if profile.kind == Kind::External {
             let url = profile.external_url()?.to_string();
             return Ok(
@@ -1428,7 +1465,7 @@ impl Manager {
     /// ordinary status and doctor continue to omit credentials.
     pub async fn connection_status(&self, id: &str) -> Result<Value, RpcError> {
         let mut value = self.status(id).await?;
-        if value["state"] == "ready" {
+        if value["state"] == "ready" && value.get("harness").is_none() {
             let config = self.store.read()?;
             let profile = config
                 .profiles
@@ -1496,6 +1533,23 @@ impl Manager {
                     continue;
                 }
             };
+            if !profile.harness.opencode() {
+                let check = match agent::version(&profile).await {
+                    Ok(version) => {
+                        json!({"id":"harness","profileId":id,"harness":profile.harness,"status":"ok","version":version,"message":format!("{:?} {version}",profile.harness)})
+                    }
+                    Err(e) => {
+                        json!({"id":"harness","profileId":id,"harness":profile.harness,"status":"error","message":e.message})
+                    }
+                };
+                checks.push(check);
+                if let Some(a) = self.agents.get(&id) {
+                    checks.extend(a.checks());
+                } else {
+                    checks.push(json!({"id":"mcp","harness":profile.harness,"profileId":id,"status":"warning","message":"Open the profile in the panel to check the session MCP link"}));
+                }
+                continue;
+            }
             // One WSL invocation checks the installation and interop. In parallel,
             // inspect the live runtime once and reuse its verified target for HTTP.
             let (installation, status_res) = tokio::join!(
@@ -1723,6 +1777,11 @@ impl Manager {
     }
 
     pub async fn attach(&self, id: &str, origin: &str) -> Result<(), RpcError> {
+        if !self.profile(id)?.harness.opencode() {
+            return Err(invalid(
+                "Pi and OMP sessions are managed from the Chrome panel",
+            ));
+        }
         let ready = self.ensure(id, origin).await?;
         if ready["state"] != "ready" {
             return Err(failure(
@@ -2043,6 +2102,10 @@ async fn diagnostic_http(
 }
 
 async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
+    parse_cli_version(&cli_version_output(profile).await?)
+}
+
+async fn cli_version_output(profile: &Profile) -> Option<String> {
     let mut env = profile.env.clone().unwrap_or_default();
     let executable = profile.executable.as_deref().unwrap_or_default();
     let mut command;
@@ -2102,7 +2165,7 @@ async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
         Duration::from_secs(8)
     };
     match tokio::time::timeout(probe_timeout, limited_output(command, 4096)).await {
-        Ok(Some((Some(0), output))) => parse_cli_version(&output),
+        Ok(Some((Some(0), output))) => Some(output),
         _ => None,
     }
 }

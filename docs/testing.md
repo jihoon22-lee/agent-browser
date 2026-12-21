@@ -47,7 +47,7 @@ pnpm --filter agent-browser-e2e exec playwright install chromium
 
 | 파일 | 필요한 환경 | 실행 |
 | --- | --- | --- |
-| `tests/install/NativeCoreTests.cs` | 없음(CI의 `Native GUI engine` 단계가 인수 없이 실행). 실제 WSL 후보 확인은 수동 | 배포판 이름을 인수로 주면 그 배포판에서 찾은 OpenCode 후보의 버전 확인까지 검사한다. |
+| `tests/install/NativeCoreTests.cs` | 없음(CI의 `Native GUI engine` 단계가 인수 없이 실행). 실제 WSL 후보 확인은 수동 | 배포판만 주면 OpenCode 1.18.29를 확인한다. 배포판 뒤에 OpenCode 버전만 주거나 OpenCode·Pi·OMP 버전 세 개를 주면 지정한 버전과 대조한다. |
 | `tests/install/wsl-settings.tests.ps1` | 실행 중인 WSL 배포판 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\wsl-settings.tests.ps1 -Scripts .\scripts -WslDistribution <배포판>` — `/tmp/agent-browser-installer-wsl-*` 임시 폴더에서 WSL 설정 파일의 원자적 교체·소유자/모드 보존·rollback을 검사하고 폴더를 지운다. |
 | `tests/install/recovery-package.tests.ps1` | WSL 배포판, 압축을 푼 이전 게시 패키지와 새 패키지 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\recovery-package.tests.ps1 -PackageDir <새 패키지> -PreviousPackageDir <이전 패키지> -WslDistribution <배포판>` — 임시 설치에서 Startup 충돌, `-NoStartup` 설치, 수동 시작, 진단 보고서의 개인 정보 제외, 스크립트 업데이트·제거를 검사한다. |
 | `tests/install/wsl-auth-check.mjs` | WSL `Ubuntu`와 그 안의 OpenCode 1.18.29 | 단독 실행하지 않는다. `NativeEngineTests`에 WSL 설정 경로와 이 파일 경로를 4·5번째 인수로 주면 실제 OpenCode CLI의 `mcp list`와 인증된 MCP 왕복을 검사한다. |
@@ -138,6 +138,49 @@ Windows Node가 실제 설치된 Google Chrome과 MSVC exe를 실행하며, Linu
 정책이 거부하면 실패로 기록하며 정책을 변경하지 않는다. 사용자 기존 Chrome 프로필/프로세스를 종료하지 않는다.
 2026-10-11 Windows Node 24.18.1 + 설치된 Chrome 154.0.8037.99 + 최종 MSVC release로 32/32 통과했다.
 시험별 최신 실행 결과는 status.md에 기록한다.
+
+## v0.10.0 하네스 회귀 확인
+
+일반 CI는 `tests/e2e/stdio.spec.ts`에서 Pi RPC와 OMP ACP의 프로토콜 대역, 실제 Bridge·MCP·Chrome 확장을 연결한다. 다른 패널의 대화 제거, 일치하는 임시 설정만 정리, 프록시 단독 종료와 취소 응답 누락을 검사한다. 아래 실측은 [실행 계약](harness-compatibility.md)의 실제 CLI를 사용한다.
+
+WSL의 저장소에서 `bash scripts/test-windows.sh --prepare-only`로 Windows 작업 폴더를 준비한다. Windows Node 24와 Chrome, WSL의 `/usr/bin/node`, 두 환경의 독립 실행 파일이 필요하다. 프로세스 검사는 Pi와 OMP가 실행 파일인 환경에서만 수행한다. WSL에서 Chrome과 Bridge를 직접 실행한 결과는 이 항목으로 집계하지 않는다.
+
+새 Windows PowerShell 창에서 아래 경로를 검증할 실행 파일로 지정한다. 테스트는 격리된 홈과 작업 폴더, 임시 프로필, 합성 응답 서버를 사용한다. 인증 정보나 운영 프로필은 지정하지 않는다. 작업 프로세스 측정 중에는 이 테스트가 만든 Pi와 OMP 워커를 강제로 한 번 종료하므로 테스트 실행 파일과 폴더가 일치하는지도 확인한다.
+
+```powershell
+Set-Location (Join-Path $env:LOCALAPPDATA 'AgentBrowser-dev\testing\tests\e2e')
+$env:AB_DISTRO = 'Ubuntu'
+$env:AB_WIN_PI = 'C:\test\pi.exe'
+$env:AB_WIN_OMP = 'C:\test\omp.exe'
+$env:AB_WIN_OPENCODE = 'C:\test\opencode.exe'
+$env:AB_WSL_PI = '/home/user/.local/bin/pi'
+$env:AB_WSL_OMP = '/home/user/.local/bin/omp'
+$env:AB_WSL_OPENCODE = '/home/user/.opencode/bin/opencode'
+
+node .\windows-run.ts -- --config native-harness.config.ts | Set-Content -Encoding UTF8 .\process.log
+if ($LASTEXITCODE -ne 0) { throw 'Harness regression failed' }
+
+$env:AB_TEST_DOWNLOADS = '1'
+node .\windows-run.ts -- --config native-harness.config.ts -g 'controls files'
+if ($LASTEXITCODE -ne 0) { throw 'File regression failed' }
+Remove-Item Env:AB_TEST_DOWNLOADS
+
+$env:AB_TEST_IDLE = '1'
+node .\windows-run.ts -- --config native-harness.config.ts -g 'reaps a real idle'
+if ($LASTEXITCODE -ne 0) { throw 'Idle regression failed' }
+Remove-Item Env:AB_TEST_IDLE
+
+$env:AB_SEEDS = ((101..120) -join ',')
+node .\windows-run.ts -- --config native-harness.config.ts -g 'panel task goals' | Set-Content -Encoding UTF8 .\matrix.log
+if ($LASTEXITCODE -ne 0) { throw 'Task regression failed' }
+Remove-Item Env:AB_SEEDS
+node ..\agent\native-report.mjs .\matrix.log .\process.log
+```
+
+- 게시 후보를 확인할 때는 각 `windows-run.ts` 다음과 `--` 사이에 `--exe <압축을 푼 폴더>\browser-bridge.exe --extension <압축을 푼 폴더>\extension`을 넣는다. 확인이 끝난 임시 검증 폴더는 정리한다.
+- `AB_HARNESSES`와 `AB_PLATFORMS`로 일부 조합을 재현할 수 있다. 전체 기준은 Pi·OMP·OpenCode v2와 Windows·WSL, 6종 업무와 101~120 시드의 조합 720건이다. 누락, 중복, 실패한 조건, 측정값 누락이 있으면 집계가 실패한다. 프로세스·파일·승인·장애 검사는 720건에 포함하지 않는다.
+- 첫 모델 요청은 패널 전송부터 로컬 응답 서버가 프롬프트를 받기까지, 첫 표시는 패널에 답변 영역이 보이기까지다. 도구 왕복은 모의 응답이 명령을 보낸 뒤 다음 모델 요청에 결과가 돌아오기까지다. 메모리는 단일 워커의 Windows 작업 집합 또는 Linux RSS 한 시점 값이다. 시작 시간에는 버전·모델 목록·초기 연결 확인이 들어간다.
+- `harness-model.mjs`가 요청마다 입력 25·출력 7을 고정 보고한다. 합성 토큰 합계는 집계 경로 검사에만 쓰며 실제 요금이나 모델의 효율을 나타내지 않는다. 실제 모델의 판단과 토큰 사용량은 허용 모델과 합성 페이지를 사용해 별도 기록한다.
 
 ## 실제 OpenCode 검증
 

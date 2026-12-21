@@ -107,3 +107,51 @@ it("uses inline confirmation for profile deletion and supports canceling profile
   await act(async () => button("삭제 확인").click());
   expect(send.mock.calls.some(([message]) => message.method === "profile.delete" && message.params.profileId === "native")).toBe(true);
 });
+
+it("selects a local Pi or OMP harness without any OpenCode server credentials",async()=>{
+  await render();
+  const select=host.querySelector<HTMLSelectElement>('[aria-label="하네스"]')!;
+  expect(select?.value).toBe("opencode");
+  for(const harness of ["omp","pi"]){
+    await act(async()=>{select.value=harness;select.dispatchEvent(new Event("change",{bubbles:true}));});
+    expect(host.querySelector('option[value="external"]')).toBeNull();
+    expect(host.querySelector('input[type="password"][autocomplete="new-password"]')).toBeNull();
+  }
+  await fill("이름","조사");
+  await fill("Pi 실행 파일의 절대 경로","C:\\Tools\\pi.exe");
+  await fill("작업 디렉터리","C:\\Work");
+  await act(async()=>button("프로필 저장").click());
+  const saved=send.mock.calls.find(([msg])=>msg.method==="profile.save")![0].params.profile;
+  expect(saved.harness).toBe("pi");
+  expect(saved).not.toHaveProperty("username");
+});
+
+it("shows discovered harnesses for selection and never overwrites a path during a search", async()=>{
+  await render();
+  const picker=host.querySelector<HTMLSelectElement>('[aria-label="하네스"]')!;
+  await act(async()=>{picker.value="pi";picker.dispatchEvent(new Event("change",{bubbles:true}));});
+  await fill("Pi 실행 파일의 절대 경로","C:\\Custom\\pi.exe");
+  const path=host.querySelector<HTMLInputElement>('input[placeholder="C:\\\\Tools\\\\pi.exe"]')!;
+  send.mockResolvedValueOnce({ok:true,result:{executables:["C:\\Tools\\pi.exe"]}});
+  await act(async()=>button("Pi 실행 파일 찾기").click());
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({method:"profile.discover",params:{harness:"pi",kind:"windows"}}));
+  expect(path.value).toBe("C:\\Custom\\pi.exe");
+  await act(async()=>button("C:\\Tools\\pi.exe").click());
+  expect(path.value).toBe("C:\\Tools\\pi.exe");
+  await act(async()=>{picker.value="omp";picker.dispatchEvent(new Event("change",{bubbles:true}));});
+  expect(host.textContent).not.toContain("C:\\Tools\\pi.exe");
+  expect(send.mock.calls.some(([msg])=>msg.method==="profile.save")).toBe(false);
+});
+
+it.each(["omp", "pi"])("labels stopping a %s profile as a harness action", async harness => {
+  const original = send.getMockImplementation() as (message: any) => Promise<any>;
+  send.mockImplementation(async message => {
+    const answer = await original(message);
+    if (message.method === "profile.list") answer.result.profiles[0].harness = harness;
+    return answer;
+  });
+  await render();
+  expect(button("서버 중지")).toBeUndefined();
+  await act(async () => button("하네스 중지").click());
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ method: "runtime.stop", params: { profileId: "native" } }));
+});

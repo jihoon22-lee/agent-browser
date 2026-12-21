@@ -143,6 +143,24 @@ pub async fn resolve(state: &ServerState, caller: &Caller) -> Option<BoundReques
 }
 
 pub async fn find(state: &ServerState, caller: &Caller) -> Binding {
+    if let Some(launch) = caller
+        .runtime_id
+        .as_deref()
+        .filter(|id| crate::runtime::agent::managed(id))
+    {
+        return state
+            .runtime
+            .agents
+            .owner(launch)
+            .filter(|owner| caller.session.as_ref() == Some(&owner.session))
+            .and_then(|owner| {
+                state
+                    .ops
+                    .request_binding(&owner.request)
+                    .filter(|b| owner.owns(b))
+            })
+            .map_or(Binding::Foreign, Binding::Bound);
+    }
     match caller.session.as_deref() {
         Some(session) => by_session(state, caller, session).await,
         None => by_directory(state, caller)

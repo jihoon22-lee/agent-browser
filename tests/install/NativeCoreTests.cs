@@ -96,8 +96,25 @@ namespace AgentBrowser.Installer {
                 Console.WriteLine("PASS v2 registration turns Code Mode off");
                 TestRequireIdleRuntimes(root);
                 var found=Discovery.Find();
-                Console.WriteLine("DISCOVERY "+NativeIO.Json.Serialize(new {Installs=found.Installs.Count,Distributions=found.Distributions,OpenCode=found.OpenCode.Select(c=>new {c.Kind,c.Distribution,c.User,c.Version,c.Error,SettingsCount=c.Settings.Count}).ToArray(),Notices=found.Notices}));
-                if(args.Length>0) {var selected=found.OpenCode.FirstOrDefault(c=>c.Kind=="wsl"&&c.Distribution==args[0]);Assert(selected!=null&&selected.Version==null&&selected.Error==null,"expected unprobed WSL candidate not found");Assert(Discovery.Version(selected)=="1.18.29","explicit selected-candidate version probe failed");}
+                Console.WriteLine("DISCOVERY "+NativeIO.Json.Serialize(new {
+                    Installs=found.Installs.Count, Distributions=found.Distributions.Count,
+                    Candidates=found.OpenCode.Count, Notices=found.Notices.Count
+                }));
+                if (args.Length > 0) {
+                    Assert(args.Length==1 || args.Length==2 || args.Length==4,
+                        "Usage: distribution [opencode-version [pi-version omp-version]]");
+                    string[] names={"opencode","pi","omp"};
+                    for (int i=0; i<Math.Max(args.Length-1,1); i++) {
+                        string name=names[i], expected=args.Length==1?"1.18.29":args[i+1];
+                        var results=i==0?found:Discovery.Find(name);
+                        var selected=results.OpenCode.FirstOrDefault(c=>c.Kind=="wsl" && c.Distribution==args[0] && c.Harness==name);
+                        Assert(selected!=null && selected.Version==null && selected.Error==null,
+                            "Expected an unprobed WSL "+name+" candidate");
+                        Assert(Discovery.Version(selected)==expected,
+                            "Explicit selected-candidate version probe failed for "+name);
+                        Console.WriteLine("PASS selected WSL "+name+" "+expected);
+                    }
+                }
                 Console.WriteLine("PASS native discovery smoke test");
                 return 0;
             } catch(Exception error) { Console.Error.WriteLine(error);return 1; }

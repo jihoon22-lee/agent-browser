@@ -614,6 +614,15 @@ function Get-ReferencedAppDirectories($State) {
     } catch { return $null }
     return ,$used
 }
+# Called while holding the install lock. An idle worker holds no activity handle.
+function Assert-NoActiveHarnessPrompt($State) {
+    if (-not $State) { return }
+    $path = Join-Path $State.DataDir 'agents\active.lock'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    Assert-PlainPath $path
+    try { [IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None).Dispose() }
+    catch { throw 'Cannot verify idle Pi and OMP sessions. Finish any active work in the panel before trying again.' }
+}
 function Assert-NoManagedRuntimeForScriptUpdate($State) {
     $path=Join-Path $State.DataDir 'runtime.json'
     if(-not (Test-Path -LiteralPath $path)){return}

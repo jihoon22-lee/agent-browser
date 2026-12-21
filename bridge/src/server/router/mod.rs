@@ -124,6 +124,8 @@ impl ToolOutcome {
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
     pub runtime_id: Option<String>,
+    /// Internal binding for a single managed Pi/OMP turn, including batch steps.
+    pub turn: Option<String>,
     pub cwd: Option<String>,
     pub connection_id: Option<String>,
     /// The OpenCode session making this call, when its MCP client names it (v2 does on every call).
@@ -153,7 +155,15 @@ pub async fn call_tool_as(
 ) -> ToolOutcome {
     let started = std::time::Instant::now();
     let args = without_null_options(name, args);
-    let outcome = run_confirmable(state, caller, name, &args).await;
+    let outcome = if let Some(launch) = caller
+        .runtime_id
+        .as_deref()
+        .filter(|id| crate::runtime::agent::managed(id))
+    {
+        managed_tool(state, caller, launch, name, &args).await
+    } else {
+        run_confirmable(state, caller, name, &args).await
+    };
     tracing::debug!(
         tool = name,
         ok = outcome.ok,
@@ -175,6 +185,92 @@ pub async fn call_tool_as(
         },
     });
     state.broadcast_status();
+    outcome
+}
+
+/// A Pi/OMP process can outlive a panel turn. Only its session-specific
+/// proxy, during the exact turn that owns the request, may use Chrome.
+async fn managed_tool(
+    state: &ServerState,
+    caller: &Caller,
+    launch: &str,
+    name: &str,
+    args: &Value,
+) -> ToolOutcome {
+    let reject = || {
+        ToolOutcome::rejected(
+            name,
+            None,
+            RpcError::new(
+                ErrorCode::OperationInvalid,
+                Retry::Never,
+                "This harness no longer owns the browser request",
+            ),
+        )
+    };
+    let Some(owner) = state.runtime.agents.owner(launch) else {
+        return reject();
+    };
+    if name == "browser_pointer"
+        && !state
+            .runtime
+            .agents
+            .get(&owner.profile)
+            .is_some_and(|agent| agent.verifies_pointer(launch, args))
+    {
+        return ToolOutcome::rejected(
+            name,
+            None,
+            RpcError::new(
+                ErrorCode::ForbiddenMethod,
+                Retry::Never,
+                "This harness cannot verify the actual model for a coordinate action",
+            ),
+        );
+    }
+    let Some(request) = state
+        .ops
+        .request_binding(&owner.request)
+        .filter(|b| owner.owns(b))
+    else {
+        return reject();
+    };
+    if args["requestId"]
+        .as_str()
+        .is_some_and(|id| id != request.id)
+    {
+        return reject();
+    }
+    if let Some(id) = args["operationId"].as_str()
+        && state.ops.known_id(id)
+        && request.operation.as_deref() != Some(id)
+    {
+        return reject();
+    }
+    // No session metadata or confirmation supplied by the model can change this binding.
+    let mut caller = Caller {
+        session: Some(owner.session.clone()),
+        turn: Some(owner.request.clone()),
+        answer: None,
+        elicit: true,
+        ..caller.clone()
+    };
+    let mut outcome = run_confirmable(state, &caller, name, args).await;
+    if let Some(offer) = outcome.confirmation.take()
+        && let (Some(handle), Some(message)) = (offer["handle"].as_str(), offer["message"].as_str())
+    {
+        let accepted = if let Some(agent) = state.runtime.agents.get(&owner.profile) {
+            agent.confirm(&owner, message).await
+        } else {
+            false
+        };
+        caller.answer = Some(confirm::Answer {
+            handle: handle.to_string(),
+            accepted,
+        });
+        // Reuse the original single-use page, target and argument checks.
+        outcome = run_confirmable(state, &caller, name, args).await;
+    }
     outcome
 }
 
@@ -512,6 +608,27 @@ async fn run_as(
         Ok(bound) => bound,
         Err(failed) => return *failed,
     };
+    if !state.ops.allows_turn(
+        caller.turn.as_deref(),
+        args["requestId"].as_str(),
+        args["operationId"].as_str(),
+    ) || caller.turn.as_deref().is_some_and(|id| {
+        !caller
+            .runtime_id
+            .as_deref()
+            .and_then(|launch| state.runtime.agents.owner(launch))
+            .is_some_and(|owner| owner.request == id)
+    }) {
+        return ToolOutcome::rejected(
+            name,
+            None,
+            RpcError::new(
+                ErrorCode::OperationInvalid,
+                Retry::Never,
+                "Browser request belongs to a different or finished harness turn",
+            ),
+        );
+    }
     // A session's first page call makes its operation itself; what it attached goes into the result.
     let first_attached = if own && !implicit {
         match attach_for_first_call(state, caller, name, &mut args).await {

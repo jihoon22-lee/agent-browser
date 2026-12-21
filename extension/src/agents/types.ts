@@ -1,10 +1,17 @@
-import type { OpenCodeEvent, ProviderCatalog } from "./opencode-v1/types";
+export type Harness = "opencode" | "pi" | "omp";
+export type AgentRpc = (method: string, params: Data) => Promise<unknown>;
+export type ProviderCatalog = {
+  all: {id:string; name:string; models:Record<string,Data>}[];
+  connected:string[];
+  default:Record<string,string>;
+};
 
 export type Data = Record<string, any>;
 export type UiMessage = { info: Data; parts: Data[] };
 export type ApiVersion = "v1" | "v2";
 
 export type RuntimeCapabilities = {
+  pointerEvidence?: boolean;
   durableLog?: boolean;
   instructions?: boolean;
   jobs?: boolean;
@@ -23,6 +30,10 @@ export type RuntimeCapabilities = {
 };
 
 export type AgentConnection = {
+  harness?: Harness;
+  profileId?: string;
+  instance?: string;
+  rpc?: AgentRpc;
   baseUrl: string;
   directory: string;
   username?: string;
@@ -51,6 +62,7 @@ export type InstructionEntry = {
 };
 
 export type SendPromptInput = {
+  requestId?: string;
   messageID: string;
   text: string;
   files?: Data[];
@@ -114,18 +126,22 @@ export type FileReadResult = {
   mimeType?: string;
 };
 
-export type NormalizedEvent = OpenCodeEvent & {
+export type NormalizedEvent = {
+  id?: string;
+  type: string;
+  properties: Record<string, unknown>;
   created?: number;
   durable?: { aggregateID: string; seq: number; version: number };
   location?: { directory: string; workspaceID?: string };
 };
 
 export interface AgentClient {
-  readonly apiVersion: ApiVersion;
+  readonly apiVersion: ApiVersion | undefined;
   readonly baseUrl: string;
   readonly directory: string;
   readonly capabilities: RuntimeCapabilities;
 
+  getDelivery?(sessionId:string,messageID:string):Promise<"busy"|"completed"|"interrupted"|"gone"|"unseen">;
   detectCapabilities(): Promise<RuntimeCapabilities>;
   /** v2: adds the capabilities the Bridge does not report (`automation`) without delaying detectCapabilities. */
   detectPanelCapabilities?(): Promise<RuntimeCapabilities>;

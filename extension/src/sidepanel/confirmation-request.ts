@@ -15,6 +15,9 @@ const BROWSER_SERVERS = ["browser", "agentbrowser"];
  */
 export function isBrowserConfirmation(request: Data): boolean {
   const fields = Array.isArray(request?.fields) ? request.fields : [];
+  if (request?.kind === "form" && request.metadata?.kind === "browser-confirmation"
+      && typeof request.sessionID === "string" && request.sessionID.startsWith("ag_"))
+    return fields.length === 1 && fields[0]?.key === "confirm" && fields[0]?.type === "boolean";
   return request?.kind === "form" && request.sessionID === "global"
     && request.metadata?.kind === "mcp-elicitation" && BROWSER_SERVERS.includes(request.metadata?.server)
     && fields.length === 1 && fields[0]?.key === "confirm" && fields[0]?.type === "boolean";
@@ -29,7 +32,7 @@ function place(directory: string): string {
 /** A confirmation asked in this project. A listed form carries no location: the list was already this project's. */
 export function confirmationHere(request: Data, directory: string): boolean {
   const at = request?.location?.directory;
-  return isBrowserConfirmation(request) && (typeof at !== "string" || place(at) === place(directory));
+  return request?.sessionID === "global" && isBrowserConfirmation(request) && (typeof at !== "string" || place(at) === place(directory));
 }
 
 /**

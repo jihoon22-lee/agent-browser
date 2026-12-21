@@ -135,7 +135,16 @@ const conn = new BridgeConnection({
   },
 });
 
-const requests=panelRequests((method,params)=>conn.request(method,params),()=>chrome.storage.local.get('concurrentRequests').then(concurrentRequestsOn,()=>false));
+let previousAttention: string | undefined;
+const requests=panelRequests((method,params)=>conn.request(method,params),()=>chrome.storage.local.get('concurrentRequests').then(concurrentRequestsOn,()=>false), reasons=>{
+  const key = JSON.stringify(reasons);
+  if (key === previousAttention) return;
+  previousAttention=key;
+  const write=Object.keys(reasons).length
+    ? chrome.storage.session.set({panelRequestAttention:reasons})
+    : chrome.storage.session.remove("panelRequestAttention");
+  void write.catch(()=>{previousAttention=undefined;});
+});
 chrome.runtime.onStartup.addListener(() => { void ready.then(() => conn.ensure()); });
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
@@ -256,6 +265,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     return true;
   }
+  if (msg?.kind === "request-attention") {
+    void requests.attention().then(sendResponse);
+    return true;
+  }
   if(['request-prepare','request-cancel','request-finish','request-discard'].includes(msg?.kind)) {
     const work=msg.kind==='request-prepare'?requests.prepare(msg.lease,msg.target,msg.previousOperationId,msg.files,msg.skippedFiles):msg.kind==='request-discard'?requests.discard(msg.requestId):msg.kind==='request-finish'?requests.finish(msg.scope):requests.cancel(msg.scope);
     work.then(result=>sendResponse({ok:true,result}),error=>sendResponse({ok:false,error:{message:error instanceof Error?error.message:String(error)}}));
@@ -282,7 +295,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })().catch(error => sendResponse({ ok: false, error: { code: "UNSUPPORTED_PAGE", message: error instanceof Error ? error.message : "페이지 참조를 읽지 못했습니다.", retry: "never" } }));
     return true;
   }
-  if (msg?.kind === "bridge" && ["status.get", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.save", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run", "settings.get", "settings.set"].includes(msg.method)) {
+  if (msg?.kind === "bridge" && ["status.get", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.discover", "profile.save", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run", "settings.get", "settings.set",
+    "agent.catalog", "agent.sessions", "agent.create", "agent.rename", "agent.remove", "agent.select",
+    "agent.messages", "agent.send", "agent.cancel", "agent.events", "agent.state", "agent.reply"].includes(msg.method)) {
     const work=()=>conn.request(msg.method, msg.params ?? {}).then(async r => {
       if((msg.method==='profile.delete'||msg.method==='runtime.stop')&&typeof msg.params?.profileId==='string')await requests.removeProfile(msg.params.profileId);
       return r;

@@ -332,7 +332,14 @@ test('--live-task skips every fixture step, prompts in English on the given tab,
   await writeFile(taskFile, JSON.stringify({ taskId: 'synthetic_1', level: 'easy', task: 'Find the price of the synthetic widget.', website: 'https://shop.example.test/' }));
   const env = { ...process.env, TMPDIR: w.tmp, HOME: w.home, AB_MODEL: SECRET.id + '/' + SECRET.model, AB_PERMITTED_PROVIDER: SECRET.id };
   const live = (extra, overrides = {}) => exec(process.execPath, ['tests/agent/run-agent.mjs', '--opencode', overrides.opencode ?? join(w.root, 'none'), '--exe', w.exe, '--bridge-home', '/synthetic/home', '--bridge-port', '4317', '--price-source', 'refresh', ...extra], { timeout: 30000, env: { ...env, ...overrides.env } });
-  const refused = async (extra, pattern, overrides) => { const error = await live(extra, overrides).then(() => null, e => e); assert.ok(error, 'refused: ' + extra.join(' ')); assert.match(error.stderr, pattern); };
+  const refused = async (extra, pattern, overrides) => {
+    const error = await live(extra, overrides).then(() => null, e => e);
+    assert.ok(error, 'refused: ' + extra.join(' '));
+    // A missing tab fails after the runner has already written synthetic evidence.
+    const resultDir = error.stdout.match(/^Evidence directory: (.+)$/m)?.[1];
+    if (resultDir) t.after(() => rm(resultDir, { recursive: true, force: true }));
+    assert.match(error.stderr, pattern);
+  };
   await refused(['1', '--live-task', taskFile], /needs --tab-id/);
   await refused(['2', '--live-task', taskFile, '--tab-id', '1'], /runs once/);
   await refused(['1', '--live-task', taskFile, '--tab-id', '1', '--task', 'search-detail'], /exclusive/);
