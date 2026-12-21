@@ -281,6 +281,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.kind === "reconnect") { void ready.then(() => { conn.stop(); conn.start(); }); sendResponse({ ok: true }); return; }
   if (msg?.kind === "profiles-changed") { sendResponse({ ok: true }); return; }
   if (msg?.kind === "get-conn-status") { sendResponse(lastStatus); return; }
+  if (msg?.kind === "highlight-element") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) {
+        sendResponse({ ok: false });
+        return;
+      }
+      if (tab.windowId !== undefined) void chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
+      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      let res = await chrome.tabs.sendMessage(tab.id, {
+        kind: "highlight-element",
+        ...(typeof msg.ref === "string" ? { ref: msg.ref } : {}),
+        ...(typeof msg.query === "string" ? { query: msg.query } : {}),
+      }).catch(() => null);
+      if (!res) {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+        res = await chrome.tabs.sendMessage(tab.id, {
+          kind: "highlight-element",
+          ...(typeof msg.ref === "string" ? { ref: msg.ref } : {}),
+          ...(typeof msg.query === "string" ? { query: msg.query } : {}),
+        }).catch(() => null);
+      }
+      sendResponse({ ok: res?.ok === true });
+    })().catch(() => sendResponse({ ok: false }));
+    return true;
+  }
   if (msg?.kind === "browser-context" && ["current-tab", "selection"].includes(msg.reference)) {
     void (async () => {
       const status = lastStatus.state === "connected" ? await conn.request("status.get", {}) as Parameters<typeof contextTab>[0] : undefined;

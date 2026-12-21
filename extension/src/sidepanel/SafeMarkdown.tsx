@@ -1,6 +1,9 @@
 import { Component, Fragment, Suspense, lazy, memo, useMemo, type ComponentType, type ReactNode } from "react";
 import { CopyButton } from "./CopyButton";
 import { safeLink } from "./safe-link";
+import { InteractiveTable } from "./RichResultViewers";
+import { CalloutWidget, CodeBlockWidget } from "./a2ui/widgets/DocWidgets";
+import type { WidgetTone } from "./a2ui/widgets/Charts";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/action";
 export { safeLink };
 
@@ -9,6 +12,12 @@ type A2uiCardProps = {
   streaming?: boolean;
   markdownRenderer: ComponentType<{ markdown: string }>;
   onAction?: (action: A2uiActionEvent) => A2uiActionResult | void;
+  onSendPrompt?: (text: string) => void;
+  onDraftPrompt?: (text: string) => void;
+  onPopOut?: (source: string, surfaceId: string) => void;
+  onPin?: (source: string, surfaceId: string) => void;
+  pinned?: boolean;
+  onExportReport?: (source: string, surfaceId: string) => void;
 };
 
 let loadedA2uiCard: ComponentType<A2uiCardProps> | null = null;
@@ -98,16 +107,37 @@ function PlainA2uiMarkdown({ markdown }: { markdown: string }) {
   return <SafeMarkdown text={markdown} />;
 }
 
+const ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i;
+const ALERT_TONE: Record<string, { tone: WidgetTone; label: string }> = {
+  NOTE: { tone: "accent", label: "참고" },
+  TIP: { tone: "success", label: "팁" },
+  IMPORTANT: { tone: "ai", label: "중요" },
+  WARNING: { tone: "warning", label: "주의" },
+  CAUTION: { tone: "danger", label: "경고" },
+};
+
 export const SafeMarkdown = memo(function SafeMarkdown({
   text,
   enableA2ui = false,
   isStreaming,
   onA2uiAction,
+  onSendPrompt,
+  onDraftPrompt,
+  onPopOutA2ui,
+  onPinA2ui,
+  pinnedSurfaceIds,
+  onExportA2uiReport,
 }: {
   text: string;
   enableA2ui?: boolean;
   isStreaming?: boolean;
   onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void;
+  onSendPrompt?: (text: string) => void;
+  onDraftPrompt?: (text: string) => void;
+  onPopOutA2ui?: (source: string, surfaceId: string) => void;
+  onPinA2ui?: (source: string, surfaceId: string) => void;
+  pinnedSurfaceIds?: Set<string>;
+  onExportA2uiReport?: (source: string, surfaceId: string) => void;
 }) {
   const blocks = useMemo(() => {
     const lines = text.replaceAll("\r\n", "\n").split("\n"), out: ReactNode[] = [];
@@ -155,13 +185,21 @@ export const SafeMarkdown = memo(function SafeMarkdown({
         const joined = code.join("\n");
         const isJsonA2ui = enableA2ui && closed && /^json$/i.test(language) && looksLikeA2uiJsonEnvelope(joined);
         if (a2uiFence || isJsonA2ui) {
+          const surfaceIdMatch = /"surfaceId"\s*:\s*"([^"]+)"/.exec(joined);
+          const surfaceIdHint = surfaceIdMatch?.[1];
           const cardProps: A2uiCardProps = {
             source: joined,
             streaming: !closed && isStreaming !== false,
             markdownRenderer: PlainA2uiMarkdown,
             onAction: onA2uiAction,
+            onSendPrompt,
+            onDraftPrompt,
+            onPopOut: onPopOutA2ui,
+            onPin: onPinA2ui,
+            pinned: surfaceIdHint ? pinnedSurfaceIds?.has(surfaceIdHint) : false,
+            onExportReport: onExportA2uiReport,
           };
-          const codeFallback = <div className="code-block" key={`code-${start}`}><div><span>{language}</span><CopyButton text={joined} label="코드 복사" /></div><pre><code>{joined}</code></pre></div>;
+          const codeFallback = <CodeBlockWidget key={`code-${start}`} code={joined} language={language} />;
           if (loadedA2uiCard) {
             const SyncA2uiCard = loadedA2uiCard;
             out.push(<A2uiErrorBoundary key={`a2ui-${start}`} fallback={codeFallback}><SyncA2uiCard {...cardProps} /></A2uiErrorBoundary>);
@@ -176,7 +214,12 @@ export const SafeMarkdown = memo(function SafeMarkdown({
           }
           continue;
         }
-        out.push(<div className="code-block" key={`code-${start}`}><div><span>{language}</span><CopyButton text={joined} label="코드 복사" /></div><pre><code>{joined}</code></pre></div>); continue;
+        out.push(
+          enableA2ui
+            ? <CodeBlockWidget key={`code-${start}`} code={joined} language={language} />
+            : <div className="code-block" key={`code-${start}`}><div><span>{language}</span><CopyButton text={joined} label="코드 복사" /></div><pre><code>{joined}</code></pre></div>,
+        );
+        continue;
       }
       if (!line.trim()) continue;
       if (isHorizontalRule(line)) {
@@ -211,11 +254,24 @@ export const SafeMarkdown = memo(function SafeMarkdown({
         i += 2;
         while (i < lines.length && lines[i]!.includes("|") && !isHorizontalRule(lines[i]!)) { rows.push(parseTableRow(lines[i]!)); i++; }
         i--;
-        out.push(<div className="table-scroll" key={`tbl-${start}`}><table><thead><tr>{rows[0]!.map((cell, c) => <th key={c}>{inline(cell)}</th>)}</tr></thead><tbody>{rows.slice(1).map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>); continue;
+        if (enableA2ui && rows.length >= 2) {
+          out.push(<InteractiveTable key={`tbl-${start}`} title="표" columns={rows[0]!} rows={rows.slice(1)} />);
+        } else {
+          out.push(<div className="table-scroll" key={`tbl-${start}`}><table><thead><tr>{rows[0]!.map((cell, c) => <th key={c}>{inline(cell)}</th>)}</tr></thead><tbody>{rows.slice(1).map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c}>{inline(cell)}</td>)}</tr>)}</tbody></table></div>);
+        }
+        continue;
       }
       if (/^>\s?/.test(line)) {
         const start = i, quoted: string[] = [];
         do { quoted.push(lines[i]!.replace(/^>\s?/, "")); i++; } while (i < lines.length && /^>\s?/.test(lines[i]!)); i--;
+        const alertMatch = enableA2ui && quoted.length > 0 ? ALERT_RE.exec(quoted[0]!.trim()) : null;
+        if (alertMatch) {
+          const meta = ALERT_TONE[alertMatch[1]!.toUpperCase()] ?? { tone: "accent" as WidgetTone, label: alertMatch[1]! };
+          const title = alertMatch[2]?.trim() || meta.label;
+          const body = quoted.slice(1).join("\n").trim() || title;
+          out.push(<CalloutWidget key={`bq-${start}`} title={title} text={body} tone={meta.tone} />);
+          continue;
+        }
         out.push(<blockquote key={`bq-${start}`}>{quoted.map((q, idx) => <Fragment key={idx}>{idx > 0 && <br />}{inline(q)}</Fragment>)}</blockquote>); continue;
       }
       const start = i, para: string[] = [line];
@@ -225,6 +281,6 @@ export const SafeMarkdown = memo(function SafeMarkdown({
       out.push(<p key={start}>{para.map((pLine, idx) => <Fragment key={idx}>{idx > 0 && <br />}{inline(pLine)}</Fragment>)}</p>);
     }
     return out;
-  }, [text, enableA2ui, isStreaming, onA2uiAction]);
+  }, [text, enableA2ui, isStreaming, onA2uiAction, onSendPrompt, onDraftPrompt, onPopOutA2ui, onPinA2ui, pinnedSurfaceIds, onExportA2uiReport]);
   return <div className="markdown">{blocks}</div>;
 });

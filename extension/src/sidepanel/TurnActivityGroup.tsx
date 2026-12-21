@@ -145,6 +145,12 @@ export type AssistantTurnViewProps = {
   onRevert: (messageID: string) => void;
   onOpenFile?: (part: Data) => void;
   onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void;
+  onSendPrompt?: (text: string) => void;
+  onDraftPrompt?: (text: string) => void;
+  onPopOutA2ui?: (source: string, surfaceId: string) => void;
+  onPinA2ui?: (source: string, surfaceId: string) => void;
+  pinnedSurfaceIds?: Set<string>;
+  onExportA2uiReport?: (source: string, surfaceId: string) => void;
   onExtractWorkflow?: (items: TurnPartItem[]) => void;
   retryText?: string;
   onRetry?: (text: string) => void;
@@ -161,6 +167,12 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   forceOpenGroupIds,
   onOpenFile,
   onA2uiAction,
+  onSendPrompt,
+  onDraftPrompt,
+  onPopOutA2ui,
+  onPinA2ui,
+  pinnedSurfaceIds,
+  onExportA2uiReport,
   onExtractWorkflow,
   retryText,
   onRetry,
@@ -237,6 +249,12 @@ export const AssistantTurnView = memo(function AssistantTurnView({
               autoExpandError: segment.item.autoExpandError,
               onOpenFile,
               onA2uiAction,
+              onSendPrompt,
+              onDraftPrompt,
+              onPopOutA2ui,
+              onPinA2ui,
+              pinnedSurfaceIds,
+              onExportA2uiReport,
             })}
           </div>
         );

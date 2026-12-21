@@ -496,6 +496,99 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .a2ui-step-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .artifacts-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 
+/* Unified v0.11.0 Widgets (Charts, Docs, Interactive, Panel Surfaces) */
+.a2ui-streaming-pill { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: var(--base); color: var(--ai); border: 1px solid var(--ai); font-weight: 600; }
+.a2ui-widget-heading { display: block; font-size: 12px; font-weight: 650; margin-bottom: 4px; color: var(--text); }
+.panel-surface { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); overflow: hidden; margin: 8px 0; }
+.panel-surface-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: var(--canvas); border-bottom: 1px solid var(--line); font-size: 12px; }
+.panel-surface-title, .panel-surface-actions { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.panel-surface-body { padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+.a2ui-chart-card, .a2ui-gauge-card, .a2ui-segmented-card, .a2ui-timeline-card, .a2ui-comparison-card, .a2ui-checklist, .a2ui-shot-compare { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.a2ui-chart-head, .a2ui-segmented-head, .a2ui-checklist-head, .a2ui-shot-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.a2ui-chart-title { font-size: 12px; font-weight: 650; }
+.a2ui-chart-kpi { font-size: 13px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.a2ui-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.a2ui-chart-svg.sparkline { max-height: 46px; }
+.a2ui-chart-svg.pie { width: 112px; height: 112px; flex: none; }
+.a2ui-svg-axis { font-size: 9px; fill: var(--muted); }
+.a2ui-svg-center-text { font-size: 12px; font-weight: 700; fill: var(--text); }
+.a2ui-pie-layout { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.a2ui-chart-legend, .a2ui-segmented-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 110px; font-size: 11.5px; }
+.a2ui-segmented-legend { flex-direction: row; flex-wrap: wrap; gap: 6px 10px; }
+.a2ui-chart-legend li, .a2ui-segmented-legend li { display: flex; align-items: center; gap: 5px; }
+.a2ui-chart-legend-inline { display: inline-flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); }
+.a2ui-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.a2ui-legend-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+.a2ui-legend-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a2ui-legend-val { font-variant-numeric: tabular-nums; font-size: 11px; }
+.a2ui-gauge-card { align-items: center; text-align: center; }
+.a2ui-gauge-svg { width: 116px; height: 68px; }
+.a2ui-gauge-value { font-size: 15px; font-weight: 700; fill: var(--text); }
+.a2ui-gauge-label { font-size: 11.5px; }
+.usage-gauge-wrap { margin: 6px 0 10px; }
+.a2ui-segmented-track { display: flex; height: 9px; border-radius: 99px; overflow: hidden; background: var(--canvas); border: 1px solid var(--line); }
+.a2ui-segmented-slice { height: 100%; min-width: 2px; }
+.a2ui-callout { padding: 9px 11px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--raised); display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.a2ui-callout.tone-ai { border-left-color: var(--ai); background: var(--ai-surface); }
+.a2ui-callout.tone-success { border-left-color: var(--success); }
+.a2ui-callout.tone-warning { border-left-color: var(--warning); }
+.a2ui-callout.tone-danger { border-left-color: var(--danger); }
+.a2ui-callout-head { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); }
+.a2ui-callout-body { margin: 0; font-size: 12px; white-space: pre-wrap; }
+.a2ui-accordion { display: flex; flex-direction: column; gap: 5px; }
+.a2ui-accordion-item { border: 1px solid var(--line); border-radius: 9px; background: var(--raised); padding: 6px 9px; }
+.a2ui-accordion-item > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+.a2ui-accordion-body { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; white-space: pre-wrap; }
+.a2ui-code-block.wrapped pre { white-space: pre-wrap; word-break: break-word; }
+.a2ui-code-block:not(.wrapped) pre { white-space: pre; overflow-x: auto; }
+.a2ui-code-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.a2ui-code-actions { display: inline-flex; align-items: center; gap: 4px; }
+.a2ui-timeline { list-style: none; margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.a2ui-timeline-item { position: relative; padding-left: 8px; }
+.a2ui-timeline-dot { position: absolute; left: -17px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); border: 2px solid var(--raised); }
+.a2ui-timeline-item.tone-success .a2ui-timeline-dot { background: var(--success); }
+.a2ui-timeline-item.tone-warning .a2ui-timeline-dot { background: var(--warning); }
+.a2ui-timeline-item.tone-danger .a2ui-timeline-dot { background: var(--danger); }
+.a2ui-timeline-item.tone-ai .a2ui-timeline-dot { background: var(--ai); }
+.a2ui-timeline-row { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+.a2ui-timeline-body p { margin: 2px 0 0; font-size: 11.5px; }
+.a2ui-comparison-scroll { overflow: auto; max-width: 100%; }
+.a2ui-comparison-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.a2ui-comparison-table th, .a2ui-comparison-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: left; vertical-align: top; }
+.a2ui-comparison-table th:last-child, .a2ui-comparison-table td:last-child { border-right: 0; }
+.a2ui-comparison-table thead th { background: var(--canvas); font-weight: 650; }
+.a2ui-comparison-table td.winner { background: var(--accent-soft); font-weight: 600; }
+.a2ui-checklist ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.a2ui-checklist li label { display: flex; align-items: flex-start; gap: 7px; margin: 0; font-weight: 400; font-size: 12px; }
+.a2ui-checklist li input { margin: 3px 0 0; accent-color: var(--success); flex: none; }
+.a2ui-checklist li.done strong { text-decoration: line-through; color: var(--muted); }
+.a2ui-checklist li small { display: block; }
+.a2ui-followups { display: flex; flex-direction: column; gap: 5px; }
+.a2ui-followups-title { color: var(--muted); font-weight: 600; }
+.a2ui-followup-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.a2ui-followup-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 27px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--ai); background: var(--ai-surface); color: var(--text); font-size: 11.5px; font-weight: 500; }
+.a2ui-followup-chip:hover:not(:disabled) { background: var(--hover); }
+.a2ui-action-bar .toolbar { margin: 0 !important; }
+.a2ui-element-link-wrap { display: flex; align-items: stretch; gap: 4px; }
+.a2ui-element-link-wrap .a2ui-element-link { flex: 1; }
+.a2ui-element-ext { display: inline-flex; align-items: center; justify-content: center; width: 32px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); color: var(--accent); flex: none; }
+.a2ui-shot-stage { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--canvas); }
+.a2ui-shot-base { display: block; width: 100%; max-height: 240px; object-fit: contain; }
+.a2ui-shot-overlay { position: absolute; inset: 0 auto 0 0; overflow: hidden; border-right: 2px solid var(--accent); }
+.a2ui-shot-overlay img { display: block; height: 100%; max-width: none; object-fit: contain; }
+.a2ui-shot-tag { position: absolute; top: 6px; padding: 1px 6px; border-radius: 99px; background: var(--base); color: var(--text); border: 1px solid var(--line); font-size: 10px; font-weight: 650; }
+.a2ui-shot-tag.left { left: 6px; }
+.a2ui-shot-tag.right { right: 6px; }
+.a2ui-shot-controls { display: flex; align-items: center; gap: 8px; }
+.a2ui-shot-slider-label { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 !important; font-size: 11px !important; }
+.a2ui-shot-slider-label input[type=range] { flex: 1; margin: 0; padding: 0; border: 0; }
+.a2ui-shot-filmstrip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.a2ui-shot-thumb { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px; min-width: 62px; border-radius: 7px; border: 1px solid var(--line); background: var(--base); }
+.a2ui-shot-thumb.active { border-color: var(--accent); background: var(--accent-soft); }
+.a2ui-shot-thumb img { width: 54px; height: 34px; object-fit: cover; border-radius: 4px; }
+.composer-selectors select.a2ui-mode-select { flex: none; width: auto; max-width: 76px; padding: 3px 5px; font-size: 11px; }
+.activity-stat-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+
 /* Request & Permission Cards (visually distinct from A2UI) */
 .request-card { padding: 13px; margin: 12px 0; border: 1px solid var(--accent); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }
 .request-card h3 { display: flex; align-items: center; gap: 6px; }

@@ -4,8 +4,8 @@ import { MessageProcessor, type ProcessableMessage } from "@a2ui/web_core/proces
 import type { ActionPayload } from "@a2ui/web_core";
 import type { SurfaceModel } from "@a2ui/web_core/state";
 import { injectBasicCatalogStyles } from "@a2ui/web_core/catalogs/basic/v1";
-import { A2UI_CATALOGS } from "./catalog";
-import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, type ParsedA2uiPayload } from "./parser";
+import { A2UI_CATALOGS, A2uiPanelActionsContext } from "./catalog";
+import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, parseA2uiStreaming, type ParsedA2uiPayload } from "./parser";
 import { CopyButton } from "../CopyButton";
 import { SparkleIcon } from "../Icons";
 
@@ -216,35 +216,49 @@ export const A2uiCard = memo(function A2uiCard({
   streaming,
   markdownRenderer,
   onAction,
+  onSendPrompt,
+  onDraftPrompt,
+  onPopOut,
+  onPin,
+  pinned,
+  onExportReport,
 }: {
   source: string;
   streaming?: boolean;
   markdownRenderer: React.ComponentType<{ markdown: string }>;
   onAction?: (action: A2uiActionEvent) => A2uiActionResult | void;
+  onSendPrompt?: (text: string) => void;
+  onDraftPrompt?: (text: string) => void;
+  onPopOut?: (source: string, surfaceId: string) => void;
+  onPin?: (source: string, surfaceId: string) => void;
+  pinned?: boolean;
+  onExportReport?: (source: string, surfaceId: string) => void;
 }) {
   const [showSource, setShowSource] = useState(false);
   const [lastAction, setLastAction] = useState<{ name: string; status: "sent" | "drafted" } | null>(null);
   const [processed, setProcessed] = useState<ProcessedState>({ source: "", ready: false, surfaces: [], errors: [] });
   const actionRef = useRef(onAction);
   actionRef.current = onAction;
+  const panelActions = useMemo(
+    () => ({ onSendPrompt, onDraftPrompt }),
+    [onSendPrompt, onDraftPrompt],
+  );
 
   useEffect(() => { ensureStyles(); }, []);
 
   // The error boundary below wraps only the rendered surface: a throw here would take down the whole message list.
   const parsed = useMemo((): ParsedA2uiPayload | null => {
-    if (streaming) return null;
     try {
-      return parseA2uiBlock(source);
+      return streaming ? parseA2uiStreaming(source) : parseA2uiBlock(source);
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return streaming ? null : { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }, [source, streaming]);
 
   // Create and dispose MessageProcessor strictly inside useEffect so abandoned concurrent renders never leak processors.
   useEffect(() => {
-    if (streaming) return;
     if (!parsed || !parsed.ok) {
-      setProcessed({ source, ready: true, surfaces: [], errors: [] });
+      if (!streaming) setProcessed({ source, ready: true, surfaces: [], errors: [] });
       return;
     }
     const errors: string[] = [];
@@ -310,7 +324,7 @@ export const A2uiCard = memo(function A2uiCard({
     return () => { processor.dispose(); };
   }, [parsed, source, streaming]);
 
-  if (streaming) {
+  if (streaming && processed.surfaces.length === 0) {
     return (
       <section className="a2ui-shell a2ui-streaming" aria-label="AI 생성 UI 준비 중">
         <header className="a2ui-shell-header">
@@ -349,11 +363,11 @@ export const A2uiCard = memo(function A2uiCard({
     );
   };
 
-  if (!parsed || !parsed.ok) {
+  if (!streaming && (!parsed || !parsed.ok)) {
     return rawFallback(parsed?.error ?? "A2UI 카드를 해석하지 못했습니다.");
   }
   // Treat stale `processed` from an earlier source or streaming frame as not ready yet (prevents fallback flash).
-  if (!processed.ready || processed.source !== source) {
+  if (!streaming && (!processed.ready || processed.source !== source)) {
     return (
       <section className="a2ui-shell a2ui-streaming" aria-label="AI 생성 UI 준비 중">
         <header className="a2ui-shell-header">
@@ -367,17 +381,51 @@ export const A2uiCard = memo(function A2uiCard({
     return rawFallback(processed.errors[0] || "표시할 A2UI 서피스가 없습니다.", processed.errors);
   }
 
+  const primarySurfaceId = processed.surfaces[0]?.id ?? "surface_0";
+
   return (
-    <section className="a2ui-shell" aria-label="AI 생성 UI">
+    <section className={`a2ui-shell${streaming ? " a2ui-streaming-live" : ""}`} aria-label="AI 생성 UI" data-surface-origin="ai" data-surface-id={primarySurfaceId}>
       <header className="a2ui-shell-header">
         <span className="a2ui-shell-badge">
           <SparkleIcon size={12} /> AI 생성 UI
+          {streaming && <span className="a2ui-streaming-pill">실시간 구성 중…</span>}
         </span>
         <div className="a2ui-shell-tools">
           {lastAction && (
             <span className={lastAction.status === "sent" ? "a2ui-action-sent" : "a2ui-action-drafted"} role="status">
               {lastAction.status === "sent" ? `전송됨 · ${lastAction.name}` : `입력란에 채움 · ${lastAction.name}`}
             </span>
+          )}
+          {!streaming && onPin && (
+            <button
+              type="button"
+              className="quiet a2ui-source-toggle"
+              aria-pressed={pinned === true}
+              title={pinned ? "상단 고정 해제" : "대화 상단에 고정"}
+              onClick={() => onPin(source, primarySurfaceId)}
+            >
+              {pinned ? "고정됨" : "고정"}
+            </button>
+          )}
+          {!streaming && onPopOut && (
+            <button
+              type="button"
+              className="quiet a2ui-source-toggle"
+              title="넓은 새 탭에서 크게 보기"
+              onClick={() => onPopOut(source, primarySurfaceId)}
+            >
+              크게 보기
+            </button>
+          )}
+          {!streaming && onExportReport && (
+            <button
+              type="button"
+              className="quiet a2ui-source-toggle"
+              title="이 카드를 리포트로 내보내기"
+              onClick={() => onExportReport(source, primarySurfaceId)}
+            >
+              리포트
+            </button>
           )}
           <button
             type="button"
@@ -389,7 +437,7 @@ export const A2uiCard = memo(function A2uiCard({
           </button>
         </div>
       </header>
-      {parsed.warnings.length > 0 && (
+      {parsed?.ok && parsed.warnings.length > 0 && (
         <p className="a2ui-warning-note" role="status">{parsed.warnings.join(" ")}</p>
       )}
       {showSource ? (
@@ -399,13 +447,15 @@ export const A2uiCard = memo(function A2uiCard({
         </div>
       ) : (
         <A2uiErrorBoundary key={source} fallback={rawFallback("A2UI 컴포넌트 렌더링 중 오류가 발생했습니다.")}>
-          <MarkdownComponentContext.Provider value={markdownRenderer}>
-            <div className="a2ui-surface-host">
-              {processed.surfaces.map(surface => (
-                <A2uiSurface key={surface.id} surface={surface} />
-              ))}
-            </div>
-          </MarkdownComponentContext.Provider>
+          <A2uiPanelActionsContext.Provider value={panelActions}>
+            <MarkdownComponentContext.Provider value={markdownRenderer}>
+              <div className="a2ui-surface-host">
+                {processed.surfaces.map(surface => (
+                  <A2uiSurface key={surface.id} surface={surface} />
+                ))}
+              </div>
+            </MarkdownComponentContext.Provider>
+          </A2uiPanelActionsContext.Provider>
         </A2uiErrorBoundary>
       )}
     </section>

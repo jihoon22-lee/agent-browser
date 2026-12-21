@@ -39,7 +39,7 @@ import { latestUserText, pickedInstruction } from "./save-as";
 import { AttachIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon } from "./Icons";
 import { formatA2uiActionMessage, type A2uiActionEvent, type A2uiActionResult } from "./a2ui/action";
 import { ArtifactCard } from "./ArtifactCard";
-import { A2UI_SKILL_MARKDOWN, A2UI_SYSTEM_PROMPT } from "./a2ui/skill";
+import { A2UI_SKILL_MARKDOWN, buildA2uiSystemPrompt, type A2uiMode } from "./a2ui/skill";
 
 export type WorkspaceView = "chat" | "sessions" | "browser";
 const FAVORITE_MODELS = "★ 즐겨찾기";
@@ -120,15 +120,18 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   // Commands this panel sent, per session: no server marks the user message a command produced.
   const [sentCommands, setSentCommands] = useState<Record<string, SentCommand[]>>({});
   const [browserFeatures,setBrowserFeatures]=useState({advanced:false,trusted:false});
-  const [a2uiEnabled,setA2uiEnabled]=useState(true);
-  useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});setA2uiEnabled(s.a2uiEnabled!==false);}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
-  const toggleA2ui = (enabled: boolean) => {
-    setA2uiEnabled(enabled);
-    void chrome.storage.local?.set?.({ a2uiEnabled: enabled }).catch(() => {});
+  const [a2uiMode, setA2uiMode] = useState<A2uiMode>("auto");
+  const a2uiEnabled = a2uiMode !== "off";
+  useEffect(()=>{let live=true;const update=()=>void chrome.storage.local.get(['advancedBrowser','trustedInput','a2uiEnabled','a2uiMode']).then(s=>{if(live){setBrowserFeatures({advanced:s.advancedBrowser===true,trusted:s.trustedInput===true});const storedMode = s.a2uiMode;setA2uiMode(storedMode === "auto" || storedMode === "always" || storedMode === "off" ? storedMode : (s.a2uiEnabled === false ? "off" : "auto"));}}).catch(()=>{});const changed=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{if(area==='local'&&(changes.advancedBrowser||changes.trustedInput||changes.a2uiEnabled||changes.a2uiMode))update();};update();chrome.storage.onChanged?.addListener(changed);return()=>{live=false;chrome.storage.onChanged?.removeListener(changed);};},[]);
+  const chooseA2uiMode = (mode: A2uiMode) => {
+    setA2uiMode(mode);
+    const enabled = mode !== "off";
+    void chrome.storage.local?.set?.({ a2uiMode: mode, a2uiEnabled: enabled }).catch(() => {});
     if (wb.apiVersion === "v2" && wb.sessionId && wb.capabilities.instructions && wb.client.current) {
       const sid = wb.sessionId;
-      void (enabled
-        ? wb.client.current.putInstruction?.(sid, "agent-browser-a2ui", A2UI_SYSTEM_PROMPT)
+      const prompt = buildA2uiSystemPrompt(mode);
+      void (prompt
+        ? wb.client.current.putInstruction?.(sid, "agent-browser-a2ui", prompt)
         : wb.client.current.deleteInstruction?.(sid, "agent-browser-a2ui")
       )?.catch(() => {});
     }
@@ -498,9 +501,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
         const fileParts = filesToSend.filter(part => part.type === "file");
         const agentParts = filesToSend.filter(part => part.type === "agent");
+        const a2uiPrompt = buildA2uiSystemPrompt(a2uiMode);
         const instructions = [
           { key: "agent-browser-request", value: baseSystem },
-          ...(a2uiEnabled ? [{ key: "agent-browser-a2ui", value: A2UI_SYSTEM_PROMPT }] : []),
+          ...(a2uiPrompt ? [{ key: "agent-browser-a2ui", value: a2uiPrompt }] : []),
         ];
         // Clear any stale server-side A2UI instruction on this v2 session when A2UI is disabled so
         // models do not emit raw ```a2ui JSON blocks while rendering is off.
@@ -610,13 +614,29 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.listPendingPermissions(), () => current.replyPermission(request, reply)); if (!active()) return; setNotice(done ? "권한 응답을 전달했습니다." : "이 권한 요청은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
   }
   // Stable handlers let memoized message cards skip re-rendering while the user types or a reply streams.
-  const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked" });
+  const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked", sendPrompt: (_: string) => {}, draftPrompt: (_: string) => {} });
   messageHandlers.current = {
     fork: messageID => void perform(() => forkSession(messageID)),
     // MessageCard has already asked for confirmation inside the message.
     revert: messageID => void perform(async () => { await api().revertSession(requireSessionId(), messageID); await wb.resync(); }),
     open: part => void perform(() => openArtifact(part)),
     retry: text => { setDraft(text); composer.current?.focus(); },
+    sendPrompt: text => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      if (!wb.connected || !wb.sessionId || !model || running || sendLock.current) {
+        setDraft(value => value.trim() ? `${value.trimEnd()}\n\n${trimmed}` : trimmed);
+        composer.current?.focus();
+        return;
+      }
+      void send(trimmed);
+    },
+    draftPrompt: text => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      setDraft(value => value.trim() ? `${value.trimEnd()}\n\n${trimmed}` : trimmed);
+      composer.current?.focus();
+    },
     a2uiAction: action => {
       const formatted = formatA2uiActionMessage(action);
       if (!wb.connected || !wb.sessionId || !model) {
@@ -645,7 +665,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       return "sent";
     },
   };
-  const onFork = useCallback((id: string) => messageHandlers.current.fork(id), []), onRevert = useCallback((id: string) => messageHandlers.current.revert(id), []), onOpenFile = useCallback((part: Data) => messageHandlers.current.open(part), []), onRetry = useCallback((text: string) => messageHandlers.current.retry(text), []), onA2uiAction = useCallback((action: A2uiActionEvent): A2uiActionResult => messageHandlers.current.a2uiAction(action), []);
+  const onFork = useCallback((id: string) => messageHandlers.current.fork(id), []), onRevert = useCallback((id: string) => messageHandlers.current.revert(id), []), onOpenFile = useCallback((part: Data) => messageHandlers.current.open(part), []), onRetry = useCallback((text: string) => messageHandlers.current.retry(text), []), onA2uiAction = useCallback((action: A2uiActionEvent): A2uiActionResult => messageHandlers.current.a2uiAction(action), []), onSendPromptText = useCallback((text: string) => messageHandlers.current.sendPrompt(text), []), onDraftPromptText = useCallback((text: string) => messageHandlers.current.draftPrompt(text), []);
   const focusTab = useCallback((tabId: number) => {
     void chrome.tabs?.get?.(tabId).then(tab => {
       if (tab.windowId !== undefined) void chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
@@ -774,6 +794,17 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         {Object.keys(model?.variants ?? {}).length > 0 && <select aria-label="모델 variant·추론 옵션" title="모델 variant·추론 옵션" value={variant} onChange={event => choose(() => setVariant(event.target.value))}><option value="">추론 기본</option>{Object.keys(model?.variants ?? {}).map(name => <option key={name} value={name}>추론 {name}</option>)}</select>}
         {(!native || wb.agents.length > 0) && <select aria-label={native ? "OMP 모드" : "에이전트"} title={native ? "OMP 모드" : "에이전트"} value={agent} onChange={event => choose(() => setAgent(event.target.value))}>{!native && <option value="">기본 에이전트</option>}{wb.agents.filter(item => !item.hidden && ["primary", "all"].includes(item.mode)).map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}
         <button type="button" className="quiet icon-button" aria-label="모델 검색·즐겨찾기" aria-expanded={modelTools} title="모델 검색·즐겨찾기" onClick={() => { if (modelTools) setModelSearch(""); setModelTools(!modelTools); }}>☆</button>
+        <select
+          aria-label="A2UI 리치 카드 모드"
+          className="a2ui-mode-select"
+          title="A2UI 리치 카드 모드 (자동 / 적극 / 끄기)"
+          value={a2uiMode}
+          onChange={event => chooseA2uiMode(event.target.value as A2uiMode)}
+        >
+          <option value="auto">UI 자동</option>
+          <option value="always">UI 적극</option>
+          <option value="off">UI 끄기</option>
+        </select>
       </div>
       {selectionPending && <p className="composer-apply" role="status">다음 메시지부터 적용</p>}
       {modelTools && <div className="model-search"><input aria-label="모델 검색" placeholder="모델 검색" value={modelSearch} onChange={event => setModelSearch(event.target.value)} /><button type="button" disabled={!modelKey} onClick={() => { const next = favorites.includes(modelKey) ? favorites.filter(key => key !== modelKey) : [...favorites, modelKey]; setFavorites(next); void chrome.storage.local.set({ modelFavorites: next }); }}>{favorites.includes(modelKey) ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button></div>}
@@ -875,6 +906,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 onFork={onFork}
                 onRevert={onRevert}
                 onA2uiAction={onA2uiAction}
+                onSendPrompt={onSendPromptText}
+                onDraftPrompt={onDraftPromptText}
                 retryText={turn.retryText}
                 onRetry={onRetry}
               />}
@@ -1073,8 +1106,15 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   // mounted across a reconnect (another project folder), which drops only its preview.
   const saveAsPanel = wb.profileId && wb.apiVersion ? <SaveAsPanel pickRef={savePick} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
-    <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => toggleA2ui(event.target.checked)} /><span>에이전트가 비교 카드·대시보드·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
-    <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 카드의 버튼·폼 제출은 현재 대화에 구조화 메시지로 회신됩니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
+    <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => chooseA2uiMode(event.target.checked ? "auto" : "off")} /><span>에이전트가 비교 카드·대시보드·차트·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
+    <label>리치 카드 강도
+      <select aria-label="A2UI 리치 카드 강도" value={a2uiMode} onChange={event => chooseA2uiMode(event.target.value as A2uiMode)}>
+        <option value="auto">자동 (요약·비교·차트·표에 적극 활용)</option>
+        <option value="always">적극 (대부분의 응답을 리치 카드로 구성)</option>
+        <option value="off">끄기 (일반 텍스트만 사용)</option>
+      </select>
+    </label>
+    <p className="muted">켜져 있으면 패널 요청에 경량 A2UI v1.0 가이드를 함께 전달하며, 일반 Markdown 표·코드·강조 박스도 리치 위젯으로 표시합니다. 비밀번호 입력과 권한 승인 모방은 차단됩니다.</p>
     <div className="toolbar">
       <CopyButton text={A2UI_SKILL_MARKDOWN} label="A2UI 스킬 복사" />
       <button type="button" onClick={() => download("SKILL.md", A2UI_SKILL_MARKDOWN, "text/markdown")}>SKILL.md 내보내기</button>

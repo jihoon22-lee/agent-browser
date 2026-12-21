@@ -182,12 +182,40 @@ function parseA2uiActionText(text: string): Data | null {
   return { source: "a2ui", actionName, ...(context ? { context } : {}), ...(summary ? { summary } : {}) };
 }
 
+export type RenderPartOptions = {
+  user: boolean;
+  enableA2ui?: boolean;
+  isStreaming?: boolean;
+  autoExpandError?: boolean;
+  onOpenFile?: (part: Data) => void;
+  onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void;
+  onSendPrompt?: (text: string) => void;
+  onDraftPrompt?: (text: string) => void;
+  onPopOutA2ui?: (source: string, surfaceId: string) => void;
+  onPinA2ui?: (source: string, surfaceId: string) => void;
+  pinnedSurfaceIds?: Set<string>;
+  onExportA2uiReport?: (source: string, surfaceId: string) => void;
+};
+
 export function renderMessagePart(
   part: Data,
-  options: { user: boolean; enableA2ui?: boolean; isStreaming?: boolean; autoExpandError?: boolean; onOpenFile?: (part: Data) => void; onA2uiAction?: (action: A2uiActionEvent) => A2uiActionResult | void },
+  options: RenderPartOptions,
 ): ReactNode {
   switch (part.type) {
-    case "text": return hasText(part) ? <SafeMarkdown text={part.text} enableA2ui={!options.user && options.enableA2ui !== false} isStreaming={options.isStreaming} onA2uiAction={options.onA2uiAction} /> : null;
+    case "text": return hasText(part) ? (
+      <SafeMarkdown
+        text={part.text}
+        enableA2ui={!options.user && options.enableA2ui !== false}
+        isStreaming={options.isStreaming}
+        onA2uiAction={options.onA2uiAction}
+        onSendPrompt={options.onSendPrompt}
+        onDraftPrompt={options.onDraftPrompt}
+        onPopOutA2ui={options.onPopOutA2ui}
+        onPinA2ui={options.onPinA2ui}
+        pinnedSurfaceIds={options.pinnedSurfaceIds}
+        onExportA2uiReport={options.onExportA2uiReport}
+      />
+    ) : null;
     case "reasoning": {
       if (!hasText(part)) return null;
       const duration = formatDuration(part.time?.start, part.time?.end);
