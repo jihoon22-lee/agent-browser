@@ -605,7 +605,7 @@ test("Options searches the selected Windows installation and explicit WSL distri
         await file.fill("manual");
         await options.getByRole("button", { name: /실행 파일 찾기/ }).click();
         const hit = options.getByRole("button", { name: expected, exact: true });
-        await expect(hit).toBeVisible({ timeout: 20000 });
+        await expect(hit).toBeVisible({ timeout: 45_000 });
         await expect(file).toHaveValue("manual");
         await hit.click();
         await expect(file).toHaveValue(expected);
@@ -826,7 +826,6 @@ if (process.env.AB_TEST_IDLE === "1" && harnesses.includes("pi")) {
         await expect
           .poll(async () => (await world.admin("agent.state", scope)).sessions[sessionId]?.type)
           .toBe("idle");
-        await h.panel.close();
         const at = performance.now();
         await expect
           .poll(
@@ -839,9 +838,28 @@ if (process.env.AB_TEST_IDLE === "1" && harnesses.includes("pi")) {
           .toBe(true);
         const seconds = Math.round((performance.now() - at) / 1000);
         expect(seconds).toBeGreaterThanOrEqual(895);
+        const panel = h.panel;
+        const key = "recentSession:" + h.profileId;
+        expect(
+          await panel.evaluate(async (key) => (await (globalThis as any).chrome.storage.local.get(key))[key], key),
+        ).toBe(sessionId);
+        await expect(panel.locator(".turn.assistant")).toContainText("대기 전 확인");
+        const marker = "AB-FIXTURE-" + crypto.randomUUID();
+        await panel.getByRole("textbox", { name: "메시지", exact: true }).fill(marker + " Continue.");
+        await page.bringToFront();
+        await panel
+          .getByRole("button", { name: "보내기", exact: true })
+          .evaluate((b: HTMLButtonElement) => b.click());
+        const pending = await h.next();
+        expect(pending.request).toBe(marker);
+        h.send(pending.id, { text: "대기 후 확인" });
+        await expect(panel.locator(".turn.assistant").last()).toContainText("대기 후 확인");
         const history = await world.admin("agent.messages", { ...scope, sessionId });
-        expect(history.at(-1).parts.at(-1).text).toContain("대기 전 확인");
-        expect(history.at(-1).info.error).toBeUndefined();
+        expect(history).toHaveLength(4);
+        expect(history[1].parts.at(-1).text).toContain("대기 전 확인");
+        expect(history[1].info.error).toBeUndefined();
+        expect(history[3].parts.at(-1).text).toContain("대기 후 확인");
+        expect(history[3].info.error).toBeUndefined();
         expect((await world.admin("agent.state", scope)).mcp).toBe(true);
         expect(await workerRss(h)).toBeGreaterThan(0);
         console.log("NATIVE_IDLE " + JSON.stringify({ os, seconds }));

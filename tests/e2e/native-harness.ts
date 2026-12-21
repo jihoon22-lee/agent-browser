@@ -220,7 +220,7 @@ export async function startTurn(
   await panel.getByRole("button", { name: "새 세션", exact: true }).click();
   const input = panel.getByRole("textbox", { name: "메시지", exact: true });
   const marker = "AB-FIXTURE-" + randomUUID();
-  await input.fill(marker + " " + prompt, {timeout: 60_000});
+  await input.fill(marker + " " + prompt, { timeout: 60_000 });
   if (attachment) {
     await panel.locator('input[type="file"][multiple]').setInputFiles(attachment);
     await expect(panel.locator(".attachments")).toContainText(attachment.name);
