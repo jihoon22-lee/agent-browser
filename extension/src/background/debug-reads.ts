@@ -214,6 +214,23 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
         void raw.send(tabId, 'Network.disable').catch(() => {});
       }
     },
+    /** Returns a bounded summary of console errors and failed/4xx/5xx network requests (no headers/bodies). */
+    summarize(tabId: number) {
+      const records = tabs.get(tabId);
+      if (!records) {
+        return { attached: false, recordingSince: null as string | null, errors: [] as ConsoleRecord[], failedRequests: [] as NetworkRecord[], totalConsole: 0, totalNetwork: 0 };
+      }
+      const errors = records.console.filter(r => r.level === 'error' || r.level === 'assert').slice(-40);
+      const failedRequests = records.network.filter(r => r.status === 'failed' || (typeof r.status === 'number' && r.status >= 400)).slice(-40);
+      return {
+        attached: true,
+        recordingSince: iso(records.since),
+        errors,
+        failedRequests,
+        totalConsole: records.console.length,
+        totalNetwork: records.network.length,
+      };
+    },
     async handle(req: Req, signal: AbortSignal) {
       const p = req.params, tabId = Number(p.tabId), kind = String(p.kind);
       if (!advancedAvailable() || !enabled()) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_ADVANCED);

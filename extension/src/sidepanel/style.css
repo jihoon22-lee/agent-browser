@@ -70,8 +70,8 @@ summary { cursor: pointer; line-height: 1.5; }
 .online .dot { background: var(--success); }
 
 /* Segmented Tabs */
-.app-tabs { display: flex; flex: none; gap: 4px; padding: 0 10px 6px; border-bottom: 1px solid var(--line); background: var(--canvas); }
-.app-tabs button { flex: 1; min-width: 0; min-height: 29px; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px; color: var(--muted); background: transparent; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font-weight: 500; white-space: nowrap; }
+.app-tabs { display: flex; flex: none; gap: 3px; padding: 0 8px 6px; border-bottom: 1px solid var(--line); background: var(--canvas); }
+.app-tabs button { flex: 1; min-width: 0; min-height: 29px; padding: 5px 5px; border: 1px solid transparent; border-radius: 8px; color: var(--muted); background: transparent; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-weight: 500; font-size: 12px; white-space: nowrap; }
 .app-tabs button:hover:not([aria-selected=true]) { background: var(--hover); color: var(--text); }
 .app-tabs button[aria-selected=true] { color: var(--accent); background: var(--base); border-color: var(--line); font-weight: 700; box-shadow: var(--shadow-sm); }
 .app-tabs button[data-ops]::after { content: attr(data-ops); display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--ai); color: var(--ai-on); font-size: 10px; font-weight: 700; line-height: 1; }
@@ -791,3 +791,45 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .running-conversation button:first-child:hover { background: var(--hover); }
 .running-conversation strong, .running-conversation small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .running-conversation small { margin-top: 2px; font-size: 11px; }
+
+/* v0.12.0 Automation Hub, Domain Context Bar, Recorder Modal, QA Loop */
+.domain-context-wrap { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--line); background: var(--canvas); }
+.domain-context-bar { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.domain-chip { flex: none; min-height: 24px; padding: 2px 8px; border-radius: 99px; font-size: 11px; border: 1px solid var(--control-border); background: var(--surface); color: var(--text); white-space: nowrap; }
+.domain-chip-note { color: var(--accent); border-color: var(--accent); }
+.domain-notes-popover { margin-top: 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-size: 11.5px; }
+.domain-notes-popover p { margin: 3px 0; }
+.domain-inline-card { margin: 6px 0 2px; }
+.domain-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+.automation-view { flex: 1; min-height: 0; overflow: auto; }
+.auto-subtabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 12px; }
+.auto-subtab { flex: 1 1 auto; min-height: 28px; padding: 4px 8px; font-size: 11.5px; border-radius: 8px; background: var(--canvas); color: var(--muted); border-color: var(--line); }
+.auto-subtab.active { color: var(--accent); background: var(--surface); border-color: var(--accent); font-weight: 700; }
+.auto-section-stack { display: flex; flex-direction: column; gap: 10px; }
+.auto-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.auto-card h3 { margin: 0 0 6px; font-size: 13px; }
+.auto-handoff-alert { border-left: 3px solid var(--danger); }
+.auto-form-stack { display: flex; flex-direction: column; gap: 7px; margin: 8px 0; }
+.auto-form-stack label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; }
+.auto-form-stack input, .auto-form-stack select, .auto-form-stack textarea { width: 100%; padding: 5px 8px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--base); color: var(--text); }
+.auto-inline-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.auto-item-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.auto-item-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--base); }
+.auto-item-row.unread { border-left: 3px solid var(--accent); }
+.auto-item-row strong, .auto-item-row small { display: block; }
+.auto-row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.recorder-review-modal { padding: 12px; border: 1px solid var(--accent); border-radius: 12px; background: var(--surface); }
+.recorder-vars-box, .recorder-steps-box { margin: 10px 0; }
+.recorder-vars-box h4, .recorder-steps-box h4 { margin: 0 0 6px; font-size: 12px; }
+.recorder-var-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.recorder-var-row input { flex: 1; padding: 4px 7px; border: 1px solid var(--control-border); border-radius: 7px; background: var(--base); }
+.recorder-step-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.recorder-step-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--base); font-size: 11.5px; }
+.recorder-step-main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.recorder-step-actions { display: flex; gap: 2px; flex: none; }
+.risk-pill { padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 700; color: var(--danger-on); background: var(--danger); }
+
+.qa-loop-panel { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.qa-summary-card, .qa-result-box { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--base); }
