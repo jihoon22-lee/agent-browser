@@ -109,12 +109,17 @@ async fn start_with(
     let mut state = conn::ServerState::new_with_port(opts.home, cfg, port);
     state.disconnect_grace = disconnect_grace;
     let state = Arc::new(state);
+    let (sched_tx, sched_rx) = tokio::sync::watch::channel(false);
+    crate::automation::scheduler::spawn_scheduler_loop(state.clone(), sched_rx);
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let conn_slots = Arc::new(tokio::sync::Semaphore::new(128));
     let join = tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = &mut rx => break,
+                _ = &mut rx => {
+                    let _ = sched_tx.send(true);
+                    break;
+                }
                 accepted = listener.accept() => {
                     let stream = match accepted {
                         Ok((stream, _)) => stream,
