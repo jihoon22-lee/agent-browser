@@ -117,6 +117,7 @@ jobs:
         run: |
           pnpm --filter agent-browser-extension lint
           pnpm --filter agent-browser-extension test
+          pnpm --filter agent-browser-extension test:automation
           pnpm --filter agent-browser-extension test:stress
       - name: Load the real OpenCode integration test adapters without Vite
         run: |

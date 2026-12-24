@@ -102,3 +102,48 @@ it("rejects oversized watch data and retains the last usable snapshot",async()=>
   await expect(saveWatchBaseline("a",base({lines:["가".repeat(500000)]}))).rejects.toThrow();
   expect(set).not.toHaveBeenCalled();
 });
+
+it("compares removed text and table-only changes and ignores empty conditions", () => {
+  const before = base({});
+  const without = base({ lines: ["사내 공지"], tables: [] });
+  const check = (cond: WatchCondition) => evaluateWatchCondition(before, without, cond).triggered;
+  expect(check({ kind: "keyword_removed", keyword: "운영" })).toBe(true);
+  expect(check({ kind: "keyword_removed", keyword: "점검" })).toBe(true);
+  expect(check({ kind: "keyword_removed", keyword: "다른 값" })).toBe(false);
+  expect(check({ kind: "keyword_removed", keyword: "  " })).toBe(false);
+  expect(check({ kind: "keyword_added", keyword: "  " })).toBe(false);
+  expect(check({ kind: "keyword_added", keyword: "부재" })).toBe(false);
+  expect(evaluateWatchCondition(without, before, { kind: "keyword_added", keyword: "점검" }).triggered).toBe(true);
+  expect(check({ kind: "table_row_added" })).toBe(false);
+  expect(check({ kind: "any_change" })).toBe(true);
+});
+
+it("evaluates negative amounts, separators, literal labels and missing metrics", () => {
+  const after = base({ lines: ["건수 [1] -1,200.5"] });
+  const changed = (operator: ">" | ">=" | "<" | "<=" | "!=", threshold: number, label = "건수 [1]") =>
+    evaluateWatchCondition(base({}), after, { kind: "number_threshold", label, operator, threshold }).triggered;
+  expect(changed(">", -1300)).toBe(true);
+  expect(changed("<", -1000)).toBe(true);
+  expect(changed("<=", -1200.5)).toBe(true);
+  expect(changed("!=", -1200.5)).toBe(false);
+  expect(changed("!=", 0, "기타")).toBe(false);
+  expect(changed(">=", 0, "")).toBe(false);
+});
+
+it("recovers on a later write after quota rejection and behaves predictably without storage", async () => {
+  const usage = vi.fn(async (k: unknown) => k === null ? 8 * 1024 * 1024 : 0);
+  const set = vi.fn(async () => {});
+  vi.stubGlobal("chrome", { storage: { local: { getBytesInUse: usage, set, get: vi.fn(async()=>{throw Error("offline");}) } } });
+  await expect(saveWatchBaseline("a", base({}))).rejects.toThrow("저장 공간");
+  usage.mockResolvedValue(0);
+  await saveWatchBaseline("a", base({}));
+  expect(set).toHaveBeenCalledOnce();
+  expect(await loadCachedWatches()).toEqual([]);
+  vi.stubGlobal("chrome", undefined);
+  expect(await loadCachedWatches()).toEqual([]);
+  expect(await loadWatchBaseline("a")).toBeNull();
+  await pruneWatchBaselines(new Set());
+  await cacheWatchDefinitions([]);
+  await saveWatchBaseline("a", base({}));
+  await syncWatchAlarms([]);
+});
