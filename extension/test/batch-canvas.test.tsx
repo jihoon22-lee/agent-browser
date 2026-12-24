@@ -177,3 +177,76 @@ it("exports only the requested failed rows, then handles a removed job", async (
     expect(host.textContent).toContain("배치가 삭제됐습니다");
   } finally { link.mockRestore(); }
 });
+
+it("invalidates an imported preview when the local path or sheet is changed", async () => {
+  const base = handle;
+  handle = (method,p) => method==="batch.parseFile" ? {data:{columns:["tag"],rows:[{tag:"a"}]}} : base(method,p);
+  await render();
+  const [path,sheet] = host.querySelectorAll<HTMLInputElement>(".batch-path-row input");
+  await click("경로 불러오기");
+  expect(calls.some(c=>c.method==="batch.parseFile")).toBe(false);
+  await set(path!, "first.xlsx");
+  await click("경로 불러오기");
+  expect(button("배치 작업 생성")).toBeDefined();
+  await set(path!, "second.xlsx");
+  expect(button("배치 작업 생성")).toBeUndefined();
+  await click("경로 불러오기");
+  await set(sheet!, "second");
+  expect(button("배치 작업 생성")).toBeUndefined();
+});
+
+it("uses the playbook selected at the end of parsing and surfaces creation errors",async()=>{
+  const base=handle;
+  const second = { id:"new", name:"Other", variables:[{name:"other",label:"other"}], steps:[] };
+  let finish!: (value: unknown)=>void;
+  const pending = new Promise(resolve=>{ finish=resolve; });
+  handle=(m,p)=>{
+    if(m==="playbook.list")return {playbooks:[playbook,second]};
+    if(m==="batch.parseFile")return pending;
+    if(m==="batch.create")throw Error("저장 공간 부족");
+    return base(m,p);
+  };
+  await render();
+  await set(host.querySelector<HTMLInputElement>(".batch-path-row input")!, "first.csv");
+  await click("경로 불러오기");
+  await set(host.querySelector<HTMLSelectElement>(".batch-form-grid select")!, "new");
+  await act(async()=>finish({data:{columns:["tag","other"],rows:[{tag:"a",other:"b"}]}}));
+  await click("배치 작업 생성");
+  expect(calls.find(c=>c.method==="batch.create")?.params).toMatchObject({playbookId:"new",columnMap:{other:"other"}});
+  expect(host.textContent).toContain("저장 공간 부족");
+});
+
+it("brings the paused row into view and surfaces rejected controls",async()=>{
+  const base=handle;
+  handle=(m,p)=>{
+    if(m==="batch.runNext"){
+      Object.assign(batch,{status:"paused",paused:1,currentRow:123,revision:3});
+      return {batch,row:{index:123,status:"paused_handoff"}};
+    }
+    if(m==="batch.control" && p.action==="cancel")throw Error("중단 실패");
+    return base(m,p);
+  };
+  await render("j");
+  await click("순차 실행");
+  expect(host.textContent).toContain("인계");
+  expect(calls.filter(c=>c.method==="batch.get").at(-1)?.params.offset).toBe(100);
+  await click("중단");
+  expect(host.textContent).toContain("중단 실패");
+});
+
+it("shows a read failure instead of stale progress when loading a batch", async()=>{
+  handle=(method)=>{ if(method==="batch.get")throw Error("읽기 오류");return {}; };
+  await render("unreadable");
+  expect(host.textContent).toContain("읽기 오류");
+  expect(button("순차 실행")).toBeUndefined();
+});
+
+it("prefers the exact variable key and does not guess between case-folded columns", async () => {
+  const base=handle;
+  handle=(m,p)=>m==="batch.parseInline"?{data:{columns:p.text==="exact"?["TAG","tag"]:["TAG","Tag"],rows:[{}]}}:base(m,p);
+  await render();
+  await upload({name:"a.csv",size:1,text:async()=>"exact"});
+  expect(host.querySelector<HTMLSelectElement>(".batch-map-list select")?.value).toBe("tag");
+  await upload({name:"b.csv",size:1,text:async()=>"ambiguous"});
+  expect(host.querySelector<HTMLSelectElement>(".batch-map-list select")?.value).toBe("");
+});

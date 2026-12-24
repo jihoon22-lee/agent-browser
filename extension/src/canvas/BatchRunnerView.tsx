@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   callAutomationBridge,
   openAutomationCanvas,
@@ -45,7 +45,7 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
   const [filePath, setFilePath] = useState("");
   const [sheetName, setSheetName] = useState("");
   const [parsed, setParsed] = useState<TabularData | null>(null);
-  const [columnMap, setColumnMap] = useState<Record<string, string>>({});
+  const [manualMap, setManualMap] = useState<Record<string, string>>({});
   const [allowUnattendedWrite, setAllowUnattendedWrite] = useState(false);
 
   // Runner state
@@ -95,20 +95,32 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
 
   const selectedPlaybook = playbooks.find(p => p.id === playbookId);
 
-  const autoMapColumns = (data: TabularData, pb: Playbook | undefined) => {
-    const next: Record<string, string> = {};
-    for (const v of pb?.variables ?? []) {
-      const exact = data.columns.find(c => c.toLowerCase() === v.name.toLowerCase() || c.toLowerCase() === v.label.toLowerCase());
+  // Derive defaults from the playbook selected *now*. File parsing can finish
+  // after the user has changed the playbook or selected a different sheet.
+  const columnMap = useMemo(() => {
+    const columns = parsed?.columns ?? [];
+    const next: Record<string, string> = Object.create(null);
+    for (const v of selectedPlaybook?.variables ?? []) {
+      const names = [v.name, v.label].filter(Boolean);
+      const exact = names.find(name => columns.includes(name));
+      const folded = exact ? [] : columns.filter(c => names.some(n => c.toLowerCase() === n.toLowerCase()));
       if (exact) next[v.name] = exact;
+      else if (folded.length === 1) next[v.name] = folded[0]!;
     }
-    setColumnMap(next);
-  };
+    return { ...next, ...manualMap };
+  }, [selectedPlaybook, parsed, manualMap]);
 
-  const handleFileUpload = async (file: File) => {
+  const discardPreview = () => {
     setError("");
     setStatus("");
     setParsed(null);
-    const rev = ++parseRev.current;
+    setManualMap({});
+    setAllowUnattendedWrite(false);
+    return ++parseRev.current;
+  };
+
+  const handleFileUpload = async (file: File) => {
+    const rev = discardPreview();
     const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
     if (!name.trim()) setName(file.name.replace(/\.[^.]+$/, ""));
     try {
@@ -132,7 +144,6 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
       }
       if (rev !== parseRev.current) return;
       setParsed(res.data);
-      autoMapColumns(res.data, selectedPlaybook);
       setStatus(`${res.data.rows.length}행 · ${res.data.columns.length}열 파싱 완료`);
     } catch (err) {
       if (rev === parseRev.current) setError(err instanceof Error ? err.message : String(err));
@@ -141,10 +152,7 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
 
   const handleParseLocalPath = async () => {
     if (!filePath.trim()) return;
-    setError("");
-    setStatus("");
-    setParsed(null);
-    const rev = ++parseRev.current;
+    const rev = discardPreview();
     try {
       const res = await callAutomationBridge<{ data: TabularData }>("batch.parseFile", {
         path: filePath.trim(),
@@ -152,7 +160,6 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
       });
       if (rev !== parseRev.current) return;
       setParsed(res.data);
-      autoMapColumns(res.data, selectedPlaybook);
       setStatus(`로컬 파일에서 ${res.data.rows.length}행을 불러왔습니다.`);
     } catch (err) {
       if (rev === parseRev.current) setError(err instanceof Error ? err.message : String(err));
@@ -241,7 +248,7 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
       <div className="canvas-toolbar">
         <label className="canvas-select-label">
           배치 작업 선택
-          <select value={selectedBatchId} disabled={running} onChange={e => { setOffset(0); setJob(null); setSelectedBatchId(e.target.value); setError(""); }}>
+          <select value={selectedBatchId} disabled={running} onChange={e => { discardPreview(); setOffset(0); setJob(null); setSelectedBatchId(e.target.value); }}>
             <option value="">+ 새 배치 만들기</option>
             {batches.map(b => (
               <option key={b.id} value={b.id}>
@@ -270,7 +277,8 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
                 value={playbookId}
                 onChange={e => {
                   setPlaybookId(e.target.value);
-                  if (parsed) autoMapColumns(parsed, playbooks.find(p => p.id === e.target.value));
+                  setManualMap({});
+                  setAllowUnattendedWrite(false);
                 }}
               >
                 {playbooks.map(pb => (
@@ -296,12 +304,12 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
             <div className="batch-path-row">
               <input
                 value={filePath}
-                onChange={e => setFilePath(e.target.value)}
+                onChange={e => { discardPreview(); setFilePath(e.target.value); }}
                 placeholder="또는 로컬 절대 경로 (예: C:\Work\expenses.xlsx)"
               />
               <input
                 value={sheetName}
-                onChange={e => setSheetName(e.target.value)}
+                onChange={e => { discardPreview(); setSheetName(e.target.value); }}
                 placeholder="시트명 (선택)"
               />
               <button type="button" onClick={() => void handleParseLocalPath()}>경로 불러오기</button>
@@ -318,7 +326,11 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
                       <code>{`{{${v.name}}}`}</code> ({v.label || v.name})
                       <select
                         value={columnMap[v.name] ?? ""}
-                        onChange={e => setColumnMap(prev => ({ ...prev, [v.name]: e.target.value }))}
+                        onChange={e => {
+                          const value = e.target.value;
+                          setManualMap(prev => ({ ...prev, [v.name]: value }));
+                          setAllowUnattendedWrite(false);
+                        }}
                       >
                         <option value="">(자동/기본값)</option>
                         {parsed.columns.map(col => (
