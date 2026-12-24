@@ -586,22 +586,48 @@ pub(super) async fn run_protected(
             }
             break;
         }
-        let len = if req.unattended {
-            reads.clamp(1, BATCH_CHUNK)
-        } else {
-            remaining.len().min(BATCH_CHUNK)
-        };
+        let len = reads.clamp(1, BATCH_CHUNK);
         let (chunk, rest) = remaining.split_at(len);
         remaining = rest;
         state.ops.check_active(&op_id)?;
-        let step_values: Vec<Value> = chunk.iter().map(|(_, _, v)| v.clone()).collect();
-        let batch_out = router::call_tool_as(
-            state,
-            &caller,
-            "browser_batch",
-            json!({"operationId": op_id, "steps": step_values}),
-        )
-        .await;
+        let mut step_values: Vec<Value> = chunk.iter().map(|(_, _, v)| v.clone()).collect();
+        let mut lookup_error = None;
+        if let (Some((_, step, _)), Some(value)) = (chunk.first(), step_values.first_mut())
+            && let Some(find) = value["find"].as_str()
+            && (step.role.is_some() || step.context.is_some() || screen_id.is_some())
+        {
+            match router::recorded_target(
+                state,
+                &op_id,
+                &format!("browser_{}", step.tool),
+                find,
+                step.role.as_deref(),
+                step.context.as_deref(),
+                screen_id.as_deref(),
+            )
+            .await
+            {
+                Ok(reference) => {
+                    if let Some(map) = value.as_object_mut() {
+                        map.remove("find");
+                        map.insert("ref".into(), reference);
+                    }
+                }
+                Err(error) => lookup_error = Some(*error),
+            }
+        }
+        let batch_out = match lookup_error {
+            Some(error) => error,
+            None => {
+                router::call_tool_as(
+                    state,
+                    &caller,
+                    "browser_batch",
+                    json!({"operationId": op_id, "steps": step_values}),
+                )
+                .await
+            }
+        };
 
         let step_results = batch_out.data["steps"]
             .as_array()

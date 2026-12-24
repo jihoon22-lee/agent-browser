@@ -174,3 +174,18 @@ test("A122 scheduled v2 prompts use compatible IDs, honor directory and report d
     await admin("schedule.delete",{id});
   }finally{await api.close();}
 });
+
+test("A122 recorded role and row context identify only the matching button",async()=>{
+  const p=await world.open("quality.html");
+  const tabId=await world.tabId(p);
+  const replay=async(context:string,role:string)=>{
+    await save("recorded",[{tool:"click",find:"Cancel",role,context}]);
+    return admin("playbook.run",{playbookId:"recorded",unattended:true,tabId});
+  };
+  expect((await replay("B-2002","button")).status).toBe("ok");
+  expect(await p.evaluate(()=>(window as any).quality.record)).toBe("B-2002");
+  expect((await replay("A-1001","link")).status).not.toBe("ok");
+  expect((await replay("A-100","button")).status).not.toBe("ok");
+  expect(await p.evaluate(()=>(window as any).quality.counts.row)).toBe(1);
+  await p.close();
+});
