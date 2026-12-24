@@ -9,6 +9,17 @@ pub(crate) fn invalid(msg: impl Into<String>) -> RpcError {
     RpcError::new(ErrorCode::InvalidParams, Retry::Never, msg.into())
 }
 
+/// Action inputs must round-trip. Only presentation fields can be clipped.
+pub(super) fn checked_field(value: &str, limit: usize, name: &str) -> Result<String, RpcError> {
+    let value = value.trim();
+    if value.len() > limit {
+        return Err(invalid(format!(
+            "{name} 길이가 {limit}바이트를 초과했습니다."
+        )));
+    }
+    Ok(value.to_owned())
+}
+
 pub(crate) fn io_err(context: &str, err: std::io::Error) -> RpcError {
     RpcError::new(
         ErrorCode::Internal,

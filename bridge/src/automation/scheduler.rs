@@ -2,7 +2,7 @@
 use super::{
     cron::{ScheduleTrigger, next_due_ms, validate_trigger},
     replay::{ReplayRequest, run_playbook_hybrid},
-    store::{invalid, truncate_utf8, validate_id},
+    store::{checked_field, invalid, truncate_utf8, validate_id},
 };
 use crate::rpc::RpcError;
 use crate::server::{conn::ServerState, now_ms, operation::RequestScope};
@@ -169,23 +169,27 @@ pub fn sanitize_schedule(mut job: ScheduleJob, now: u64) -> Result<ScheduleJob, 
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| truncate_utf8(s, 80).to_string());
+        .map(|s| checked_field(s, 80, "프로필 ID"))
+        .transpose()?;
     if job.playbook_id.is_none() && job.prompt.trim().is_empty() {
         return Err(invalid("schedule requires either a playbookId or a prompt"));
     }
-    job.prompt = truncate_utf8(job.prompt.trim(), 4000).to_string();
-    job.variables = job
-        .variables
-        .into_iter()
-        .take(50)
-        .map(|(k, v)| {
-            (
-                truncate_utf8(k.trim(), 64).to_string(),
-                truncate_utf8(&v, 1000).to_string(),
-            )
-        })
-        .filter(|(k, _)| !k.is_empty())
-        .collect();
+    job.prompt = checked_field(&job.prompt, 4000, "예약 지시")?;
+    if job.variables.len() > super::playbook::MAX_PLAYBOOK_VARS {
+        return Err(invalid("예약 변수는 최대 50개입니다."));
+    }
+    let mut variables = BTreeMap::new();
+    for (key, value) in job.variables {
+        let key = checked_field(&key, 64, "예약 변수 이름")?;
+        if key.is_empty() || variables.contains_key(&key) {
+            return Err(invalid("예약 변수 이름이 비어 있거나 중복됩니다."));
+        }
+        if value.len() > 1000 {
+            return Err(invalid("예약 변수 값이 1,000바이트를 초과했습니다."));
+        }
+        variables.insert(key, value);
+    }
+    job.variables = variables;
     if job.created_at == 0 {
         job.created_at = now;
     }
@@ -213,7 +217,7 @@ pub fn sanitize_watch(mut watch: PageWatch, now: u64) -> Result<PageWatch, RpcEr
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(invalid("watch url must start with http:// or https://"));
     }
-    watch.url = truncate_utf8(url, 2000).to_string();
+    watch.url = checked_field(url, 2000, "감시 URL")?;
     if watch.interval_minutes == 0 || watch.interval_minutes > 1440 {
         return Err(invalid("intervalMinutes must be between 1 and 1440"));
     }
@@ -237,8 +241,34 @@ pub fn sanitize_watch(mut watch: PageWatch, now: u64) -> Result<PageWatch, RpcEr
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| truncate_utf8(s, 80).to_string());
-    watch.prompt = truncate_utf8(watch.prompt.trim(), 4000).to_string();
+        .map(|s| checked_field(s, 80, "프로필 ID"))
+        .transpose()?;
+    watch.prompt = checked_field(&watch.prompt, 4000, "감시 지시")?;
+    if watch.condition.is_null() {
+        watch.condition = json!({"kind":"any_change"});
+    }
+    let condition = &watch.condition;
+    let provided = |key: &str| {
+        condition[key]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    match condition["kind"].as_str() {
+        Some("any_change" | "table_row_added") => {}
+        Some("keyword_added" | "keyword_removed") if provided("keyword") => {}
+        Some("number_threshold")
+            if provided("label")
+                && matches!(
+                    condition["operator"].as_str(),
+                    Some(">" | "<" | ">=" | "<=" | "!=")
+                )
+                && condition["threshold"].as_f64().is_some_and(f64::is_finite) => {}
+        _ => {
+            return Err(invalid(
+                "감시 조건의 종류와 키워드 또는 수치 기준을 확인하세요.",
+            ));
+        }
+    }
     if watch.created_at == 0 {
         watch.created_at = now;
     }

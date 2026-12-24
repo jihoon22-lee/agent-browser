@@ -290,16 +290,15 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
         return Err(invalid("playbook name is required"));
     }
     pb.description = truncate_utf8(pb.description.trim(), 600).to_string();
-    pb.start_url = truncate_utf8(pb.start_url.trim(), 2000).to_string();
+    pb.start_url = super::store::checked_field(&pb.start_url, 2000, "시작 URL")?;
     if pb.url_patterns.len() > 20 || pb.url_patterns.iter().any(|s| s.len() > 500) {
         return Err(invalid("URL 패턴은 20개, 항목별 500바이트까지 지원합니다."));
     }
     pb.url_patterns = pb
         .url_patterns
         .into_iter()
-        .map(|p| truncate_utf8(p.trim(), 500).to_string())
+        .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
-        .take(20)
         .collect();
     if pb.url_patterns.is_empty()
         && let Some(origin) = url_origin(&pb.start_url)

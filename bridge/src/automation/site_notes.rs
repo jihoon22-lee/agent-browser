@@ -35,7 +35,8 @@ pub fn sanitize_site_note(mut note: SiteNote, now_ms: u64) -> Result<SiteNote, R
     note.origin = origin;
     note.url_pattern = note
         .url_pattern
-        .map(|p| truncate_utf8(p.trim(), 500).to_string())
+        .map(|p| super::store::checked_field(&p, 500, "사이트 URL 패턴"))
+        .transpose()?
         .filter(|p| !p.is_empty());
     if let Some(ref pat) = note.url_pattern
         && url_origin(pat).as_deref() != Some(note.origin.as_str())
