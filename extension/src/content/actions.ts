@@ -339,6 +339,10 @@ function focusFromPointer(el: Element) {
 }
 const activeIn = (el: Element) => (el.getRootNode() as Document | ShadowRoot).activeElement;
 
+// Visible text is an observed response. Keep a short navigation window for
+// that case alone. No-effect clicks, busy pages and explicit waits keep their budgets.
+const VISIBLE_TEXT_WINDOW_MS = 100;
+
 type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { delivered(): void; cancel(): void; observedMs(): number };
 /** Watches the page from now until `ms` after the input was delivered. DOM input is delivered at
  * once. Trusted input makes a round trip through the debugger first: with `inTransit` the window
@@ -367,7 +371,7 @@ function observeChanges(ms: number, signal: AbortSignal, inTransit = false, earl
         : record.type === "childList" && Array.from(record.addedNodes).some(hasText))) {
         mo.disconnect();
         if (timer !== undefined) {
-          if (!early) early = setTimeout(finish, 125);
+          if (!early) early = setTimeout(finish, VISIBLE_TEXT_WINDOW_MS);
         } else if (sawEarlyTextAt === undefined) {
           sawEarlyTextAt = Date.now();
         }
@@ -387,7 +391,7 @@ function observeChanges(ms: number, signal: AbortSignal, inTransit = false, earl
       if (finished || timer !== undefined) return;
       deliveredAt = Date.now();
       if (sawEarlyTextAt !== undefined && ms > 0 && earlyText && !document.querySelector('[aria-busy="true"]')) {
-        const remaining = Math.max(0, 125 - (deliveredAt - sawEarlyTextAt));
+        const remaining = Math.max(0, VISIBLE_TEXT_WINDOW_MS - (deliveredAt - sawEarlyTextAt));
         timer = setTimeout(finish, Math.min(ms, remaining));
       } else {
         timer = setTimeout(finish, ms);

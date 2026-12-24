@@ -87,7 +87,7 @@ it('still reports a change that happened while trusted input was in transit', as
   await expect(runAction('click', { ref, trusted: true, operationId: 'fast-click' })).resolves.toMatchObject({ verified: { trusted: true, domChanged: true } });
 });
 
-it('exits early at 125ms when visible text appears while a trusted click is in transit', async () => {
+it('exits early at 100ms when visible text appears while a trusted click is in transit', async () => {
   vi.useFakeTimers();
   try {
     const [ref] = refs();
@@ -98,7 +98,7 @@ it('exits early at 125ms when visible text appears while a trusted click is in t
     }, 40)) } });
     let done = false;
     const pending = runAction('click', { ref, trusted: true, operationId: 'fast-trusted-text' }).then(r => { done = true; return r; });
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(150);
     expect(done).toBe(true);
     expect(await pending).toMatchObject({ executed: true, verified: { trusted: true, domChanged: true } });
     expect(vi.getTimerCount()).toBe(0);

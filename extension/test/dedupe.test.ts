@@ -160,6 +160,37 @@ describe('Chrome session storage', () => {
     expect(await restarted.nextSnapshotId()).toBeGreaterThan(id);
   });
 
+  it('persists only the affected request and snapshot partitions and migrates old sections', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const at = Date.now();
+    const { store, session, data } = fixture({
+      "commandSession.requests": { old: { state: "inflight", at } },
+      "commandSession.bindings": { 1: { at, frames: [frame()] } },
+    });
+    const payload = "a".repeat(1024);
+    for (let i = 2; i <= 200; i++) {
+      await store.saveResult("write-" + i, { ok: true, result: payload });
+      await store.bind(i, [frame({ tabId: i })]);
+    }
+    session.set.mockClear();
+    await store.saveResult("latest", { ok: true, result: 7 });
+    await store.bind(201, [frame({ tabId: 201 })], [2]);
+    const writes = session.set.mock.calls.map(([v]) => JSON.stringify(v).length);
+    expect(writes[0]).toBeLessThan(32000);
+    expect(writes[1]).toBeLessThan(6000);
+    // All allocations shared one millisecond. Keep the latest numbered snapshot.
+    expect(await store.binding(1, 0)).toBeUndefined();
+    const restarted = chromeSessionStore();
+    expect(await restarted.getResult("old")).toMatchObject({ state: "inflight" });
+    expect(await restarted.getResult("write-11")).toMatchObject({ state: "done" });
+    expect(await restarted.binding(201, 0)).toEqual(frame({ tabId: 201 }));
+    expect(await restarted.binding(1, 0)).toBeUndefined();
+    expect(data["commandSession.requests"]).toBeFalsy();
+    session.set.mockRejectedValueOnce(new Error("out of space"));
+    await expect(restarted.saveResult("old", { ok:true, result: "moved" })).rejects.toThrow("out of space");
+    expect(await restarted.claim("old")).toMatchObject({ state:"inflight" });
+  });
+
   it('migrates the previous worker state atomically and recovers after a storage error', async () => {
     const at = Date.now();
     const {data,session,store} = fixture({commandSession:{

@@ -54,7 +54,7 @@ const PAGE_REPLY_MS = 10_000;
 const REPLY_MARGIN_MS = { read: 500, write: 1_500 };
 /** A page given less than this had no fair chance to answer; its silence says nothing about a dialog. */
 const FAIR_WAIT_MS = 1_000;
-const UNRESPONSIVE = 'The page did not answer in time. A page dialog (alert, confirm or prompt) may be open: answer it in Chrome, then take a new browser_snapshot before repeating anything.';
+const UNRESPONSIVE = 'The page did not answer in time. Chrome may still be rendering a large page. A page dialog (alert, confirm or prompt) may be open: answer it in Chrome, then take a new browser_snapshot before repeating anything.';
 const OUT_OF_TIME = 'The page did not answer before this request ran out of time. Take a new browser_snapshot before repeating anything.';
 const OUT_OF_TIME_WRITE = 'No reply before this request ran out of time; the action may or may not have happened. Take a new browser_snapshot before repeating anything.';
 /** Nothing reached the page: the request spent its time waiting (behind another write, or on Chrome). */
@@ -65,6 +65,7 @@ const unanswered = (e: unknown) => ['page-unresponsive', 'deadline'].includes(St
 /** Rejects when the content script has not replied within `ms`. The reply itself may still arrive later.
  * When `extend` returns true (e.g. a modal dialog is open), the deadline pauses until it clears. */
 function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () => boolean, signal?: AbortSignal): Promise<T> {
+    const startedAt = Date.now();
     const fair = ms >= FAIR_WAIT_MS, reason = fair ? 'page-unresponsive' : 'deadline';
     return new Promise<T>((resolve, reject) => {
         let done = false;
@@ -87,8 +88,8 @@ function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () =
             done = true;
             cleanup();
             reject(write
-                ? new ProtocolError('EXECUTION_UNKNOWN', fair ? UNRESPONSIVE : OUT_OF_TIME_WRITE, 'unsafe', { reason })
-                : new ProtocolError('TIMEOUT', fair ? UNRESPONSIVE : OUT_OF_TIME, 'safe', { reason }));
+                ? new ProtocolError('EXECUTION_UNKNOWN', fair ? UNRESPONSIVE : OUT_OF_TIME_WRITE, 'unsafe', { reason, waitedMs: Date.now() - startedAt })
+                : new ProtocolError('TIMEOUT', fair ? UNRESPONSIVE : OUT_OF_TIME, 'safe', { reason, waitedMs: Date.now() - startedAt }));
         };
         timer = setTimeout(onExpire, Math.max(0, ms));
         work.then(value => { if (!done) { done = true; cleanup(); resolve(value); } },

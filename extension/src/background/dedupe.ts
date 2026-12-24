@@ -57,27 +57,68 @@ const empty = (): State => ({ requests: {}, cancelled: {}, legacyGeneration: 0, 
 export function memorySessionStore(backing = new Map<string, unknown>()): SessionStore {
     return storeOver(async () => structuredClone(backing.get(KEY) as State | undefined), async (s) => { backing.set(KEY, structuredClone(s)); });
 }
+// Keep a single atomic set() per transaction, but send only changed partitions.
+// Every entry is immutable once assigned. The previous map can share its values.
+const PARTS = 32;
+type Table = "requests" | "bindings";
+const partition = (id: string) => {
+    let n = 0;
+    for (let i = 0; i < id.length; i++) n = (n * 131 + id.charCodeAt(i)) | 0;
+    return (n ^ (n >>> 7)) & (PARTS - 1);
+};
+
 export function chromeSessionStore(): SessionStore {
     const sections = Object.keys(empty()) as (keyof State)[];
     const key = (section: keyof State) => KEY + '.' + section;
+    const tables: Table[] = ["requests", "bindings"];
+    const keys = (section: Table) => Array.from({ length: PARTS }, (_, n) => key(section) + "." + n);
+    const readKeys = [KEY, ...sections.map(key), ...tables.flatMap(keys)];
     let migrating = false;
+    const previous: Record<Table, Record<string, unknown>> = { requests: {}, bindings: {} };
     return storeOver(async () => {
-        const items = await chrome.storage.session.get([KEY, ...sections.map(key)]);
-        const previous = items[KEY] as State | undefined;
-        migrating = !!previous;
-        if (previous) return previous;
-        const state = empty();
-        for (const section of sections) {
-            const value = items[key(section)];
-            if (value !== undefined) Object.assign(state, { [section]: value });
+        const items = await chrome.storage.session.get(readKeys);
+        const legacy = items[KEY] as State | undefined;
+        migrating = !!legacy || tables.some(t => !!items[key(t)]);
+        const state = legacy ?? empty();
+        if (!legacy) {
+            for (const section of sections) {
+                const value = items[key(section)];
+                if (value != null) Object.assign(state, { [section]: value });
+            }
+            for (const table of tables) {
+                if (!items[key(table)]) {
+                    for (const part of keys(table)) Object.assign(state[table], items[part]);
+                }
+            }
         }
+        for (const table of tables) previous[table] = { ...state[table] };
         return state;
     }, async (state, dirty) => {
-        // Move a previous worker's ledger and its first update together. A failed
+        // Migrate either prior layout and the first update together. A failed
         // set leaves the old claims intact, with no gap where a write can replay.
         const updates: Record<string, unknown> = migrating ? { [KEY]: null } : {};
-        for (const section of migrating ? sections : dirty) updates[key(section)] = state[section];
+        for (const section of migrating ? sections : dirty) {
+            if (section !== "requests" && section !== "bindings") {
+                updates[key(section)] = state[section];
+                continue;
+            }
+            const next: Record<string, unknown> = state[section], before = previous[section];
+            const parts = new Map<number, Record<string, unknown>>();
+            if (migrating) {
+                updates[key(section)] = null;
+                for (let i = 0; i < PARTS; i++) parts.set(i, {});
+            } else {
+                for (const id in next) if (next[id] !== before[id]) parts.set(partition(id), {});
+                for (const id in before) if (!Object.hasOwn(next, id)) parts.set(partition(id), {});
+            }
+            for (const id in next) {
+                const part = parts.get(partition(id));
+                if (part) part[id] = next[id];
+            }
+            for (const [n, part] of parts) updates[key(section) + "." + n] = part;
+        }
         await chrome.storage.session.set(updates);
+        for (const t of tables) if (migrating || dirty.has(t)) previous[t] = { ...state[t] };
         migrating = false;
     });
 }
@@ -89,6 +130,7 @@ function keptWith(s: State, keys: string[]): Set<string> {
 }
 function storeOver(read: () => Promise<State | undefined>, write: (s: State, dirty: ReadonlySet<keyof State>) => Promise<void>): SessionStore {
     let tail: Promise<unknown> = Promise.resolve();
+    let checkAfter = -Infinity;
     let cached: State | undefined, nextId: number | undefined;
     const transaction = <T>(fn: (s: State, dirty: Set<keyof State>) => T): Promise<T> => {
         const work = tail.then(async () => {
@@ -96,42 +138,47 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State, dir
             const s = cached;
             const now = Date.now();
             const dirty = new Set<keyof State>();
-            let doneCount = 0, inflightCount = 0;
-            for (const [k, v] of Object.entries(s.requests)) {
-                if ((v.state === 'done' && now - v.at > TTL) || (v.state === 'inflight' && now - v.at > INFLIGHT_TTL)) {
-                    delete s.requests[k]; dirty.add('requests');
-                } else if (v.state === 'done') doneCount++;
-                else inflightCount++;
-            }
-            let bindingCount = 0;
-            const fresh = keptWith(s, Object.keys(s.bindings).filter(k => now - s.bindings[k]!.at <= TTL));
-            for (const k of Object.keys(s.bindings)) {
-                if (!fresh.has(k)) {
-                    delete s.bindings[k]; dirty.add('bindings');
-                } else bindingCount++;
-            }
-            for (const [k, v] of Object.entries(s.cancelled))
-                if (now - v > TTL) {
-                    delete s.cancelled[k]; dirty.add('cancelled');
+            // Reads are much more frequent than writes. Only scan once the
+            // earliest retained entry may actually have expired.
+            if (now > checkAfter) {
+                checkAfter = Infinity;
+                for (const [k, v] of Object.entries(s.requests)) {
+                    const expiry = v.at + (v.state === 'done' ? TTL : INFLIGHT_TTL);
+                    if (now > expiry) {
+                        delete s.requests[k]; dirty.add('requests');
+                    } else checkAfter = Math.min(checkAfter, expiry);
                 }
+                const fresh = keptWith(s, Object.keys(s.bindings).filter(k => now - s.bindings[k]!.at <= TTL));
+                for (const [k, v] of Object.entries(s.bindings)) {
+                    if (!fresh.has(k)) {
+                        delete s.bindings[k]; dirty.add('bindings');
+                    } else if (v.at + TTL >= now) checkAfter = Math.min(checkAfter, v.at + TTL);
+                }
+                for (const [k, at] of Object.entries(s.cancelled)) {
+                    if (now - at > TTL) {
+                        delete s.cancelled[k]; dirty.add('cancelled');
+                    } else checkAfter = Math.min(checkAfter, at + TTL);
+                }
+            }
             const result = fn(s, dirty);
             if (dirty.size) {
-                // Recount only when the mutation may have pushed counts over the eviction cap.
-                if (dirty.has('requests') && doneCount >= 200) {
-                    const done = Object.entries(s.requests).filter(([, e]) => e.state === 'done').sort((a, b) => b[1].at - a[1].at);
-                    for (const [k] of done.slice(200)) delete s.requests[k];
+                checkAfter = Math.min(checkAfter, now + TTL);
+                if (dirty.has('requests') && Object.keys(s.requests).length > 200) {
+                    const entries = Object.entries(s.requests).reverse().sort((a, b) => b[1].at - a[1].at);
+                    let done = 0, inflight = 0;
+                    for (const [k, entry] of entries) {
+                        if (entry.state === 'done' ? ++done > 200 : ++inflight > INFLIGHT_CAP) delete s.requests[k];
+                    }
                 }
-                if (dirty.has('requests') && inflightCount >= INFLIGHT_CAP) {
-                    const inflight = Object.entries(s.requests).filter(([, e]) => e.state === 'inflight').sort((a, b) => b[1].at - a[1].at);
-                    for (const [k] of inflight.slice(INFLIGHT_CAP)) delete s.requests[k];
-                }
-                if (dirty.has('bindings') && bindingCount >= 200) {
-                    const newest = Object.entries(s.bindings).sort((a, b) => b[1].at - a[1].at).slice(0, 200).map(([k]) => k);
+                if (dirty.has('bindings') && Object.keys(s.bindings).length > 200) {
+                    // Several snapshots may share a clock tick. Their numeric ids are monotone.
+                    const newest = Object.entries(s.bindings).sort((a, b) =>
+                        b[1].at - a[1].at || Number(b[0]) - Number(a[0])).slice(0, 200).map(([k]) => k);
                     const kept = keptWith(s, newest);
                     for (const k of Object.keys(s.bindings)) if (!kept.has(k)) delete s.bindings[k];
                 }
                 try { await write(s, dirty); }
-                catch (error) { cached = undefined; nextId = undefined; throw error; }
+                catch (error) { cached = undefined; nextId = undefined; checkAfter = -Infinity; throw error; }
             }
             return result;
         });
@@ -197,7 +244,8 @@ function storeOver(read: () => Promise<State | undefined>, write: (s: State, dir
             // A page reports what it carried; only snapshots of the very same frame and document qualify.
             const same = (f: Binding) => frames.some(g => g.operationId === f.operationId && g.tabId === f.tabId && g.frameId === f.frameId && g.documentId === f.documentId);
             const carries = [...new Set(carried)].filter(c => c !== id && s.bindings[c]?.frames.some(same));
-            s.bindings[id] = { at: Date.now(), frames, ...(carries.length ? { carries } : {}) };
+            const bound = frames.map(({ operationId, tabId, frameId, documentId }) => ({ operationId, tabId, frameId, documentId }));
+            s.bindings[id] = { at: Date.now(), frames: bound, ...(carries.length ? { carries } : {}) };
         }),
         binding: (id, frameId) => transaction(s => s.bindings[id]?.frames.find(f => f.frameId === frameId)),
     };
