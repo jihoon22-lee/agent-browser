@@ -44,10 +44,11 @@ it("requests summaries, pages and deltas, and never paints every input row",asyn
   expect(host.textContent).toContain("item-50");
   await click("이전");
   const base=handle;
-  handle=(m,p)=>m==="batch.runNext"?{batch:{...batch,succeeded:1,revision:2},row:{index:0,status:"succeeded",values:{tag:"item-0"},auditId:"aud"},done:true}:base(m,p);
+  handle=(m,p)=>m==="batch.runNext"?{batch:{...batch,succeeded:1,revision:2},row:{index:0,status:"succeeded",auditId:"aud"},done:true}:base(m,p);
   await click("순차 실행");
   expect(calls.find(c=>c.method==="batch.runNext")?.params.delta).toBe(true);
   expect(host.textContent).toContain("성공 1");
+  expect(host.textContent).toContain("item-0");
   await click("감사 보기");
   expect(chrome.tabs.create).toHaveBeenCalled();
   await click("중단");

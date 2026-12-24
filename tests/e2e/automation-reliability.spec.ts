@@ -121,6 +121,7 @@ test("A122 summary, page and incremental batch results preserve older callers",a
   expect(step.batch.succeeded).toBe(1);
   expect(step.batch.rows).toBeUndefined();
   expect(step.row.status).toBe("succeeded");
+  expect(step.row.values).toBeUndefined();
   expect(Buffer.byteLength(JSON.stringify(step))).toBeLessThan(8000);
   expect((await admin("batch.get",{id})).batch.rows).toHaveLength(5000);
   await world.restartBridge();

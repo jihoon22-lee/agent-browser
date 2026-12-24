@@ -119,7 +119,10 @@ impl Claim {
         let job = slot.read()?;
         let mut reply = json!({"batch":view(job,params),"rowIndex":i,"done":matches!(job.status.as_str(),"completed"|"cancelled")});
         if params["delta"] == true {
-            reply["row"] = json!(job.rows[i]);
+            let row = &job.rows[i];
+            // The input columns belong to batch.get and may contain large cells.
+            reply["row"] = json!({ "index": i, "status": row.status, "attempts": row.attempts,
+                "error": row.error, "auditId": row.audit_id });
         } else if job.status != "cancelled"
             && let Ok(res) = out
         {

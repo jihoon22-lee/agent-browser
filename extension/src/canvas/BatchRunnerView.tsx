@@ -189,12 +189,12 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
     try {
       await callAutomationBridge("batch.control", { id, action: "resume", summary: true });
       while (!stopRef.current) {
-        const res = await callAutomationBridge<{ batch: BatchSummary; row?: BatchRow; done?: boolean }>("batch.runNext", { id, delta: true });
+        const res = await callAutomationBridge<{ batch: BatchSummary; row?: Omit<BatchRow, "values">; done?: boolean }>("batch.runNext", { id, delta: true });
         if (rev !== runRev.current) break;
         setJob(old => {
           if (!old || old.id !== id || res.batch.revision < old.revision) return old;
           const row = res.row;
-          return { ...old, ...res.batch, rows: row ? old.rows.map(r => r.index === row.index ? row : r) : old.rows };
+          return { ...old, ...res.batch, rows: row ? old.rows.map(r => r.index === row.index ? { ...row, values: r.values } : r) : old.rows };
         });
         if (res.done || res.batch.status !== "running") {
           if (res.row && res.batch.status === "paused") setOffset(Math.floor(res.row.index / PAGE) * PAGE);
