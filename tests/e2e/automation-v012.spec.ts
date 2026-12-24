@@ -156,17 +156,23 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   await batchPage.close();
 
   // 7. Regression (#1): Live Demonstration Recorder captures real clicks from an http:// web page!
+  type ExtChrome = {
+    tabs: { query: (q: { url: string }) => Promise<Array<{ id?: number; url?: string }>> };
+    runtime: { sendMessage: (msg: Record<string, unknown>) => Promise<{ ok?: boolean; result?: { active?: boolean; events?: Array<{ kind?: string; name?: string }> } }> };
+  };
   const targetPage = await world.context.newPage();
   const recUrl = `${siteUrl}?rec-probe=1`;
   await targetPage.goto(recUrl);
   await targetPage.bringToFront();
   const targetTabId = await panel.evaluate(async (url: string) => {
-    const tabs = await chrome.tabs.query({ url: `${url}/*` });
+    const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+    const tabs = await ext.tabs.query({ url: `${url}/*` });
     return tabs.find(t => t.url?.includes("rec-probe=1"))?.id ?? 0;
   }, origin);
   expect(targetTabId).toBeGreaterThan(0);
   const recStart = await panel.evaluate(async (tabId: number) => {
-    return chrome.runtime.sendMessage({ kind: "recorder-start", tabId });
+    const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+    return ext.runtime.sendMessage({ kind: "recorder-start", tabId });
   }, targetTabId);
   expect(recStart.ok).toBe(true);
   await targetPage.evaluate(() => {
@@ -177,12 +183,18 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
     btn.click();
   });
   await expect.poll(async () => {
-    const st = await panel.evaluate(() => chrome.runtime.sendMessage({ kind: "recorder-status" }));
-    return (st?.result?.events ?? []).filter((e: { kind?: string; name?: string }) => e.kind === "click" && e.name === "녹화 테스트 버튼").length;
+    const st = await panel.evaluate(() => {
+      const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+      return ext.runtime.sendMessage({ kind: "recorder-status" });
+    });
+    return (st?.result?.events ?? []).filter(e => e.kind === "click" && e.name === "녹화 테스트 버튼").length;
   }, { timeout: 5000 }).toBeGreaterThan(0);
-  const recStop = await panel.evaluate(() => chrome.runtime.sendMessage({ kind: "recorder-stop" }));
+  const recStop = await panel.evaluate(() => {
+    const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+    return ext.runtime.sendMessage({ kind: "recorder-stop" });
+  });
   expect(recStop.ok).toBe(true);
-  expect(recStop.result.active).toBe(false);
+  expect(recStop.result?.active).toBe(false);
   await targetPage.close();
 
   await panel.close();
