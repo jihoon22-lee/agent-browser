@@ -1,3 +1,5 @@
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test, expect } from "@playwright/test";
 import { startWorld, type World } from "./harness";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
@@ -188,4 +190,43 @@ test("A122 recorded role and row context identify only the matching button",asyn
   expect((await replay("A-100","button")).status).not.toBe("ok");
   expect(await p.evaluate(()=>(window as any).quality.counts.row)).toBe(1);
   await p.close();
+});
+
+test("A122 inbox counts and audit metadata omit action payloads and reflect replacements", async () => {
+  const brief = await admin("inbox.list", { summary: true });
+  expect(brief.items).toBeUndefined();
+  expect(brief.unread).toBe((await admin("inbox.list")).items.filter((x: any) => !x.read).length);
+  expect(brief.pending).toBe((await admin("handoff.list")).handoffs.filter((x: any) => !x.resolved).length);
+  const run = { id: "audit-compact", source: "qa", title: "Audit", status: "ok", startedAt: 0, finishedAt: 0 };
+  const step = { index: 0, atMs: Date.now(), kind: "write", tool: "fill", paramsRedacted: { text: "fixture" }, thumbnailDataUrl: "data:image/png;base64," + "A".repeat(160000) };
+  const read = async () => (await admin("audit.list", { summary: true })).runs.find((x: any) => x.id === run.id);
+  await admin("audit.record", { run: { ...run, steps: [step] } });
+  expect(await read()).toMatchObject({ title: run.title, stepCount: 1 });
+  expect((await read()).steps).toBeUndefined();
+  expect((await admin("audit.get", { id: run.id })).run.steps[0].thumbnailDataUrl).toBe(step.thumbnailDataUrl);
+  await admin("audit.record", { run: { ...run, title: "Revised", steps: [step, step] } });
+  expect(await read()).toMatchObject({ title: "Revised", stepCount: 2 });
+  await world.restartBridge();
+  expect(await read()).toMatchObject({ title: "Revised", stepCount: 2 });
+});
+
+test("A122 failed audit writes surface a warning without repeating the browser action", async () => {
+  const page = await world.open("quality.html");
+  const tabId = await world.tabId(page);
+  await save("audit-warning", [{ tool: "click", find: "Change" }]);
+  const dir = join(world.bridge.home, "data", "audit");
+  await mkdir(dir, { recursive: true });
+  await rename(dir, dir + "-fixture");
+  try {
+    await writeFile(dir, "unwritable fixture");
+    const result = await admin("playbook.run", { playbookId: "audit-warning", tabId });
+    expect(result.status).toBe("ok");
+    expect(result.summary).toContain("감사 기록 실패");
+    expect(result.auditId).toBeFalsy();
+    expect(await page.evaluate(() => (window as any).quality.counts.change)).toBe(1);
+  } finally {
+    await rm(dir, { force: true });
+    await rename(dir + "-fixture", dir);
+    await page.close();
+  }
 });

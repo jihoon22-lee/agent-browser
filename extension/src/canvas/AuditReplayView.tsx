@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { callAutomationBridge, type AuditRun } from "../sidepanel/automation-types";
+import { callAutomationBridge, type AuditRun, type AuditSummary } from "../sidepanel/automation-types";
 
 const SAFE_THUMB_RE = /^data:image\/(?:png|jpeg|webp);base64,/i;
 
@@ -25,7 +25,7 @@ function downloadText(filename: string, content: string, mime: string) {
 }
 
 export function AuditReplayView({ auditId }: { auditId: string }) {
-  const [runs, setRuns] = useState<AuditRun[]>([]);
+  const [runs, setRuns] = useState<AuditSummary[]>([]);
   const [selectedId, setSelectedId] = useState(auditId);
   const [run, setRun] = useState<AuditRun | null>(null);
   const [stepIdx, setStepIdx] = useState(0);
@@ -36,7 +36,7 @@ export function AuditReplayView({ auditId }: { auditId: string }) {
     let live = true;
     setLoading(true);
     setError("");
-    void callAutomationBridge<{ runs: AuditRun[] }>("audit.list")
+    void callAutomationBridge<{ runs: AuditSummary[] }>("audit.list", { summary: true })
       .then(res => {
         if (!live) return;
         const list = res.runs ?? [];
@@ -58,6 +58,8 @@ export function AuditReplayView({ auditId }: { auditId: string }) {
     if (!selectedId) return;
     let live = true;
     setLoading(true);
+    setRun(null);
+    setError("");
     void callAutomationBridge<{ run: AuditRun | null }>("audit.get", { id: selectedId })
       .then(res => {
         if (!live) return;

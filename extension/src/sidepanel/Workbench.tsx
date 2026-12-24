@@ -16,7 +16,7 @@ import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
-import { completedRequest, finishRequest, leaseOf, resolveRequestTarget, storedLeases, sameLeaseScope, type RequestLease } from './request-target';
+import { completedRequest, finishRequest, leaseOf, requestSiteNotes, resolveRequestTarget, storedLeases, sameLeaseScope, type RequestLease } from './request-target';
 import { ConfirmHighRiskSetting } from "../options/ConfirmHighRiskSetting";
 import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
 import { sessionActivity } from "./browser-activity";
@@ -129,7 +129,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   },[wb.profileId,wb.directory,wb.sessionId]);
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
   const [activeTabMeta, setActiveTabMeta] = useState<{ id?: number; url?: string }>({});
-  const [siteContext, setSiteContext] = useState("");
   const lastExternalId = useRef(0);
   useEffect(() => {
     if (!externalDraft || externalDraft.id === lastExternalId.current) return;
@@ -205,21 +204,19 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   useEffect(() => {
     if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
     let live = true;
+    let generation = 0;
     const syncTab = () => {
-      if (target !== null && chrome.tabs.get) {
-        void chrome.tabs.get(target).then(t => {
-          if (live) setActiveTabMeta({ id: t?.id, url: t?.url });
-        }).catch(() => {
-          if (live) setActiveTabMeta({});
-        });
-        return;
-      }
-      void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(list => {
-        if (!live) return;
-        const t = list[0];
-        setActiveTabMeta({ id: t?.id, url: t?.url });
-      }).catch(() => {});
+      const current = ++generation;
+      const tab = target !== null
+        ? chrome.tabs.get(target)
+        : chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(list => list[0]);
+      void tab.then(t => {
+        if (live && current === generation) setActiveTabMeta(t?.pendingUrl ? {} : { id: t?.id, url: t?.url });
+      }).catch(() => {
+        if (live && current === generation) setActiveTabMeta({});
+      });
     };
+    setActiveTabMeta({});
     syncTab();
     chrome.tabs.onActivated?.addListener(syncTab);
     const onUpdated = (tabId: number, info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
@@ -749,6 +746,15 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         setRequestHeld(true);
         return response.result.system as string;
       };
+      const clearSiteNotes = async () => {
+        if (wb.apiVersion !== "v2" || !wb.capabilities.instructions || !selectedApi.deleteInstruction) return;
+        try {
+          await selectedApi.deleteInstruction(activeSessionId, "agent-browser-site-notes");
+        } catch (error) {
+          // A missing entry already has the desired state.
+          if (!(error instanceof OpenCodeApiError && error.status === 404)) throw error;
+        }
+      };
       const modelSel = { providerID: model.providerID, modelID: model.id, ...(variant ? { variant } : {}) };
       if (command) {
         if (native) throw new Error("이 하네스의 슬래시 명령은 패널에서 지원하지 않습니다.");
@@ -763,6 +769,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           }
           if (filesToSend.some(part => part.type !== "file")) throw new Error("사용자 커맨드에는 파일 첨부만 전달할 수 있습니다. 에이전트 참조는 일반 메시지로 보내세요.");
           const system=await prepare();
+          try { await clearSiteNotes(); } catch (error) { await discard(); throw error; }
           if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
           attempt.submitted=true;
           const sent: SentCommand = { messageID, name: command[1]!, arguments: command[2] ?? "", before: commandBaseline(messages), after: commandAnchor(messages) };
@@ -775,19 +782,22 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         const fileParts = filesToSend.filter(part => part.type === "file");
         const agentParts = filesToSend.filter(part => part.type === "agent");
         const a2uiPrompt = buildA2uiSystemPrompt(a2uiMode);
+        let siteContext: string;
+        try {
+          if (!a2uiEnabled && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
+            await selectedApi.deleteInstruction(activeSessionId, "agent-browser-a2ui").catch(() => {});
+          }
+          siteContext = await requestSiteNotes(await targetPromise);
+          if (!siteContext) await clearSiteNotes();
+        } catch (error) {
+          await discard();
+          throw error;
+        }
         const instructions = [
           { key: "agent-browser-request", value: baseSystem },
           ...(a2uiPrompt ? [{ key: "agent-browser-a2ui", value: a2uiPrompt }] : []),
           ...(siteContext ? [{ key: "agent-browser-site-notes", value: siteContext }] : []),
         ];
-        // Clear stale server-side A2UI or site-notes instructions on v2 sessions when disabled or
-        // when navigating to a site with no matching approved site notes (prevents cross-origin leakage).
-        if (!a2uiEnabled && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
-          await selectedApi.deleteInstruction(activeSessionId, "agent-browser-a2ui").catch(() => {});
-        }
-        if (!siteContext && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
-          await selectedApi.deleteInstruction(activeSessionId, "agent-browser-site-notes").catch(() => {});
-        }
         // The tab may navigate while the Bridge allocates the new request or v2 updates its instructions.
         if (resume) {
           try { await reviewedTarget(target,resume.review); }
@@ -1493,8 +1503,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <DomainContextBar
         connected={conn.state === "connected"}
         activeTabId={target ?? activeTabMeta.id}
-        activeUrl={activeTabMeta.url}
-        onSiteContextChange={setSiteContext}
+        activeUrl={target === null || target === activeTabMeta.id ? activeTabMeta.url : undefined}
         onSelfHealPrompt={prompt => { setDraft(prompt); composer.current?.focus(); }}
         onNotice={setNotice}
       />

@@ -88,6 +88,9 @@ impl Claim {
                         }
                         row.audit_id.clone_from(&res.audit_id);
                         match res.status.as_str() {
+                            "ok" if res.audit_id.is_none() => {
+                                (Status::Succeeded, Some(&res.summary))
+                            }
                             "ok" => (Status::Succeeded, None),
                             "paused_handoff" => (Status::PausedHandoff, Some(&res.summary)),
                             "execution_unknown" => (Status::NeedsReview, Some(&res.summary)),

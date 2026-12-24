@@ -766,7 +766,7 @@ pub(super) async fn run_protected(
                     snapshot,
                     prompt,
                 };
-                let audit_id = save_run_audit(
+                let (audit_id, alert) = save_run_audit(
                     state,
                     &pb,
                     req.source.as_deref().unwrap_or("playbook"),
@@ -793,14 +793,14 @@ pub(super) async fn run_protected(
                     handoff: None,
                     self_heal: (!uncertain).then_some(self_heal),
                     extracted,
-                    summary: if uncertain {
+                    summary: (if uncertain {
                         format!(
                             "{}단계 실행 결과를 직접 확인하세요. {err_msg}",
                             *global_idx + 1
                         )
                     } else {
                         format!("{}단계에서 실패했습니다. {err_msg}", *global_idx + 1)
-                    },
+                    }) + alert,
                 });
             }
         }
@@ -847,7 +847,7 @@ pub(super) async fn run_protected(
             thumbnail_data_url: thumb,
             ..Default::default()
         });
-        let audit_id = save_run_audit(
+        let (audit_id, alert) = save_run_audit(
             state,
             &pb,
             req.source.as_deref().unwrap_or("playbook"),
@@ -860,7 +860,7 @@ pub(super) async fn run_protected(
         let inbox = state.automation.push_inbox_item(
             "handoff",
             &pause.title,
-            &detail,
+            &(detail.clone() + alert),
             "warn",
             tab_id,
             pause.url.clone(),
@@ -884,11 +884,11 @@ pub(super) async fn run_protected(
             handoff: Some(pause),
             self_heal: None,
             extracted,
-            summary: if inbox.is_err() {
+            summary: (if inbox.is_err() {
                 format!("{detail} (인박스 기록 실패)")
             } else {
                 detail
-            },
+            }) + alert,
         });
     }
 
@@ -912,7 +912,7 @@ pub(super) async fn run_protected(
     op_guard.release_now();
 
     let summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
-    let audit_id = save_run_audit(
+    let (audit_id, alert) = save_run_audit(
         state,
         &pb,
         req.source.as_deref().unwrap_or("playbook"),
@@ -936,7 +936,7 @@ pub(super) async fn run_protected(
         handoff: None,
         self_heal: None,
         extracted,
-        summary,
+        summary: summary + alert,
     })
 }
 
@@ -950,7 +950,7 @@ fn save_run_audit(
     started_at: u64,
     summary: &str,
     steps: Vec<AuditStep>,
-) -> Option<String> {
+) -> (Option<String>, &'static str) {
     let id = format!("aud-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let run = AuditRun {
         id: id.clone(),
@@ -964,5 +964,17 @@ fn save_run_audit(
         summary: summary.to_string(),
         steps,
     };
-    state.automation.save_audit_run(run).ok().map(|r| r.id)
+    match state.automation.save_audit_run(run) {
+        Ok(saved) => (Some(saved.id), ""),
+        Err(_) => {
+            super::emit_automation_event(
+                state,
+                json!({"kind": "audit.failed", "playbookId": pb.id}),
+            );
+            (
+                None,
+                " (감사 기록 실패 · 저장 공간과 쓰기 권한을 확인하세요.)",
+            )
+        }
+    }
 }

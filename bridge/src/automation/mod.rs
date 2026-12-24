@@ -17,7 +17,7 @@ use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, now_ms};
 use audit::{
     AUDIT_MAX_AGE_MS, AUDIT_MAX_RUNS, AUDIT_MAX_TOTAL_BYTES, AuditRun, list_audit_runs,
-    load_audit_run, save_audit_run,
+    load_audit_run,
 };
 use batch::{
     BatchJob, BatchRow, BatchRowStatus, MAX_TABULAR_BYTES, TabularData,
@@ -50,6 +50,7 @@ use store::{
 pub struct AutomationManager {
     home: PathBuf,
     batches: batch_store::BatchStore,
+    audits: Mutex<audit::AuditIndex>,
     schedule_lane: tokio::sync::Mutex<()>,
     io_lock: Mutex<()>,
 }
@@ -60,6 +61,7 @@ impl AutomationManager {
             schedule_lane: tokio::sync::Mutex::new(()),
             batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
+            audits: Mutex::default(),
             io_lock: Mutex::new(()),
         }
     }
@@ -354,15 +356,20 @@ impl AutomationManager {
 
     // --- Audit Runs ---
     pub fn save_audit_run(&self, run: AuditRun) -> Result<AuditRun, RpcError> {
-        let _guard = self.io_lock.lock_or_recover();
-        save_audit_run(
-            &self.audit_dir(),
-            run,
-            now_ms(),
-            AUDIT_MAX_RUNS,
-            AUDIT_MAX_AGE_MS,
-            AUDIT_MAX_TOTAL_BYTES,
-        )
+        crate::blocking_io(|| {
+            self.audits.lock_or_recover().save(
+                &self.audit_dir(),
+                run,
+                now_ms(),
+                AUDIT_MAX_RUNS,
+                AUDIT_MAX_AGE_MS,
+                AUDIT_MAX_TOTAL_BYTES,
+            )
+        })
+    }
+
+    pub fn audit_summaries(&self) -> Result<Vec<audit::AuditSummary>, RpcError> {
+        crate::blocking_io(|| self.audits.lock_or_recover().list(&self.audit_dir()))
     }
 
     pub fn list_audit_runs(&self) -> Result<Vec<AuditRun>, RpcError> {
@@ -582,6 +589,14 @@ pub async fn handle_rpc(
             Ok(json!({ "notes": notes, "context": context }))
         }
 
+        "schedule.list" if params["includePlaybooks"] == true => {
+            let choices: Vec<_> = mgr
+                .list_playbooks()?
+                .into_iter()
+                .map(|pb| json!({"id": pb.id, "name": pb.name}))
+                .collect();
+            Ok(json!({ "schedules": mgr.list_schedules()?, "choices": choices }))
+        }
         "schedule.list" => Ok(json!({ "schedules": mgr.list_schedules()? })),
         "schedule.save" => {
             let job: ScheduleJob =
@@ -666,12 +681,22 @@ pub async fn handle_rpc(
             scheduler::report_change(state, params, client_id).await
         }
 
+        "inbox.list" if params["summary"] == true => {
+            let unread = mgr.list_inbox()?.iter().filter(|i| !i.read).count();
+            let pending = mgr.list_handoffs()?.iter().filter(|h| !h.resolved).count();
+            Ok(json!({ "unread": unread, "pending": pending }))
+        }
         "inbox.list" => Ok(json!({ "items": mgr.list_inbox()? })),
         "inbox.markRead" => {
             let id = params.get("id").and_then(Value::as_str);
-            Ok(json!({ "updated": mgr.mark_inbox_read(id)? }))
+            let count = mgr.mark_inbox_read(id)?;
+            if count > 0 {
+                emit_automation_event(state, json!({"kind":"inbox.read"}));
+            }
+            Ok(json!({ "updated": count }))
         }
 
+        "audit.list" if params["summary"] == true => Ok(json!({ "runs": mgr.audit_summaries()? })),
         "audit.list" => Ok(json!({ "runs": mgr.list_audit_runs()? })),
         "audit.get" => {
             let id = params["id"]

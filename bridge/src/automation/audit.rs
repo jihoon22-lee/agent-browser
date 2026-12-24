@@ -165,11 +165,9 @@ pub fn save_audit_run(
     max_age_ms: u64,
     max_total_bytes: u64,
 ) -> Result<AuditRun, RpcError> {
-    let clean = sanitize_audit_run(run, now_ms)?;
-    let path = dir.join(format!("{}.json", clean.id));
-    write_json_atomic(&path, &clean)?;
-    prune_audit_dir(dir, now_ms, max_runs, max_age_ms, max_total_bytes)?;
-    Ok(clean)
+    crate::blocking_io(|| {
+        AuditIndex::default().save(dir, run, now_ms, max_runs, max_age_ms, max_total_bytes)
+    })
 }
 
 pub fn load_audit_run(dir: &Path, id: &str) -> Result<Option<AuditRun>, RpcError> {
@@ -202,29 +200,74 @@ pub fn prune_audit_dir(
     max_age_ms: u64,
     max_total_bytes: u64,
 ) -> Result<usize, RpcError> {
-    let dir = dir.to_path_buf();
-    crate::blocking_io(move || {
-        let entries = match std::fs::read_dir(&dir) {
+    crate::blocking_io(|| {
+        AuditIndex::default().prune(dir, now_ms, max_runs, max_age_ms, max_total_bytes)
+    })
+}
+
+/// Cache only the metadata shown by the picker. A cold scan skips all step
+/// payloads. Replacements invalidate the matching entry even on coarse clocks.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditSummary {
+    id: String,
+    title: String,
+    source: String,
+    status: String,
+    started_at: u64,
+    finished_at: u64,
+    #[serde(
+        default,
+        rename(deserialize = "steps"),
+        deserialize_with = "count_steps"
+    )]
+    step_count: usize,
+}
+
+fn count_steps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    Vec::<serde::de::IgnoredAny>::deserialize(d).map(|steps| steps.len())
+}
+
+struct Cached {
+    modified: std::time::SystemTime,
+    bytes: u64,
+    summary: AuditSummary,
+}
+
+#[derive(Default)]
+pub(super) struct AuditIndex {
+    records: std::collections::HashMap<PathBuf, Cached>,
+}
+
+struct Item {
+    path: PathBuf,
+    summary: Option<AuditSummary>,
+    bytes: u64,
+}
+
+impl Item {
+    fn timestamp(&self) -> u64 {
+        self.summary
+            .as_ref()
+            .map_or(0, |s| s.finished_at.max(s.started_at))
+    }
+}
+
+impl AuditIndex {
+    fn scan(&mut self, dir: &Path) -> Result<Vec<Item>, RpcError> {
+        use super::store::io_err;
+        let entries = match std::fs::read_dir(dir) {
             Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(super::store::io_err("cannot read audit dir", e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.records.clear();
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(io_err("cannot read audit dir", e)),
         };
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct AuditHeader {
-            #[serde(default)]
-            started_at: u64,
-            #[serde(default)]
-            finished_at: u64,
-        }
-        struct Item {
-            path: PathBuf,
-            timestamp: u64,
-            corrupt: bool,
-            bytes: u64,
-        }
         let mut items = Vec::new();
-        for entry in entries.flatten() {
+        let mut next = std::collections::HashMap::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| io_err("read audit entry", e))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json")
                 || path
@@ -234,30 +277,91 @@ pub fn prune_audit_dir(
             {
                 continue;
             }
-            let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            let parsed = std::fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<AuditHeader>(&b).ok());
-            let (timestamp, corrupt) = match parsed {
-                Some(h) => (h.finished_at.max(h.started_at), false),
-                None => (0, true),
+            let meta = entry
+                .metadata()
+                .map_err(|e| io_err("inspect audit entry", e))?;
+            if !meta.is_file() {
+                continue;
+            }
+            let bytes = meta.len();
+            let modified = meta.modified().ok();
+            let cached = self
+                .records
+                .get(&path)
+                .filter(|c| c.bytes == bytes && Some(c.modified) == modified);
+            let summary = if let Some(c) = cached {
+                Some(c.summary.clone())
+            } else {
+                // An I/O error is not evidence of corruption. Never delete an
+                // inaccessible file as a side effect of reading the picker.
+                let json = std::fs::read(&path).map_err(|e| io_err("read audit metadata", e))?;
+                serde_json::from_slice::<AuditSummary>(&json).ok()
             };
+            if let (Some(modified), Some(summary)) = (modified, summary.as_ref()) {
+                next.insert(
+                    path.clone(),
+                    Cached {
+                        modified,
+                        bytes,
+                        summary: summary.clone(),
+                    },
+                );
+            }
             items.push(Item {
                 path,
-                timestamp,
-                corrupt,
+                summary,
                 bytes,
             });
         }
-        // Newest first.
-        items.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
+        self.records = next;
+        Ok(items)
+    }
+
+    pub fn list(&mut self, dir: &Path) -> Result<Vec<AuditSummary>, RpcError> {
+        let mut runs: Vec<_> = self
+            .scan(dir)?
+            .into_iter()
+            .filter_map(|item| item.summary)
+            .collect();
+        runs.sort_by_key(|s| std::cmp::Reverse((s.finished_at, s.started_at)));
+        runs.truncate(AUDIT_MAX_RUNS);
+        Ok(runs)
+    }
+
+    pub fn save(
+        &mut self,
+        dir: &Path,
+        run: AuditRun,
+        now_ms: u64,
+        max_runs: usize,
+        max_age_ms: u64,
+        max_total_bytes: u64,
+    ) -> Result<AuditRun, RpcError> {
+        let clean = sanitize_audit_run(run, now_ms)?;
+        let path = dir.join(format!("{}.json", clean.id));
+        write_json_atomic(&path, &clean)?;
+        self.records.remove(&path);
+        self.prune(dir, now_ms, max_runs, max_age_ms, max_total_bytes)?;
+        Ok(clean)
+    }
+
+    fn prune(
+        &mut self,
+        dir: &Path,
+        now_ms: u64,
+        max_runs: usize,
+        max_age_ms: u64,
+        max_total_bytes: u64,
+    ) -> Result<usize, RpcError> {
+        let mut items = self.scan(dir)?;
+        items.sort_by_key(|a| std::cmp::Reverse(a.timestamp()));
         let cutoff = now_ms.saturating_sub(max_age_ms);
         let mut kept_count = 0usize;
         let mut kept_bytes = 0u64;
         let mut budget_exhausted = false;
         let mut removed = 0usize;
         for item in items {
-            let too_old = item.corrupt || item.timestamp == 0 || item.timestamp < cutoff;
+            let too_old = item.timestamp() == 0 || item.timestamp() < cutoff;
             let too_many = kept_count >= max_runs;
             let too_big = budget_exhausted
                 || (kept_count > 0 && kept_bytes.saturating_add(item.bytes) > max_total_bytes);
@@ -265,14 +369,15 @@ pub fn prune_audit_dir(
                 if !too_old && too_big {
                     budget_exhausted = true;
                 }
-                if std::fs::remove_file(&item.path).is_ok() {
-                    removed += 1;
-                }
+                std::fs::remove_file(&item.path)
+                    .map_err(|e| super::store::io_err("prune audit entry", e))?;
+                self.records.remove(&item.path);
+                removed += 1;
             } else {
                 kept_count += 1;
                 kept_bytes = kept_bytes.saturating_add(item.bytes);
             }
         }
         Ok(removed)
-    })
+    }
 }

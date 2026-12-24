@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { buildPlaybookDraftFromEvents, type PlaybookDraft, type RecordedEvent } from "../content/recorder";
 import {
   callAutomationBridge,
   formatSelfHealPrompt,
   missingRequiredVariables,
   openAutomationCanvas,
-  type AuditRun,
-  type BatchJob,
+  type AuditSummary,
+  type BatchSummary,
   type HandoffPause,
   type InboxItem,
   type PageWatchRecord,
@@ -65,13 +65,14 @@ export function AutomationHub({
 }: Props) {
   const [sub, setSub] = useState<SubTab>("playbooks");
   const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
+  const [choices, setChoices] = useState<Pick<Playbook, "id" | "name">[]>([]);
   const [siteNotes, setSiteNotes] = useState<SiteNote[]>([]);
   const [schedules, setSchedules] = useState<ScheduleJob[]>([]);
   const [watches, setWatches] = useState<PageWatchRecord[]>([]);
-  const [batches, setBatches] = useState<BatchJob[]>([]);
+  const [batches, setBatches] = useState<BatchSummary[]>([]);
   const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffPause[]>([]);
-  const [audits, setAudits] = useState<AuditRun[]>([]);
+  const [audits, setAudits] = useState<AuditSummary[]>([]);
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -121,42 +122,119 @@ export function AutomationHub({
     }
   };
 
-  const refreshAll = useCallback(async () => {
+  const [badgeCount, setBadgeCount] = useState(0);
+  const badgeVersion = useRef(0);
+  const badgeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const listVersion = useRef(0);
+  const notifyBadge = useCallback((count: number) => {
+    setBadgeCount(count);
+    onInboxBadgeChange?.(count);
+  }, [onInboxBadgeChange]);
+
+  const refreshBadge = useCallback(async () => {
     if (!connected) return;
-    setError("");
+    const version = ++badgeVersion.current;
     try {
-      const [pb, sn, sc, wt, bt, inb, ho, au, prof] = await Promise.all([
-        callAutomationBridge<{ playbooks: Playbook[] }>("playbook.list"),
-        callAutomationBridge<{ notes: SiteNote[] }>("sitenote.list"),
-        callAutomationBridge<{ schedules: ScheduleJob[] }>("schedule.list"),
-        callAutomationBridge<{ watches: PageWatchRecord[] }>("watch.list"),
-        callAutomationBridge<{ batches: BatchJob[] }>("batch.list"),
-        callAutomationBridge<{ items: InboxItem[] }>("inbox.list"),
-        callAutomationBridge<{ handoffs: HandoffPause[] }>("handoff.list"),
-        callAutomationBridge<{ runs: AuditRun[] }>("audit.list"),
-        callAutomationBridge<{ profiles?: ProfileSummary[] }>("profile.list").catch(() => ({ profiles: [] })),
-      ]);
-      setPlaybooks(pb.playbooks ?? []);
-      setSiteNotes(sn.notes ?? []);
-      setSchedules(sc.schedules ?? []);
-      setWatches(wt.watches ?? []);
-      setBatches(bt.batches ?? []);
-      setProfiles(prof.profiles ?? []);
-      const inboxItems = inb.items ?? [];
-      const activeHandoffs = (ho.handoffs ?? []).filter(h => !h.resolved);
-      setInbox(inboxItems);
-      setHandoffs(ho.handoffs ?? []);
-      setAudits(au.runs ?? []);
-      const unread = inboxItems.filter(i => !i.read).length + activeHandoffs.length;
-      onInboxBadgeChange?.(unread);
+      const res = await callAutomationBridge<{ unread: number; pending: number }>("inbox.list", { summary: true });
+      if (version === badgeVersion.current) notifyBadge((res.unread ?? 0) + (res.pending ?? 0));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (version === badgeVersion.current) setError(err instanceof Error ? err.message : String(err));
     }
-  }, [connected, onInboxBadgeChange]);
+  }, [connected, notifyBadge]);
 
   useEffect(() => {
-    if (connected) void refreshAll();
-  }, [connected, visible, refreshAll]);
+    if (connected) void refreshBadge();
+    else notifyBadge(0);
+    return () => { badgeVersion.current++; clearTimeout(badgeTimer.current); };
+  }, [connected, refreshBadge, notifyBadge]);
+
+  const refreshLists = useCallback(async () => {
+    if (!connected || !visible) return;
+    const version = ++listVersion.current;
+    const current = () => version === listVersion.current;
+    setError("");
+    try {
+      if (sub === "playbooks") {
+        const res = await callAutomationBridge<{ playbooks: Playbook[] }>("playbook.list");
+        if (current()) setPlaybooks(res.playbooks ?? []);
+      } else if (sub === "schedules") {
+        const [sc, wt, prof] = await Promise.all([
+          callAutomationBridge<{ schedules: ScheduleJob[]; choices: Pick<Playbook, "id" | "name">[] }>("schedule.list", { includePlaybooks: true }),
+          callAutomationBridge<{ watches: PageWatchRecord[] }>("watch.list"),
+          callAutomationBridge<{ profiles?: ProfileSummary[] }>("profile.list"),
+        ]);
+        if (!current()) return;
+        setSchedules(sc.schedules ?? []);
+        setChoices(sc.choices ?? []);
+        setWatches(wt.watches ?? []);
+        setProfiles(prof.profiles ?? []);
+      } else if (sub === "batch") {
+        const res = await callAutomationBridge<{ batches: BatchSummary[] }>("batch.list", { summary: true });
+        if (current()) setBatches(res.batches ?? []);
+      } else if (sub === "inbox") {
+        const [inb, ho, au] = await Promise.all([
+          callAutomationBridge<{ items: InboxItem[] }>("inbox.list"),
+          callAutomationBridge<{ handoffs: HandoffPause[] }>("handoff.list"),
+          callAutomationBridge<{ runs: AuditSummary[] }>("audit.list", { summary: true }),
+        ]);
+        if (!current()) return;
+        const items = inb.items ?? [];
+        const pauses = ho.handoffs ?? [];
+        setInbox(items);
+        setHandoffs(pauses);
+        setAudits(au.runs ?? []);
+        badgeVersion.current++;
+        notifyBadge(items.filter(i => !i.read).length + pauses.filter(h => !h.resolved).length);
+      } else {
+        const res = await callAutomationBridge<{ notes: SiteNote[] }>("sitenote.list");
+        if (current()) setSiteNotes(res.notes ?? []);
+      }
+    } catch (err) {
+      if (current()) setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [connected, visible, sub, notifyBadge]);
+
+  // An action can outlive its view. Refresh only the view still on screen.
+  const latestRefresh = useRef(refreshLists);
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const refresh = useCallback(async () => {
+    clearTimeout(pending.current);
+    await latestRefresh.current();
+  }, []);
+  useEffect(() => {
+    latestRefresh.current = refreshLists;
+    void refreshLists();
+    return () => {
+      listVersion.current++;
+      latestRefresh.current = async () => {};
+      clearTimeout(pending.current);
+    };
+  }, [refreshLists]);
+
+  useEffect(() => {
+    if (!connected) return;
+    const listener = (msg: { kind?: string; event?: string; data?: { kind?: string } }) => {
+      if (msg?.kind !== "bridge-event" || msg.event !== "automation.event") return;
+      const kind = msg.data?.kind ?? "";
+      const section = kind.split(".")[0]!;
+      const affectsBadge = !kind || ["inbox", "handoff", "schedule", "watch"].includes(section);
+      if (affectsBadge && (!visible || sub !== "inbox")) {
+        clearTimeout(badgeTimer.current);
+        badgeTimer.current = setTimeout(() => void refreshBadge(), 50);
+      }
+      const affected: Record<SubTab, string[]> = {
+        playbooks: ["playbook"], schedules: ["playbook", "schedule", "watch"],
+        batch: ["batch", "handoff"], inbox: ["inbox", "handoff", "schedule", "watch", "audit"], "site-qa": ["sitenote"],
+      };
+      if (visible && (!kind || affected[sub].includes(section))) {
+        clearTimeout(pending.current);
+        pending.current = setTimeout(() => void refreshLists(), 50);
+      }
+      if (kind === "audit.failed") setNotice("감사 기록 실패 · 저장 공간과 쓰기 권한을 확인하세요.");
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    return () => chrome.runtime.onMessage.removeListener(listener);
+  }, [connected, visible, sub, refreshBadge, refreshLists]);
 
   useEffect(() => {
     void chrome.runtime.sendMessage({ kind: "recorder-status" }).then(res => {
@@ -172,13 +250,10 @@ export function AutomationHub({
         setRecording(m.state.active === true);
         setRecordedCount(Array.isArray(m.state.events) ? m.state.events.length : 0);
       }
-      if (m.kind === "bridge-event" && m.event === "automation.event") {
-        void refreshAll();
-      }
     };
     chrome.runtime.onMessage.addListener(listener);
     return () => chrome.runtime.onMessage.removeListener(listener);
-  }, [refreshAll]);
+  }, []);
 
   const toggleRecording = async () => {
     await runSafe(async () => {
@@ -212,7 +287,7 @@ export function AutomationHub({
       if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
         setSelfHealOffer(formatSelfHealPrompt(out));
       }
-      await refreshAll();
+      await refresh();
     });
   };
 
@@ -242,7 +317,7 @@ export function AutomationHub({
       const res = await callAutomationBridge<{ playbook: Playbook }>("playbook.importSkill", { markdown: skillImportText });
       setSkillImportText("");
       setNotice(`SKILL.md에서 플레이북을 가져왔습니다: ${res.playbook.name}`);
-      await refreshAll();
+      await refresh();
     });
   };
 
@@ -274,7 +349,7 @@ export function AutomationHub({
       setSchName("");
       setSchPrompt("");
       setNotice("Bridge 통합 예약을 저장했습니다.");
-      await refreshAll();
+      await refresh();
     });
   };
 
@@ -302,7 +377,7 @@ export function AutomationHub({
       setWName("");
       setWUrl("");
       setNotice("Zero-LLM 페이지 감시를 등록했습니다.");
-      await refreshAll();
+      await refresh();
     });
   };
 
@@ -322,7 +397,7 @@ export function AutomationHub({
       setSnTitle("");
       setSnNotes("");
       setNotice("사용자 승인 사이트 메모를 저장했습니다.");
-      await refreshAll();
+      await refresh();
     });
   };
 
@@ -341,7 +416,7 @@ export function AutomationHub({
         await callAutomationBridge("handoff.resolve", { id: h.id });
         setNotice("인계 확인 완료 처리했습니다.");
       }
-      await refreshAll();
+      await refresh();
     });
   };
 
@@ -355,7 +430,7 @@ export function AutomationHub({
           <span className="eyebrow">AUTOMATION</span>
           <h2>자동화 · 워크플로</h2>
         </div>
-        <button type="button" className="quiet" disabled={!connected} onClick={() => void refreshAll()}>새로 고침</button>
+        <button type="button" className="quiet" disabled={!connected} onClick={() => void refresh()}>새로 고침</button>
       </div>
 
       {!connected && <p className="muted">Bridge에 연결되면 플레이북·예약·감시·배치·감사를 관리할 수 있습니다.</p>}
@@ -411,10 +486,10 @@ export function AutomationHub({
 
       <div className="auto-subtabs" role="tablist" aria-label="자동화 세부 보기">
         {([
-          ["playbooks", `플레이북 (${playbooks.length})`],
-          ["schedules", `예약·감시 (${schedules.length + watches.length})`],
-          ["batch", `배치 (${batches.length})`],
-          ["inbox", `인박스·감사${unreadInbox + activeHandoffs.length > 0 ? ` (${unreadInbox + activeHandoffs.length})` : ""}`],
+          ["playbooks", sub === "playbooks" ? `플레이북 (${playbooks.length})` : "플레이북"],
+          ["schedules", sub === "schedules" ? `예약·감시 (${schedules.length + watches.length})` : "예약·감시"],
+          ["batch", sub === "batch" ? `배치 (${batches.length})` : "배치"],
+          ["inbox", `인박스·감사${badgeCount > 0 ? ` (${badgeCount})` : ""}`],
           ["site-qa", "사이트·QA"],
         ] as const).map(([id, label]) => (
           <button
@@ -452,7 +527,7 @@ export function AutomationHub({
               onSaved={pb => {
                 setReviewDraft(null);
                 setNotice(`플레이북 '${pb.name}' 저장 완료`);
-                void refreshAll();
+                void refresh();
               }}
               onCancel={() => setReviewDraft(null)}
             />
@@ -473,7 +548,7 @@ export function AutomationHub({
                     <div className="auto-row-actions">
                       <button type="button" className="primary" onClick={() => runPlaybook(pb)}>고속 실행</button>
                       <button type="button" onClick={() => void exportSkill(pb)}>SKILL.md</button>
-                      <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("playbook.delete", { id: pb.id }); await refreshAll(); })}>삭제</button>
+                      <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("playbook.delete", { id: pb.id }); await refresh(); })}>삭제</button>
                     </div>
                   </li>
                 ))}
@@ -526,7 +601,7 @@ export function AutomationHub({
               <label>실행 플레이북 (선택)
                 <select value={schPlaybookId} onChange={e => setSchPlaybookId(e.target.value)}>
                   <option value="">프롬프트 직접 실행</option>
-                  {playbooks.map(pb => <option key={pb.id} value={pb.id}>{pb.name}</option>)}
+                  {choices.map(pb => <option key={pb.id} value={pb.id}>{pb.name}</option>)}
                 </select>
               </label>
               <label>지시 프롬프트 (플레이북 미선택 또는 후속 분석용)<textarea rows={2} value={schPrompt} onChange={e => setSchPrompt(e.target.value)} /></label>
@@ -555,11 +630,11 @@ export function AutomationHub({
                     {s.lastSummary && <small>{s.lastSummary}</small>}
                   </div>
                   <div className="auto-row-actions">
-                    <button type="button" onClick={() => void runSafe(async () => { const result = await callAutomationBridge("schedule.runNow", { id: s.id }); setNotice(String(result.summary ?? "예약 지시를 전달했습니다.")); await refreshAll(); })}>지금 실행</button>
-                    <button type="button" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.toggle", { id: s.id, enabled: !s.enabled }); await refreshAll(); })}>
+                    <button type="button" onClick={() => void runSafe(async () => { const result = await callAutomationBridge("schedule.runNow", { id: s.id }); setNotice(String(result.summary ?? "예약 지시를 전달했습니다.")); await refresh(); })}>지금 실행</button>
+                    <button type="button" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.toggle", { id: s.id, enabled: !s.enabled }); await refresh(); })}>
                       {s.enabled ? "중지" : "재개"}
                     </button>
-                    <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.delete", { id: s.id }); await refreshAll(); })}>삭제</button>
+                    <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.delete", { id: s.id }); await refresh(); })}>삭제</button>
                   </div>
                 </li>
               ))}
@@ -610,12 +685,12 @@ export function AutomationHub({
                         const r = await chrome.runtime.sendMessage({ kind: "watch-check-now", watch: w });
                         if (!r?.ok) throw new Error(r?.error?.message ?? "감시 확인에 실패했습니다.");
                         setNotice(r?.result?.summary ?? "감시 확인 완료");
-                        await refreshAll();
+                        await refresh();
                       })}
                     >
                       지금 확인
                     </button>
-                    <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("watch.delete", { id: w.id }); await refreshAll(); })}>삭제</button>
+                    <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("watch.delete", { id: w.id }); await refresh(); })}>삭제</button>
                   </div>
                 </li>
               ))}
@@ -640,17 +715,15 @@ export function AutomationHub({
             ) : (
               <ul className="auto-item-list">
                 {batches.map(b => {
-                  const ok = b.rows.filter(r => r.status === "succeeded").length;
-                  const fail = b.rows.filter(r => r.status === "failed").length;
                   return (
                     <li key={b.id} className="auto-item-row">
                       <div>
                         <strong>{b.name}</strong>
-                        <small>{b.status} · 성공 {ok} / 실패 {fail} / 전체 {b.rows.length}행</small>
+                        <small>{b.status} · 성공 {b.succeeded} / 실패 {b.failed} / 확인 필요 {b.needsReview} / 전체 {b.total}행</small>
                       </div>
                       <div className="auto-row-actions">
                         <button type="button" className="primary" onClick={() => openAutomationCanvas("batch", b.id)}>캔버스 열기</button>
-                        <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("batch.delete", { id: b.id }); await refreshAll(); })}>삭제</button>
+                        <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("batch.delete", { id: b.id }); await refresh(); })}>삭제</button>
                       </div>
                     </li>
                   );
@@ -689,7 +762,7 @@ export function AutomationHub({
             <div className="section-heading">
               <h3>실행 인박스 ({inbox.length})</h3>
               {unreadInbox > 0 && (
-                <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("inbox.markRead", {}); await refreshAll(); })}>
+                <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("inbox.markRead", {}); await refresh(); })}>
                   모두 읽음
                 </button>
               )}
@@ -728,7 +801,7 @@ export function AutomationHub({
                   <li key={run.id} className="auto-item-row">
                     <div>
                       <strong>{run.title}</strong>
-                      <small>{run.status} · {run.source} · {fmtTime(run.finishedAt)} · {run.steps.length}단계</small>
+                      <small>{run.status} · {run.source} · {fmtTime(run.finishedAt)} · {run.stepCount}단계</small>
                     </div>
                     <button type="button" onClick={() => openAutomationCanvas("audit", run.id)}>리플레이</button>
                   </li>
@@ -758,7 +831,7 @@ export function AutomationHub({
                     <small>{n.urlPattern || n.origin}</small>
                     <small>{n.notes}</small>
                   </div>
-                  <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("sitenote.delete", { id: n.id }); await refreshAll(); })}>삭제</button>
+                  <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("sitenote.delete", { id: n.id }); await refresh(); })}>삭제</button>
                 </li>
               ))}
             </ul>

@@ -157,6 +157,8 @@ export type AuditRun = {
   steps: AuditStep[];
 };
 
+export type AuditSummary = Pick<AuditRun, "id" | "source" | "title" | "status" | "startedAt" | "finishedAt"> & { stepCount: number };
+
 export type TabularData = {
   columns: string[];
   rows: Array<Record<string, string>>;

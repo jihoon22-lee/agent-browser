@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   callAutomationBridge,
   formatSelfHealPrompt,
@@ -50,7 +50,9 @@ export function DomainContextBar({
   const [varPromptPb, setVarPromptPb] = useState<Playbook | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
 
+  const generation = useRef(0);
   const refreshMatches = useCallback(async () => {
+    const request = ++generation.current;
     if (!connected || !activeUrl || !/^https?:\/\//i.test(activeUrl)) {
       setPlaybooks([]);
       setNotes([]);
@@ -61,6 +63,7 @@ export function DomainContextBar({
       callAutomationBridge<{ playbooks: Playbook[] }>("playbook.match", { url: activeUrl }).catch(() => ({ playbooks: [] })),
       callAutomationBridge<{ notes: SiteNote[]; context: string }>("sitenote.match", { url: activeUrl, maxBytes: 1024 }).catch(() => ({ notes: [], context: "" })),
     ]);
+    if (request !== generation.current) return;
     setPlaybooks(pbRes.playbooks ?? []);
     setNotes(noteRes.notes ?? []);
     onSiteContextChange?.(noteRes.context ?? "");
@@ -68,17 +71,24 @@ export function DomainContextBar({
 
   useEffect(() => {
     setNotesOpen(false);
+    setPlaybooks([]);
+    setNotes([]);
+    setVarValues({});
+    onSiteContextChange?.("");
     setSelfHealPrompt("");
     setVarPromptPb(null);
     void refreshMatches();
-  }, [refreshMatches]);
+    return () => { generation.current++; };
+  }, [activeTabId, refreshMatches, onSiteContextChange]);
 
   useEffect(() => {
     if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
     const listener = (msg: unknown) => {
       if (!msg || typeof msg !== "object") return;
-      const m = msg as { kind?: string; event?: string };
-      if (m.kind === "bridge-event" && m.event === "automation.event") {
+      const m = msg as { kind?: string; event?: string; data?: { kind?: string } };
+      const change = m.data?.kind;
+      if (m.kind === "bridge-event" && m.event === "automation.event" &&
+          (!change || change.startsWith("playbook.") || change.startsWith("sitenote."))) {
         void refreshMatches();
       }
     };
@@ -88,6 +98,7 @@ export function DomainContextBar({
 
   const executePlaybook = async (pb: Playbook, variables: Record<string, string>) => {
     if (runningId) return;
+    const request = generation.current;
     setRunningId(pb.id);
     setSelfHealPrompt("");
     try {
@@ -98,7 +109,7 @@ export function DomainContextBar({
         variables,
       });
       onNotice?.(res.summary);
-      if (res.status === "needs_self_heal" && res.selfHeal?.prompt) {
+      if (request === generation.current && res.status === "needs_self_heal" && res.selfHeal?.prompt) {
         setSelfHealPrompt(formatSelfHealPrompt(res));
       }
     } catch (err) {
@@ -122,6 +133,7 @@ export function DomainContextBar({
 
   const approveSuggestion = async () => {
     if (!pendingSuggestion || savingNote) return;
+    const request = generation.current;
     setSavingNote(true);
     try {
       const id = `sn-${Date.now().toString(36)}`;
@@ -137,7 +149,7 @@ export function DomainContextBar({
       });
       onNotice?.(`사이트 메모를 저장했습니다: ${pendingSuggestion.title}`);
       onDismissSuggestion?.();
-      await refreshMatches();
+      if (request === generation.current) await refreshMatches();
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : String(err));
     } finally {
@@ -158,7 +170,7 @@ export function DomainContextBar({
               key={pb.id}
               type="button"
               className="domain-chip"
-              disabled={runningId === pb.id}
+              disabled={!!runningId}
               title={`고속 플레이북 실행: ${pb.name}`}
               onClick={() => runPlaybook(pb)}
             >

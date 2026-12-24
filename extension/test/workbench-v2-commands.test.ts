@@ -66,7 +66,7 @@ beforeEach(() => {
     }) },
     storage: { local: { get: vi.fn(async () => structuredClone(storage)), set: vi.fn(async (value: any) => Object.assign(storage, value)), remove: vi.fn(async (key: string) => { delete storage[key]; }) } },
     windows: { getLastFocused: vi.fn(async () => ({ id: 4, focused: true, tabs: [{ id: 31, active: true, url: "https://mail.test" }] })) },
-    tabs: { get: vi.fn(async () => ({ id: 31, url: "https://mail.test" })), onUpdated: { addListener: vi.fn(), removeListener: vi.fn() }, onRemoved: { addListener: vi.fn(), removeListener: vi.fn() } },
+    tabs: { get: vi.fn(async () => ({ id: 31, windowId: 4, url: "https://mail.test" })), onUpdated: { addListener: vi.fn(), removeListener: vi.fn() }, onRemoved: { addListener: vi.fn(), removeListener: vi.fn() } },
   });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });

@@ -41,7 +41,7 @@ beforeEach(() => {
     if (message.method === "runtime.ensure") return { ok: true, result: { profileId: "native", state: "ready", baseUrl: "http://127.0.0.1:7777", directory: "/fixture", version: "1.18.29", owned: true } };
     if (message.method === "operation.abort") { test.calls.push("bridge-gate"); return { ok: true, result: { aborted: true } }; }
     return { ok: true, result: { operation: { id: "op-known", clientId: "local", tabs: [1], currentTab: 1, state: "active" }, browsers: [], timeline: [] } };
-  }) }, storage: { local: { get: vi.fn(async () => storage), set: vi.fn(async value => Object.assign(storage, value)) } }, tabs: { get: vi.fn(async () => ({ id: 1, title: "고정 탭", url: "https://example.test" })), onUpdated: { addListener: vi.fn(), removeListener: vi.fn() }, onRemoved: { addListener: vi.fn(), removeListener: vi.fn() } } });
+  }) }, storage: { local: { get: vi.fn(async () => storage), set: vi.fn(async value => Object.assign(storage, value)) } }, tabs: { get: vi.fn(async (id: number) => ({ id, windowId: 4, title: "고정 탭", url: id === 1 ? "https://example.test" : "https://mail.test" })), onUpdated: { addListener: vi.fn(), removeListener: vi.fn() }, onRemoved: { addListener: vi.fn(), removeListener: vi.fn() } } });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
@@ -1384,6 +1384,7 @@ async function openRecovery() {
     parts:[{type:"tool",id:"call-1",tool:"browser_batch",state:{status:"completed",input:{steps:[{tool:"fill",ref:"old-ref"},{tool:"click"},{tool:"click"}]},output}}]});
   const win = {id:2,focused:true,tabs:[{id:31,active:true,url:"https://shop.test/orders"}]};
   (chrome as any).windows={getLastFocused:vi.fn(async()=>structuredClone(win))};
+  (chrome as any).tabs.get=vi.fn(async()=>({...win.tabs[0],windowId:win.id}));
   const view = {frameId:0,documentId:"doc1",result:{url:win.tabs[0]!.url,title:"주문 확인",excerpt:"페이지 미리 보기 전용"}};
   const observe = vi.fn(async()=>[structuredClone(view)]);
   (chrome as any).scripting={executeScript:observe};
