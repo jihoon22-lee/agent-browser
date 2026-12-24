@@ -34,6 +34,12 @@ function fmtTime(ms?: number): string {
   return new Date(ms).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+const scheduleStatus: Record<string, string> = {
+  running: "실행 중", dispatched: "지시 전달됨", partial_failure: "후속 작업 실패",
+  paused_handoff: "확인 대기", failed: "실패", ok: "완료", skipped: "건너뜀",
+  needs_self_heal: "복구 필요", execution_unknown: "결과 확인 필요",
+};
+
 function downloadText(filename: string, text: string, mime: string) {
   const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -545,11 +551,11 @@ export function AutomationHub({
                 <li key={s.id} className="auto-item-row">
                   <div>
                     <strong>{s.name}</strong>
-                    <small>{s.enabled ? "활성" : "일시정지"} · 다음: {fmtTime(s.nextDueAt)} · 최근: {s.lastStatus || "미실행"}</small>
+                    <small>{s.enabled ? "활성" : "일시정지"} · 다음: {fmtTime(s.nextDueAt)} · 최근: {scheduleStatus[s.lastStatus] ?? (s.lastStatus || "미실행")}</small>
                     {s.lastSummary && <small>{s.lastSummary}</small>}
                   </div>
                   <div className="auto-row-actions">
-                    <button type="button" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.runNow", { id: s.id }); setNotice(`예약 '${s.name}' 실행 요청 완료`); await refreshAll(); })}>지금 실행</button>
+                    <button type="button" onClick={() => void runSafe(async () => { const result = await callAutomationBridge("schedule.runNow", { id: s.id }); setNotice(String(result.summary ?? "예약 지시를 전달했습니다.")); await refreshAll(); })}>지금 실행</button>
                     <button type="button" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.toggle", { id: s.id, enabled: !s.enabled }); await refreshAll(); })}>
                       {s.enabled ? "중지" : "재개"}
                     </button>

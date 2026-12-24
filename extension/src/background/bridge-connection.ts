@@ -50,6 +50,7 @@ const MANAGEMENT_TIMEOUT_MS: Record<string, number> = {
   "handoff.resume": 180_000,
   "batch.runNext": 180_000,
   "schedule.runNow": 180_000,
+  "watch.reportChange": 180_000,
   "batch.parseFile": 60_000,
   "batch.parseInline": 60_000,
 };

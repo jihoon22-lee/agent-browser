@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 let world: World;
 test.beforeAll(async () => { world = await startWorld(); });
@@ -124,4 +125,52 @@ test("A122 summary, page and incremental batch results preserve older callers",a
   expect((await admin("batch.get",{id,offset:0,limit:1})).batch.rows[0].status).toBe("succeeded");
   await admin("batch.delete",{id});
   await p.close();
+});
+test("A122 schedules with equal due times run serially without missing a job",async()=>{
+  const groups=Number(process.env.AB_RESERVATION_GROUPS||1);
+  test.setTimeout(90000+groups*35000);
+  await save("same-time",[{tool:"snapshot"}]);
+  for(let i=0;i<groups;i++){
+    const atMs=Date.now()+1500;
+    const ids=Array.from({length:4},(_,k)=>"simultaneous-"+k);
+    for(const id of ids)await admin("schedule.save",{schedule:{id,name:id,playbookId:"same-time",trigger:{type:"at",atMs}}});
+    const list=async()=> (await admin("schedule.list")).schedules.filter((s:any)=>ids.includes(s.id));
+    await expect.poll(async()=>(await list()).filter((s:any)=>s.lastStatus==="ok"||s.lastStatus==="failed").length,{timeout:32000}).toBe(4);
+    const jobs=await list();
+    expect(jobs.map((s:any)=>[s.lastStatus,s.runCount,s.enabled])).toEqual(ids.map(()=>["ok",1,false]));
+    for(const id of ids)await admin("schedule.delete",{id});
+  }
+});
+
+test("A122 expired one-time schedules are rejected, watch event retries do not dispatch twice",async()=>{
+  const watch={id:"notice",name:"notice",url:world.fixture.base+"/quality.html",enabled:true,intervalMinutes:60,
+    condition:{kind:"any_change"},playbookId:"nonexistent"};
+  await admin("watch.save",{watch});
+  const report={id:watch.id,eventId:"ev-same",summary:"synthetic"};
+  const result=await admin("watch.reportChange",report);
+  expect(result.inboxItem.severity).toBe("error");
+  await admin("watch.reportChange",report);
+  expect((await admin("watch.list")).watches[0].triggerCount).toBe(1);
+  expect((await admin("inbox.list")).items.filter((i:any)=>i.kind==="watch")).toHaveLength(1);
+  await expect(admin("schedule.save",{schedule:{id:"past",name:"past",playbookId:"fixture",trigger:{type:"at",atMs:Date.now()-3600000}}})).rejects.toThrow();
+  await admin("watch.delete",{id:watch.id});
+});
+
+test("A122 scheduled v2 prompts use compatible IDs, honor directory and report dispatch",async()=>{
+  const api=await startOpenCodeV2Fixture();
+  try{
+    const profileId="v2-scheduled";
+    await admin("profile.save",{profile:{id:profileId,name:"scheduled",kind:"external",baseUrl:api.origin,username:api.username,password:api.password,directory:api.directory},makeDefault:true});
+    const id="v2-prompt";
+    await admin("schedule.save",{schedule:{id,name:id,prompt:"fixture",profileId,trigger:{type:"every",minutes:20},sessionIsolation:"dedicated"}});
+    const first=await admin("schedule.runNow",{id});
+    expect(first.dispatched).toBe(true);
+    const sent=api.state.requests.find(r=>r.path.endsWith("/prompt"));
+    expect(sent?.body.id).toMatch(/^msg_/);
+    expect(sent?.query["location[directory]"]).toBe(api.directory);
+    expect(api.state.requests.find(r=>r.path==="/api/session"&&r.method==="POST")?.body.location.directory).toBe(api.directory);
+    expect((await admin("schedule.list")).schedules.find((j:any)=>j.id===id).lastStatus).toBe("dispatched");
+    expect((await admin("schedule.runNow",{id})).sessionId).toBe(first.sessionId);
+    await admin("schedule.delete",{id});
+  }finally{await api.close();}
 });

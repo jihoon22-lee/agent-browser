@@ -31,8 +31,8 @@ use playbook::{
 };
 use replay::{ReplayRequest, run_playbook_hybrid};
 use scheduler::{
-    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, dispatch_isolated_prompt,
-    execute_schedule_job, sanitize_schedule, sanitize_watch,
+    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job, sanitize_schedule,
+    sanitize_watch,
 };
 use serde_json::{Value, json};
 use site_notes::{
@@ -50,12 +50,14 @@ use store::{
 pub struct AutomationManager {
     home: PathBuf,
     batches: batch_store::BatchStore,
+    schedule_lane: tokio::sync::Mutex<()>,
     io_lock: Mutex<()>,
 }
 
 impl AutomationManager {
     pub fn new(home: PathBuf) -> Self {
         Self {
+            schedule_lane: tokio::sync::Mutex::new(()),
             batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
             io_lock: Mutex::new(()),
@@ -233,7 +235,19 @@ impl AutomationManager {
 
     pub fn save_watch(&self, watch: PageWatch) -> Result<PageWatch, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_watch(watch, now_ms())?;
+        let mut clean = sanitize_watch(watch, now_ms())?;
+        if let Some(old) = self.get_watch(&clean.id)? {
+            clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
+            clean.recent_events = old.recent_events;
+            clean.dedicated_session_id = if clean.profile_id == old.profile_id {
+                old.dedicated_session_id
+            } else {
+                None
+            };
+        } else {
+            clean.recent_events.clear();
+            clean.dedicated_session_id = None;
+        }
         check_store_capacity(&self.watches_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.watches_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
@@ -593,14 +607,21 @@ pub async fn handle_rpc(
             let mut next_err: Option<RpcError> = None;
             let saved = mgr
                 .update_schedule_if_exists(id, |job| {
-                    job.enabled = enabled;
-                    job.updated_at = now;
                     if enabled {
                         match cron::next_due_ms(&job.trigger, now) {
-                            Ok(next) => job.next_due_at = next,
-                            Err(e) => next_err = Some(e),
+                            Ok(Some(next)) => job.next_due_at = Some(next),
+                            Ok(None) => {
+                                next_err = Some(invalid("다음 실행 시각이 없습니다."));
+                                return;
+                            }
+                            Err(e) => {
+                                next_err = Some(e);
+                                return;
+                            }
                         }
                     }
+                    job.enabled = enabled;
+                    job.updated_at = now.max(job.updated_at.saturating_add(1));
                 })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
             if let Some(err) = next_err {
@@ -613,6 +634,13 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
+            let _permit = mgr.schedule_lane.try_lock().map_err(|_| {
+                RpcError::new(
+                    ErrorCode::BrowserBusy,
+                    Retry::Safe,
+                    "예약 실행이 진행 중입니다.",
+                )
+            })?;
             let job = mgr
                 .get_schedule(id)?
                 .ok_or_else(|| invalid("Schedule not found"))?;
@@ -634,88 +662,8 @@ pub async fn handle_rpc(
             Ok(json!({ "deleted": mgr.delete_watch(id)? }))
         }
         "watch.reportChange" => {
-            let id = params["id"]
-                .as_str()
-                .ok_or_else(|| invalid("id is required"))?;
-            let summary = params["summary"]
-                .as_str()
-                .unwrap_or("페이지 변경이 감지되었습니다.");
-            let tab_id = params["tabId"].as_i64();
-            let now = now_ms();
-            let summary_clipped = truncate_utf8(summary, 500).to_string();
-            let watch = mgr
-                .update_watch_if_exists(id, |w| {
-                    w.last_checked_at = Some(now);
-                    w.last_changed_at = Some(now);
-                    w.last_status = "changed".into();
-                    w.last_summary = summary_clipped.clone();
-                    w.trigger_count = w.trigger_count.saturating_add(1);
-                    w.updated_at = now;
-                })?
-                .ok_or_else(|| invalid("Watch not found"))?;
-            let mut extra_note = String::new();
-            let mut session_id = None;
-            let mut audit_id = None;
-            // Execute watch-linked playbook or follow-up prompt when configured.
-            if let Some(ref pb_id) = watch.playbook_id {
-                if let Ok(res) = run_playbook_hybrid(
-                    state,
-                    ReplayRequest {
-                        playbook_id: pb_id.clone(),
-                        unattended: true,
-                        close_tab_on_done: true,
-                        source: Some("watch".into()),
-                        ..Default::default()
-                    },
-                )
-                .await
-                {
-                    audit_id = res.audit_id;
-                    extra_note = format!(" · 후속 플레이북: {}", res.summary);
-                }
-            } else if !watch.prompt.trim().is_empty() {
-                let watch_prompt = format!(
-                    "[페이지 감시 변화 감지: {} ({})]\n변경 요약: {summary}\n\n{}",
-                    watch.name, watch.url, watch.prompt
-                );
-                if let Ok((sid, msg)) = dispatch_isolated_prompt(
-                    state,
-                    &watch.name,
-                    watch.profile_id.as_deref(),
-                    &watch_prompt,
-                    watch.session_isolation,
-                    None,
-                    false,
-                )
-                .await
-                {
-                    session_id = Some(sid);
-                    extra_note = format!(" · {msg}");
-                }
-            }
-            let full_summary = format!("{summary}{extra_note}");
-            let item = mgr.push_inbox_item(
-                "watch",
-                &format!("페이지 변화 감지: {}", watch.name),
-                &full_summary,
-                "info",
-                tab_id,
-                Some(watch.url.clone()),
-                audit_id,
-                None,
-                watch.playbook_id.clone(),
-                session_id,
-            )?;
-            emit_automation_event(
-                state,
-                json!({
-                    "kind": "watch.changed",
-                    "watch": watch,
-                    "inboxItem": item,
-                    "diff": params.get("diff").cloned().unwrap_or(Value::Null),
-                }),
-            );
-            Ok(json!({ "watch": watch, "inboxItem": item }))
+            ensure_selected_browser(state, client_id)?;
+            scheduler::report_change(state, params, client_id).await
         }
 
         "inbox.list" => Ok(json!({ "items": mgr.list_inbox()? })),

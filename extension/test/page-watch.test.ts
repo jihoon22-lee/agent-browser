@@ -62,3 +62,43 @@ describe("Zero-LLM page watch condition evaluator", () => {
     expect(miss.triggered).toBe(false);
   });
 });
+
+import { vi, afterEach } from "vitest";
+import { cacheWatchDefinitions, loadCachedWatches, loadWatchBaseline, pruneWatchBaselines, saveWatchBaseline, syncWatchAlarms, WATCH_ALARM_PREFIX } from "../src/background/page-watch";
+
+afterEach(()=>vi.unstubAllGlobals());
+
+it("migrates old baselines, updates one watch without rewriting others, and removes deleted data", async()=>{
+  const data:Record<string,any>={pageWatchBaselines:{old:base({id:"old"}),deleted:base({id:"deleted"})}};
+  const set=vi.fn(async (items:Record<string,unknown>)=>{Object.assign(data,items);});
+  const get=vi.fn(async (key?:string|string[])=>Object.fromEntries((typeof key==="string"?[key]:key??Object.keys(data)).map(k=>[k,data[k]])));
+  const remove=vi.fn(async (key:string|string[])=>{for(const k of [key].flat())delete data[k];});
+  const clear=vi.fn(),create=vi.fn();
+  vi.stubGlobal("chrome",{storage:{local:{get,set,remove,getKeys:async()=>Object.keys(data),getBytesInUse:async()=>0}},alarms:{getAll:async()=>[
+    {name:WATCH_ALARM_PREFIX+"old",periodInMinutes:15},{name:WATCH_ALARM_PREFIX+"deleted"},{name:"other"}],clear,create}});
+  const active={id:"old",name:"w",enabled:true,url:"https://example.test",intervalMinutes:15};
+  const defs=[active,{...active,id:"second",intervalMinutes:5},{...active,id:"inactive",enabled:false}];
+  expect((await loadWatchBaseline("old"))?.id).toBe("old");
+  await syncWatchAlarms(defs);
+  expect(await loadCachedWatches()).toEqual(defs);
+  expect(create).toHaveBeenCalledExactlyOnceWith(WATCH_ALARM_PREFIX+"second",{periodInMinutes:5});
+  expect(clear).toHaveBeenCalledExactlyOnceWith(WATCH_ALARM_PREFIX+"deleted");
+  expect(await loadWatchBaseline("deleted")).toBeNull();
+  expect(data.pageWatchBaselines).toBeUndefined();
+  set.mockClear();
+  await Promise.all([saveWatchBaseline("second",base({id:"second"})),saveWatchBaseline("old",base({id:"old",title:"update"}))]);
+  expect(set.mock.calls.every(([obj])=>Object.keys(obj).length===1)).toBe(true);
+  expect(Object.keys(set.mock.calls[0]![0])[0]).not.toBe(Object.keys(set.mock.calls[1]![0])[0]);
+  expect((await loadWatchBaseline("old"))?.title).toBe("update");
+  await pruneWatchBaselines(new Set(["old"]));
+  expect(await loadWatchBaseline("second")).toBeNull();
+  await cacheWatchDefinitions([]);
+  expect(await loadCachedWatches()).toEqual([]);
+});
+
+it("rejects oversized watch data and retains the last usable snapshot",async()=>{
+  const set=vi.fn();
+  vi.stubGlobal("chrome",{storage:{local:{get:async()=>({}),getBytesInUse:async()=>0,set}}});
+  await expect(saveWatchBaseline("a",base({lines:["가".repeat(500000)]}))).rejects.toThrow();
+  expect(set).not.toHaveBeenCalled();
+});

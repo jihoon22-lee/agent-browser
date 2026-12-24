@@ -122,6 +122,8 @@ fn watch_and_inbox_persistence_and_read_tracking() {
             last_changed_at: None,
             last_status: String::new(),
             last_summary: String::new(),
+            recent_events: vec![],
+            dedicated_session_id: None,
             trigger_count: 0,
             created_at: 0,
             updated_at: 0,

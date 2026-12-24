@@ -145,7 +145,7 @@ const conn = new BridgeConnection({
         const tabId = typeof ev.tabId === "number" ? ev.tabId : undefined;
         void notifyAutomationEvent({
           id: `sched-${String(ev.jobId ?? Date.now())}`,
-          title: `예약 실행 완료 · ${String(ev.name ?? "")}`,
+          title: `${ev.status === "ok" ? "예약 실행 완료" : ev.status === "dispatched" ? "예약 지시 전달" : "예약 결과 확인"} · ${String(ev.name ?? "")}`,
           message: String(ev.summary ?? "예약 작업이 실행되었습니다."),
           target: auditId
             ? { canvasUrl: chrome.runtime.getURL(`src/canvas/index.html?mode=audit&auditId=${encodeURIComponent(auditId)}`) }
@@ -272,7 +272,16 @@ async function waitForBridgeConnected(maxMs = 8_000): Promise<boolean> {
   return isBridgeConnected();
 }
 
-async function runZeroLlmPageWatch(watch: StoredWatch): Promise<{ triggered: boolean; summary: string }> {
+const activeWatches = new Map<string, Promise<{ triggered: boolean; summary: string }>>();
+function runZeroLlmPageWatch(watch: StoredWatch) {
+  const existing = activeWatches.get(watch.id);
+  if (existing) return existing;
+  const task = checkPageWatch(watch).finally(() => activeWatches.delete(watch.id));
+  activeWatches.set(watch.id, task);
+  return task;
+}
+
+async function checkPageWatch(watch: StoredWatch): Promise<{ triggered: boolean; summary: string }> {
   if (!watch.url || !/^https?:\/\//i.test(watch.url)) return { triggered: false, summary: "지원하지 않는 URL" };
   let tabId: number | undefined;
   let done = false;
@@ -300,20 +309,22 @@ async function runZeroLlmPageWatch(watch: StoredWatch): Promise<{ triggered: boo
     const result = evaluateWatchCondition(prev, current, condition);
     if (result.triggered) {
       const bridgeReady = await waitForBridgeConnected(6_000);
-      let reported = false;
-      if (bridgeReady) {
-        reported = await conn.request("watch.reportChange", { id: watch.id, summary: result.summary, diff: result.diff }).then(() => true, () => false);
+      // A retry for the same baseline has the same event ID, including after an MV3 restart.
+      const eventId = "change-" + prev.capturedAt;
+      const ack = bridgeReady ? await conn.request("watch.reportChange", {
+        id: watch.id, url: watch.url, eventId, condition: watch.condition, summary: result.summary,
+      }).catch(() => null) as { duplicate?: boolean; inboxItem?: { summary?: string } } | null : null;
+      if (!ack?.duplicate) {
+        await notifyAutomationEvent({
+          id: "watch-" + watch.id + "-" + eventId,
+          title: "페이지 변화 감지 · " + watch.name,
+          message: ack?.inboxItem?.summary ?? result.summary,
+          target: { url: watch.url },
+        }).catch(() => false);
       }
-      const notified = await notifyAutomationEvent({
-        id: `watch-${watch.id}-${Date.now()}`,
-        title: `페이지 변화 감지 · ${watch.name}`,
-        message: result.summary,
-        target: { url: watch.url },
-      }).catch(() => false);
-      // Only advance baseline after successfully reporting or notifying so a transient disconnect never drops a change.
-      if (reported || notified) {
-        await saveWatchBaseline(watch.id, current);
-      }
+      if (!ack) return { triggered: true, summary: "변경 보고 대기 중 · 다음 검사에서 다시 확인합니다." };
+      await saveWatchBaseline(watch.id, current);
+      return { triggered: true, summary: ack.inboxItem?.summary ?? result.summary };
     } else {
       await saveWatchBaseline(watch.id, current);
     }
@@ -326,11 +337,13 @@ async function runZeroLlmPageWatch(watch: StoredWatch): Promise<{ triggered: boo
 
 registerNotificationClickHandler();
 
+let watchSync = 0;
 const syncAllWatches = () => {
+  const version = ++watchSync;
   if (lastStatus.state !== "connected") return;
   void conn.request("watch.list", {}).then((res: unknown) => {
     const watches = ((res as { watches?: StoredWatch[] } | null)?.watches) ?? [];
-    return syncWatchAlarms(watches);
+    if (version === watchSync) return syncWatchAlarms(watches);
   }).catch(() => {});
 };
 
@@ -342,9 +355,9 @@ chrome.alarms?.onAlarm?.addListener(alarm => {
     let watches: StoredWatch[] = [];
     if (bridgeUp) {
       const res = await conn.request("watch.list", {}).catch(() => null);
-      watches = ((res as { watches?: StoredWatch[] } | null)?.watches) ?? [];
-    }
-    if (!watches.length) {
+      if (res) watches = (res as { watches?: StoredWatch[] }).watches ?? [];
+      else watches = await loadCachedWatches();
+    } else {
       watches = await loadCachedWatches();
     }
     const target = watches.find(w => w.id === watchId && w.enabled);
