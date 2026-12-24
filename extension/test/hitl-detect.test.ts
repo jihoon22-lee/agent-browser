@@ -85,4 +85,22 @@ describe("auto-handoff HITL detector", () => {
       }),
     ).toBeNull();
   });
+
+  it("ignores scripts, styles, and hidden modals so ordinary pages do not false-positive", () => {
+    document.body.innerHTML = `
+      <main>
+        <h1>일반 공지사항</h1>
+        <p>오늘 배포가 정상 완료되었습니다.</p>
+        <script>const msg = "Please enter verification code for 2fa";</script>
+        <div style="display:none"><input type="password" name="hidden_pw" /><p>2단계 인증</p></div>
+        <div hidden><input autocomplete="one-time-code" /></div>
+      </main>
+    `;
+    expect(
+      detectHitlBlocker(document, {
+        currentUrl: "https://erp.corp.example/notices",
+        expectedUrl: "https://erp.corp.example/notices",
+      }),
+    ).toBeNull();
+  });
 });

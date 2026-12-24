@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { buildPlaybookDraftFromEvents, type PlaybookDraft, type RecordedEvent } from "../content/recorder";
 import {
   callAutomationBridge,
+  formatSelfHealPrompt,
+  missingRequiredVariables,
   openAutomationCanvas,
   type AuditRun,
   type BatchJob,
@@ -17,6 +19,7 @@ import { RecorderReviewModal } from "./RecorderReviewModal";
 import { QaLoopPanel } from "./QaLoopPanel";
 
 type SubTab = "playbooks" | "schedules" | "batch" | "inbox" | "site-qa";
+type ProfileSummary = { id: string; name: string; harness?: string; kind?: string };
 
 type Props = {
   connected: boolean;
@@ -63,15 +66,18 @@ export function AutomationHub({
   const [inbox, setInbox] = useState<InboxItem[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffPause[]>([]);
   const [audits, setAudits] = useState<AuditRun[]>([]);
+  const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Live Recorder state
+  // Live Recorder & runtime variable prompt state
   const [recording, setRecording] = useState(false);
   const [recordedCount, setRecordedCount] = useState(0);
   const [reviewDraft, setReviewDraft] = useState<PlaybookDraft | null>(null);
   const [skillImportText, setSkillImportText] = useState("");
   const [selfHealOffer, setSelfHealOffer] = useState("");
+  const [varPromptPb, setVarPromptPb] = useState<Playbook | null>(null);
+  const [varValues, setVarValues] = useState<Record<string, string>>({});
 
   // Schedule form state
   const [schName, setSchName] = useState("");
@@ -79,6 +85,7 @@ export function AutomationHub({
   const [schMinutes, setSchMinutes] = useState("60");
   const [schCron, setSchCron] = useState("0 9 * * 1-5");
   const [schAt, setSchAt] = useState("");
+  const [schProfileId, setSchProfileId] = useState("");
   const [schPlaybookId, setSchPlaybookId] = useState("");
   const [schPrompt, setSchPrompt] = useState("");
   const [schMissed, setSchMissed] = useState<"skip" | "run_once">("skip");
@@ -99,11 +106,20 @@ export function AutomationHub({
   const [snTitle, setSnTitle] = useState("");
   const [snNotes, setSnNotes] = useState("");
 
+  const runSafe = async (fn: () => Promise<void>) => {
+    setError("");
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const refreshAll = useCallback(async () => {
     if (!connected) return;
     setError("");
     try {
-      const [pb, sn, sc, wt, bt, inb, ho, au] = await Promise.all([
+      const [pb, sn, sc, wt, bt, inb, ho, au, prof] = await Promise.all([
         callAutomationBridge<{ playbooks: Playbook[] }>("playbook.list"),
         callAutomationBridge<{ notes: SiteNote[] }>("sitenote.list"),
         callAutomationBridge<{ schedules: ScheduleJob[] }>("schedule.list"),
@@ -112,12 +128,14 @@ export function AutomationHub({
         callAutomationBridge<{ items: InboxItem[] }>("inbox.list"),
         callAutomationBridge<{ handoffs: HandoffPause[] }>("handoff.list"),
         callAutomationBridge<{ runs: AuditRun[] }>("audit.list"),
+        callAutomationBridge<{ profiles?: ProfileSummary[] }>("profile.list").catch(() => ({ profiles: [] })),
       ]);
       setPlaybooks(pb.playbooks ?? []);
       setSiteNotes(sn.notes ?? []);
       setSchedules(sc.schedules ?? []);
       setWatches(wt.watches ?? []);
       setBatches(bt.batches ?? []);
+      setProfiles(prof.profiles ?? []);
       const inboxItems = inb.items ?? [];
       const activeHandoffs = (ho.handoffs ?? []).filter(h => !h.resolved);
       setInbox(inboxItems);
@@ -157,71 +175,74 @@ export function AutomationHub({
   }, [refreshAll]);
 
   const toggleRecording = async () => {
-    setError("");
-    setNotice("");
-    if (!recording) {
-      const res = await chrome.runtime.sendMessage({ kind: "recorder-start" });
-      if (!res?.ok) {
-        setError(res?.error?.message ?? "녹화를 시작하지 못했습니다.");
-        return;
+    await runSafe(async () => {
+      setNotice("");
+      if (!recording) {
+        const res = await chrome.runtime.sendMessage({ kind: "recorder-start" });
+        if (!res?.ok) throw new Error(res?.error?.message ?? "녹화를 시작하지 못했습니다.");
+        setRecording(true);
+        setRecordedCount(0);
+        setNotice("시연 녹화가 시작되었습니다. Chrome 탭에서 원하는 작업을 직접 수행한 뒤 [녹화 중지]를 누르세요.");
+      } else {
+        const res = await chrome.runtime.sendMessage({ kind: "recorder-stop" });
+        setRecording(false);
+        if (!res?.ok) throw new Error(res?.error?.message ?? "녹화를 중지하지 못했습니다.");
+        const events = (res?.result?.events ?? []) as RecordedEvent[];
+        setReviewDraft(buildPlaybookDraftFromEvents("새 시연 플레이북", events));
       }
-      setRecording(true);
-      setRecordedCount(0);
-      setNotice("시연 녹화가 시작되었습니다. Chrome 탭에서 원하는 작업을 직접 수행한 뒤 [녹화 중지]를 누르세요.");
-    } else {
-      const res = await chrome.runtime.sendMessage({ kind: "recorder-stop" });
-      setRecording(false);
-      const events = (res?.result?.events ?? []) as RecordedEvent[];
-      setReviewDraft(buildPlaybookDraftFromEvents("새 시연 플레이북", events));
-    }
+    });
   };
 
-  const runPlaybook = async (pb: Playbook) => {
-    setError("");
-    setNotice("");
-    setSelfHealOffer("");
-    try {
+  const executePlaybook = async (pb: Playbook, variables: Record<string, string>) => {
+    await runSafe(async () => {
+      setNotice("");
+      setSelfHealOffer("");
       const out = await callAutomationBridge<ReplayOutcome>("playbook.run", {
         playbookId: pb.id,
         unattended: false,
-        variables: {},
+        variables,
       });
       setNotice(out.summary);
       if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
-        setSelfHealOffer(out.selfHeal.prompt);
+        setSelfHealOffer(formatSelfHealPrompt(out));
       }
       await refreshAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+    });
+  };
+
+  const runPlaybook = (pb: Playbook) => {
+    const missing = missingRequiredVariables(pb);
+    if (missing.length > 0) {
+      const init: Record<string, string> = {};
+      for (const v of missing) init[v.name] = "";
+      setVarValues(init);
+      setVarPromptPb(pb);
+      return;
     }
+    void executePlaybook(pb, {});
   };
 
   const exportSkill = async (pb: Playbook) => {
-    try {
+    await runSafe(async () => {
       const res = await callAutomationBridge<{ markdown: string; filename: string }>("playbook.exportSkill", { id: pb.id });
       downloadText(res.filename, res.markdown, "text/markdown;charset=utf-8");
       setNotice(`SKILL.md 내보내기 완료: ${res.filename}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const importSkill = async () => {
     if (!skillImportText.trim()) return;
-    try {
+    await runSafe(async () => {
       const res = await callAutomationBridge<{ playbook: Playbook }>("playbook.importSkill", { markdown: skillImportText });
       setSkillImportText("");
       setNotice(`SKILL.md에서 플레이북을 가져왔습니다: ${res.playbook.name}`);
       await refreshAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const createSchedule = async () => {
-    setError("");
-    setNotice("");
-    try {
+    await runSafe(async () => {
+      setNotice("");
       const tzOffsetMinutes = -new Date().getTimezoneOffset();
       const trigger =
         schKind === "every"
@@ -237,6 +258,7 @@ export function AutomationHub({
           trigger,
           missedPolicy: schMissed,
           sessionIsolation: schIsolation,
+          ...(schProfileId ? { profileId: schProfileId } : {}),
           ...(schPlaybookId ? { playbookId: schPlaybookId } : {}),
           prompt: schPrompt.trim(),
           variables: {},
@@ -247,15 +269,12 @@ export function AutomationHub({
       setSchPrompt("");
       setNotice("Bridge 통합 예약을 저장했습니다.");
       await refreshAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const createWatch = async () => {
-    setError("");
-    setNotice("");
-    try {
+    await runSafe(async () => {
+      setNotice("");
       const condition =
         wCondKind === "keyword_added" || wCondKind === "keyword_removed"
           ? { kind: wCondKind, keyword: wKeyword.trim() }
@@ -278,15 +297,12 @@ export function AutomationHub({
       setWUrl("");
       setNotice("Zero-LLM 페이지 감시를 등록했습니다.");
       await refreshAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const createSiteNote = async () => {
-    setError("");
-    setNotice("");
-    try {
+    await runSafe(async () => {
+      setNotice("");
       await callAutomationBridge("sitenote.save", {
         note: {
           id: `sn-${Date.now().toString(36)}`,
@@ -301,31 +317,35 @@ export function AutomationHub({
       setSnNotes("");
       setNotice("사용자 승인 사이트 메모를 저장했습니다.");
       await refreshAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    });
   };
 
   const focusAndResumeHandoff = async (h: HandoffPause) => {
-    if (h.tabId) {
-      await chrome.tabs.update(h.tabId, { active: true }).catch(() => {});
-    }
-    await callAutomationBridge("handoff.resolve", { id: h.id });
-    if (h.playbookId && h.resumeStep !== undefined) {
-      const out = await callAutomationBridge<ReplayOutcome>("playbook.run", {
-        playbookId: h.playbookId,
-        unattended: false,
-        resumeFromStep: h.resumeStep,
-        allowWriteOnce: true,
-        ...(h.tabId ? { tabId: h.tabId } : {}),
-        ...(h.operationId ? { operationId: h.operationId } : {}),
-        variables: {},
-      });
-      setNotice(out.summary);
-    } else {
-      setNotice("인계 확인 완료 처리했습니다.");
-    }
-    await refreshAll();
+    await runSafe(async () => {
+      if (h.tabId) {
+        await chrome.tabs.update(h.tabId, { active: true }).catch(() => {});
+      }
+      await callAutomationBridge("handoff.resolve", { id: h.id });
+      if (h.playbookId && h.resumeStep !== undefined) {
+        const out = await callAutomationBridge<ReplayOutcome>("playbook.run", {
+          playbookId: h.playbookId,
+          unattended: false,
+          resumeFromStep: h.resumeStep,
+          allowWriteOnce: true,
+          ...(h.tabId ? { tabId: h.tabId } : {}),
+          ...(h.batchId ? { batchId: h.batchId } : {}),
+          ...(h.batchRowIndex !== undefined ? { batchRowIndex: h.batchRowIndex } : {}),
+          variables: h.resumeVariables ?? {},
+        });
+        setNotice(out.summary);
+        if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
+          setSelfHealOffer(formatSelfHealPrompt(out));
+        }
+      } else {
+        setNotice("인계 확인 완료 처리했습니다.");
+      }
+      await refreshAll();
+    });
   };
 
   const activeHandoffs = handoffs.filter(h => !h.resolved);
@@ -353,6 +373,41 @@ export function AutomationHub({
               AI 자가복구 시작
             </button>
             <button type="button" className="quiet" onClick={() => setSelfHealOffer("")}>닫기</button>
+          </div>
+        </div>
+      )}
+
+      {varPromptPb && (
+        <div className="notice" role="dialog" aria-label="플레이북 실행 변수 입력">
+          <p><strong>{varPromptPb.name}</strong> 실행에 필요한 값을 입력하세요 (비밀번호·OTP는 저장되지 않습니다):</p>
+          <div className="auto-form-stack">
+            {missingRequiredVariables(varPromptPb).map(v => (
+              <label key={v.name}>
+                {v.label || v.name}
+                <input
+                  type={v.sensitive ? "password" : "text"}
+                  autoComplete="off"
+                  value={varValues[v.name] ?? ""}
+                  onChange={e => setVarValues(prev => ({ ...prev, [v.name]: e.target.value }))}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="domain-card-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                const pb = varPromptPb;
+                const vals = { ...varValues };
+                setVarPromptPb(null);
+                setVarValues({});
+                void executePlaybook(pb, vals);
+              }}
+            >
+              실행
+            </button>
+            <button type="button" className="quiet" onClick={() => { setVarPromptPb(null); setVarValues({}); }}>취소</button>
           </div>
         </div>
       )}
@@ -419,9 +474,9 @@ export function AutomationHub({
                       <small>{pb.steps.length}단계 · {pb.startUrl || "URL 미지정"}</small>
                     </div>
                     <div className="auto-row-actions">
-                      <button type="button" className="primary" onClick={() => void runPlaybook(pb)}>고속 실행</button>
+                      <button type="button" className="primary" onClick={() => runPlaybook(pb)}>고속 실행</button>
                       <button type="button" onClick={() => void exportSkill(pb)}>SKILL.md</button>
-                      <button type="button" className="quiet" onClick={() => void callAutomationBridge("playbook.delete", { id: pb.id }).then(() => refreshAll())}>삭제</button>
+                      <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("playbook.delete", { id: pb.id }); await refreshAll(); })}>삭제</button>
                     </div>
                   </li>
                 ))}
@@ -461,6 +516,16 @@ export function AutomationHub({
               {schKind === "every" && <label>간격(분)<input type="number" min={1} value={schMinutes} onChange={e => setSchMinutes(e.target.value)} /></label>}
               {schKind === "cron" && <label>cron 식<input value={schCron} onChange={e => setSchCron(e.target.value)} placeholder="0 9 * * 1-5" /></label>}
               {schKind === "at" && <label>시각<input type="datetime-local" value={schAt} onChange={e => setSchAt(e.target.value)} /></label>}
+              {profiles.length > 0 && (
+                <label>실행 하네스 프로필 (프롬프트 예약 시)
+                  <select value={schProfileId} onChange={e => setSchProfileId(e.target.value)}>
+                    <option value="">기본 프로필 사용</option>
+                    {profiles.map(p => (
+                      <option key={p.id} value={p.id}>{p.name} ({p.harness || "opencode"}/{p.kind || "windows"})</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>실행 플레이북 (선택)
                 <select value={schPlaybookId} onChange={e => setSchPlaybookId(e.target.value)}>
                   <option value="">프롬프트 직접 실행</option>
@@ -490,13 +555,14 @@ export function AutomationHub({
                   <div>
                     <strong>{s.name}</strong>
                     <small>{s.enabled ? "활성" : "일시정지"} · 다음: {fmtTime(s.nextDueAt)} · 최근: {s.lastStatus || "미실행"}</small>
+                    {s.lastSummary && <small>{s.lastSummary}</small>}
                   </div>
                   <div className="auto-row-actions">
-                    <button type="button" onClick={() => void callAutomationBridge("schedule.runNow", { id: s.id }).then(() => refreshAll())}>지금 실행</button>
-                    <button type="button" onClick={() => void callAutomationBridge("schedule.toggle", { id: s.id, enabled: !s.enabled }).then(() => refreshAll())}>
+                    <button type="button" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.runNow", { id: s.id }); setNotice(`예약 '${s.name}' 실행 요청 완료`); await refreshAll(); })}>지금 실행</button>
+                    <button type="button" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.toggle", { id: s.id, enabled: !s.enabled }); await refreshAll(); })}>
                       {s.enabled ? "중지" : "재개"}
                     </button>
-                    <button type="button" className="quiet" onClick={() => void callAutomationBridge("schedule.delete", { id: s.id }).then(() => refreshAll())}>삭제</button>
+                    <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("schedule.delete", { id: s.id }); await refreshAll(); })}>삭제</button>
                   </div>
                 </li>
               ))}
@@ -543,14 +609,16 @@ export function AutomationHub({
                   <div className="auto-row-actions">
                     <button
                       type="button"
-                      onClick={() => void chrome.runtime.sendMessage({ kind: "watch-check-now", watch: w }).then(r => {
+                      onClick={() => void runSafe(async () => {
+                        const r = await chrome.runtime.sendMessage({ kind: "watch-check-now", watch: w });
+                        if (!r?.ok) throw new Error(r?.error?.message ?? "감시 확인에 실패했습니다.");
                         setNotice(r?.result?.summary ?? "감시 확인 완료");
-                        void refreshAll();
+                        await refreshAll();
                       })}
                     >
                       지금 확인
                     </button>
-                    <button type="button" className="quiet" onClick={() => void callAutomationBridge("watch.delete", { id: w.id }).then(() => refreshAll())}>삭제</button>
+                    <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("watch.delete", { id: w.id }); await refreshAll(); })}>삭제</button>
                   </div>
                 </li>
               ))}
@@ -563,7 +631,7 @@ export function AutomationHub({
         <div className="auto-section-stack">
           <div className="auto-card">
             <h3>로컬 파일 ↔ 웹 배치 러너</h3>
-            <p className="muted">CSV·JSON·XLSX 컬럼 매핑과 행별 순차 실행 진행표는 넓은 캔버스 탭에서 조작할 수 있습니다.</p>
+            <p className="muted">CSV·TSV·JSON·XLSX 컬럼 매핑과 행별 순차 실행 진행표는 넓은 캔버스 탭에서 조작할 수 있습니다.</p>
             <button type="button" className="primary" onClick={() => openAutomationCanvas("batch")}>
               넓은 캔버스에서 새 배치 만들기
             </button>
@@ -585,7 +653,7 @@ export function AutomationHub({
                       </div>
                       <div className="auto-row-actions">
                         <button type="button" className="primary" onClick={() => openAutomationCanvas("batch", b.id)}>캔버스 열기</button>
-                        <button type="button" className="quiet" onClick={() => void callAutomationBridge("batch.delete", { id: b.id }).then(() => refreshAll())}>삭제</button>
+                        <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("batch.delete", { id: b.id }); await refreshAll(); })}>삭제</button>
                       </div>
                     </li>
                   );
@@ -609,7 +677,7 @@ export function AutomationHub({
                   </div>
                   <div className="auto-row-actions">
                     {h.tabId && (
-                      <button type="button" onClick={() => void chrome.tabs.update(h.tabId!, { active: true })}>탭 보기</button>
+                      <button type="button" onClick={() => void chrome.tabs.update(h.tabId!, { active: true }).catch(() => {})}>탭 보기</button>
                     )}
                     <button type="button" className="primary" onClick={() => void focusAndResumeHandoff(h)}>
                       확인 완료 · 이어서 진행
@@ -624,7 +692,7 @@ export function AutomationHub({
             <div className="section-heading">
               <h3>실행 인박스 ({inbox.length})</h3>
               {unreadInbox > 0 && (
-                <button type="button" className="quiet" onClick={() => void callAutomationBridge("inbox.markRead", {}).then(() => refreshAll())}>
+                <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("inbox.markRead", {}); await refreshAll(); })}>
                   모두 읽음
                 </button>
               )}
@@ -693,7 +761,7 @@ export function AutomationHub({
                     <small>{n.urlPattern || n.origin}</small>
                     <small>{n.notes}</small>
                   </div>
-                  <button type="button" className="quiet" onClick={() => void callAutomationBridge("sitenote.delete", { id: n.id }).then(() => refreshAll())}>삭제</button>
+                  <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("sitenote.delete", { id: n.id }); await refreshAll(); })}>삭제</button>
                 </li>
               ))}
             </ul>

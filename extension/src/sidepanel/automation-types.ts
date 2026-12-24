@@ -122,7 +122,9 @@ export type HandoffPause = {
   url?: string;
   playbookId?: string;
   batchId?: string;
+  batchRowIndex?: number;
   resumeStep?: number;
+  resumeVariables?: Record<string, string>;
   createdAt: number;
   resolved: boolean;
   resolvedAt?: number;
@@ -178,6 +180,7 @@ export type BatchJob = {
   allowUnattendedWrite: boolean;
   status: string;
   currentRow: number;
+  tabId?: number;
   columns: string[];
   rows: BatchRow[];
   createdAt: number;
@@ -207,6 +210,26 @@ export type ReplayOutcome = {
   extracted?: unknown[];
   summary: string;
 };
+
+export function missingRequiredVariables(pb: Playbook): PlaybookVariable[] {
+  return (pb.variables ?? []).filter(v => v.required && (v.sensitive || !v.defaultValue.trim()));
+}
+
+export function formatSelfHealPrompt(out: ReplayOutcome): string {
+  const sh = out.selfHeal;
+  if (!sh?.prompt) return "";
+  const parts = [sh.prompt];
+  if (typeof out.tabId === "number") {
+    parts.push(`\n대상 탭 ID: ${out.tabId}`);
+  }
+  if (sh.snapshot && typeof sh.snapshot === "object") {
+    const raw = JSON.stringify(sh.snapshot);
+    if (raw && raw !== "null" && raw !== "{}") {
+      parts.push(`\n[실패 시점 스냅샷 요약]\n${raw.slice(0, 3000)}`);
+    }
+  }
+  return parts.join("\n");
+}
 
 export async function callAutomationBridge<T = Record<string, unknown>>(
   method: string,

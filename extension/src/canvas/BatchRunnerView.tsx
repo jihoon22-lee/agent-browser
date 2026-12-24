@@ -59,6 +59,9 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
 
   useEffect(() => {
     void refreshLists().catch(err => setError(err instanceof Error ? err.message : String(err)));
+    return () => {
+      stopRef.current = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -66,9 +69,11 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
       setJob(null);
       return;
     }
+    let live = true;
     void callAutomationBridge<{ batch: BatchJob | null }>("batch.get", { id: selectedBatchId })
-      .then(res => setJob(res.batch ?? null))
-      .catch(err => setError(err instanceof Error ? err.message : String(err)));
+      .then(res => { if (live) setJob(res.batch ?? null); })
+      .catch(err => { if (live) setError(err instanceof Error ? err.message : String(err)); });
+    return () => { live = false; };
   }, [selectedBatchId]);
 
   const selectedPlaybook = playbooks.find(p => p.id === playbookId);
@@ -99,11 +104,11 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
           base64: btoa(binary),
           ...(sheetName.trim() ? { sheet: sheetName.trim() } : {}),
         });
-      } else if (ext === "csv" || ext === "json") {
+      } else if (ext === "csv" || ext === "tsv" || ext === "json") {
         const text = await file.text();
         res = await callAutomationBridge<{ data: TabularData }>("batch.parseInline", { format: ext, text });
       } else {
-        throw new Error("CSV, JSON, XLSX(.xls/.ods) 파일만 지원합니다.");
+        throw new Error("CSV, TSV, JSON, XLSX(.xls/.ods) 파일만 지원합니다.");
       }
       setParsed(res.data);
       autoMapColumns(res.data, selectedPlaybook);
@@ -196,6 +201,8 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
 
   const succeeded = job?.rows.filter(r => r.status === "succeeded").length ?? 0;
   const failed = job?.rows.filter(r => r.status === "failed").length ?? 0;
+  const pausedRows = job?.rows.filter(r => r.status === "paused_handoff").length ?? 0;
+  const retryable = failed + pausedRows;
   const total = job?.rows.length ?? 0;
 
   return (
@@ -203,7 +210,7 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
       <div className="canvas-toolbar">
         <label className="canvas-select-label">
           배치 작업 선택
-          <select value={selectedBatchId} onChange={e => setSelectedBatchId(e.target.value)}>
+          <select value={selectedBatchId} disabled={running} onChange={e => setSelectedBatchId(e.target.value)}>
             <option value="">+ 새 배치 만들기</option>
             {batches.map(b => (
               <option key={b.id} value={b.id}>
@@ -247,9 +254,10 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
               파일 선택 (CSV / JSON / XLSX)
               <input
                 type="file"
-                accept=".csv,.json,.xlsx,.xls,.ods"
+                accept=".csv,.tsv,.json,.xlsx,.xls,.ods"
                 onChange={e => {
                   const f = e.target.files?.[0];
+                  e.target.value = "";
                   if (f) void handleFileUpload(f);
                 }}
               />
@@ -322,8 +330,8 @@ export function BatchRunnerView({ batchId }: { batchId?: string }) {
               {running ? "순차 실행 중…" : "순차 실행 / 이어서 진행"}
             </button>
             <button type="button" disabled={!running} onClick={() => void controlBatch("pause")}>일시정지</button>
-            <button type="button" disabled={running || failed === 0} onClick={() => void controlBatch("retryFailed")}>실패 행만 재시도</button>
-            <button type="button" disabled={failed === 0} onClick={() => void exportFailed()}>실패 행 CSV 내보내기</button>
+            <button type="button" disabled={running || retryable === 0} onClick={() => void controlBatch("retryFailed")}>실패·대기 행 재시도 ({retryable})</button>
+            <button type="button" disabled={retryable === 0} onClick={() => void exportFailed()}>실패 행 CSV 내보내기</button>
             <button type="button" className="stop" onClick={() => void controlBatch("cancel")}>중단</button>
           </div>
 

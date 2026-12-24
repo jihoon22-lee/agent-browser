@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { ScreenshotCompareWidget } from "./a2ui/widgets/InteractiveWidgets";
-import { callAutomationBridge, type Playbook, type ReplayOutcome } from "./automation-types";
+import {
+  callAutomationBridge,
+  missingRequiredVariables,
+  type Playbook,
+  type ReplayOutcome,
+} from "./automation-types";
 
 export type DebugSummary = {
   tabId: number | null;
@@ -19,11 +24,14 @@ type QaRunResult = {
   url: string;
   beforeImg: string;
   afterImg: string;
+  attached: boolean;
   errors: DebugSummary["errors"];
   failedRequests: DebugSummary["failedRequests"];
   playbookSummary?: string;
   passed: boolean;
 };
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
 function escapeHtml(raw: string): string {
   return raw
@@ -49,7 +57,9 @@ export function formatErrorLogContext(summary: DebugSummary): string {
     `[@에러로그] ${summary.title || ""} (${summary.url || ""})`,
     `콘솔 에러 ${summary.errors.length}건 (전체 로그 ${summary.totalConsole}건 · 헤더/본문 미수집):`,
   ];
-  if (!summary.errors.length) {
+  if (!summary.attached) {
+    lines.push("- 디버거 미연결 상태(설정에서 고급 기능+신뢰 입력을 켜면 실시간 수집)");
+  } else if (!summary.errors.length) {
     lines.push("- 기록된 콘솔 에러 없음");
   } else {
     for (const e of summary.errors.slice(-20)) {
@@ -64,7 +74,9 @@ export function formatFailedRequestsContext(summary: DebugSummary): string {
     `[@실패요청] ${summary.title || ""} (${summary.url || ""})`,
     `실패/4xx/5xx 요청 ${summary.failedRequests.length}건 (전체 ${summary.totalNetwork}건 · 메서드·URL·상태코드만 수집):`,
   ];
-  if (!summary.failedRequests.length) {
+  if (!summary.attached) {
+    lines.push("- 디버거 미연결 상태(설정에서 고급 기능+신뢰 입력을 켜면 실시간 수집)");
+  } else if (!summary.failedRequests.length) {
     lines.push("- 기록된 실패 요청 없음");
   } else {
     for (const r of summary.failedRequests.slice(-20)) {
@@ -75,10 +87,15 @@ export function formatFailedRequestsContext(summary: DebugSummary): string {
 }
 
 export function buildBugReportMarkdown(qa: QaRunResult): string {
+  const verdict = !qa.attached
+    ? "미수집 (디버거 미연결 — 콘솔/네트워크 검증 불가)"
+    : qa.passed
+      ? "PASS (에러 0건)"
+      : "FAIL (에러/실패 요청 발견)";
   return [
     `# QA 검증 · 버그 리포트`,
     `- 페이지: ${qa.title} (${qa.url})`,
-    `- 판정: ${qa.passed ? "PASS (에러 0건)" : "FAIL (에러/실패 요청 발견)"}`,
+    `- 판정: ${verdict}`,
     ...(qa.playbookSummary ? [`- 실행한 플레이북: ${qa.playbookSummary}`] : []),
     "",
     `## 콘솔 에러 (${qa.errors.length}건)`,
@@ -94,9 +111,10 @@ export function buildBugReportMarkdown(qa: QaRunResult): string {
 }
 
 export function buildBugReportHtml(qa: QaRunResult): string {
-  const safeBefore = /^data:image\/(?:png|jpeg|webp);base64,/i.test(qa.beforeImg) ? qa.beforeImg : "";
-  const safeAfter = /^data:image\/(?:png|jpeg|webp);base64,/i.test(qa.afterImg) ? qa.afterImg : "";
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>QA 버그 리포트</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#1e293b}pre{background:#f1f5f9;padding:12px;border-radius:8px;overflow:auto}.shots{display:grid;grid-template-columns:1fr 1fr;gap:12px}img{max-width:100%;border:1px solid #cbd5e1;border-radius:8px}</style></head><body><h1>${escapeHtml(qa.title || "QA 버그 리포트")}</h1><p>${escapeHtml(qa.url)} · <strong>${qa.passed ? "PASS" : "FAIL"}</strong></p><pre>${escapeHtml(buildBugReportMarkdown(qa))}</pre>${safeBefore || safeAfter ? `<div class="shots">${safeBefore ? `<figure><figcaption>수정 전</figcaption><img src="${safeBefore}" alt="before"/></figure>` : ""}${safeAfter ? `<figure><figcaption>수정 후</figcaption><img src="${safeAfter}" alt="after"/></figure>` : ""}</div>` : ""}</body></html>`;
+  const safeBefore = SAFE_DATA_IMAGE_RE.test(qa.beforeImg.trim()) ? escapeHtml(qa.beforeImg.trim()) : "";
+  const safeAfter = SAFE_DATA_IMAGE_RE.test(qa.afterImg.trim()) ? escapeHtml(qa.afterImg.trim()) : "";
+  const verdict = !qa.attached ? "UNVERIFIED (디버거 미연결)" : qa.passed ? "PASS" : "FAIL";
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>QA 버그 리포트</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#1e293b}pre{background:#f1f5f9;padding:12px;border-radius:8px;overflow:auto}.shots{display:grid;grid-template-columns:1fr 1fr;gap:12px}img{max-width:100%;border:1px solid #cbd5e1;border-radius:8px}</style></head><body><h1>${escapeHtml(qa.title || "QA 버그 리포트")}</h1><p>${escapeHtml(qa.url)} · <strong>${escapeHtml(verdict)}</strong></p><pre>${escapeHtml(buildBugReportMarkdown(qa))}</pre>${safeBefore || safeAfter ? `<div class="shots">${safeBefore ? `<figure><figcaption>수정 전</figcaption><img src="${safeBefore}" alt="before"/></figure>` : ""}${safeAfter ? `<figure><figcaption>수정 후</figcaption><img src="${safeAfter}" alt="after"/></figure>` : ""}</div>` : ""}</body></html>`;
 }
 
 type Props = {
@@ -123,14 +141,21 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
 
   const runQaLoop = async () => {
     if (running) return;
+    const selectedPb = playbookId ? playbooks.find(p => p.id === playbookId) : undefined;
+    if (selectedPb && missingRequiredVariables(selectedPb).length > 0) {
+      setError(`선택한 플레이북 '${selectedPb.name}'에 필수/민감 변수가 있어 플레이북 탭에서 직접 실행해야 합니다.`);
+      return;
+    }
     setRunning(true);
     setError("");
     try {
-      const cap = await chrome.runtime.sendMessage({ kind: "qa-reload-capture" });
+      // Step 1: Capture before-image, mark reload timestamp, and wait for tab reload.
+      const cap = await chrome.runtime.sendMessage({ kind: "qa-before-reload" });
       if (!cap?.ok) throw new Error(cap?.error?.message ?? "QA 새로고침·캡처에 실패했습니다.");
-      const data = cap.result as DebugSummary & { beforeImg: string; afterImg: string };
+      const data = cap.result as DebugSummary & { beforeImg: string; sinceMs?: number };
       let playbookSummary: string | undefined;
       let pbOk = true;
+      // Step 2: Run verification playbook (if selected) BEFORE taking after-image.
       if (playbookId) {
         const replay = await callAutomationBridge<ReplayOutcome>("playbook.run", {
           playbookId,
@@ -141,20 +166,25 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
         playbookSummary = replay.summary;
         pbOk = replay.status === "ok";
       }
-      const afterSumRes = await chrome.runtime.sendMessage({ kind: "debug-summary", tabId: data.tabId }).catch(() => null);
-      const finalSum = (afterSumRes?.ok ? afterSumRes.result : data) as DebugSummary;
+      // Step 3: Capture after-image and collect ONLY console/network records after reload (`sinceMs`).
+      const afterRes = await chrome.runtime
+        .sendMessage({ kind: "qa-after-capture", tabId: data.tabId, sinceMs: data.sinceMs })
+        .catch(() => null);
+      const finalSum = (afterRes?.ok ? afterRes.result : data) as DebugSummary & { afterImg?: string };
       setSummary(finalSum);
       const errors = finalSum.errors ?? [];
       const failedRequests = finalSum.failedRequests ?? [];
+      const attached = finalSum.attached === true;
       setQaResult({
         title: finalSum.title || data.title || "현재 탭",
         url: finalSum.url || data.url || "",
         beforeImg: data.beforeImg || "",
-        afterImg: data.afterImg || "",
+        afterImg: finalSum.afterImg || "",
+        attached,
         errors,
         failedRequests,
         playbookSummary,
-        passed: pbOk && errors.length === 0 && failedRequests.length === 0,
+        passed: attached && pbOk && errors.length === 0 && failedRequests.length === 0,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -204,8 +234,12 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
 
       {qaResult && (
         <div className="qa-result-box">
-          <p className={qaResult.passed ? "notice" : "error"} role="status">
-            {qaResult.passed ? "PASS · 콘솔 에러 및 실패 요청 0건" : `FAIL · 에러 ${qaResult.errors.length}건, 실패 요청 ${qaResult.failedRequests.length}건`}
+          <p className={!qaResult.attached ? "notice" : qaResult.passed ? "notice" : "error"} role="status">
+            {!qaResult.attached
+              ? "미수집 · 디버거가 연결되지 않아 콘솔/네트워크 에러를 검증할 수 없습니다 (설정에서 고급 기능+신뢰 입력 활성화 필요)"
+              : qaResult.passed
+                ? "PASS · 콘솔 에러 및 실패 요청 0건"
+                : `FAIL · 에러 ${qaResult.errors.length}건, 실패 요청 ${qaResult.failedRequests.length}건`}
             {qaResult.playbookSummary ? ` · ${qaResult.playbookSummary}` : ""}
           </p>
           {qaResult.beforeImg && qaResult.afterImg && (

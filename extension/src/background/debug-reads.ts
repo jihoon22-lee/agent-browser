@@ -9,9 +9,9 @@ import { clipText } from '../content/text';
 export const DEBUG_KINDS = new Set(['console', 'network', 'accessibility']);
 export const isDebugKind = (kind: unknown) => typeof kind === 'string' && DEBUG_KINDS.has(kind);
 
-type ConsoleRecord = { level: string; text: string; at: string; url?: string; line?: number };
-/** Only these four fields: no header values, no bodies, nothing else from the event. */
-type NetworkRecord = { method: string; url: string; status: number | 'failed' | 'pending'; type: string };
+type ConsoleRecord = { level: string; text: string; at: string; atMs?: number; url?: string; line?: number };
+/** Only these fields: no header values, no bodies, nothing else from the event. */
+type NetworkRecord = { method: string; url: string; status: number | 'failed' | 'pending'; type: string; atMs?: number };
 type TabRecords = { since: number; console: ConsoleRecord[]; network: NetworkRecord[]; requests: Map<string, NetworkRecord>; owners: Map<NetworkRecord, string>; droppedConsole: number; droppedNetwork: number;
   /** A release of logged objects is in flight; `again` asks for one more after it. */
   releasing: boolean; again: boolean };
@@ -105,17 +105,20 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') release(tabId, records);
     if (method === 'Runtime.consoleAPICalled' && fresh(p?.timestamp)) {
       const frame = p.stackTrace?.callFrames?.[0];
-      add({ level: String(p.type ?? 'log'), text: clipText((p.args ?? []).map(describe).join(' '), TEXT), at: iso(p.timestamp ?? now()), ...location(frame?.url, frame?.lineNumber) });
+      const ts = typeof p.timestamp === 'number' ? p.timestamp : now();
+      add({ level: String(p.type ?? 'log'), text: clipText((p.args ?? []).map(describe).join(' '), TEXT), at: iso(ts), atMs: ts, ...location(frame?.url, frame?.lineNumber) });
     } else if (method === 'Runtime.exceptionThrown' && fresh(p?.timestamp)) {
       const d = p.exceptionDetails ?? {};
-      add({ level: 'error', text: clipText(String(d.exception?.description ?? d.text ?? 'Uncaught exception'), TEXT), at: iso(p.timestamp ?? now()), ...location(d.url, d.lineNumber) });
+      const ts = typeof p.timestamp === 'number' ? p.timestamp : now();
+      add({ level: 'error', text: clipText(String(d.exception?.description ?? d.text ?? 'Uncaught exception'), TEXT), at: iso(ts), atMs: ts, ...location(d.url, d.lineNumber) });
     } else if (method === 'Log.entryAdded' && p.entry && fresh(p.entry.timestamp)) {
       const e = p.entry;
-      add({ level: String(e.level ?? 'info'), text: clipText(String(e.text ?? ''), TEXT), at: iso(e.timestamp ?? now()), ...location(e.url, e.lineNumber) });
+      const ts = typeof e.timestamp === 'number' ? e.timestamp : now();
+      add({ level: String(e.level ?? 'info'), text: clipText(String(e.text ?? ''), TEXT), at: iso(ts), atMs: ts, ...location(e.url, e.lineNumber) });
     } else if (method === 'Network.requestWillBeSent') {
       const previous = p.requestId ? records.requests.get(p.requestId) : undefined;
       if (previous && typeof p.redirectResponse?.status === 'number') previous.status = p.redirectResponse.status;
-      const record: NetworkRecord = { method: String(p.request?.method ?? ''), url: clipText(String(p.request?.url ?? ''), URL_CHARS), status: 'pending', type: String(p.type ?? 'Other') };
+      const record: NetworkRecord = { method: String(p.request?.method ?? ''), url: clipText(String(p.request?.url ?? ''), URL_CHARS), status: 'pending', type: String(p.type ?? 'Other'), atMs: now() };
       const id = String(p.requestId);
       records.requests.set(id, record); records.owners.set(record, id);
       if (previous) records.owners.delete(previous);
@@ -215,20 +218,29 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
       }
     },
     /** Returns a bounded summary of console errors and failed/4xx/5xx network requests (no headers/bodies). */
-    summarize(tabId: number) {
+    summarize(tabId: number, sinceMs?: number) {
       const records = tabs.get(tabId);
       if (!records) {
         return { attached: false, recordingSince: null as string | null, errors: [] as ConsoleRecord[], failedRequests: [] as NetworkRecord[], totalConsole: 0, totalNetwork: 0 };
       }
-      const errors = records.console.filter(r => r.level === 'error' || r.level === 'assert').slice(-40);
-      const failedRequests = records.network.filter(r => r.status === 'failed' || (typeof r.status === 'number' && r.status >= 400)).slice(-40);
+      const afterCutoff = (atMs?: number) => sinceMs === undefined || atMs === undefined || atMs >= sinceMs;
+      const consoleList = records.console.filter(r => afterCutoff(r.atMs));
+      const networkList = records.network.filter(r => afterCutoff(r.atMs));
+      const errors = consoleList
+        .filter(r => r.level === 'error' || r.level === 'assert')
+        .slice(-40)
+        .map(({ atMs: _drop, ...rest }) => rest);
+      const failedRequests = networkList
+        .filter(r => r.status === 'failed' || (typeof r.status === 'number' && r.status >= 400))
+        .slice(-40)
+        .map(({ atMs: _drop, ...rest }) => rest);
       return {
         attached: true,
-        recordingSince: iso(records.since),
+        recordingSince: iso(sinceMs ?? records.since),
         errors,
         failedRequests,
-        totalConsole: records.console.length,
-        totalNetwork: records.network.length,
+        totalConsole: consoleList.length,
+        totalNetwork: networkList.length,
       };
     },
     async handle(req: Req, signal: AbortSignal) {
@@ -239,7 +251,9 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
       const maxChars = Math.max(200, Math.min(50000, Number(p.maxChars ?? 8000))), offset = Math.max(0, Math.floor(Number(p.offset ?? 0)));
       if (kind === 'accessibility') return { executed: false, verified: {}, kind, ...await accessibility(tabId, offset, maxChars, signal) };
       const records = await interruptible(start(tabId), signal);
-      const listed = kind === 'console' ? page<ConsoleRecord | NetworkRecord>(records.console, offset, maxChars) : page<ConsoleRecord | NetworkRecord>(records.network, offset, maxChars);
+      const listed = kind === 'console'
+        ? page<Omit<ConsoleRecord, 'atMs'>>(records.console.map(({ atMs: _drop, ...rest }) => rest), offset, maxChars)
+        : page<Omit<NetworkRecord, 'atMs'>>(records.network.map(({ atMs: _drop, ...rest }) => rest), offset, maxChars);
       return { executed: false, verified: {}, kind, ...listed, dropped: kind === 'console' ? records.droppedConsole : records.droppedNetwork, recordingSince: iso(records.since), note: RECORD_NOTE };
     },
   };

@@ -49,8 +49,12 @@ export async function notifyAutomationEvent(input: {
   return true;
 }
 
+let clickHandlerRegistered = false;
+
 export function registerNotificationClickHandler(): void {
+  if (clickHandlerRegistered) return;
   if (typeof chrome === "undefined" || !chrome.notifications?.onClicked) return;
+  clickHandlerRegistered = true;
   chrome.notifications.onClicked.addListener(notificationId => {
     if (!notificationId.startsWith("ab-auto:")) return;
     void (async () => {

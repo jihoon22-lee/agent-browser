@@ -95,4 +95,27 @@ describe("semantic demonstration recorder", () => {
     expect(draft.steps[2]!.find).toBe("제출");
     expect(draft.steps[2]!.highRisk).toBe(true);
   });
+
+  it("never leaks editable secret values into ev.name and detects multi-token autocomplete", () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="card" type="text" autocomplete="billing cc-number" value="4111-1111" />
+        <textarea id="api_token" placeholder="API Token">sk-live-secret-999</textarea>
+      </form>
+    `;
+    const card = document.getElementById("card") as HTMLInputElement;
+    const token = document.getElementById("api_token") as HTMLTextAreaElement;
+    expect(isSensitiveField(card)).toBe(true);
+    expect(isSensitiveField(token)).toBe(true);
+
+    const desc = captureElementDescriptor(token);
+    expect(desc.name).toBe("API Token");
+    expect(desc.name).not.toContain("sk-live-secret-999");
+
+    const session = createRecorderSession("https://app.example.com/settings");
+    session.recordInput(card);
+    session.recordInput(token);
+    expect(JSON.stringify(session.events())).not.toContain("4111-1111");
+    expect(JSON.stringify(session.events())).not.toContain("sk-live-secret-999");
+  });
 });

@@ -21,6 +21,8 @@ export type WatchEvaluation = {
 
 export const WATCH_ALARM_PREFIX = "page-watch:";
 const WATCH_BASELINES_KEY = "pageWatchBaselines";
+const WATCH_DEFINITIONS_KEY = "pageWatchDefinitions";
+let baselineWriteChain: Promise<void> = Promise.resolve();
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -152,8 +154,11 @@ export type StoredWatch = {
 };
 
 export async function syncWatchAlarms(watches: StoredWatch[]): Promise<void> {
+  await cacheWatchDefinitions(watches);
+  await pruneWatchBaselines(new Set(watches.map(w => w.id)));
   if (typeof chrome === "undefined" || !chrome.alarms) return;
   const existing = await chrome.alarms.getAll();
+  const existingMap = new Map(existing.map(a => [a.name, a]));
   const wanted = new Map<string, StoredWatch>();
   for (const w of watches) {
     if (w.enabled) wanted.set(`${WATCH_ALARM_PREFIX}${w.id}`, w);
@@ -165,8 +170,22 @@ export async function syncWatchAlarms(watches: StoredWatch[]): Promise<void> {
   }
   for (const [name, w] of wanted) {
     const period = Math.max(1, Math.min(1440, Math.round(w.intervalMinutes || 15)));
+    const prev = existingMap.get(name);
+    // Avoid unconditionally re-creating alarms on every SW wake-up/reconnect (which resets scheduledTime and starves watches).
+    if (prev && prev.periodInMinutes === period) continue;
     await chrome.alarms.create(name, { periodInMinutes: period });
   }
+}
+
+export async function cacheWatchDefinitions(watches: StoredWatch[]): Promise<void> {
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return;
+  await chrome.storage.local.set({ [WATCH_DEFINITIONS_KEY]: watches }).catch(() => {});
+}
+
+export async function loadCachedWatches(): Promise<StoredWatch[]> {
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return [];
+  const data = await chrome.storage.local.get(WATCH_DEFINITIONS_KEY).catch(() => ({} as Record<string, unknown>));
+  return Array.isArray(data[WATCH_DEFINITIONS_KEY]) ? (data[WATCH_DEFINITIONS_KEY] as StoredWatch[]) : [];
 }
 
 export async function loadWatchBaseline(watchId: string): Promise<PageBaseline | null> {
@@ -176,9 +195,32 @@ export async function loadWatchBaseline(watchId: string): Promise<PageBaseline |
   return map[watchId] ?? null;
 }
 
-export async function saveWatchBaseline(watchId: string, baseline: PageBaseline): Promise<void> {
-  if (typeof chrome === "undefined" || !chrome.storage?.local) return;
-  const data = await chrome.storage.local.get(WATCH_BASELINES_KEY);
-  const map = { ...((data[WATCH_BASELINES_KEY] ?? {}) as Record<string, PageBaseline>), [watchId]: baseline };
-  await chrome.storage.local.set({ [WATCH_BASELINES_KEY]: map });
+export function saveWatchBaseline(watchId: string, baseline: PageBaseline): Promise<void> {
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
+  baselineWriteChain = baselineWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const data = await chrome.storage.local.get(WATCH_BASELINES_KEY);
+      const map = { ...((data[WATCH_BASELINES_KEY] ?? {}) as Record<string, PageBaseline>), [watchId]: baseline };
+      await chrome.storage.local.set({ [WATCH_BASELINES_KEY]: map });
+    });
+  return baselineWriteChain;
+}
+
+export function pruneWatchBaselines(validIds: Set<string>): Promise<void> {
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
+  baselineWriteChain = baselineWriteChain
+    .catch(() => {})
+    .then(async () => {
+      const data = await chrome.storage.local.get(WATCH_BASELINES_KEY);
+      const map = (data[WATCH_BASELINES_KEY] ?? {}) as Record<string, PageBaseline>;
+      const next: Record<string, PageBaseline> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(map)) {
+        if (validIds.has(k)) next[k] = v;
+        else changed = true;
+      }
+      if (changed) await chrome.storage.local.set({ [WATCH_BASELINES_KEY]: next });
+    });
+  return baselineWriteChain;
 }
