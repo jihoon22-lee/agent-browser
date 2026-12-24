@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   callAutomationBridge,
+  formatSelfHealPrompt,
+  missingRequiredVariables,
   type Playbook,
   type ReplayOutcome,
   type SiteNote,
@@ -45,28 +47,46 @@ export function DomainContextBar({
   const [runningId, setRunningId] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const [selfHealPrompt, setSelfHealPrompt] = useState("");
+  const [varPromptPb, setVarPromptPb] = useState<Playbook | null>(null);
+  const [varValues, setVarValues] = useState<Record<string, string>>({});
 
-  useEffect(() => {
+  const refreshMatches = useCallback(async () => {
     if (!connected || !activeUrl || !/^https?:\/\//i.test(activeUrl)) {
       setPlaybooks([]);
       setNotes([]);
       onSiteContextChange?.("");
       return;
     }
-    let live = true;
-    void Promise.all([
+    const [pbRes, noteRes] = await Promise.all([
       callAutomationBridge<{ playbooks: Playbook[] }>("playbook.match", { url: activeUrl }).catch(() => ({ playbooks: [] })),
       callAutomationBridge<{ notes: SiteNote[]; context: string }>("sitenote.match", { url: activeUrl, maxBytes: 1024 }).catch(() => ({ notes: [], context: "" })),
-    ]).then(([pbRes, noteRes]) => {
-      if (!live) return;
-      setPlaybooks(pbRes.playbooks ?? []);
-      setNotes(noteRes.notes ?? []);
-      onSiteContextChange?.(noteRes.context ?? "");
-    });
-    return () => { live = false; };
-  }, [connected, activeUrl]);
+    ]);
+    setPlaybooks(pbRes.playbooks ?? []);
+    setNotes(noteRes.notes ?? []);
+    onSiteContextChange?.(noteRes.context ?? "");
+  }, [connected, activeUrl, onSiteContextChange]);
 
-  const runPlaybook = async (pb: Playbook) => {
+  useEffect(() => {
+    setNotesOpen(false);
+    setSelfHealPrompt("");
+    setVarPromptPb(null);
+    void refreshMatches();
+  }, [refreshMatches]);
+
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.runtime?.onMessage) return;
+    const listener = (msg: unknown) => {
+      if (!msg || typeof msg !== "object") return;
+      const m = msg as { kind?: string; event?: string };
+      if (m.kind === "bridge-event" && m.event === "automation.event") {
+        void refreshMatches();
+      }
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    return () => chrome.runtime.onMessage.removeListener(listener);
+  }, [refreshMatches]);
+
+  const executePlaybook = async (pb: Playbook, variables: Record<string, string>) => {
     if (runningId) return;
     setRunningId(pb.id);
     setSelfHealPrompt("");
@@ -75,17 +95,29 @@ export function DomainContextBar({
         playbookId: pb.id,
         unattended: false,
         ...(activeTabId ? { tabId: activeTabId } : {}),
-        variables: {},
+        variables,
       });
       onNotice?.(res.summary);
       if (res.status === "needs_self_heal" && res.selfHeal?.prompt) {
-        setSelfHealPrompt(res.selfHeal.prompt);
+        setSelfHealPrompt(formatSelfHealPrompt(res));
       }
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : String(err));
     } finally {
       setRunningId("");
     }
+  };
+
+  const runPlaybook = (pb: Playbook) => {
+    const missing = missingRequiredVariables(pb);
+    if (missing.length > 0) {
+      const init: Record<string, string> = {};
+      for (const v of missing) init[v.name] = "";
+      setVarValues(init);
+      setVarPromptPb(pb);
+      return;
+    }
+    void executePlaybook(pb, {});
   };
 
   const approveSuggestion = async () => {
@@ -105,11 +137,7 @@ export function DomainContextBar({
       });
       onNotice?.(`사이트 메모를 저장했습니다: ${pendingSuggestion.title}`);
       onDismissSuggestion?.();
-      if (activeUrl) {
-        const refreshed = await callAutomationBridge<{ notes: SiteNote[]; context: string }>("sitenote.match", { url: activeUrl, maxBytes: 1024 });
-        setNotes(refreshed.notes ?? []);
-        onSiteContextChange?.(refreshed.context ?? "");
-      }
+      await refreshMatches();
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : String(err));
     } finally {
@@ -117,7 +145,7 @@ export function DomainContextBar({
     }
   };
 
-  if (!playbooks.length && !notes.length && !pendingSuggestion && !selfHealPrompt) {
+  if (!playbooks.length && !notes.length && !pendingSuggestion && !selfHealPrompt && !varPromptPb) {
     return null;
   }
 
@@ -132,7 +160,7 @@ export function DomainContextBar({
               className="domain-chip"
               disabled={runningId === pb.id}
               title={`고속 플레이북 실행: ${pb.name}`}
-              onClick={() => void runPlaybook(pb)}
+              onClick={() => runPlaybook(pb)}
             >
               {runningId === pb.id ? "실행 중…" : `▶ ${pb.name}`}
             </button>
@@ -158,9 +186,44 @@ export function DomainContextBar({
         </div>
       )}
 
+      {varPromptPb && (
+        <div className="notice domain-inline-card" role="dialog" aria-label="플레이북 실행 변수 입력">
+          <p><strong>{varPromptPb.name}</strong> 실행에 필요한 값을 입력하세요 (민감 값은 저장되지 않습니다):</p>
+          <div className="auto-form-stack">
+            {missingRequiredVariables(varPromptPb).map(v => (
+              <label key={v.name}>
+                {v.label || v.name}
+                <input
+                  type={v.sensitive ? "password" : "text"}
+                  autoComplete="off"
+                  value={varValues[v.name] ?? ""}
+                  onChange={e => setVarValues(prev => ({ ...prev, [v.name]: e.target.value }))}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="domain-card-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                const pb = varPromptPb;
+                const vals = { ...varValues };
+                setVarPromptPb(null);
+                setVarValues({});
+                void executePlaybook(pb, vals);
+              }}
+            >
+              실행
+            </button>
+            <button type="button" className="quiet" onClick={() => { setVarPromptPb(null); setVarValues({}); }}>취소</button>
+          </div>
+        </div>
+      )}
+
       {selfHealPrompt && (
         <div className="notice domain-inline-card" role="status">
-          <p>고속 재실행이 UI 변경으로 중단되었습니다. AI 자가복구를 대화로 요청할 수 있습니다.</p>
+          <p>고속 재실행이 UI 변경으로 중단되었습니다. 현재 스냅샷과 함께 AI 자가복구를 대화로 요청할 수 있습니다.</p>
           <div className="domain-card-actions">
             <button
               type="button"

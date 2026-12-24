@@ -134,32 +134,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   useEffect(() => {
     if (!externalDraft || externalDraft.id === lastExternalId.current) return;
     lastExternalId.current = externalDraft.id;
-    setDraft(prev => prev.trim() ? `${prev.trimEnd()}\n\n${externalDraft.text}` : externalDraft.text);
     setDrawer(null);
-    window.requestAnimationFrame?.(() => composer.current?.focus());
+    if (externalDraft.autoSend) {
+      messageHandlers.current.sendPrompt(externalDraft.text);
+    } else {
+      setDraft(prev => prev.trim() ? `${prev.trimEnd()}\n\n${externalDraft.text}` : externalDraft.text);
+      window.requestAnimationFrame?.(() => composer.current?.focus());
+    }
   }, [externalDraft]);
-  useEffect(() => {
-    if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
-    let live = true;
-    const syncActive = () => {
-      void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(list => {
-        if (!live) return;
-        const t = list[0];
-        setActiveTabMeta({ id: t?.id, url: t?.url });
-      }).catch(() => {});
-    };
-    syncActive();
-    chrome.tabs.onActivated?.addListener(syncActive);
-    const onUpdated = (_tabId: number, info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
-      if (tab.active && (info.url || info.status === "complete")) syncActive();
-    };
-    chrome.tabs.onUpdated?.addListener(onUpdated);
-    return () => {
-      live = false;
-      chrome.tabs.onActivated?.removeListener(syncActive);
-      chrome.tabs.onUpdated?.removeListener(onUpdated);
-    };
-  }, []);
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState(""), [modelSearch, setModelSearch] = useState(""), [modelTools, setModelTools] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
   // A model, variant or agent picked here goes with the next message (ledger §12): said in visible text until it is sent.
@@ -220,6 +202,37 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const composer = useRef<HTMLTextAreaElement>(null);
   // The tab chosen for the next requests; null is the automatic capture. Kept only while this panel is open.
   const [target, setTarget] = useState<number | null>(null);
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
+    let live = true;
+    const syncTab = () => {
+      if (target !== null && chrome.tabs.get) {
+        void chrome.tabs.get(target).then(t => {
+          if (live) setActiveTabMeta({ id: t?.id, url: t?.url });
+        }).catch(() => {
+          if (live) setActiveTabMeta({});
+        });
+        return;
+      }
+      void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(list => {
+        if (!live) return;
+        const t = list[0];
+        setActiveTabMeta({ id: t?.id, url: t?.url });
+      }).catch(() => {});
+    };
+    syncTab();
+    chrome.tabs.onActivated?.addListener(syncTab);
+    const onUpdated = (tabId: number, info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
+      const relevant = target !== null ? tabId === target : tab.active;
+      if (relevant && (info.url || info.status === "complete")) syncTab();
+    };
+    chrome.tabs.onUpdated?.addListener(onUpdated);
+    return () => {
+      live = false;
+      chrome.tabs.onActivated?.removeListener(syncTab);
+      chrome.tabs.onUpdated?.removeListener(onUpdated);
+    };
+  }, [target]);
   const modelSelect = useRef<HTMLSelectElement>(null);
   const selectedControls = useRef({ key: "", dirty: false });
   const responding = useRef(new Set<string>()), composeActive = useRef(false), sendLock = useRef<object | undefined>(undefined);
@@ -766,10 +779,13 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           ...(a2uiPrompt ? [{ key: "agent-browser-a2ui", value: a2uiPrompt }] : []),
           ...(siteContext ? [{ key: "agent-browser-site-notes", value: siteContext }] : []),
         ];
-        // Clear any stale server-side A2UI instruction on this v2 session when A2UI is disabled so
-        // models do not emit raw ```a2ui JSON blocks while rendering is off.
+        // Clear stale server-side A2UI or site-notes instructions on v2 sessions when disabled or
+        // when navigating to a site with no matching approved site notes (prevents cross-origin leakage).
         if (!a2uiEnabled && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
           await selectedApi.deleteInstruction(activeSessionId, "agent-browser-a2ui").catch(() => {});
+        }
+        if (!siteContext && wb.apiVersion === "v2" && wb.capabilities.instructions && selectedApi.deleteInstruction) {
+          await selectedApi.deleteInstruction(activeSessionId, "agent-browser-site-notes").catch(() => {});
         }
         // The tab may navigate while the Bridge allocates the new request or v2 updates its instructions.
         if (resume) {

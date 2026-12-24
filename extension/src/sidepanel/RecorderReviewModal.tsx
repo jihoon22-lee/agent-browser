@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { PlaybookDraft } from "../content/recorder";
+import { buildPlaybookMarkdown, type PlaybookDraft, type PlaybookStepDraft } from "../content/recorder";
 import { callAutomationBridge, type Playbook } from "./automation-types";
 
 type Props = {
@@ -7,6 +7,20 @@ type Props = {
   onSaved: (playbook: Playbook) => void;
   onCancel: () => void;
 };
+
+function referencedVarNames(steps: PlaybookStepDraft[]): Set<string> {
+  const used = new Set<string>();
+  const re = /\{\{\s*([^}]+?)\s*\}\}/g;
+  for (const s of steps) {
+    for (const raw of [s.find, s.text, s.option, s.url]) {
+      if (!raw) continue;
+      for (const m of raw.matchAll(re)) {
+        if (m[1]) used.add(m[1].trim());
+      }
+    }
+  }
+  return used;
+}
 
 /**
  * Post-recording review modal: lets the user inspect recorded semantic steps,
@@ -25,7 +39,12 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
   const [error, setError] = useState("");
 
   const removeStep = (index: number) => {
-    setSteps(prev => prev.filter((_, i) => i !== index));
+    setSteps(prev => {
+      const next = prev.filter((_, i) => i !== index);
+      const used = referencedVarNames(next);
+      setVariables(vs => vs.filter(v => used.has(v.name)));
+      return next;
+    });
   };
 
   const moveStep = (index: number, delta: -1 | 1) => {
@@ -44,6 +63,14 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
       setError("플레이북 이름을 입력하세요.");
       return;
     }
+    const validSteps = steps.filter(s => Boolean(s.find || s.url || s.key));
+    const usedVars = referencedVarNames(validSteps);
+    const cleanedVars = variables
+      .filter(v => usedVars.has(v.name))
+      .map(v => ({
+        ...v,
+        defaultValue: v.sensitive ? "" : v.defaultValue,
+      }));
     setSaving(true);
     setError("");
     try {
@@ -52,7 +79,7 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
         .replace(/[^a-z0-9_-]+/g, "-")
         .replace(/^-+|-+$/g, "")
         .slice(0, 48);
-      const id = initialDraft.id || slug || `pb-${Date.now().toString(36)}`;
+      const id = initialDraft.id.trim() || slug || `pb-${Date.now().toString(36)}`;
       const urlPatterns = patternsText
         .split(/\r?\n/)
         .map(s => s.trim())
@@ -64,12 +91,9 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
           description: description.trim(),
           startUrl: startUrl.trim(),
           urlPatterns,
-          variables: variables.map(v => ({
-            ...v,
-            defaultValue: v.sensitive ? "" : v.defaultValue,
-          })),
-          steps,
-          markdown: initialDraft.markdown,
+          variables: cleanedVars,
+          steps: validSteps,
+          markdown: buildPlaybookMarkdown(validSteps, cleanedVars),
           allowUnattendedWrite,
         },
       });
@@ -164,7 +188,7 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
           checked={allowUnattendedWrite}
           onChange={e => setAllowUnattendedWrite(e.target.checked)}
         />
-        예약·배치 무인 실행 시 제출/쓰기 단계 자동 실행 허용 (기본 꺼짐 권장)
+        예약·배치 무인 실행 시 제출/쓰기 단계 자동 실행 허용 (결제는 항상 수동 확인)
       </label>
 
       <div className="domain-card-actions">

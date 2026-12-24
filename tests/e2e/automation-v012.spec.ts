@@ -62,10 +62,55 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   const replay = await world.admin("playbook.run", {
     playbookId: "fixture-search",
     unattended: true,
+    closeTabOnDone: true,
     variables: { 검색어: "Alpha" },
   });
   expect(replay.status).toBe("ok");
   expect(replay.auditId).toBeTruthy();
+
+  // Regression (#2): 2nd consecutive playbook run must NOT fail with BROWSER_BUSY.
+  const replay2 = await world.admin("playbook.run", {
+    playbookId: "fixture-search",
+    unattended: true,
+    closeTabOnDone: true,
+    variables: { 검색어: "Beta" },
+  });
+  expect(replay2.status).toBe("ok");
+
+  // Regression (#3): CamelCase `at` (`atMs`) and `cron` (`tzOffsetMinutes`) schedules must save cleanly.
+  const atSaved = await world.admin("schedule.save", {
+    schedule: {
+      id: "",
+      name: "1회 예약 회귀",
+      enabled: true,
+      trigger: { type: "at", atMs: Date.now() + 3_600_000 },
+      missedPolicy: "skip",
+      sessionIsolation: "per_run",
+      playbookId: "fixture-search",
+      prompt: "",
+      variables: { 검색어: "Alpha" },
+      allowUnattendedWrite: false,
+    },
+  });
+  expect(atSaved.schedule.trigger.atMs).toBeGreaterThan(0);
+
+  const cronSaved = await world.admin("schedule.save", {
+    schedule: {
+      id: "",
+      name: "KST 크론 회귀",
+      enabled: true,
+      trigger: { type: "cron", expr: "0 9 * * 1-5", tzOffsetMinutes: 540 },
+      missedPolicy: "skip",
+      sessionIsolation: "per_run",
+      playbookId: "fixture-search",
+      prompt: "",
+      variables: { 검색어: "Alpha" },
+      allowUnattendedWrite: false,
+    },
+  });
+  expect(cronSaved.schedule.trigger.tzOffsetMinutes).toBe(540);
+  await world.admin("schedule.delete", { id: atSaved.schedule.id });
+  await world.admin("schedule.delete", { id: cronSaved.schedule.id });
 
   // 4. Verify SKILL.md export roundtrip through Bridge.
   const exported = await world.admin("playbook.exportSkill", { id: "fixture-search" });
@@ -79,7 +124,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   await expect(auditPage.getByText("합성 검색 플레이북", { exact: true })).toBeVisible();
   await auditPage.close();
 
-  // 6. Verify Batch Runner Canvas opens and parses inline CSV through Bridge.
+  // 6. Verify Batch Runner executes 2 consecutive rows in ONE reused tab (no BROWSER_BUSY).
   const parsed = await world.admin("batch.parseInline", {
     format: "csv",
     text: "검색어,메모\nAlpha,첫번째\nBeta,두번째\n",
@@ -93,6 +138,15 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
     columnMap: { 검색어: "검색어" },
     allowUnattendedWrite: false,
   });
+  const row1 = await world.admin("batch.runNext", { id: created.batch.id });
+  expect(row1.batch.rows[0].status).toBe("succeeded");
+  const firstTabId = row1.batch.tabId;
+  expect(typeof firstTabId).toBe("number");
+  const row2 = await world.admin("batch.runNext", { id: created.batch.id });
+  expect(row2.batch.rows[1].status).toBe("succeeded");
+  expect(row2.batch.tabId).toBe(firstTabId);
+  expect(row2.done).toBe(true);
+
   const batchPage = await world.context.newPage();
   await batchPage.setViewportSize({ width: 1024, height: 800 });
   await batchPage.goto(`chrome-extension://${world.extensionId}/src/canvas/index.html?mode=batch&batchId=${encodeURIComponent(created.batch.id)}`);
@@ -100,6 +154,48 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   await expect(batchPage.getByText("합성 CSV 배치", { exact: true })).toBeVisible();
   await expect(batchPage.getByText("Alpha")).toBeVisible();
   await batchPage.close();
+
+  // 7. Regression (#1): Live Demonstration Recorder captures real clicks from an http:// web page!
+  type ExtChrome = {
+    tabs: { query: (q: { url: string }) => Promise<Array<{ id?: number; url?: string }>> };
+    runtime: { sendMessage: (msg: Record<string, unknown>) => Promise<{ ok?: boolean; result?: { active?: boolean; events?: Array<{ kind?: string; name?: string }> } }> };
+  };
+  const targetPage = await world.context.newPage();
+  const recUrl = `${siteUrl}?rec-probe=1`;
+  await targetPage.goto(recUrl);
+  await targetPage.bringToFront();
+  const targetTabId = await panel.evaluate(async (url: string) => {
+    const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+    const tabs = await ext.tabs.query({ url: `${url}/*` });
+    return tabs.find(t => t.url?.includes("rec-probe=1"))?.id ?? 0;
+  }, origin);
+  expect(targetTabId).toBeGreaterThan(0);
+  const recStart = await panel.evaluate(async (tabId: number) => {
+    const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+    return ext.runtime.sendMessage({ kind: "recorder-start", tabId });
+  }, targetTabId);
+  expect(recStart.ok).toBe(true);
+  await targetPage.evaluate(() => {
+    const btn = document.createElement("button");
+    btn.id = "rec-test-btn";
+    btn.textContent = "녹화 테스트 버튼";
+    document.body.appendChild(btn);
+    btn.click();
+  });
+  await expect.poll(async () => {
+    const st = await panel.evaluate(() => {
+      const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+      return ext.runtime.sendMessage({ kind: "recorder-status" });
+    });
+    return (st?.result?.events ?? []).filter(e => e.kind === "click" && e.name === "녹화 테스트 버튼").length;
+  }, { timeout: 5000 }).toBeGreaterThan(0);
+  const recStop = await panel.evaluate(() => {
+    const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
+    return ext.runtime.sendMessage({ kind: "recorder-stop" });
+  });
+  expect(recStop.ok).toBe(true);
+  expect(recStop.result?.active).toBe(false);
+  await targetPage.close();
 
   await panel.close();
 });

@@ -1,3 +1,5 @@
+import { createStyleCache, isRendered, walkDeep } from "./dom";
+
 export type HitlReason =
   | "login_redirect"
   | "captcha_2fa"
@@ -21,6 +23,7 @@ const PAYMENT_ACTION_RE =
   /(?:결제하기|결제\s*진행|주문\s*확정|구매\s*확정|송금|이체\s*실행|pay\s*now|complete\s*order|place\s*order|confirm\s*payment|checkout)/i;
 const HIGH_RISK_ACTION_RE =
   /(?:제출|삭제|제거|승인|발송|전송|확정|등록\s*완료|submit|delete|remove|approve|send|confirm|publish|transfer)/i;
+const NON_VISIBLE_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG"]);
 
 export function classifyStepRisk(step: {
   tool: string;
@@ -41,14 +44,43 @@ export function classifyStepRisk(step: {
   return null;
 }
 
-function visibleText(doc: Document): string {
-  return (doc.body?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 4000);
+function isElementVisible(el: Element, cache: ReturnType<typeof createStyleCache>): boolean {
+  if (el.hasAttribute("hidden")) return false;
+  if (el.getAttribute("aria-hidden") === "true") return false;
+  // checkLayout: false keeps compatibility with jsdom unit tests while still honoring display:none / visibility:hidden / hidden ancestors.
+  return isRendered(el, { checkLayout: false, cache });
+}
+
+function visibleText(doc: Document, cache: ReturnType<typeof createStyleCache>): string {
+  const body = doc.body;
+  if (!body) return "";
+  const chunks: string[] = [];
+  let total = 0;
+  const collect = (root: Node) => {
+    for (const node of root.childNodes) {
+      if (total >= 4000) return;
+      if (node.nodeType === 3) {
+        const t = (node.nodeValue ?? "").replace(/\s+/g, " ").trim();
+        if (t) {
+          chunks.push(t);
+          total += t.length + 1;
+        }
+      } else if (node.nodeType === 1) {
+        const el = node as Element;
+        if (NON_VISIBLE_TAGS.has(el.tagName)) continue;
+        if (!isElementVisible(el, cache)) continue;
+        if (el.shadowRoot) collect(el.shadowRoot);
+        collect(el);
+      }
+    }
+  };
+  collect(body);
+  return chunks.join(" ").slice(0, 4000);
 }
 
 /**
- * Inspects the current document + URL for human-in-the-loop blockers (CAPTCHA/2FA,
- * login/session expiry redirect, or payment confirmation) so unattended/batch execution
- * pauses cleanly and notifies the user for 1-click takeover and resume.
+ * Inspects rendered visible DOM (including open Shadow DOM, skipping scripts/styles/hidden modals)
+ * + URL for human-in-the-loop blockers (CAPTCHA/2FA, login/session expiry redirect, or payment).
  */
 export function detectHitlBlocker(
   doc: Document,
@@ -56,19 +88,55 @@ export function detectHitlBlocker(
 ): HitlSignal | null {
   const currentUrl = opts.currentUrl || "";
   const expectedUrl = opts.expectedUrl || "";
-  const text = visibleText(doc);
+  const styleCache = createStyleCache();
+  const text = visibleText(doc, styleCache);
+
+  let hasCaptchaFrame = false;
+  let hasCaptchaWidget = false;
+  let hasOtpInput = false;
+  let hasPasswordInput = false;
+  let hasPayButton = false;
+
+  walkDeep(
+    doc,
+    el => {
+      if (NON_VISIBLE_TAGS.has(el.tagName) || !isElementVisible(el, styleCache)) return;
+      const tag = el.tagName;
+      if (tag === "IFRAME") {
+        if (CAPTCHA_IFRAME_RE.test(`${el.getAttribute("src") ?? ""} ${el.getAttribute("title") ?? ""}`)) {
+          hasCaptchaFrame = true;
+        }
+      }
+      if (
+        el.matches(".g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], altcha-widget")
+      ) {
+        hasCaptchaWidget = true;
+      }
+      if (tag === "INPUT") {
+        const type = (el.getAttribute("type") ?? "text").toLowerCase();
+        const ac = (el.getAttribute("autocomplete") ?? "").toLowerCase();
+        const nameId = `${el.getAttribute("name") ?? ""} ${el.getAttribute("id") ?? ""}`;
+        if (ac.split(/\s+/).includes("one-time-code") || /otp/i.test(nameId)) {
+          hasOtpInput = true;
+        }
+        if (type === "password") {
+          hasPasswordInput = true;
+        }
+        if (type === "submit" && PAYMENT_ACTION_RE.test(`${(el as HTMLInputElement).value ?? ""} ${el.getAttribute("aria-label") ?? ""}`)) {
+          hasPayButton = true;
+        }
+      }
+      if (tag === "BUTTON" || el.getAttribute("role") === "button") {
+        if (PAYMENT_ACTION_RE.test(`${el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`)) {
+          hasPayButton = true;
+        }
+      }
+    },
+    false,
+    el => NON_VISIBLE_TAGS.has(el.tagName) || !isElementVisible(el, styleCache),
+  );
 
   // 1. CAPTCHA / 2FA / OTP checks first (most specific).
-  const iframes = [...doc.querySelectorAll("iframe")];
-  const hasCaptchaFrame = iframes.some(frame =>
-    CAPTCHA_IFRAME_RE.test(`${frame.getAttribute("src") ?? ""} ${frame.getAttribute("title") ?? ""}`),
-  );
-  const hasCaptchaWidget = Boolean(
-    doc.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], altcha-widget"),
-  );
-  const hasOtpInput = Boolean(
-    doc.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i]'),
-  );
   if (hasCaptchaFrame || hasCaptchaWidget || hasOtpInput || OTP_TEXT_RE.test(text)) {
     return {
       reason: "captcha_2fa",
@@ -81,7 +149,6 @@ export function detectHitlBlocker(
   // 2. Login redirect / session expiry.
   const expectedIsLogin = LOGIN_URL_RE.test(expectedUrl);
   const currentIsLogin = LOGIN_URL_RE.test(currentUrl);
-  const hasPasswordInput = Boolean(doc.querySelector('input[type="password"]'));
   if (!expectedIsLogin && (currentIsLogin || hasPasswordInput)) {
     return {
       reason: "login_redirect",
@@ -92,10 +159,6 @@ export function detectHitlBlocker(
   }
 
   // 3. Payment / checkout confirmation screen.
-  const buttons = [...doc.querySelectorAll('button, input[type="submit"], [role="button"]')];
-  const hasPayButton = buttons.some(btn =>
-    PAYMENT_ACTION_RE.test(`${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""} ${(btn as HTMLInputElement).value ?? ""}`),
-  );
   if (PAYMENT_URL_RE.test(currentUrl) || (hasPayButton && /(?:결제|금액|주문|total|payment|checkout)/i.test(text))) {
     return {
       reason: "payment",

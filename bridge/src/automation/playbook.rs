@@ -324,10 +324,14 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
         }
         step.tool = step.tool.trim().trim_start_matches("browser_").to_string();
         if step.find.as_deref().is_some_and(is_sensitive_name)
-            && step
-                .text
-                .as_deref()
-                .is_some_and(|t| !t.trim().starts_with("{{"))
+            && step.text.as_deref().is_some_and(|t| {
+                let trimmed = t.trim();
+                !(trimmed.starts_with("{{")
+                    && trimmed.ends_with("}}")
+                    && trimmed.len() > 4
+                    && !trimmed[2..trimmed.len() - 2].contains("{{")
+                    && !trimmed[2..trimmed.len() - 2].contains("}}"))
+            })
         {
             step.text = Some("{{비밀번호}}".into());
         }
@@ -425,7 +429,9 @@ pub fn from_skill_markdown(md: &str) -> Result<Playbook, RpcError> {
         let body = after.trim_start_matches(['\r', '\n']);
         if let Some(end) = body.find("\n```") {
             let raw_json = body[..end].trim();
-            if let Ok(pb) = serde_json::from_str::<Playbook>(raw_json) {
+            if let Ok(mut pb) = serde_json::from_str::<Playbook>(raw_json) {
+                // Imported skills must never silently enable unattended writes/payments.
+                pb.allow_unattended_write = false;
                 return Ok(pb);
             }
         }

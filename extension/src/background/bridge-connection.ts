@@ -45,6 +45,12 @@ const MANAGEMENT_TIMEOUT_MS: Record<string, number> = {
   // WSL discovery permits two read-only probes of up to 15 seconds each.
   "profile.discover": 40_000,
   "profile.save": 30_000,
+  // Automation replay / batch / schedule execution can run multi-step browser_batch calls (75s+ budget).
+  "playbook.run": 180_000,
+  "batch.runNext": 180_000,
+  "schedule.runNow": 180_000,
+  "batch.parseFile": 60_000,
+  "batch.parseInline": 60_000,
 };
 const MAX_BACKOFF_MS = 30_000;
 const PAIRING_POLL_MS = 3_000;

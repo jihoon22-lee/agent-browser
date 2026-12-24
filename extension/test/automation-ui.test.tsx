@@ -105,8 +105,10 @@ describe("v0.12.0 automation UI components", () => {
             variables: [
               { name: "비밀번호", label: "비밀번호", defaultValue: "should-strip", required: true, sensitive: true },
               { name: "부서", label: "부서", defaultValue: "플랫폼", required: true, sensitive: false },
+              { name: "미사용변수", label: "미사용변수", defaultValue: "stale", required: true, sensitive: false },
             ],
             steps: [
+              { id: "s0", tool: "fill", find: "비밀번호", text: "{{비밀번호}}", highRisk: false },
               { id: "s1", tool: "fill", find: "부서", text: "{{부서}}", highRisk: false },
               { id: "s2", tool: "click", find: "제출", highRisk: true },
             ],
@@ -124,6 +126,7 @@ describe("v0.12.0 automation UI components", () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
     const saved = (savedPayload as { playbook: { variables: Array<{ name: string; defaultValue: string }> } }).playbook;
     expect(saved.variables.find(v => v.name === "비밀번호")?.defaultValue).toBe("");
+    expect(saved.variables.find(v => v.name === "미사용변수")).toBeUndefined();
     root.unmount();
   });
 
@@ -147,6 +150,7 @@ describe("v0.12.0 automation UI components", () => {
       url: "https://app.local/orders",
       beforeImg: "",
       afterImg: "",
+      attached: true,
       errors: summary.errors,
       failedRequests: summary.failedRequests,
       passed: false,
@@ -155,15 +159,30 @@ describe("v0.12.0 automation UI components", () => {
     const html = buildBugReportHtml({
       title: "<script>bad()</script>",
       url: "https://app.local/orders",
-      beforeImg: "https://evil.example/track.png",
+      beforeImg: "data:image/png;base64,\" onerror=\"alert(1)",
       afterImg: "data:image/png;base64,AAAA",
+      attached: true,
       errors: summary.errors,
       failedRequests: summary.failedRequests,
       passed: false,
     });
     expect(html).not.toContain("<script>");
-    expect(html).not.toContain("evil.example");
+    expect(html).not.toContain("onerror=");
     expect(html).toContain("data:image/png;base64,AAAA");
+
+    // Unattached debugger must never claim PASS.
+    const unverifiedMd = buildBugReportMarkdown({
+      title: "주문 화면",
+      url: "https://app.local/orders",
+      beforeImg: "",
+      afterImg: "",
+      attached: false,
+      errors: [],
+      failedRequests: [],
+      passed: false,
+    });
+    expect(unverifiedMd).toContain("미수집");
+    expect(unverifiedMd).not.toContain("PASS");
   });
 
   it("AuditReplayView scrubs steps and only displays safe inline thumbnails", async () => {

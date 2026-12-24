@@ -17,6 +17,36 @@ pub(crate) fn io_err(context: &str, err: std::io::Error) -> RpcError {
     )
 }
 
+/// Returns true if `name` (or its stem before `.`) is a Windows reserved DOS device name.
+pub fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim();
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// Validates a resource identifier so it can never escape its directory on Windows or Unix.
 pub fn validate_id(id: &str) -> Result<&str, RpcError> {
     let trimmed = id.trim();
@@ -31,7 +61,44 @@ pub fn validate_id(id: &str) -> Result<&str, RpcError> {
             "id may contain only ASCII letters, digits, '-' and '_'",
         ));
     }
+    if is_windows_reserved_name(trimmed) {
+        return Err(invalid("id may not be a reserved Windows device name"));
+    }
     Ok(trimmed)
+}
+
+/// Enforces `max_items` on writes: overwriting an existing `{id}.json` is always allowed,
+/// while creating a new file past the ceiling is rejected.
+pub fn check_store_capacity(dir: &Path, id: &str, max_items: usize) -> Result<(), RpcError> {
+    let target = dir.join(format!("{id}.json"));
+    let dir = dir.to_path_buf();
+    crate::blocking_io(move || {
+        if target.exists() {
+            return Ok(());
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_err("cannot inspect data directory", e)),
+        };
+        let count = entries
+            .flatten()
+            .filter(|entry| {
+                let p = entry.path();
+                p.extension().and_then(|e| e.to_str()) == Some("json")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with('.'))
+            })
+            .count();
+        if count >= max_items {
+            return Err(invalid(format!(
+                "Store item limit reached ({max_items}); delete old entries before creating new ones"
+            )));
+        }
+        Ok(())
+    })
 }
 
 /// Truncates a string to at most `max_bytes` UTF-8 bytes without splitting a scalar value.
@@ -81,8 +148,25 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), RpcError> {
         let tmp =
             TempFile(path.with_file_name(format!(".{name}.tmp-{}", uuid::Uuid::new_v4().simple())));
         write_private(&tmp.0, &bytes).map_err(|e| io_err("cannot write temp data file", e))?;
-        std::fs::rename(&tmp.0, &path).map_err(|e| io_err("cannot commit data file", e))?;
-        Ok(())
+        let mut last_err = None;
+        for attempt in 0..4 {
+            match std::fs::rename(&tmp.0, &path) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if attempt < 3
+                        && (e.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(e.raw_os_error(), Some(5 | 32))) =>
+                {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1) as u64));
+                }
+                Err(e) => return Err(io_err("cannot commit data file", e)),
+            }
+        }
+        Err(io_err(
+            "cannot commit data file",
+            last_err.unwrap_or_else(|| std::io::Error::other("rename failed")),
+        ))
     })
 }
 
