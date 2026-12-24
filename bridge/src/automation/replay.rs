@@ -1,0 +1,553 @@
+//! Hybrid Playbook Replay Engine: 1st-pass deterministic `browser_batch` (0 LLM tokens),
+//! automatic HITL pause on unapproved writes/payments, and failure-only AI self-healing payload.
+use super::{
+    audit::{AuditRun, AuditStep, redact_params},
+    handoff::{HandoffPause, HandoffReason},
+    playbook::{Playbook, PlaybookStep, is_high_risk_step, substitute_text},
+    store::invalid,
+};
+use crate::rpc::RpcError;
+use crate::server::{
+    conn::ServerState,
+    now_ms,
+    router::{self, Caller},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const BATCH_CHUNK: usize = 20;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayRequest {
+    pub playbook_id: String,
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+    #[serde(default)]
+    pub unattended: bool,
+    #[serde(default)]
+    pub tab_id: Option<i64>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub resume_from_step: usize,
+    #[serde(default)]
+    pub allow_write_once: bool,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub batch_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfHealContext {
+    pub playbook_id: String,
+    pub playbook_name: String,
+    pub failed_step_index: usize,
+    pub failed_step: PlaybookStep,
+    pub error_code: String,
+    pub error_message: String,
+    pub snapshot: Value,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayOutcome {
+    /// `ok`, `paused_handoff`, `needs_self_heal`, or `failed`.
+    pub status: String,
+    pub completed_steps: usize,
+    pub total_steps: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffPause>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_heal: Option<SelfHealContext>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted: Vec<Value>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlannedReplay {
+    pub batch_steps: Vec<(usize, PlaybookStep, Value)>,
+    pub blocked_at: Option<(usize, &'static str, PlaybookStep)>,
+}
+
+fn effective_variables(
+    pb: &Playbook,
+    provided: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, RpcError> {
+    let mut resolved = BTreeMap::new();
+    for var in &pb.variables {
+        if let Some(val) = provided.get(&var.name)
+            && !val.is_empty()
+        {
+            resolved.insert(var.name.clone(), val.clone());
+        } else if !var.sensitive && !var.default_value.is_empty() {
+            resolved.insert(var.name.clone(), var.default_value.clone());
+        } else if var.required {
+            return Err(invalid(format!(
+                "Missing required playbook variable: {}",
+                var.name
+            )));
+        }
+    }
+    for (k, v) in provided {
+        resolved.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    Ok(resolved)
+}
+
+fn step_to_batch_json(
+    step: &PlaybookStep,
+    vars: &BTreeMap<String, String>,
+) -> Result<Value, RpcError> {
+    let mut obj = serde_json::Map::new();
+    let tool = step.tool.trim().trim_start_matches("browser_");
+    obj.insert("tool".into(), json!(tool));
+    let sub = |raw: &str| -> Result<String, RpcError> {
+        let (rendered, missing) = substitute_text(raw, vars);
+        if !missing.is_empty() {
+            return Err(invalid(format!(
+                "Unresolved variable(s) in step '{}': {}",
+                step.id,
+                missing.join(", ")
+            )));
+        }
+        Ok(rendered)
+    };
+    if let Some(find) = step.find.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("find".into(), json!(sub(find)?));
+    }
+    if let Some(text) = step.text.as_deref() {
+        obj.insert("text".into(), json!(sub(text)?));
+    }
+    if let Some(option) = step.option.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("option".into(), json!(sub(option)?));
+    }
+    if let Some(checked) = step.checked {
+        obj.insert("checked".into(), json!(checked));
+    }
+    if let Some(key) = step.key.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("key".into(), json!(key));
+    }
+    if let Some(url) = step.url.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("url".into(), json!(sub(url)?));
+    }
+    if let Some(direction) = step.direction.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("direction".into(), json!(direction));
+    }
+    if let Some(kind) = step.kind.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("kind".into(), json!(kind));
+    }
+    if let Some(wait_for) = &step.wait_for {
+        obj.insert("waitFor".into(), wait_for.clone());
+    }
+    Ok(Value::Object(obj))
+}
+
+/// Plans the deterministic batch steps up to the first unapproved write/payment blocker (if unattended).
+pub fn plan_replay_segment(
+    pb: &Playbook,
+    provided: &BTreeMap<String, String>,
+    start_index: usize,
+    unattended: bool,
+    allow_write_once: bool,
+) -> Result<PlannedReplay, RpcError> {
+    let vars = effective_variables(pb, provided)?;
+    let mut batch_steps = Vec::new();
+    let mut blocked_at = None;
+    for (idx, step) in pb.steps.iter().enumerate().skip(start_index) {
+        if unattended
+            && !pb.allow_unattended_write
+            && !(allow_write_once && idx == start_index)
+            && let Some(reason) = is_high_risk_step(step)
+        {
+            blocked_at = Some((idx, reason, step.clone()));
+            break;
+        }
+        let payload = step_to_batch_json(step, &vars)?;
+        batch_steps.push((idx, step.clone(), payload));
+    }
+    Ok(PlannedReplay {
+        batch_steps,
+        blocked_at,
+    })
+}
+
+pub fn build_self_heal_prompt(
+    pb: &Playbook,
+    step_index: usize,
+    step: &PlaybookStep,
+    error_code: &str,
+    error_message: &str,
+) -> String {
+    let target = step.find.as_deref().unwrap_or("");
+    format!(
+        "플레이북 '{name}'({id})의 {n}단계({tool} {target})가 고속 재실행 중 실패했습니다.\n\
+오류: [{code}] {msg}\n\
+1. 현재 작업 탭의 스냅샷을 확인해 이 단계와 남은 단계를 완료하세요.\n\
+2. UI 요소 이름이나 흐름이 바뀌었다면, 다음 재실행을 위해 수정된 플레이북 단계를 제안해 주세요.",
+        name = pb.name,
+        id = pb.id,
+        n = step_index + 1,
+        tool = step.tool,
+        target = target,
+        code = error_code,
+        msg = error_message,
+    )
+}
+
+/// Executes a playbook using deterministic `browser_batch` first (0 LLM tokens),
+/// pausing for human handoff on unapproved writes and producing AI self-healing context on failures.
+pub async fn run_playbook_hybrid(
+    state: &ServerState,
+    req: ReplayRequest,
+) -> Result<ReplayOutcome, RpcError> {
+    let started_at = now_ms();
+    let pb = state
+        .automation
+        .get_playbook(&req.playbook_id)?
+        .ok_or_else(|| invalid(format!("Playbook not found: {}", req.playbook_id)))?;
+    let total_steps = pb.steps.len();
+    let planned = plan_replay_segment(
+        &pb,
+        &req.variables,
+        req.resume_from_step,
+        req.unattended,
+        req.allow_write_once,
+    )?;
+
+    let mut audit_steps = Vec::new();
+    let mut extracted = Vec::new();
+    let mut completed = req.resume_from_step;
+    let caller = Caller::default();
+
+    // Ensure an operation exists (attach explicit tab, reuse operation, or open startUrl in background tab).
+    let (op_id, tab_id) = if let Some(existing_op) = req.operation_id.clone() {
+        (existing_op, req.tab_id)
+    } else if let Some(tid) = req.tab_id {
+        let res = router::call_tool_as(
+            state,
+            &caller,
+            "browser_tabs",
+            json!({"action": "attach", "tabId": tid}),
+        )
+        .await;
+        if !res.ok {
+            let err = res
+                .error
+                .unwrap_or_else(|| invalid("Failed to attach to target tab"));
+            return Err(err);
+        }
+        let op = res
+            .operation_id
+            .ok_or_else(|| invalid("browser_tabs attach returned no operationId"))?;
+        (op, Some(tid))
+    } else {
+        let start_url = if pb.start_url.trim().is_empty() {
+            "about:blank".to_string()
+        } else {
+            pb.start_url.clone()
+        };
+        let res = router::call_tool_as(
+            state,
+            &caller,
+            "browser_tabs",
+            json!({"action": "new", "url": start_url}),
+        )
+        .await;
+        if !res.ok {
+            let err = res
+                .error
+                .unwrap_or_else(|| invalid("Failed to open background tab for playbook"));
+            return Err(err);
+        }
+        let op = res
+            .operation_id
+            .ok_or_else(|| invalid("browser_tabs new returned no operationId"))?;
+        let new_tab = res.data["currentTab"]
+            .as_i64()
+            .or_else(|| res.data["tab"]["tabId"].as_i64());
+        audit_steps.push(AuditStep {
+            index: 0,
+            at_ms: now_ms(),
+            kind: "navigate".into(),
+            tool: "tabs.new".into(),
+            target: pb.start_url.clone(),
+            outcome: "ok".into(),
+            url: Some(pb.start_url.clone()),
+            ..Default::default()
+        });
+        (op, new_tab)
+    };
+
+    // Execute deterministic batch chunks without LLM roundtrips.
+    for chunk in planned.batch_steps.chunks(BATCH_CHUNK) {
+        let step_values: Vec<Value> = chunk.iter().map(|(_, _, v)| v.clone()).collect();
+        let batch_out = router::call_tool_as(
+            state,
+            &caller,
+            "browser_batch",
+            json!({"operationId": op_id, "steps": step_values}),
+        )
+        .await;
+
+        let step_results = batch_out.data["steps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for (offset, (global_idx, pb_step, step_json)) in chunk.iter().enumerate() {
+            let step_res = step_results.get(offset);
+            let ok = step_res
+                .and_then(|r| r["ok"].as_bool())
+                .unwrap_or(batch_out.ok && offset == 0 && step_results.is_empty());
+            if let Some(data) = step_res
+                .and_then(|r| r.get("data"))
+                .filter(|d| !d.is_null())
+                && matches!(pb_step.tool.as_str(), "extract" | "snapshot")
+            {
+                extracted.push(data.clone());
+            }
+            let is_notable = !ok
+                || matches!(
+                    pb_step.tool.as_str(),
+                    "click" | "fill" | "select" | "press" | "navigate"
+                );
+            if is_notable {
+                audit_steps.push(AuditStep {
+                    index: *global_idx + 1,
+                    at_ms: now_ms(),
+                    kind: if !ok {
+                        "failure".into()
+                    } else if pb_step.tool == "navigate" {
+                        "navigate".into()
+                    } else {
+                        "write".into()
+                    },
+                    tool: pb_step.tool.clone(),
+                    target: pb_step
+                        .find
+                        .clone()
+                        .or_else(|| pb_step.url.clone())
+                        .unwrap_or_default(),
+                    outcome: if ok { "ok".into() } else { "failed".into() },
+                    url: step_res.and_then(|r| r["url"].as_str()).map(str::to_string),
+                    params_redacted: Some(redact_params(step_json)),
+                    diff_summary: step_res
+                        .and_then(|r| r["error"]["message"].as_str())
+                        .map(str::to_string),
+                    thumbnail_data_url: None,
+                });
+            }
+            if ok {
+                completed = *global_idx + 1;
+            } else {
+                let err_code = step_res
+                    .and_then(|r| r["error"]["code"].as_str())
+                    .or_else(|| {
+                        batch_out.error.as_ref().and_then(|e| {
+                            serde_json::to_value(e.code)
+                                .ok()
+                                .and_then(|v| v.as_str().map(str::to_string))
+                                .as_deref()
+                                .map(|_| "")
+                        })
+                    })
+                    .unwrap_or("STEP_FAILED")
+                    .to_string();
+                let err_code = if err_code.is_empty() {
+                    batch_out
+                        .error
+                        .as_ref()
+                        .map(|e| format!("{:?}", e.code))
+                        .unwrap_or_else(|| "STEP_FAILED".into())
+                } else {
+                    err_code
+                };
+                let err_msg = step_res
+                    .and_then(|r| r["error"]["message"].as_str())
+                    .or_else(|| batch_out.error.as_ref().map(|e| e.message.as_str()))
+                    .unwrap_or("Playbook step failed during deterministic replay")
+                    .to_string();
+                let snapshot = batch_out
+                    .data
+                    .get("snapshot")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let prompt = build_self_heal_prompt(&pb, *global_idx, pb_step, &err_code, &err_msg);
+                let self_heal = SelfHealContext {
+                    playbook_id: pb.id.clone(),
+                    playbook_name: pb.name.clone(),
+                    failed_step_index: *global_idx,
+                    failed_step: pb_step.clone(),
+                    error_code: err_code,
+                    error_message: err_msg.clone(),
+                    snapshot,
+                    prompt,
+                };
+                let audit_id = save_run_audit(
+                    state,
+                    &pb,
+                    req.source.as_deref().unwrap_or("playbook"),
+                    Some(&op_id),
+                    "failed",
+                    started_at,
+                    &err_msg,
+                    audit_steps,
+                );
+                return Ok(ReplayOutcome {
+                    status: "needs_self_heal".into(),
+                    completed_steps: completed,
+                    total_steps,
+                    operation_id: Some(op_id),
+                    tab_id,
+                    audit_id,
+                    handoff: None,
+                    self_heal: Some(self_heal),
+                    extracted,
+                    summary: format!(
+                        "{}단계에서 실패해 AI 자가복구가 필요합니다: {err_msg}",
+                        *global_idx + 1
+                    ),
+                });
+            }
+        }
+    }
+
+    // If stopped right before an unapproved write/payment step in unattended mode, emit HITL pause.
+    if let Some((blocked_idx, reason_str, step)) = planned.blocked_at {
+        let reason = if reason_str == "payment" {
+            HandoffReason::Payment
+        } else {
+            HandoffReason::UnapprovedWrite
+        };
+        let target = step.find.as_deref().unwrap_or(&step.tool);
+        let pause = state.automation.record_handoff(HandoffPause {
+            id: String::new(),
+            reason,
+            title: format!("'{}' 실행 일시정지 — 확인 필요", pb.name),
+            detail: format!(
+                "{}단계('{}')는 무인 실행이 허용되지 않은 쓰기/결제 동작입니다. 확인 후 이어서 진행하세요.",
+                blocked_idx + 1,
+                target
+            ),
+            operation_id: Some(op_id.clone()),
+            tab_id,
+            url: Some(pb.start_url.clone()),
+            playbook_id: Some(pb.id.clone()),
+            batch_id: req.batch_id.clone(),
+            resume_step: Some(blocked_idx),
+            created_at: now_ms(),
+            resolved: false,
+            resolved_at: None,
+        })?;
+        audit_steps.push(AuditStep {
+            index: blocked_idx + 1,
+            at_ms: now_ms(),
+            kind: "handoff".into(),
+            tool: step.tool.clone(),
+            target: target.to_string(),
+            outcome: "paused_handoff".into(),
+            diff_summary: Some(pause.detail.clone()),
+            ..Default::default()
+        });
+        let audit_id = save_run_audit(
+            state,
+            &pb,
+            req.source.as_deref().unwrap_or("playbook"),
+            Some(&op_id),
+            "paused_handoff",
+            started_at,
+            &pause.detail,
+            audit_steps,
+        );
+        state.automation.push_inbox_item(
+            "handoff",
+            &pause.title,
+            &pause.detail,
+            "warn",
+            tab_id,
+            pause.url.clone(),
+            audit_id.clone(),
+            Some(pause.id.clone()),
+            Some(pb.id.clone()),
+            None,
+        )?;
+        super::emit_automation_event(
+            state,
+            json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
+        );
+        return Ok(ReplayOutcome {
+            status: "paused_handoff".into(),
+            completed_steps: completed,
+            total_steps,
+            operation_id: Some(op_id),
+            tab_id,
+            audit_id,
+            handoff: Some(pause.clone()),
+            self_heal: None,
+            extracted,
+            summary: pause.detail,
+        });
+    }
+
+    let summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
+    let audit_id = save_run_audit(
+        state,
+        &pb,
+        req.source.as_deref().unwrap_or("playbook"),
+        Some(&op_id),
+        "ok",
+        started_at,
+        &summary,
+        audit_steps,
+    );
+    Ok(ReplayOutcome {
+        status: "ok".into(),
+        completed_steps: completed,
+        total_steps,
+        operation_id: Some(op_id),
+        tab_id,
+        audit_id,
+        handoff: None,
+        self_heal: None,
+        extracted,
+        summary,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_run_audit(
+    state: &ServerState,
+    pb: &Playbook,
+    source: &str,
+    operation_id: Option<&str>,
+    status: &str,
+    started_at: u64,
+    summary: &str,
+    steps: Vec<AuditStep>,
+) -> Option<String> {
+    let id = format!("aud-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let run = AuditRun {
+        id: id.clone(),
+        source: source.to_string(),
+        title: pb.name.clone(),
+        playbook_id: Some(pb.id.clone()),
+        operation_id: operation_id.map(str::to_string),
+        status: status.to_string(),
+        started_at,
+        finished_at: now_ms(),
+        summary: summary.to_string(),
+        steps,
+    };
+    state.automation.save_audit_run(run).ok().map(|r| r.id)
+}

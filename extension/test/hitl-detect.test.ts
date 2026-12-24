@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import { classifyStepRisk, detectHitlBlocker } from "../src/content/hitl-detect";
+
+describe("auto-handoff HITL detector", () => {
+  it("detects login redirect and password form when expected URL is not a login page", () => {
+    document.body.innerHTML = `
+      <main>
+        <h1>사내 SSO 로그인</h1>
+        <form>
+          <input type="text" name="username" />
+          <input type="password" name="password" />
+          <button type="submit">로그인</button>
+        </form>
+      </main>
+    `;
+    const signal = detectHitlBlocker(document, {
+      currentUrl: "https://sso.corp.example/login?next=%2Fdashboard",
+      expectedUrl: "https://erp.corp.example/dashboard",
+    });
+    expect(signal).not.toBeNull();
+    expect(signal!.reason).toBe("login_redirect");
+    expect(signal!.blocking).toBe(true);
+  });
+
+  it("detects CAPTCHA and 2FA/OTP verification screens", () => {
+    document.body.innerHTML = `
+      <div>
+        <h2>2단계 인증</h2>
+        <p>휴대폰으로 발송된 인증번호 6자리를 입력하세요.</p>
+        <input type="text" autocomplete="one-time-code" />
+      </div>
+    `;
+    const otpSignal = detectHitlBlocker(document, {
+      currentUrl: "https://erp.corp.example/verify",
+      expectedUrl: "https://erp.corp.example/dashboard",
+    });
+    expect(otpSignal?.reason).toBe("captcha_2fa");
+
+    document.body.innerHTML = `
+      <div>
+        <iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/turnstile"></iframe>
+      </div>
+    `;
+    const captchaSignal = detectHitlBlocker(document, {
+      currentUrl: "https://shop.example.com/checkout",
+      expectedUrl: "https://shop.example.com/checkout",
+    });
+    expect(captchaSignal?.reason).toBe("captcha_2fa");
+  });
+
+  it("detects payment pages and classifies submit/delete/payment steps as high risk", () => {
+    document.body.innerHTML = `
+      <main>
+        <h1>주문 결제 확인</h1>
+        <p>총 결제 금액: 120,000원</p>
+        <button type="button">결제하기</button>
+      </main>
+    `;
+    const paySignal = detectHitlBlocker(document, {
+      currentUrl: "https://shop.example.com/payment/confirm",
+      expectedUrl: "https://shop.example.com/cart",
+    });
+    expect(paySignal?.reason).toBe("payment");
+
+    expect(classifyStepRisk({ tool: "click", find: "최종 제출" })).toBe("unapproved_write");
+    expect(classifyStepRisk({ tool: "click", find: "항목 삭제" })).toBe("unapproved_write");
+    expect(classifyStepRisk({ tool: "click", find: "Pay Now" })).toBe("payment");
+    expect(classifyStepRisk({ tool: "click", find: "다음 페이지" })).toBeNull();
+    expect(classifyStepRisk({ tool: "extract", kind: "table" })).toBeNull();
+  });
+
+  it("returns null on ordinary authenticated dashboard pages", () => {
+    document.body.innerHTML = `
+      <main>
+        <h1>대시보드</h1>
+        <p>오늘 접수된 티켓: 12건</p>
+        <button type="button">새로 고침</button>
+      </main>
+    `;
+    expect(
+      detectHitlBlocker(document, {
+        currentUrl: "https://erp.corp.example/dashboard",
+        expectedUrl: "https://erp.corp.example/dashboard",
+      }),
+    ).toBeNull();
+  });
+});

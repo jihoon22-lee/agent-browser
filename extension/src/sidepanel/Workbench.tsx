@@ -50,8 +50,10 @@ import { MultiTabPicker } from "./MultiTabPicker";
 import { PageDiffPanel } from "./PageDiffPanel";
 import { SessionSearchBar, searchSessionMessages } from "./SessionSearchBar";
 import { buildA2uiHtmlReport, buildSessionHtmlReport } from "./report-export";
+import { DomainContextBar } from "./DomainContextBar";
+import { formatErrorLogContext, formatFailedRequestsContext, type DebugSummary } from "./QaLoopPanel";
 
-export type WorkspaceView = "chat" | "sessions" | "browser";
+export type WorkspaceView = "chat" | "automation" | "sessions" | "browser";
 const FAVORITE_MODELS = "★ 즐겨찾기";
 // Read-only starting points: they fill the composer and are never sent without the user.
 const EXAMPLES = [
@@ -86,8 +88,8 @@ function renderDiffLines(text: string) {
 // Longer drafts, such as a pasted log, stay in memory only: session storage also holds the input-recovery records.
 const MAX_STORED_DRAFT = 20_000;
 type StartAction = { label: string; run: (trigger: HTMLButtonElement) => void; primary?: boolean };
-type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus };
-export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn }: Props) {
+type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus; externalDraft?: { id: number; text: string; autoSend?: boolean } | null };
+export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn, externalDraft }: Props) {
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
@@ -126,6 +128,38 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return ()=>{active=false;chrome.storage.onChanged?.removeListener(changed);};
   },[wb.profileId,wb.directory,wb.sessionId]);
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
+  const [activeTabMeta, setActiveTabMeta] = useState<{ id?: number; url?: string }>({});
+  const [siteContext, setSiteContext] = useState("");
+  const lastExternalId = useRef(0);
+  useEffect(() => {
+    if (!externalDraft || externalDraft.id === lastExternalId.current) return;
+    lastExternalId.current = externalDraft.id;
+    setDraft(prev => prev.trim() ? `${prev.trimEnd()}\n\n${externalDraft.text}` : externalDraft.text);
+    setDrawer(null);
+    window.requestAnimationFrame?.(() => composer.current?.focus());
+  }, [externalDraft]);
+  useEffect(() => {
+    if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
+    let live = true;
+    const syncActive = () => {
+      void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(list => {
+        if (!live) return;
+        const t = list[0];
+        setActiveTabMeta({ id: t?.id, url: t?.url });
+      }).catch(() => {});
+    };
+    syncActive();
+    chrome.tabs.onActivated?.addListener(syncActive);
+    const onUpdated = (_tabId: number, info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
+      if (tab.active && (info.url || info.status === "complete")) syncActive();
+    };
+    chrome.tabs.onUpdated?.addListener(onUpdated);
+    return () => {
+      live = false;
+      chrome.tabs.onActivated?.removeListener(syncActive);
+      chrome.tabs.onUpdated?.removeListener(onUpdated);
+    };
+  }, []);
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState(""), [modelSearch, setModelSearch] = useState(""), [modelTools, setModelTools] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
   // A model, variant or agent picked here goes with the next message (ledger §12): said in visible text until it is sent.
@@ -730,6 +764,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         const instructions = [
           { key: "agent-browser-request", value: baseSystem },
           ...(a2uiPrompt ? [{ key: "agent-browser-a2ui", value: a2uiPrompt }] : []),
+          ...(siteContext ? [{ key: "agent-browser-site-notes", value: siteContext }] : []),
         ];
         // Clear any stale server-side A2UI instruction on this v2 session when A2UI is disabled so
         // models do not emit raw ```a2ui JSON blocks while rendering is off.
@@ -790,6 +825,18 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setAttachments(next);
     const check = selectAttachments(next.filter(a => a.type === "file" && typeof a.url === "string" && a.url.startsWith("data:")).map(a => ({ name: a.filename, mime: a.mime, dataUrl: a.url })));
     if (check.skipped.length) setNotice(`파일 첨부는 최대 5개(총 25MB)까지 browser_upload로 전달됩니다. ${check.skipped.length}개는 메시지에만 포함됩니다.`);
+  }
+  async function addDebugReference(kind: "errors" | "network") {
+    const current = wb.captureScope();
+    const res = await chrome.runtime.sendMessage({ kind: "debug-summary", ...(target === null ? {} : { tabId: target }) });
+    if (!res?.ok || !res.result) throw new Error("디버그 로그를 읽지 못했습니다.");
+    const summary = res.result as DebugSummary;
+    const body = kind === "errors" ? formatErrorLogContext(summary) : formatFailedRequestsContext(summary);
+    const part = await textFilePart(kind === "errors" ? "에러로그.txt" : "실패요청.txt", `브라우저 디버그 관찰 데이터입니다(요청/응답 헤더·본문 제외).\n\n${body}`);
+    if (!current()) return;
+    setAttachments(previous => [...previous, part]);
+    setDraft(value => replaceMention(value, ""));
+    composer.current?.focus();
   }
   async function addBrowserReference(reference: string) {
     const current = wb.captureScope();
@@ -1043,9 +1090,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const showTab = !query || "현재탭".includes(query) || "current-tab".includes(query);
     const showSel = !query || "선택영역".includes(query) || "selection".includes(query);
     const showMultiTab = !query || "열린탭들".includes(query) || "tabs".includes(query) || "멀티탭".includes(query);
+    const showErrors = !query || "에러로그".includes(query) || "errors".includes(query) || "console".includes(query);
+    const showFailedNet = !query || "실패요청".includes(query) || "network".includes(query) || "failed".includes(query);
     const matchedAgents = native ? [] : wb.agents.filter(item => !item.hidden && item.name.toLowerCase().includes(query));
-    if (!showTab && !showSel && !showMultiTab && !matchedAgents.length && !files.length) return null;
-    return { showTab, showSel, showMultiTab, matchedAgents };
+    if (!showTab && !showSel && !showMultiTab && !showErrors && !showFailedNet && !matchedAgents.length && !files.length) return null;
+    return { showTab, showSel, showMultiTab, showErrors, showFailedNet, matchedAgents };
   }, [mention, native, wb.agents, files]);
   const commandSuggestions = useMemo(() => {
     if (mention !== undefined || !draft.startsWith("/") || /\s/.test(draft)) return null;
@@ -1281,7 +1330,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
             void perform(() => addFiles(pasted));
           }}
           onKeyDown={event => { if (event.key === "ArrowDown" && !composeActive.current) { const option = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(".suggestions button"); if (option) { event.preventDefault(); option.focus(); return; } } if (!composeActive.current && shouldSubmit(event.nativeEvent)) { event.preventDefault(); void send(); } }} placeholder={native ? "무엇을 할까요? @브라우저참조 · /패널명령 · Shift+Enter 줄바꿈" : "무엇을 할까요? @참조 · /커맨드 · Shift+Enter 줄바꿈"} rows={2} />
-        {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.showMultiTab && <button type="button" role="option" onClick={() => { setDraft(value => replaceMention(value, "")); setMultiTabOpen(true); }}>@열린탭들 · 멀티탭 일괄 첨부·비교</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
+        {mentionSuggestions && <div id="composer-mention-list" className="suggestions" onKeyDown={suggestionKeys} role="listbox" aria-label="참조 자동완성">{mentionSuggestions.showTab && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("current-tab"))}>@현재탭 · 브라우저 관찰</button>}{mentionSuggestions.showSel && <button type="button" role="option" onClick={() => void perform(() => addBrowserReference("selection"))}>@선택영역 · 브라우저 관찰</button>}{mentionSuggestions.showMultiTab && <button type="button" role="option" onClick={() => { setDraft(value => replaceMention(value, "")); setMultiTabOpen(true); }}>@열린탭들 · 멀티탭 일괄 첨부·비교</button>}{mentionSuggestions.showErrors && <button type="button" role="option" onClick={() => void perform(() => addDebugReference("errors"))}>@에러로그 · 탭 콘솔 에러 첨부</button>}{mentionSuggestions.showFailedNet && <button type="button" role="option" onClick={() => void perform(() => addDebugReference("network"))}>@실패요청 · 4xx/5xx 요청 첨부</button>}{mentionSuggestions.matchedAgents.map(item => <button type="button" role="option" key={item.name} onClick={() => { setAttachments(previous => [...previous, { type: "agent", name: item.name }]); setDraft(value => replaceMention(value, "")); composer.current?.focus(); }}>@{item.name} · 에이전트</button>)}{files.map(path => <button type="button" role="option" key={path} onClick={() => void perform(() => addRemoteFile(path))}>@{path} · 서버 파일</button>)}</div>}
         <MultiTabPicker
           open={multiTabOpen}
           preselectedIds={compareQueueIds}
@@ -1419,11 +1468,19 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <button type="button" onClick={() => { setDraft("현재 페이지의 핵심 정보를 A2UI 대시보드와 비교 표로 정리해줘"); setDrawer(null); composer.current?.focus(); }}>예시 요청 채우기</button>
     </div>
   </details>;
-  return <div className="workbench" aria-label={harnessLabel+" 작업 공간"} hidden={view === "browser"}>
+  return <div className="workbench" aria-label={harnessLabel+" 작업 공간"} hidden={view === "browser" || view === "automation"}>
     <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}</span></div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
+      <DomainContextBar
+        connected={conn.state === "connected"}
+        activeTabId={target ?? activeTabMeta.id}
+        activeUrl={activeTabMeta.url}
+        onSiteContextChange={setSiteContext}
+        onSelfHealPrompt={prompt => { setDraft(prompt); composer.current?.focus(); }}
+        onNotice={setNotice}
+      />
       {conversationPanel}
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>

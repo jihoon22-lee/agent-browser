@@ -1,0 +1,229 @@
+export type PlaybookVariable = {
+  name: string;
+  label: string;
+  defaultValue: string;
+  required: boolean;
+  sensitive: boolean;
+};
+
+export type PlaybookStep = {
+  id: string;
+  tool: string;
+  find?: string;
+  role?: string;
+  text?: string;
+  option?: string;
+  checked?: boolean;
+  key?: string;
+  url?: string;
+  direction?: string;
+  kind?: string;
+  waitFor?: Record<string, unknown>;
+  context?: string;
+  highRisk: boolean;
+  note?: string;
+};
+
+export type Playbook = {
+  id: string;
+  name: string;
+  description: string;
+  startUrl: string;
+  urlPatterns: string[];
+  variables: PlaybookVariable[];
+  steps: PlaybookStep[];
+  markdown: string;
+  allowUnattendedWrite: boolean;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type SiteNote = {
+  id: string;
+  origin: string;
+  urlPattern?: string;
+  title: string;
+  notes: string;
+  approvedByUser: boolean;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type ScheduleTrigger =
+  | { type: "every"; minutes: number }
+  | { type: "cron"; expr: string; tzOffsetMinutes: number }
+  | { type: "at"; atMs: number };
+
+export type ScheduleJob = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  trigger: ScheduleTrigger;
+  missedPolicy: "skip" | "run_once";
+  sessionIsolation: "per_run" | "dedicated";
+  profileId?: string;
+  playbookId?: string;
+  prompt: string;
+  variables: Record<string, string>;
+  allowUnattendedWrite: boolean;
+  nextDueAt?: number;
+  lastRunAt?: number;
+  lastStatus: string;
+  lastSummary: string;
+  dedicatedSessionId?: string;
+  runCount: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type PageWatchRecord = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  url: string;
+  intervalMinutes: number;
+  condition: Record<string, unknown>;
+  profileId?: string;
+  playbookId?: string;
+  prompt: string;
+  sessionIsolation: "per_run" | "dedicated";
+  lastCheckedAt?: number;
+  lastChangedAt?: number;
+  lastStatus: string;
+  lastSummary: string;
+  triggerCount: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type InboxItem = {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  severity: "info" | "ok" | "warn" | "error" | string;
+  createdAt: number;
+  read: boolean;
+  tabId?: number;
+  url?: string;
+  auditId?: string;
+  handoffId?: string;
+  playbookId?: string;
+  sessionId?: string;
+};
+
+export type HandoffPause = {
+  id: string;
+  reason: "login_redirect" | "captcha_2fa" | "unapproved_write" | "payment" | "repeated_failure";
+  title: string;
+  detail: string;
+  operationId?: string;
+  tabId?: number;
+  url?: string;
+  playbookId?: string;
+  batchId?: string;
+  resumeStep?: number;
+  createdAt: number;
+  resolved: boolean;
+  resolvedAt?: number;
+};
+
+export type AuditStep = {
+  index: number;
+  atMs: number;
+  kind: string;
+  tool: string;
+  target: string;
+  outcome: string;
+  url?: string;
+  paramsRedacted?: unknown;
+  diffSummary?: string;
+  thumbnailDataUrl?: string;
+};
+
+export type AuditRun = {
+  id: string;
+  source: string;
+  title: string;
+  playbookId?: string;
+  operationId?: string;
+  status: string;
+  startedAt: number;
+  finishedAt: number;
+  summary: string;
+  steps: AuditStep[];
+};
+
+export type TabularData = {
+  columns: string[];
+  rows: Array<Record<string, string>>;
+  sheet?: string;
+  sheets?: string[];
+};
+
+export type BatchRow = {
+  index: number;
+  values: Record<string, string>;
+  status: "pending" | "running" | "succeeded" | "failed" | "paused_handoff" | "skipped";
+  error?: string;
+  auditId?: string;
+  attempts: number;
+};
+
+export type BatchJob = {
+  id: string;
+  name: string;
+  playbookId: string;
+  columnMap: Record<string, string>;
+  allowUnattendedWrite: boolean;
+  status: string;
+  currentRow: number;
+  columns: string[];
+  rows: BatchRow[];
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type SelfHealContext = {
+  playbookId: string;
+  playbookName: string;
+  failedStepIndex: number;
+  failedStep: PlaybookStep;
+  errorCode: string;
+  errorMessage: string;
+  snapshot: unknown;
+  prompt: string;
+};
+
+export type ReplayOutcome = {
+  status: "ok" | "paused_handoff" | "needs_self_heal" | "failed";
+  completedSteps: number;
+  totalSteps: number;
+  operationId?: string;
+  tabId?: number;
+  auditId?: string;
+  handoff?: HandoffPause;
+  selfHeal?: SelfHealContext;
+  extracted?: unknown[];
+  summary: string;
+};
+
+export async function callAutomationBridge<T = Record<string, unknown>>(
+  method: string,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  const response = await chrome.runtime.sendMessage({ kind: "bridge", method, params });
+  if (!response?.ok) {
+    const err = response?.error;
+    throw new Error(err?.message || err?.code || `Bridge 호출 실패: ${method}`);
+  }
+  return response.result as T;
+}
+
+export function openAutomationCanvas(mode: "audit" | "batch", id?: string): void {
+  if (typeof chrome === "undefined" || !chrome.tabs?.create || !chrome.runtime?.getURL) return;
+  const qp = new URLSearchParams({ mode });
+  if (id) qp.set(mode === "audit" ? "auditId" : "batchId", id);
+  const url = chrome.runtime.getURL(`src/canvas/index.html?${qp.toString()}`);
+  void chrome.tabs.create({ url });
+}

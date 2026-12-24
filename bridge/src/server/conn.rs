@@ -49,39 +49,41 @@ impl Role {
     /// Methods a connection of this role may call on serve. Anything else is FORBIDDEN_METHOD.
     fn allows(self, method: &str) -> bool {
         match self {
-            Role::Extension => matches!(
-                method,
-                "heartbeat"
-                    | "status.get"
-                    | "operation.abort"
-                    | "operation.pause"
-                    | "operation.resume"
-                    | "request.begin"
-                    | "request.end"
-                    | "browser.use"
-                    | "profile.list"
-                    | "profile.discover"
-                    | "profile.save"
-                    | "profile.delete"
-                    | "runtime.ensure"
-                    | "runtime.status"
-                    | "runtime.stop"
-                    | "doctor.run"
-                    | "settings.get"
-                    | "settings.set"
-                    | "agent.catalog"
-                    | "agent.sessions"
-                    | "agent.create"
-                    | "agent.rename"
-                    | "agent.remove"
-                    | "agent.select"
-                    | "agent.messages"
-                    | "agent.send"
-                    | "agent.cancel"
-                    | "agent.events"
-                    | "agent.state"
-                    | "agent.reply"
-            ),
+            Role::Extension => {
+                matches!(
+                    method,
+                    "heartbeat"
+                        | "status.get"
+                        | "operation.abort"
+                        | "operation.pause"
+                        | "operation.resume"
+                        | "request.begin"
+                        | "request.end"
+                        | "browser.use"
+                        | "profile.list"
+                        | "profile.discover"
+                        | "profile.save"
+                        | "profile.delete"
+                        | "runtime.ensure"
+                        | "runtime.status"
+                        | "runtime.stop"
+                        | "doctor.run"
+                        | "settings.get"
+                        | "settings.set"
+                        | "agent.catalog"
+                        | "agent.sessions"
+                        | "agent.create"
+                        | "agent.rename"
+                        | "agent.remove"
+                        | "agent.select"
+                        | "agent.messages"
+                        | "agent.send"
+                        | "agent.cancel"
+                        | "agent.events"
+                        | "agent.state"
+                        | "agent.reply"
+                ) || crate::automation::is_extension_automation_method(method)
+            }
             Role::Mcp => matches!(
                 method,
                 "tool.call" | "tool.cancel" | "status.get" | "pairing.open" | "tools.watch"
@@ -102,6 +104,7 @@ const PAIRING_MAX_FAILURES: u32 = 5;
 
 pub struct ServerState {
     pub runtime: crate::runtime::Manager,
+    pub automation: crate::automation::AutomationManager,
     /// Shared with `runtime`, which holds a start until the launched proxy appears here.
     pub mcp_links: std::sync::Arc<crate::runtime::Links>,
     /// Parents of runtime sessions, for tying a sub-session's calls to its conversation's request.
@@ -140,6 +143,7 @@ impl ServerState {
         let mcp_links = std::sync::Arc::new(crate::runtime::Links::default());
         Self {
             runtime: crate::runtime::Manager::new(home.clone(), port).with_links(mcp_links.clone()),
+            automation: crate::automation::AutomationManager::new(home.clone()),
             mcp_links,
             session_parents: Default::default(),
             confirmations: Default::default(),
@@ -1047,7 +1051,14 @@ async fn serve_extension(
                     Envelope::Res { .. } => state.registry.handle_response(conn, env),
                     Envelope::Req { id, method, params, .. } => {
                         let auth_client = state.registry.client_id_of(conn);
-                        if Role::Extension.allows(&method) && (method.starts_with("agent.") || method.starts_with("profile.") || method.starts_with("runtime.") || method.starts_with("settings.") || method == "doctor.run") {
+                        if Role::Extension.allows(&method)
+                            && (method.starts_with("agent.")
+                                || method.starts_with("profile.")
+                                || method.starts_with("runtime.")
+                                || method.starts_with("settings.")
+                                || method == "doctor.run"
+                                || crate::automation::is_extension_automation_method(&method))
+                        {
                             let Ok(permit) = mgmt_slots.clone().try_acquire_owned() else {
                                 let reply = Envelope::err(id, RpcError::new(ErrorCode::BrowserBusy, Retry::Safe, "Too many concurrent management requests."));
                                 if !send(ws, &reply).await { break; }
@@ -1169,6 +1180,14 @@ async fn extension_request(
             return forbidden(id, method);
         };
         return match agent.request(method, params, client, &state.ops).await {
+            Ok(v) => Envelope::ok(id, v),
+            Err(e) => Envelope::err(id, e),
+        };
+    }
+    if crate::automation::is_extension_automation_method(method) && Role::Extension.allows(method) {
+        return match crate::automation::handle_rpc(state, method, params, authenticated_client)
+            .await
+        {
             Ok(v) => Envelope::ok(id, v),
             Err(e) => Envelope::err(id, e),
         };

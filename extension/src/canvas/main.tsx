@@ -6,9 +6,13 @@ import { CanvasApp } from "./canvas";
 
 const params = new URLSearchParams(window.location.search);
 const canvasId = params.get("id") ?? "";
+const rawMode = params.get("mode");
+const mode = rawMode === "audit" || rawMode === "batch" ? rawMode : "surface";
+const auditId = params.get("auditId") ?? "";
+const batchId = params.get("batchId") ?? "";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <CanvasApp canvasId={canvasId} />
+    <CanvasApp canvasId={canvasId} mode={mode} auditId={auditId} batchId={batchId} />
   </StrictMode>,
 );

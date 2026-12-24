@@ -18,7 +18,7 @@ async function openPanel(version: keyof typeof PROFILES, width = 440) {
 }
 async function openTools(section: string) {
   await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
-  await panel.getByText(section, { exact: true }).click();
+  await panel.locator(".control-panel").getByText(section, { exact: true }).click();
 }
 const mcpRow = (name: string) => panel.getByRole("list", { name: "MCP 서버 상태" }).getByRole("listitem").filter({ has: panel.locator(".mcp-name", { hasText: name }) });
 /** Horizontal fit at a width: the page, and every visible element in `selector` (the drawer clips, so the page alone can hide overflow). */

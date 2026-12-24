@@ -4,6 +4,7 @@ import { initialPanelState, reduceStatus } from "./status-store";
 import "./style.css";
 import { BrowserExtras, useAdvancedNotice } from "./BrowserExtras";
 import { Workbench, type WorkspaceView } from "./Workbench";
+import { AutomationHub } from "./AutomationHub";
 import { ErrorNotice } from "./ErrorNotice";
 import { friendlyError } from "./error-text";
 import { outcomeLabel, toolLabel } from "./tool-names";
@@ -42,6 +43,8 @@ export function App() {
   const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [view, setView] = useState<WorkspaceView>("chat");
+  const [automationBadge, setAutomationBadge] = useState(0);
+  const [externalDraft, setExternalDraft] = useState<{ id: number; text: string; autoSend?: boolean } | null>(null);
   const refresh = useRef<() => Promise<void>>(async () => {});
   const mounted = useRef(false);
   const stopHandler = useRef<(operationId: string) => Promise<void>>(async () => {});
@@ -153,14 +156,21 @@ export function App() {
     </div>}
     <nav className="app-tabs" role="tablist" aria-label="작업 공간 보기" onKeyDown={event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      const views: WorkspaceView[] = ["chat", "sessions", "browser"], position = views.indexOf(view);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? 2 : (position + (event.key === "ArrowRight" ? 1 : 2)) % 3;
+      const views: WorkspaceView[] = ["chat", "automation", "sessions", "browser"], position = views.indexOf(view);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? views.length - 1 : (position + (event.key === "ArrowRight" ? 1 : views.length - 1)) % views.length;
       event.preventDefault(); setView(views[next]!); event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
     }}>
-      {([["chat", "대화"], ["sessions", "세션"], ["browser", "브라우저"]] as const).map(([id, label]) => <button key={id} id={`tab-${id}`} role="tab" aria-controls={`view-${id}`} aria-selected={view === id} tabIndex={view === id ? 0 : -1} data-ops={id === "browser" && state.operations.length > 0 ? String(state.operations.length) : undefined} onClick={() => setView(id)}>{label}</button>)}
+      {([["chat", "대화"], ["automation", "자동화"], ["sessions", "세션"], ["browser", "브라우저"]] as const).map(([id, label]) => <button key={id} id={`tab-${id}`} role="tab" aria-controls={`view-${id}`} aria-selected={view === id} tabIndex={view === id ? 0 : -1} data-ops={id === "browser" && state.operations.length > 0 ? String(state.operations.length) : id === "automation" && automationBadge > 0 ? String(automationBadge) : undefined} onClick={() => setView(id)}>{label}</button>)}
     </nav>
     <div className="app-content">
-    <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} />
+    <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} externalDraft={externalDraft} />
+    <AutomationHub
+      connected={connected}
+      visible={view === "automation"}
+      onInboxBadgeChange={setAutomationBadge}
+      onSendPromptToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: true }); setView("chat"); }}
+      onDraftToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: false }); setView("chat"); }}
+    />
     <div id="view-browser" className="browser-view view-scroll" role="tabpanel" aria-labelledby="tab-browser" hidden={view !== "browser"}>
       <div className="view-heading"><div><span className="eyebrow">BROWSER</span><h2>브라우저 작업</h2></div><span className={`status-pill ${op ? "busy" : ""}`}>{op ? "작업 진행 중" : "대기"}</span></div>
     {state.browsers.length > 1 && <section aria-label="브라우저 선택">

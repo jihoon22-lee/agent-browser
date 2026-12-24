@@ -1,0 +1,233 @@
+import { useEffect, useState } from "react";
+import { ScreenshotCompareWidget } from "./a2ui/widgets/InteractiveWidgets";
+import { callAutomationBridge, type Playbook, type ReplayOutcome } from "./automation-types";
+
+export type DebugSummary = {
+  tabId: number | null;
+  title?: string;
+  url?: string;
+  attached: boolean;
+  recordingSince: string | null;
+  errors: Array<{ level: string; text: string; at: string; url?: string; line?: number }>;
+  failedRequests: Array<{ method: string; url: string; status: number | "failed" | "pending"; type: string }>;
+  totalConsole: number;
+  totalNetwork: number;
+};
+
+type QaRunResult = {
+  title: string;
+  url: string;
+  beforeImg: string;
+  afterImg: string;
+  errors: DebugSummary["errors"];
+  failedRequests: DebugSummary["failedRequests"];
+  playbookSummary?: string;
+  passed: boolean;
+};
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function downloadFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function formatErrorLogContext(summary: DebugSummary): string {
+  const lines = [
+    `[@에러로그] ${summary.title || ""} (${summary.url || ""})`,
+    `콘솔 에러 ${summary.errors.length}건 (전체 로그 ${summary.totalConsole}건 · 헤더/본문 미수집):`,
+  ];
+  if (!summary.errors.length) {
+    lines.push("- 기록된 콘솔 에러 없음");
+  } else {
+    for (const e of summary.errors.slice(-20)) {
+      lines.push(`- [${e.level}] ${e.text}${e.url ? ` (${e.url}${e.line ? `:${e.line}` : ""})` : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function formatFailedRequestsContext(summary: DebugSummary): string {
+  const lines = [
+    `[@실패요청] ${summary.title || ""} (${summary.url || ""})`,
+    `실패/4xx/5xx 요청 ${summary.failedRequests.length}건 (전체 ${summary.totalNetwork}건 · 메서드·URL·상태코드만 수집):`,
+  ];
+  if (!summary.failedRequests.length) {
+    lines.push("- 기록된 실패 요청 없음");
+  } else {
+    for (const r of summary.failedRequests.slice(-20)) {
+      lines.push(`- ${r.method} ${r.url} -> ${String(r.status)} (${r.type})`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function buildBugReportMarkdown(qa: QaRunResult): string {
+  return [
+    `# QA 검증 · 버그 리포트`,
+    `- 페이지: ${qa.title} (${qa.url})`,
+    `- 판정: ${qa.passed ? "PASS (에러 0건)" : "FAIL (에러/실패 요청 발견)"}`,
+    ...(qa.playbookSummary ? [`- 실행한 플레이북: ${qa.playbookSummary}`] : []),
+    "",
+    `## 콘솔 에러 (${qa.errors.length}건)`,
+    ...(qa.errors.length
+      ? qa.errors.map(e => `- [${e.level}] ${e.text}${e.url ? ` (${e.url}${e.line ? `:${e.line}` : ""})` : ""}`)
+      : ["- 없음"]),
+    "",
+    `## 실패 네트워크 요청 (${qa.failedRequests.length}건 · 헤더/본문 제외)`,
+    ...(qa.failedRequests.length
+      ? qa.failedRequests.map(r => `- \`${r.method}\` ${r.url} → **${String(r.status)}** (${r.type})`)
+      : ["- 없음"]),
+  ].join("\n");
+}
+
+export function buildBugReportHtml(qa: QaRunResult): string {
+  const safeBefore = /^data:image\/(?:png|jpeg|webp);base64,/i.test(qa.beforeImg) ? qa.beforeImg : "";
+  const safeAfter = /^data:image\/(?:png|jpeg|webp);base64,/i.test(qa.afterImg) ? qa.afterImg : "";
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>QA 버그 리포트</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px;color:#1e293b}pre{background:#f1f5f9;padding:12px;border-radius:8px;overflow:auto}.shots{display:grid;grid-template-columns:1fr 1fr;gap:12px}img{max-width:100%;border:1px solid #cbd5e1;border-radius:8px}</style></head><body><h1>${escapeHtml(qa.title || "QA 버그 리포트")}</h1><p>${escapeHtml(qa.url)} · <strong>${qa.passed ? "PASS" : "FAIL"}</strong></p><pre>${escapeHtml(buildBugReportMarkdown(qa))}</pre>${safeBefore || safeAfter ? `<div class="shots">${safeBefore ? `<figure><figcaption>수정 전</figcaption><img src="${safeBefore}" alt="before"/></figure>` : ""}${safeAfter ? `<figure><figcaption>수정 후</figcaption><img src="${safeAfter}" alt="after"/></figure>` : ""}</div>` : ""}</body></html>`;
+}
+
+type Props = {
+  playbooks: Playbook[];
+  onAttachToChat: (text: string) => void;
+};
+
+export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
+  const [summary, setSummary] = useState<DebugSummary | null>(null);
+  const [playbookId, setPlaybookId] = useState("");
+  const [running, setRunning] = useState(false);
+  const [qaResult, setQaResult] = useState<QaRunResult | null>(null);
+  const [error, setError] = useState("");
+
+  const refresh = async () => {
+    setError("");
+    const res = await chrome.runtime.sendMessage({ kind: "debug-summary" }).catch(() => null);
+    if (res?.ok && res.result) setSummary(res.result as DebugSummary);
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const runQaLoop = async () => {
+    if (running) return;
+    setRunning(true);
+    setError("");
+    try {
+      const cap = await chrome.runtime.sendMessage({ kind: "qa-reload-capture" });
+      if (!cap?.ok) throw new Error(cap?.error?.message ?? "QA 새로고침·캡처에 실패했습니다.");
+      const data = cap.result as DebugSummary & { beforeImg: string; afterImg: string };
+      let playbookSummary: string | undefined;
+      let pbOk = true;
+      if (playbookId) {
+        const replay = await callAutomationBridge<ReplayOutcome>("playbook.run", {
+          playbookId,
+          unattended: false,
+          ...(data.tabId ? { tabId: data.tabId } : {}),
+          variables: {},
+        });
+        playbookSummary = replay.summary;
+        pbOk = replay.status === "ok";
+      }
+      const afterSumRes = await chrome.runtime.sendMessage({ kind: "debug-summary", tabId: data.tabId }).catch(() => null);
+      const finalSum = (afterSumRes?.ok ? afterSumRes.result : data) as DebugSummary;
+      setSummary(finalSum);
+      const errors = finalSum.errors ?? [];
+      const failedRequests = finalSum.failedRequests ?? [];
+      setQaResult({
+        title: finalSum.title || data.title || "현재 탭",
+        url: finalSum.url || data.url || "",
+        beforeImg: data.beforeImg || "",
+        afterImg: data.afterImg || "",
+        errors,
+        failedRequests,
+        playbookSummary,
+        passed: pbOk && errors.length === 0 && failedRequests.length === 0,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <section className="qa-loop-panel" aria-label="개발 · QA 라이브 디버깅 루프">
+      <div className="section-heading">
+        <h3>개발 · QA 라이브 디버깅 루프</h3>
+        <button type="button" className="quiet" onClick={() => void refresh()}>새로 고침</button>
+      </div>
+      <p className="muted">
+        기존 보안 경계(요청/응답 헤더·본문 비수집)를 유지한 채 작업 탭의 콘솔 에러와 4xx/5xx 실패 요청을 수집하고 수정 후 회귀를 검증합니다.
+      </p>
+      {error && <p className="error" role="alert">{error}</p>}
+
+      {summary && (
+        <div className="qa-summary-card">
+          <p>
+            <strong>에러 {summary.errors.length}건</strong> · <strong>실패 요청 {summary.failedRequests.length}건</strong>
+            {!summary.attached && <span className="muted"> (디버거 미연결 — 설정에서 고급 기능+신뢰 입력을 켜면 실시간 수집됩니다)</span>}
+          </p>
+          <div className="domain-card-actions">
+            <button type="button" onClick={() => onAttachToChat(formatErrorLogContext(summary))}>@에러로그 첨부</button>
+            <button type="button" onClick={() => onAttachToChat(formatFailedRequestsContext(summary))}>@실패요청 첨부</button>
+          </div>
+        </div>
+      )}
+
+      <div className="auto-form-stack">
+        <label>
+          새로고침 후 재실행할 검증 플레이북 (선택)
+          <select value={playbookId} onChange={e => setPlaybookId(e.target.value)}>
+            <option value="">플레이북 없이 새로고침 + 에러 0건 확인만</option>
+            {playbooks.map(pb => (
+              <option key={pb.id} value={pb.id}>{pb.name}</option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="primary" disabled={running} onClick={() => void runQaLoop()}>
+          {running ? "QA 재검증 실행 중…" : "수정 후 QA 재검증 실행"}
+        </button>
+      </div>
+
+      {qaResult && (
+        <div className="qa-result-box">
+          <p className={qaResult.passed ? "notice" : "error"} role="status">
+            {qaResult.passed ? "PASS · 콘솔 에러 및 실패 요청 0건" : `FAIL · 에러 ${qaResult.errors.length}건, 실패 요청 ${qaResult.failedRequests.length}건`}
+            {qaResult.playbookSummary ? ` · ${qaResult.playbookSummary}` : ""}
+          </p>
+          {qaResult.beforeImg && qaResult.afterImg && (
+            <ScreenshotCompareWidget
+              title="수정 전 / 후 화면 비교"
+              before={{ src: qaResult.beforeImg, label: "수정 전" }}
+              after={{ src: qaResult.afterImg, label: "수정 후" }}
+            />
+          )}
+          <div className="domain-card-actions">
+            <button type="button" onClick={() => downloadFile("qa-bug-report.md", buildBugReportMarkdown(qaResult), "text/markdown;charset=utf-8")}>
+              버그 리포트 MD
+            </button>
+            <button type="button" onClick={() => downloadFile("qa-bug-report.html", buildBugReportHtml(qaResult), "text/html;charset=utf-8")}>
+              버그 리포트 HTML
+            </button>
+            <button type="button" onClick={() => onAttachToChat(buildBugReportMarkdown(qaResult))}>
+              대화에 분석 요청
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

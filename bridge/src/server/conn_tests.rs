@@ -142,6 +142,28 @@ fn harness_control_is_extension_only() {
     assert!(!Role::Extension.allows("agent.exec"));
 }
 
+#[test]
+fn automation_methods_are_extension_only_and_denied_for_mcp() {
+    for method in [
+        "playbook.list",
+        "playbook.save",
+        "playbook.run",
+        "sitenote.save",
+        "schedule.save",
+        "watch.save",
+        "inbox.list",
+        "audit.list",
+        "handoff.report",
+        "batch.parseFile",
+        "batch.exportWorkdir",
+        "batch.readUploadFile",
+    ] {
+        assert!(Role::Extension.allows(method), "{method}");
+        assert!(!Role::Mcp.allows(method), "{method}");
+    }
+    assert!(!Role::Extension.allows("batch.execShell"));
+}
+
 #[tokio::test]
 async fn expired_agent_cannot_reuse_a_panel_request_or_start_an_unrelated_operation() {
     let home = tempfile::tempdir().unwrap();

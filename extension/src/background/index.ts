@@ -26,6 +26,9 @@ import { PENDING_CONTEXT_ACTION_KEY, handleContextMenuClick, registerContextMenu
 import { extractMultiTabContext, type MultiTabListEntry } from './multi-tab';
 import { applyBadge, badgeFor } from './badge';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
+import { notifyAutomationEvent, registerNotificationClickHandler } from './notifications';
+import { WATCH_ALARM_PREFIX, evaluateWatchCondition, loadWatchBaseline, saveWatchBaseline, syncWatchAlarms, type StoredWatch, type WatchCondition } from './page-watch';
+import type { RecordedEvent } from '../content/recorder';
 
 // Trusted input (off by default): the debugger is attached only to this browser's operation tabs.
 // Console and network records follow each attachment (advanced features only) and end with it.
@@ -119,10 +122,29 @@ const conn = new BridgeConnection({
   clearTimer: (id) => clearTimeout(id),
   onRequest: (req) => handleBridgeRequest(req),
   onDisconnect: () => handleBridgeRequest.disconnect(),
-  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; for (const queued of pendingTabEvents.splice(0)) conn.sendEvent(queued.event, queued.data); void requests.resume().catch(() => {}); reportTools(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
+  onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; for (const queued of pendingTabEvents.splice(0)) conn.sendEvent(queued.event, queued.data); void requests.resume().catch(() => {}); reportTools(); syncAllWatches(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
   extensionVersion: chrome.runtime.getManifest().version,
   reload: () => chrome.runtime.reload(),
   onEvent: (event, data) => {
+    if (event === "automation.event" && data && typeof data === "object") {
+      const ev = data as Record<string, unknown>;
+      const kind = String(ev.kind ?? "");
+      if (kind === "handoff.paused" && ev.handoff && typeof ev.handoff === "object") {
+        const h = ev.handoff as { id?: string; title?: string; detail?: string; tabId?: number; url?: string };
+        void notifyAutomationEvent({
+          id: `handoff-${h.id ?? Date.now()}`,
+          title: h.title || "AgentBrowser 자동 일시정지 — 확인 필요",
+          message: h.detail || "Chrome 탭에서 직접 확인 후 이어서 진행하세요.",
+          target: { tabId: h.tabId, url: h.url },
+        });
+      } else if (kind === "schedule.ran") {
+        void notifyAutomationEvent({
+          id: `sched-${String(ev.jobId ?? Date.now())}`,
+          title: `예약 실행 완료 · ${String(ev.name ?? "")}`,
+          message: String(ev.summary ?? "예약 작업이 실행되었습니다."),
+        });
+      }
+    }
     if (event === "status.changed") {
       const next = statusOperations(data), { ended, moved } = operationChanges(liveOperations, next);
       // Each operation keeps its own screenshots and dialogs; only an ended or retargeted one loses them.
@@ -147,6 +169,120 @@ const requests=panelRequests((method,params)=>conn.request(method,params),()=>ch
     : chrome.storage.session.remove("panelRequestAttention");
   void write.catch(()=>{previousAttention=undefined;});
 });
+const AUTOMATION_BRIDGE_METHODS = new Set([
+  "playbook.list", "playbook.get", "playbook.save", "playbook.delete", "playbook.match",
+  "playbook.exportSkill", "playbook.importSkill", "playbook.run",
+  "sitenote.list", "sitenote.save", "sitenote.delete", "sitenote.match",
+  "schedule.list", "schedule.save", "schedule.delete", "schedule.toggle", "schedule.runNow",
+  "watch.list", "watch.save", "watch.delete", "watch.reportChange",
+  "inbox.list", "inbox.markRead",
+  "audit.list", "audit.get", "audit.record",
+  "handoff.list", "handoff.report", "handoff.resolve",
+  "batch.parseFile", "batch.parseInline", "batch.list", "batch.get", "batch.create",
+  "batch.delete", "batch.runNext", "batch.control", "batch.exportFailedCsv",
+  "batch.exportWorkdir", "batch.handoffDownload", "batch.readUploadFile",
+]);
+const RECORDER_STATE_KEY = "liveRecorderState";
+type RecorderSessionState = { active: boolean; tabId: number | null; startedAt: number; events: RecordedEvent[] };
+
+async function readRecorderState(): Promise<RecorderSessionState> {
+  const raw = (await chrome.storage.session.get(RECORDER_STATE_KEY).catch(() => ({}))) as Record<string, unknown>;
+  const saved = raw[RECORDER_STATE_KEY] as RecorderSessionState | undefined;
+  return saved && typeof saved === "object"
+    ? { active: saved.active === true, tabId: typeof saved.tabId === "number" ? saved.tabId : null, startedAt: Number(saved.startedAt) || 0, events: Array.isArray(saved.events) ? saved.events : [] }
+    : { active: false, tabId: null, startedAt: 0, events: [] };
+}
+
+async function writeRecorderState(next: RecorderSessionState): Promise<void> {
+  await chrome.storage.session.set({ [RECORDER_STATE_KEY]: next }).catch(() => {});
+  void chrome.runtime.sendMessage({ kind: "recorder-updated", state: next }).catch(() => {});
+}
+
+async function captureWatchSnapshot(tabId: number) {
+  const [res] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      const clone = document.body?.cloneNode(true) as HTMLElement | null;
+      if (clone) {
+        for (const pw of clone.querySelectorAll('input[type="password"]')) pw.remove();
+      }
+      const rawText = clone?.innerText ?? document.body?.innerText ?? "";
+      const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 400);
+      const tables = [...document.querySelectorAll("table")].slice(0, 10).map(table => {
+        const trs = [...table.querySelectorAll("tr")];
+        const firstRow = trs[0];
+        const columns = firstRow
+          ? [...firstRow.querySelectorAll("th,td")].slice(0, 20).map(c => (c.textContent ?? "").trim().slice(0, 120))
+          : [];
+        const rows = trs.slice(1, 81).map(tr =>
+          [...tr.querySelectorAll("td,th")].slice(0, 20).map(c => (c.textContent ?? "").trim().slice(0, 200)),
+        );
+        return { columns, rows };
+      });
+      return { title: document.title, url: location.href, lines, tables };
+    },
+  });
+  return res?.result ?? null;
+}
+
+async function runZeroLlmPageWatch(watch: StoredWatch): Promise<{ triggered: boolean; summary: string }> {
+  if (!watch.url || !/^https?:\/\//i.test(watch.url)) return { triggered: false, summary: "지원하지 않는 URL" };
+  const tab = await chrome.tabs.create({ url: watch.url, active: false });
+  if (!tab.id) return { triggered: false, summary: "백그라운드 탭 생성 실패" };
+  const tabId = tab.id;
+  try {
+    // Wait up to 12 seconds for tab load completion.
+    await new Promise<void>(resolve => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(onUpd); clearTimeout(t); resolve(); } };
+      const onUpd = (id: number, info: chrome.tabs.OnUpdatedInfo) => { if (id === tabId && info.status === "complete") finish(); };
+      const t = setTimeout(finish, 12_000);
+      chrome.tabs.onUpdated.addListener(onUpd);
+    });
+    const captured = await captureWatchSnapshot(tabId);
+    if (!captured) return { triggered: false, summary: "스냅샷 캡처 실패" };
+    const current = { id: watch.id, tabId, url: captured.url, title: captured.title, capturedAt: Date.now(), persistent: true, lines: captured.lines, tables: captured.tables };
+    const prev = await loadWatchBaseline(watch.id);
+    await saveWatchBaseline(watch.id, current);
+    if (!prev) return { triggered: false, summary: "초기 기준 스냅샷 저장됨" };
+    const condition: WatchCondition = watch.condition ?? { kind: "any_change" };
+    const result = evaluateWatchCondition(prev, current, condition);
+    if (result.triggered && lastStatus.state === "connected") {
+      await conn.request("watch.reportChange", { id: watch.id, summary: result.summary, diff: result.diff }).catch(() => {});
+      void notifyAutomationEvent({
+        id: `watch-${watch.id}-${Date.now()}`,
+        title: `페이지 변화 감지 · ${watch.name}`,
+        message: result.summary,
+        target: { url: watch.url },
+      });
+    }
+    return { triggered: result.triggered, summary: result.summary };
+  } finally {
+    await chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
+registerNotificationClickHandler();
+
+const syncAllWatches = () => {
+  if (lastStatus.state !== "connected") return;
+  void conn.request("watch.list", {}).then((res: unknown) => {
+    const watches = ((res as { watches?: StoredWatch[] } | null)?.watches) ?? [];
+    return syncWatchAlarms(watches);
+  }).catch(() => {});
+};
+
+chrome.alarms?.onAlarm?.addListener(alarm => {
+  if (!alarm.name.startsWith(WATCH_ALARM_PREFIX)) return;
+  const watchId = alarm.name.slice(WATCH_ALARM_PREFIX.length);
+  if (lastStatus.state !== "connected") return;
+  void conn.request("watch.list", {}).then((res: unknown) => {
+    const watches = ((res as { watches?: StoredWatch[] } | null)?.watches) ?? [];
+    const target = watches.find(w => w.id === watchId && w.enabled);
+    if (target) return runZeroLlmPageWatch(target);
+  }).catch(() => {});
+});
+
 chrome.runtime.onStartup.addListener(() => { registerContextMenus(); void ready.then(() => conn.ensure()); });
 chrome.runtime.onInstalled.addListener(() => {
   void chrome.alarms.create("bridge-keepalive", { periodInMinutes: 1 });
@@ -434,11 +570,109 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })().catch(error => sendResponse({ ok: false, error: { code: "UNSUPPORTED_PAGE", message: error instanceof Error ? error.message : "페이지 참조를 읽지 못했습니다.", retry: "never" } }));
     return true;
   }
-  if (msg?.kind === "bridge" && ["status.get", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.discover", "profile.save", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run", "settings.get", "settings.set",
+  if (msg?.kind === "recorder-event" && msg.event) {
+    void (async () => {
+      const st = await readRecorderState();
+      if (!st.active) return;
+      if (st.tabId !== null && sender.tab?.id !== undefined && sender.tab.id !== st.tabId) return;
+      const ev = msg.event as RecordedEvent;
+      const events = [...st.events];
+      const last = events.at(-1);
+      if (last && ev.kind === "fill" && last.kind === "fill" && ev.fieldKey && last.fieldKey === ev.fieldKey && last.url === ev.url) {
+        events[events.length - 1] = ev;
+      } else {
+        events.push(ev);
+        if (events.length > 200) events.shift();
+      }
+      await writeRecorderState({ ...st, events });
+    })();
+    return;
+  }
+  if (msg?.kind === "recorder-start") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) throw new Error("일반 HTTP(S) 탭에서만 시연 녹화를 시작할 수 있습니다.");
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+      await chrome.tabs.sendMessage(tab.id, { kind: "recorder-start" });
+      const next: RecorderSessionState = { active: true, tabId: tab.id, startedAt: Date.now(), events: [] };
+      await writeRecorderState(next);
+      sendResponse({ ok: true, result: next });
+    })().catch(e => sendResponse({ ok: false, error: { message: e instanceof Error ? e.message : "녹화를 시작하지 못했습니다." } }));
+    return true;
+  }
+  if (msg?.kind === "recorder-stop") {
+    void (async () => {
+      const st = await readRecorderState();
+      if (st.tabId) await chrome.tabs.sendMessage(st.tabId, { kind: "recorder-stop" }).catch(() => {});
+      const next: RecorderSessionState = { ...st, active: false };
+      await writeRecorderState(next);
+      sendResponse({ ok: true, result: next });
+    })().catch(e => sendResponse({ ok: false, error: { message: e instanceof Error ? e.message : "녹화를 중지하지 못했습니다." } }));
+    return true;
+  }
+  if (msg?.kind === "recorder-status") {
+    void readRecorderState().then(st => sendResponse({ ok: true, result: st }));
+    return true;
+  }
+  if (msg?.kind === "watch-check-now" && msg.watch) {
+    void runZeroLlmPageWatch(msg.watch as StoredWatch)
+      .then(result => sendResponse({ ok: true, result }))
+      .catch(e => sendResponse({ ok: false, error: { message: e instanceof Error ? e.message : "감시 확인 실패" } }));
+    return true;
+  }
+  if (msg?.kind === "hitl-check") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) { sendResponse({ ok: true, result: { signal: null } }); return; }
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+      const res = await chrome.tabs.sendMessage(tab.id, { kind: "hitl-check", expectedUrl: msg.expectedUrl }).catch(() => ({ signal: null }));
+      sendResponse({ ok: true, result: { tabId: tab.id, url: tab.url, signal: res?.signal ?? null } });
+    })();
+    return true;
+  }
+  if (msg?.kind === "debug-summary") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id) { sendResponse({ ok: true, result: { tabId: null, attached: false, errors: [], failedRequests: [], totalConsole: 0, totalNetwork: 0 } }); return; }
+      const summary = debugRecords.summarize(tab.id);
+      sendResponse({ ok: true, result: { tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "", ...summary } });
+    })();
+    return true;
+  }
+  if (msg?.kind === "qa-reload-capture") {
+    void (async () => {
+      const tab = typeof msg.tabId === "number" && msg.tabId > 0
+        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
+        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) throw new Error("일반 HTTP(S) 탭에서만 QA 재검증을 실행할 수 있습니다.");
+      const beforeImg = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }).catch(() => "");
+      await chrome.tabs.reload(tab.id);
+      await new Promise<void>(resolve => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(onUpd); clearTimeout(t); resolve(); } };
+        const onUpd = (id: number, info: chrome.tabs.OnUpdatedInfo) => { if (id === tab.id && info.status === "complete") finish(); };
+        const t = setTimeout(finish, 12_000);
+        chrome.tabs.onUpdated.addListener(onUpd);
+      });
+      await new Promise(r => setTimeout(r, 400));
+      const afterImg = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }).catch(() => "");
+      const summary = debugRecords.summarize(tab.id);
+      sendResponse({ ok: true, result: { tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "", beforeImg, afterImg, ...summary } });
+    })().catch(e => sendResponse({ ok: false, error: { message: e instanceof Error ? e.message : "QA 재검증 실패" } }));
+    return true;
+  }
+  if (msg?.kind === "bridge" && (["status.get", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.discover", "profile.save", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run", "settings.get", "settings.set",
     "agent.catalog", "agent.sessions", "agent.create", "agent.rename", "agent.remove", "agent.select",
-    "agent.messages", "agent.send", "agent.cancel", "agent.events", "agent.state", "agent.reply"].includes(msg.method)) {
+    "agent.messages", "agent.send", "agent.cancel", "agent.events", "agent.state", "agent.reply"].includes(msg.method) || AUTOMATION_BRIDGE_METHODS.has(msg.method))) {
     const work=()=>conn.request(msg.method, msg.params ?? {}).then(async r => {
       if((msg.method==='profile.delete'||msg.method==='runtime.stop')&&typeof msg.params?.profileId==='string')await requests.removeProfile(msg.params.profileId);
+      if (msg.method === "watch.save" || msg.method === "watch.delete") syncAllWatches();
       return r;
     });
     const profileId=msg.method==='profile.save'?msg.params?.profile?.id:msg.params?.profileId;
@@ -452,8 +686,20 @@ chrome.tabs.onRemoved.addListener((tabId) => { emitTabEvent("tab.closed", { tabI
 // Chrome swaps a tab for a new id when it unloads it to save memory; the Bridge moves the operation along.
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => { emitTabEvent("tab.replaced", { removedTabId, addedTabId }); });
 // A navigation replaces the document and its marker; put it back on a tab that is still marked.
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionQualifiers }) => {
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionQualifiers }) => {
   if (frameId !== 0) return;
+  if (url && /^https?:\/\//i.test(url)) {
+    void readRecorderState().then(async st => {
+      if (!st.active || st.tabId !== tabId) return;
+      const last = st.events.at(-1);
+      if (!last || last.url !== url) {
+        const events = [...st.events, { at: Date.now(), kind: "navigate" as const, url }].slice(-200);
+        await writeRecorderState({ ...st, events });
+      }
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] }).catch(() => {});
+      await chrome.tabs.sendMessage(tabId, { kind: "recorder-start" }).catch(() => {});
+    }).catch(() => {});
+  }
   if (marked === null || !shouldRemark(tabId, frameId, marked)) {
     if (marked === null) refreshMarkers();
     // A page restored from the back/forward cache still shows the marker it had when it was left.

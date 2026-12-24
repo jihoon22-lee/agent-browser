@@ -1,0 +1,493 @@
+//! Structured playbooks, URL pattern matching, variable substitution, and bidirectional SKILL.md.
+use super::store::{invalid, truncate_utf8, validate_id};
+use crate::rpc::RpcError;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub const MAX_PLAYBOOK_STEPS: usize = 100;
+pub const MAX_PLAYBOOK_VARS: usize = 50;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookVariable {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub default_value: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub sensitive: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookStep {
+    #[serde(default)]
+    pub id: String,
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default)]
+    pub high_risk: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playbook {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub start_url: String,
+    #[serde(default)]
+    pub url_patterns: Vec<String>,
+    #[serde(default)]
+    pub variables: Vec<PlaybookVariable>,
+    #[serde(default)]
+    pub steps: Vec<PlaybookStep>,
+    #[serde(default)]
+    pub markdown: String,
+    #[serde(default)]
+    pub allow_unattended_write: bool,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedUrl<'a> {
+    scheme: String,
+    host_port: String,
+    path: &'a str,
+}
+
+fn parse_http_url(raw: &str) -> Option<ParsedUrl<'_>> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else if let Some(r) = trimmed.get(..8)
+        && r.eq_ignore_ascii_case("https://")
+    {
+        ("https", &trimmed[8..])
+    } else if let Some(r) = trimmed.get(..7)
+        && r.eq_ignore_ascii_case("http://")
+    {
+        ("http", &trimmed[7..])
+    } else {
+        return None;
+    };
+    let no_frag = rest.split('#').next().unwrap_or(rest);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    let (authority, path) = match no_query.find('/') {
+        Some(idx) => (&no_query[..idx], &no_query[idx..]),
+        None => (no_query, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.contains('*') {
+        return None;
+    }
+    let host_port = authority.to_ascii_lowercase();
+    Some(ParsedUrl {
+        scheme: scheme.to_string(),
+        host_port,
+        path,
+    })
+}
+
+pub fn url_origin(raw: &str) -> Option<String> {
+    let parsed = parse_http_url(raw)?;
+    Some(format!("{}://{}", parsed.scheme, parsed.host_port))
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Strictly matches scheme + host[:port] first, then glob-matches the path (or whole origin when no path given).
+pub fn matches_url_pattern(url: &str, pattern: &str) -> bool {
+    let Some(u) = parse_http_url(url) else {
+        return false;
+    };
+    let trimmed = pattern.trim();
+    let Some(p) = parse_http_url(trimmed) else {
+        return false;
+    };
+    if u.scheme != p.scheme || u.host_port != p.host_port {
+        return false;
+    }
+    // Origin-only pattern (e.g. "https://erp.example.com" or "https://erp.example.com/") matches any path.
+    let raw_after_scheme = trimmed.split("://").nth(1).unwrap_or("");
+    if !raw_after_scheme.contains('/') || p.path == "/" || p.path == "/*" {
+        return true;
+    }
+    glob_match(p.path, u.path)
+}
+
+pub fn is_sensitive_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "otp",
+        "pin",
+        "cvv",
+        "cvc",
+        "passcode",
+        "비밀번호",
+        "패스워드",
+        "인증번호",
+        "인증코드",
+        "보안코드",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+/// Replaces `{{var}}` placeholders using `values`. Returns rendered text and any unresolved names.
+pub fn substitute_text(template: &str, values: &BTreeMap<String, String>) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(template.len());
+    let mut missing = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return (out, missing);
+        };
+        let key = after[..end].trim();
+        if !key.is_empty()
+            && let Some(val) = values.get(key)
+        {
+            out.push_str(val);
+        } else {
+            if !key.is_empty() && !missing.iter().any(|m| m == key) {
+                missing.push(key.to_string());
+            }
+            out.push_str(&rest[start..start + 2 + end + 2]);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    (out, missing)
+}
+
+/// Classifies a step for unattended execution safety. Returns `Some("payment")` or `Some("unapproved_write")`.
+pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
+    let tool = step.tool.trim().trim_start_matches("browser_");
+    let target = step.find.as_deref().unwrap_or("").to_ascii_lowercase();
+    let note = step.note.as_deref().unwrap_or("").to_ascii_lowercase();
+    let combined = format!("{target} {note}");
+
+    let is_payment = [
+        "결제",
+        "송금",
+        "이체",
+        "주문 확정",
+        "구매 확정",
+        "pay now",
+        "checkout",
+        "purchase",
+        "place order",
+        "wire transfer",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw));
+    if is_payment && matches!(tool, "click" | "press") {
+        return Some("payment");
+    }
+
+    if step.high_risk {
+        return Some("unapproved_write");
+    }
+
+    if matches!(tool, "click" | "press") {
+        let risky = [
+            "제출",
+            "삭제",
+            "제거",
+            "승인",
+            "발송",
+            "전송",
+            "확정",
+            "등록 완료",
+            "submit",
+            "delete",
+            "remove",
+            "approve",
+            "send",
+            "confirm",
+            "publish",
+            "transfer",
+        ]
+        .iter()
+        .any(|kw| combined.contains(kw));
+        if risky {
+            return Some("unapproved_write");
+        }
+    }
+    None
+}
+
+pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcError> {
+    pb.id = validate_id(&pb.id)?.to_string();
+    pb.name = truncate_utf8(pb.name.trim(), 160).to_string();
+    if pb.name.is_empty() {
+        return Err(invalid("playbook name is required"));
+    }
+    pb.description = truncate_utf8(pb.description.trim(), 600).to_string();
+    pb.start_url = truncate_utf8(pb.start_url.trim(), 2000).to_string();
+    pb.url_patterns = pb
+        .url_patterns
+        .into_iter()
+        .map(|p| truncate_utf8(p.trim(), 500).to_string())
+        .filter(|p| !p.is_empty())
+        .take(20)
+        .collect();
+    if pb.url_patterns.is_empty()
+        && let Some(origin) = url_origin(&pb.start_url)
+    {
+        pb.url_patterns.push(origin);
+    }
+    pb.variables.truncate(MAX_PLAYBOOK_VARS);
+    for var in &mut pb.variables {
+        var.name = truncate_utf8(var.name.trim(), 64).to_string();
+        var.label = truncate_utf8(var.label.trim(), 120).to_string();
+        if is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
+            var.sensitive = true;
+        }
+        if var.sensitive {
+            // Never persist raw password/OTP defaults on disk.
+            var.default_value.clear();
+        } else {
+            var.default_value = truncate_utf8(&var.default_value, 1000).to_string();
+        }
+    }
+    pb.steps.truncate(MAX_PLAYBOOK_STEPS);
+    for (idx, step) in pb.steps.iter_mut().enumerate() {
+        if step.id.trim().is_empty() {
+            step.id = format!("step-{}", idx + 1);
+        }
+        step.tool = step.tool.trim().trim_start_matches("browser_").to_string();
+        if step.find.as_deref().is_some_and(is_sensitive_name)
+            && step
+                .text
+                .as_deref()
+                .is_some_and(|t| !t.trim().starts_with("{{"))
+        {
+            step.text = Some("{{비밀번호}}".into());
+        }
+        if is_high_risk_step(step).is_some() {
+            step.high_risk = true;
+        }
+    }
+    pb.markdown = truncate_utf8(&pb.markdown, 16_000).to_string();
+    if pb.created_at == 0 {
+        pb.created_at = now_ms;
+    }
+    pb.updated_at = now_ms;
+    Ok(pb)
+}
+
+const PLAYBOOK_FENCE_START: &str = "```agent-browser-playbook";
+
+/// Exports a playbook to portable `SKILL.md` (compatible with OpenCode, Pi, and OMP) with an
+/// embedded structured metadata block for lossless re-import.
+pub fn to_skill_markdown(pb: &Playbook) -> String {
+    let mut lines = Vec::new();
+    lines.push("---".to_string());
+    lines.push(format!("name: {}", pb.id));
+    lines.push(format!(
+        "description: {}",
+        pb.description.replace(['\r', '\n'], " ")
+    ));
+    if !pb.start_url.is_empty() {
+        lines.push(format!("startUrl: {}", pb.start_url));
+    }
+    lines.push("---".to_string());
+    lines.push(String::new());
+    lines.push(format!("# {}", pb.name));
+    if !pb.description.is_empty() {
+        lines.push(String::new());
+        lines.push(pb.description.clone());
+    }
+    if !pb.variables.is_empty() {
+        lines.push(String::new());
+        lines.push("## 변수".to_string());
+        for var in &pb.variables {
+            let tag = if var.sensitive {
+                " (민감·실행 시 입력)"
+            } else if var.required {
+                " (필수)"
+            } else {
+                ""
+            };
+            lines.push(format!("- `{{{{{}}}}}`: {}{}", var.name, var.label, tag));
+        }
+    }
+    lines.push(String::new());
+    lines.push("## 단계".to_string());
+    if !pb.steps.is_empty() {
+        for (idx, step) in pb.steps.iter().enumerate() {
+            let target = step.find.as_deref().unwrap_or("");
+            let detail = match step.tool.as_str() {
+                "navigate" => format!("페이지 이동: {}", step.url.as_deref().unwrap_or("")),
+                "fill" => format!("'{}' 입력: {}", target, step.text.as_deref().unwrap_or("")),
+                "click" => format!("'{}' 클릭", target),
+                "select" => format!(
+                    "'{}' 선택: {}",
+                    target,
+                    step.option
+                        .as_deref()
+                        .unwrap_or(if step.checked == Some(false) {
+                            "해제"
+                        } else {
+                            "체크"
+                        })
+                ),
+                "press" => format!("{} 키 입력", step.key.as_deref().unwrap_or("Enter")),
+                "extract" => format!("{} 추출", step.kind.as_deref().unwrap_or("table")),
+                other => format!("{other} {target}").trim().to_string(),
+            };
+            lines.push(format!("{}. {}", idx + 1, detail));
+        }
+    } else if !pb.markdown.trim().is_empty() {
+        lines.push(pb.markdown.clone());
+    }
+    lines.push(String::new());
+    lines.push(PLAYBOOK_FENCE_START.to_string());
+    if let Ok(json) = serde_json::to_string_pretty(pb) {
+        lines.push(json);
+    }
+    lines.push("```".to_string());
+    lines.join("\n")
+}
+
+/// Imports a playbook from `SKILL.md`. Prefers the embedded `agent-browser-playbook` JSON block,
+/// and falls back to parsing YAML frontmatter + Markdown prose when importing an external skill.
+pub fn from_skill_markdown(md: &str) -> Result<Playbook, RpcError> {
+    if let Some(start) = md.find(PLAYBOOK_FENCE_START) {
+        let after = &md[start + PLAYBOOK_FENCE_START.len()..];
+        let body = after.trim_start_matches(['\r', '\n']);
+        if let Some(end) = body.find("\n```") {
+            let raw_json = body[..end].trim();
+            if let Ok(pb) = serde_json::from_str::<Playbook>(raw_json) {
+                return Ok(pb);
+            }
+        }
+    }
+    // Fallback: parse YAML frontmatter + markdown body.
+    let mut id = String::new();
+    let mut description = String::new();
+    let mut start_url = String::new();
+    let mut body = md.trim();
+    if let Some(rest) = body.strip_prefix("---")
+        && let Some(end) = rest.find("\n---")
+    {
+        let fm = &rest[..end];
+        for line in fm.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim();
+                let val = v.trim().trim_matches('"').trim_matches('\'');
+                match key {
+                    "name" => id = val.to_string(),
+                    "description" => description = val.to_string(),
+                    "startUrl" | "start_url" => start_url = val.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        body = rest[end + 4..].trim();
+    }
+    let title = body
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("# ").map(str::trim))
+        .unwrap_or("");
+    let slug: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let final_id = if slug.trim_matches('-').is_empty() {
+        format!("skill-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+    } else {
+        slug.trim_matches('-').to_string()
+    };
+    let url_patterns = url_origin(&start_url).into_iter().collect();
+    Ok(Playbook {
+        id: final_id.clone(),
+        name: if !title.is_empty() {
+            title.to_string()
+        } else {
+            final_id
+        },
+        description,
+        start_url,
+        url_patterns,
+        variables: Vec::new(),
+        steps: Vec::new(),
+        markdown: body.to_string(),
+        allow_unattended_write: false,
+        created_at: 0,
+        updated_at: 0,
+    })
+}

@@ -4,18 +4,33 @@ import { A2uiCard, type A2uiActionEvent, type A2uiActionResult } from "../sidepa
 import { SafeMarkdown } from "../sidepanel/SafeMarkdown";
 import { canvasStorageKey, type CanvasSurfacePayload } from "../sidepanel/a2ui/surface-store";
 import { SparkleIcon } from "../sidepanel/Icons";
+import { AuditReplayView } from "./AuditReplayView";
+import { BatchRunnerView } from "./BatchRunnerView";
 
 function PlainCanvasMarkdown({ markdown }: { markdown: string }) {
   return <SafeMarkdown text={markdown} />;
 }
 
-export function CanvasApp({ canvasId }: { canvasId: string }) {
+export type CanvasMode = "surface" | "audit" | "batch";
+
+export function CanvasApp({
+  canvasId,
+  mode = "surface",
+  auditId = "",
+  batchId = "",
+}: {
+  canvasId: string;
+  mode?: CanvasMode;
+  auditId?: string;
+  batchId?: string;
+}) {
   useTheme();
   const [entry, setEntry] = useState<CanvasSurfacePayload | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(mode !== "surface");
   const [status, setStatus] = useState("");
 
   useEffect(() => {
+    if (mode !== "surface") return;
     let live = true;
     const key = canvasStorageKey(canvasId);
     const load = () => {
@@ -44,7 +59,7 @@ export function CanvasApp({ canvasId }: { canvasId: string }) {
       live = false;
       chrome.storage?.onChanged?.removeListener(changed);
     };
-  }, [canvasId]);
+  }, [canvasId, mode]);
 
   const relay = (actionKind: "a2ui" | "send" | "draft", extra: Record<string, unknown>) => {
     if (!entry || typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
@@ -66,18 +81,28 @@ export function CanvasApp({ canvasId }: { canvasId: string }) {
     return "sent";
   };
 
+  const headerTitle = mode === "audit"
+    ? "시각 감사 리플레이"
+    : mode === "batch"
+      ? "로컬 파일 · 웹 배치 러너"
+      : entry?.title || "AgentBrowser 캔버스";
+
   return (
     <main className="canvas-page">
       <header className="canvas-header">
         <div className="canvas-brand">
           <SparkleIcon size={16} />
-          <h1>{entry?.title || "AgentBrowser 캔버스"}</h1>
-          {entry?.surfaceId && <span className="a2ui-badge tone-ai">{entry.surfaceId}</span>}
+          <h1>{headerTitle}</h1>
+          {mode === "surface" && entry?.surfaceId && <span className="a2ui-badge tone-ai">{entry.surfaceId}</span>}
         </div>
         {status && <span className="canvas-status" role="status">{status}</span>}
       </header>
       <div className="canvas-content">
-        {!loaded ? (
+        {mode === "audit" ? (
+          <AuditReplayView auditId={auditId} />
+        ) : mode === "batch" ? (
+          <BatchRunnerView batchId={batchId} />
+        ) : !loaded ? (
           <p className="muted">캔버스를 불러오는 중…</p>
         ) : !entry ? (
           <section className="canvas-empty">

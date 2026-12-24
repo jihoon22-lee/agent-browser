@@ -1,0 +1,354 @@
+use agent_browser_bridge::automation::{
+    AutomationManager,
+    audit::{AuditRun, AuditStep, prune_audit_dir, redact_params, save_audit_run},
+    batch::{
+        BatchJob, BatchRow, BatchRowStatus, TabularData, copy_handoff_download_to_workdir,
+        export_failed_rows_csv, parse_csv, parse_json_tabular, parse_xlsx_bytes,
+        read_approved_upload_file, write_workdir_export,
+    },
+    handoff::{HandoffPause, HandoffReason},
+    is_extension_automation_method,
+    playbook::{Playbook, PlaybookStep, PlaybookVariable},
+    replay::plan_replay_segment,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+#[test]
+fn audit_redacts_secrets_and_enforces_count_age_and_byte_retention() {
+    let redacted = redact_params(&json!({
+        "find": "비밀번호",
+        "text": "TopSecret!",
+        "password": "abc",
+        "department": "platform"
+    }));
+    assert_eq!(redacted["text"], "[REDACTED]");
+    assert_eq!(redacted["password"], "[REDACTED]");
+    assert_eq!(redacted["department"], "platform");
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = 10_000_000_000u64;
+    // Save 4 runs: one expired by age, three fresh; prune with max_runs = 2.
+    for (idx, ts) in [
+        (1, now - 10 * 86_400_000),
+        (2, now - 3000),
+        (3, now - 2000),
+        (4, now - 1000),
+    ] {
+        save_audit_run(
+            dir.path(),
+            AuditRun {
+                id: format!("aud-{idx}"),
+                source: "playbook".into(),
+                title: format!("run {idx}"),
+                status: "ok".into(),
+                started_at: ts,
+                finished_at: ts,
+                steps: vec![AuditStep {
+                    index: 1,
+                    at_ms: ts,
+                    kind: "write".into(),
+                    tool: "fill".into(),
+                    target: "비밀번호".into(),
+                    outcome: "ok".into(),
+                    params_redacted: Some(json!({"find": "비밀번호", "text": "raw-secret"})),
+                    thumbnail_data_url: Some("https://evil.example/track.png".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            now,
+            10,
+            7 * 86_400_000,
+            10 * 1024 * 1024,
+        )
+        .unwrap();
+    }
+    // Expired run 1 must already be pruned; non-data-URL thumbnail stripped; password redacted.
+    assert!(!dir.path().join("aud-1.json").exists());
+    let run4_text = std::fs::read_to_string(dir.path().join("aud-4.json")).unwrap();
+    assert!(!run4_text.contains("raw-secret"));
+    assert!(!run4_text.contains("evil.example"));
+
+    // Prune down to max_runs = 2.
+    let removed = prune_audit_dir(dir.path(), now, 2, 7 * 86_400_000, 10 * 1024 * 1024).unwrap();
+    assert_eq!(removed, 1);
+    assert!(!dir.path().join("aud-2.json").exists());
+    assert!(dir.path().join("aud-3.json").exists());
+    assert!(dir.path().join("aud-4.json").exists());
+}
+
+#[test]
+fn replay_planner_pauses_before_unapproved_write_when_unattended() {
+    let pb = Playbook {
+        id: "pay-flow".into(),
+        name: "결제 흐름".into(),
+        variables: vec![PlaybookVariable {
+            name: "메모".into(),
+            label: "메모".into(),
+            default_value: String::new(),
+            required: true,
+            sensitive: false,
+        }],
+        steps: vec![
+            PlaybookStep {
+                id: "s1".into(),
+                tool: "fill".into(),
+                find: Some("메모".into()),
+                text: Some("{{메모}}".into()),
+                ..Default::default()
+            },
+            PlaybookStep {
+                id: "s2".into(),
+                tool: "click".into(),
+                find: Some("결제하기".into()),
+                high_risk: true,
+                ..Default::default()
+            },
+        ],
+        allow_unattended_write: false,
+        ..Default::default()
+    };
+
+    // Missing required variable fails before any browser command.
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+
+    let mut vars = BTreeMap::new();
+    vars.insert("메모".into(), "테스트".into());
+
+    // Unattended run prepares fill step and pauses right before payment click.
+    let planned = plan_replay_segment(&pb, &vars, 0, true, false).unwrap();
+    assert_eq!(planned.batch_steps.len(), 1);
+    assert_eq!(planned.blocked_at.as_ref().unwrap().0, 1);
+    assert_eq!(planned.blocked_at.as_ref().unwrap().1, "payment");
+
+    // Resuming with allow_write_once executes the paused step cleanly.
+    let resumed = plan_replay_segment(&pb, &vars, 1, true, true).unwrap();
+    assert_eq!(resumed.batch_steps.len(), 1);
+    assert!(resumed.blocked_at.is_none());
+}
+
+#[test]
+fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
+    let csv = "\u{feff}부서,메모,금액\r\n\"플랫폼,팀\",\"줄바꿈\n및 \"\"따옴표\"\"\",12000\r\n보안팀,정상,34000\r\n";
+    let parsed = parse_csv(csv).unwrap();
+    assert_eq!(parsed.columns, vec!["부서", "메모", "금액"]);
+    assert_eq!(parsed.rows.len(), 2);
+    assert_eq!(parsed.rows[0]["부서"], "플랫폼,팀");
+    assert_eq!(parsed.rows[0]["메모"], "줄바꿈\n및 \"따옴표\"");
+
+    let json_data = parse_json_tabular(r#"[{"a":"1","b":2},{"a":"3","b":4}]"#).unwrap();
+    assert_eq!(json_data.rows.len(), 2);
+    assert_eq!(json_data.rows[1]["b"], "4");
+
+    // Failed-rows CSV export keeps only failed rows.
+    let job = BatchJob {
+        id: "bat-1".into(),
+        name: "경비 배치".into(),
+        playbook_id: "expense".into(),
+        columns: vec!["부서".into(), "금액".into()],
+        rows: vec![
+            BatchRow {
+                index: 0,
+                values: BTreeMap::from([
+                    ("부서".into(), "A".into()),
+                    ("금액".into(), "100".into()),
+                ]),
+                status: BatchRowStatus::Succeeded,
+                ..Default::default()
+            },
+            BatchRow {
+                index: 1,
+                values: BTreeMap::from([
+                    ("부서".into(), "B".into()),
+                    ("금액".into(), "200".into()),
+                ]),
+                status: BatchRowStatus::Failed,
+                error: Some("요소 없음".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let failed_csv = export_failed_rows_csv(&job);
+    assert!(failed_csv.contains("B,200,2,요소 없음"));
+    assert!(!failed_csv.contains("A,100"));
+
+    // Workdir export enforces strict containment.
+    let workdir = tempfile::tempdir().unwrap();
+    let table = TabularData {
+        columns: vec!["name".into(), "score".into()],
+        rows: vec![BTreeMap::from([
+            ("name".into(), "alpha".into()),
+            ("score".into(), "99".into()),
+        ])],
+        ..Default::default()
+    };
+    assert!(write_workdir_export(workdir.path(), "../escape.csv", "csv", &table).is_err());
+    let exported = write_workdir_export(workdir.path(), "output/report.md", "md", &table).unwrap();
+    let md = std::fs::read_to_string(exported).unwrap();
+    assert!(md.contains("| name | score |"));
+    assert!(md.contains("| alpha | 99 |"));
+
+    // Bound download copy & approved upload file handoff.
+    let src_dir = tempfile::tempdir().unwrap();
+    let src_file = src_dir.path().join("invoice.pdf");
+    std::fs::write(&src_file, b"%PDF-1.7 sample").unwrap();
+    let copied =
+        copy_handoff_download_to_workdir(&src_file, workdir.path(), "invoice-q4.pdf").unwrap();
+    assert_eq!(std::fs::read(copied).unwrap(), b"%PDF-1.7 sample");
+
+    let (name, mime, data_url) = read_approved_upload_file(&src_file).unwrap();
+    assert_eq!(name, "invoice.pdf");
+    assert_eq!(mime, "application/pdf");
+    assert!(data_url.starts_with("data:application/pdf;base64,"));
+
+    // Handoff persistence & role check.
+    let mgr = AutomationManager::new(workdir.path().to_path_buf());
+    let pause = mgr
+        .record_handoff(HandoffPause {
+            id: String::new(),
+            reason: HandoffReason::Captcha2fa,
+            title: "2FA 필요".into(),
+            detail: "인증번호 입력 후 재개".into(),
+            operation_id: Some("op-1".into()),
+            tab_id: Some(7),
+            url: Some("https://erp.example/verify".into()),
+            playbook_id: None,
+            batch_id: None,
+            resume_step: Some(2),
+            created_at: 1000,
+            resolved: false,
+            resolved_at: None,
+        })
+        .unwrap();
+    assert!(!pause.resolved);
+    let resolved = mgr.resolve_handoff(&pause.id).unwrap().unwrap();
+    assert!(resolved.resolved);
+
+    assert!(is_extension_automation_method("playbook.run"));
+    assert!(is_extension_automation_method("batch.parseFile"));
+    assert!(!is_extension_automation_method("batch.execShell"));
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Builds a valid uncompressed ZIP (stored entries) so tests verify `calamine` on real OOXML `.xlsx` bytes.
+fn build_stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let offset = out.len() as u32;
+        let crc = crc32_ieee(data);
+        let len = data.len() as u32;
+        let nb = name.as_bytes();
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(nb);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn calamine_parses_real_ooxml_xlsx_bytes() {
+    let content_types = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+    let wb = br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Expenses" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+    let wb_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>부서</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>금액</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>플랫폼팀</t></is></c>
+      <c r="B2"><v>45000</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#
+        .as_bytes();
+    let xlsx = build_stored_zip(&[
+        ("[Content_Types].xml", content_types),
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/worksheets/sheet1.xml", sheet1),
+    ]);
+    let parsed = parse_xlsx_bytes(&xlsx, Some("Expenses")).unwrap();
+    assert_eq!(parsed.sheet.as_deref(), Some("Expenses"));
+    assert_eq!(parsed.columns, vec!["부서", "금액"]);
+    assert_eq!(parsed.rows.len(), 1);
+    assert_eq!(parsed.rows[0]["부서"], "플랫폼팀");
+    assert_eq!(parsed.rows[0]["금액"], "45000");
+}

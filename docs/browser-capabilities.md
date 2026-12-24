@@ -24,6 +24,7 @@ OpenCode·Pi·OMP 모두 기존 Chrome에서 같은 브라우저 도구를 사�
 | back/forward/reload/goto | browser_navigate. history는 정확히 한 항목 이동, 완료 관찰. 결과에 도착 페이지 snapshot 포함 | 이동 전 snapshot 불필요. 링크 클릭으로 인한 이동은 navigated:true로 성공 보고 |
 | 신뢰 입력(설정에서 켬) | 최상위 문서의 클릭·더블·오른쪽 클릭·마우스 올리기·끌어다 놓기·키 입력을 Chrome 디버거로 보냄. 고급 기능 off에서는 alert 확인·confirm 취소 후 결과 알림; on에서는 명시 응답 지원. 비활성 작업 탭 캡처 | 기본 꺼짐. 고급 기능 off의 하위 frame과 디버거를 쓸 수 없을 때는 일반 입력(`trusted:false`, 이유 포함). 작업이 끝나면 바로 분리. Control·Meta·Alt 조합은 전체 선택·실행 취소·다시 실행·굵게·기울임·Enter·Backspace·Home·End·화살표만 디버거로 보내고, 붙여넣기·탭 닫기 같은 그 밖의 조합은 일반 입력으로 보낸다. HTML5 끌어다 놓기 원본(draggable·이미지·링크)은 항상 일반 입력 |
 | 작업 탭 묶음(선택 권한) | 작업 탭을 "AgentBrowser" 탭 그룹으로 묶음 | 사용자가 이미 묶은 탭은 옮기지 않고, 직접 묶은 탭만 해제 |
+| 데스크톱 알림(선택 권한) | 예약 실행·Zero-LLM 페이지 감시·자동 인계 일시정지 시 Windows 데스크톱 토스트 알림 표시 및 클릭 이동 | 기본 미허용. 확장 설정에서 명시 클릭 시 `notifications` 선택 권한 요청. 미허용 시 배지와 실행 인박스만 사용 |
 | 작업 표시·넘겨받기 | 작업 탭 테두리, 클릭 대상 강조, 아이콘 상태(●·!·‖). 패널의 잠시 넘겨받기/이어서 진행 | 표시는 닫힌 shadow DOM·클릭 통과라 스냅샷·클릭 판정에 나타나지 않는다. 재개 뒤 첫 쓰기 전에는 새 스냅샷이 필요하다 |
 | 스냅샷 검색 | browser_snapshot {query}로 그 말이 들어간 본문 줄, 같은 행에 그 말이 있는 컨트롤, 이름·값·링크가 맞는 요소만 읽는다 | 결과의 ref는 일반 snapshot과 같다. 일치 없으면 `query-no-match`. 비밀번호 값은 검색하지 않는다 |
 | 변경분 읽기 | browser_snapshot {since: 앞선 snapshotId}로 그 뒤 추가·변경된 요소(새 ref), 사라진 요소(이전 ref), 추가·삭제된 본문 줄만 읽는다. 변하지 않은 요소의 ref는 그대로 쓴다 | 같은 operation·탭의 같은 문서만 비교한다. 이동·새로고침·만료(10분)·오래된 snapshot이면 전체 snapshot과 이유(`since.reason`)를 돌려준다. query와 함께 쓸 수 없다. 앞선 snapshot이 목록에 보여 주지 않았던 요소는 바뀌지 않았어도 added로 나온다. 다른 요소의 이름표 글자만 바뀐 것은 본문 줄로만 보인다 |
