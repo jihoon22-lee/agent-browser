@@ -212,6 +212,23 @@ impl ServerState {
         })
     }
 
+    pub(crate) fn abort_browser(
+        &self,
+        operation_id: Option<&str>,
+    ) -> (Vec<super::operation::AbortedOperation>, bool) {
+        let (aborted, cleared_requests) = self.ops.abort_user_with_requests(operation_id);
+        self.runtime.agents.cancel_ended(&self.ops);
+        // The closed operation's owner receives cancellation, never a later selection.
+        for op in &aborted {
+            self.registry.notify_for(
+                &op.client_id,
+                "browser.cancel",
+                json!({ "operationId": op.id, "generation": op.generation }),
+            );
+        }
+        (aborted, cleared_requests)
+    }
+
     pub fn broadcast_status(&self) {
         self.registry
             .broadcast(&Envelope::evt("status.changed", self.status()).to_text());
@@ -1394,16 +1411,7 @@ async fn extension_request(
         }
         "operation.abort" => {
             let operation_id = params.get("operationId").and_then(Value::as_str);
-            let (aborted, cleared_requests) = state.ops.abort_user_with_requests(operation_id);
-            state.runtime.agents.cancel_ended(&state.ops);
-            // The closed operation's owner receives cancellation, never a later selection.
-            for op in &aborted {
-                state.registry.notify_for(
-                    &op.client_id,
-                    "browser.cancel",
-                    json!({ "operationId": op.id, "generation": op.generation }),
-                );
-            }
+            let (aborted, cleared_requests) = state.abort_browser(operation_id);
             match aborted.first() {
                 Some(op) => {
                     state.broadcast_status();

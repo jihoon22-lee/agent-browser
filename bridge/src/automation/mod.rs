@@ -2,6 +2,8 @@
 //! watches, inbox, HITL handoffs, visual audit log, and local CSV/TSV/JSON/XLSX batch runner.
 pub mod audit;
 pub mod batch;
+mod batch_runner;
+mod batch_store;
 pub mod cron;
 pub mod handoff;
 pub mod playbook;
@@ -47,12 +49,14 @@ use store::{
 
 pub struct AutomationManager {
     home: PathBuf,
+    batches: batch_store::BatchStore,
     io_lock: Mutex<()>,
 }
 
 impl AutomationManager {
     pub fn new(home: PathBuf) -> Self {
         Self {
+            batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
             io_lock: Mutex::new(()),
         }
@@ -80,9 +84,6 @@ impl AutomationManager {
     fn audit_dir(&self) -> PathBuf {
         self.data_dir().join("audit")
     }
-    fn batches_dir(&self) -> PathBuf {
-        self.data_dir().join("batches")
-    }
     fn inbox_path(&self) -> PathBuf {
         self.data_dir().join("inbox.json")
     }
@@ -104,7 +105,10 @@ impl AutomationManager {
 
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_playbook(pb, now_ms())?;
+        let mut clean = sanitize_playbook(pb, now_ms())?;
+        if let Some(old) = self.get_playbook(&clean.id)? {
+            clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
+        }
         check_store_capacity(&self.playbooks_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.playbooks_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
@@ -357,49 +361,16 @@ impl AutomationManager {
 
     // --- Batch Jobs ---
     pub fn list_batches(&self) -> Result<Vec<BatchJob>, RpcError> {
-        let mut list: Vec<BatchJob> = list_json_dir(&self.batches_dir(), MAX_STORE_ITEMS)?;
-        list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-        Ok(list)
+        self.batches.list(Clone::clone)
     }
-
     pub fn get_batch(&self, id: &str) -> Result<Option<BatchJob>, RpcError> {
-        let id = validate_id(id)?;
-        read_json(&self.batches_dir().join(format!("{id}.json")))
+        self.batches.get(id, Clone::clone)
     }
-
     pub fn save_batch(&self, job: BatchJob) -> Result<BatchJob, RpcError> {
-        let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_batch_job(job, now_ms())?;
-        check_store_capacity(&self.batches_dir(), &clean.id, MAX_STORE_ITEMS)?;
-        let path = self.batches_dir().join(format!("{}.json", clean.id));
-        write_json_atomic(&path, &clean)?;
-        Ok(clean)
+        self.batches.save(sanitize_batch_job(job, now_ms())?)
     }
-
-    pub(crate) fn update_batch_if_exists<F, R>(
-        &self,
-        id: &str,
-        mutate: F,
-    ) -> Result<Option<(BatchJob, R)>, RpcError>
-    where
-        F: FnOnce(&mut BatchJob) -> R,
-    {
-        let _guard = self.io_lock.lock_or_recover();
-        let id = validate_id(id)?;
-        let path = self.batches_dir().join(format!("{id}.json"));
-        let Some(mut cur) = read_json::<BatchJob>(&path)? else {
-            return Ok(None);
-        };
-        let result = mutate(&mut cur);
-        cur.updated_at = now_ms();
-        write_json_atomic(&path, &cur)?;
-        Ok(Some((cur, result)))
-    }
-
     pub fn delete_batch(&self, id: &str) -> Result<bool, RpcError> {
-        let _guard = self.io_lock.lock_or_recover();
-        let id = validate_id(id)?;
-        delete_json_file(&self.batches_dir().join(format!("{id}.json")))
+        self.batches.delete(id)
     }
 }
 
@@ -468,6 +439,7 @@ pub fn is_extension_automation_method(method: &str) -> bool {
             | "handoff.list"
             | "handoff.report"
             | "handoff.resolve"
+            | "handoff.resume"
             | "batch.parseFile"
             | "batch.parseInline"
             | "batch.list"
@@ -546,48 +518,24 @@ pub async fn handle_rpc(
             ensure_selected_browser(state, client_id)?;
             let req: ReplayRequest = serde_json::from_value(params.clone())
                 .map_err(|e| invalid(format!("Invalid replay request: {e}")))?;
-            let batch_link = req.batch_id.clone().zip(req.batch_row_index);
-            let outcome = run_playbook_hybrid(state, req).await?;
-            // If this replay resumed a handoff-paused batch row, update that BatchJob row cleanly.
-            if let Some((bid, row_idx)) = batch_link {
-                let status_str = outcome.status.clone();
-                let summary_str = outcome.summary.clone();
-                let audit_id = outcome.audit_id.clone();
-                let _ = mgr.update_batch_if_exists(&bid, |job| {
-                    if let Some(row) = job.rows.get_mut(row_idx) {
-                        row.audit_id = audit_id.or(row.audit_id.take());
-                        match status_str.as_str() {
-                            "ok" => {
-                                row.status = BatchRowStatus::Succeeded;
-                                row.error = None;
-                            }
-                            "paused_handoff" => {
-                                row.status = BatchRowStatus::PausedHandoff;
-                                row.error = Some(summary_str);
-                                job.status = "paused".into();
-                            }
-                            _ => {
-                                row.status = BatchRowStatus::Failed;
-                                row.error = Some(summary_str);
-                            }
-                        }
-                    }
-                    if !job.rows.iter().any(|r| {
-                        matches!(
-                            r.status,
-                            BatchRowStatus::Pending
-                                | BatchRowStatus::Running
-                                | BatchRowStatus::PausedHandoff
-                        )
-                    }) && job.status != "cancelled"
-                    {
-                        job.status = "completed".into();
-                    }
-                });
+            if req.batch_id.is_some()
+                || req.batch_row_index.is_some()
+                || req.allow_write_once
+                || req.resume_from_step != 0
+            {
+                return Err(invalid("인계 ID를 사용해 대기 중인 단계를 재개하세요."));
             }
+            let outcome = run_playbook_hybrid(state, req).await?;
             serde_json::to_value(outcome).map_err(|e| invalid(e.to_string()))
         }
-
+        "handoff.resume" => {
+            ensure_selected_browser(state, client_id)?;
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| invalid("id is required"))?;
+            let outcome = handoff::resume(state, id).await?;
+            serde_json::to_value(outcome).map_err(|e| invalid(e.to_string()))
+        }
         "sitenote.list" => Ok(json!({ "notes": mgr.list_site_notes()? })),
         "sitenote.save" => {
             let note: SiteNote =
@@ -796,6 +744,13 @@ pub async fn handle_rpc(
             let pause: HandoffPause =
                 serde_json::from_value(params.get("handoff").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid handoff payload: {e}")))?;
+            if pause.playbook_id.is_some()
+                || pause.batch_id.is_some()
+                || pause.resuming
+                || pause.resume_step.is_some()
+            {
+                return Err(invalid("Use a playbook to create a resumable handoff."));
+            }
             let saved = mgr.record_handoff(pause)?;
             let item = mgr.push_inbox_item(
                 "handoff",
@@ -886,12 +841,14 @@ pub async fn handle_rpc(
             })?;
             Ok(json!({ "data": data }))
         }
-        "batch.list" => Ok(json!({ "batches": mgr.list_batches()? })),
+        "batch.list" => {
+            Ok(json!({ "batches": mgr.batches.list(|job|batch_store::view(job,params))? }))
+        }
         "batch.get" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "batch": mgr.get_batch(id)? }))
+            Ok(json!({ "batch": mgr.batches.get(id,|job|batch_store::view(job,params))? }))
         }
         "batch.create" => {
             let name = params["name"]
@@ -924,6 +881,7 @@ pub async fn handle_rpc(
                 })
                 .collect();
             let job = BatchJob {
+                revision: 0,
                 id: String::new(),
                 name: name.to_string(),
                 playbook_id: playbook_id.to_string(),
@@ -939,7 +897,7 @@ pub async fn handle_rpc(
                 updated_at: 0,
             };
             let saved = mgr.save_batch(job)?;
-            Ok(json!({ "batch": saved }))
+            Ok(json!({ "batch": batch_store::view(&saved,params) }))
         }
         "batch.delete" => {
             let id = params["id"]
@@ -948,217 +906,22 @@ pub async fn handle_rpc(
             Ok(json!({ "deleted": mgr.delete_batch(id)? }))
         }
         "batch.control" => {
+            ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let action = params["action"]
-                .as_str()
-                .ok_or_else(|| invalid("action is required"))?;
-            let mut op_to_abort: Option<String> = None;
-            let mut bad_action = false;
-            let saved = mgr
-                .update_batch_if_exists(id, |job| match action {
-                    "pause" => job.status = "paused".into(),
-                    "resume" => job.status = "running".into(),
-                    "cancel" => {
-                        job.status = "cancelled".into();
-                        op_to_abort = job.active_operation_id.take();
-                    }
-                    "retryFailed" => {
-                        for row in &mut job.rows {
-                            if matches!(
-                                row.status,
-                                BatchRowStatus::Failed
-                                    | BatchRowStatus::PausedHandoff
-                                    | BatchRowStatus::Running
-                            ) {
-                                row.status = BatchRowStatus::Pending;
-                                row.error = None;
-                            }
-                        }
-                        job.status = "idle".into();
-                    }
-                    _ => bad_action = true,
-                })?
-                .ok_or_else(|| invalid("Batch job not found"))?;
-            if bad_action {
-                return Err(invalid(format!("Unknown batch action: {action}")));
-            }
-            if let Some(op) = op_to_abort {
-                let _ = state.ops.release(&op);
+            let reply = batch_runner::control(state, id, params)?;
+            if params["action"] == "cancel" {
                 state.broadcast_status();
             }
-            Ok(json!({ "batch": saved.0 }))
+            Ok(reply)
         }
         "batch.runNext" => {
             ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let explicit_tab_id = params["tabId"].as_i64();
-            let allow_write_once = params["allowWriteOnce"] == true;
-
-            // Atomically claim the next Pending row under io_lock to prevent duplicate concurrent execution.
-            enum Claim {
-                Stopped,
-                Busy,
-                Complete,
-                Row {
-                    idx: usize,
-                    playbook_id: String,
-                    variables: BTreeMap<String, String>,
-                    tab_id: Option<i64>,
-                    allow_unattended_write: bool,
-                },
-            }
-            let (claimed_job, claim) = mgr
-                .update_batch_if_exists(id, |job| {
-                    if job.status == "cancelled" || job.status == "paused" {
-                        return Claim::Stopped;
-                    }
-                    if job.rows.iter().any(|r| r.status == BatchRowStatus::Running) {
-                        return Claim::Busy;
-                    }
-                    let Some(idx) = job
-                        .rows
-                        .iter()
-                        .position(|r| r.status == BatchRowStatus::Pending)
-                    else {
-                        let any_paused = job
-                            .rows
-                            .iter()
-                            .any(|r| r.status == BatchRowStatus::PausedHandoff);
-                        job.status = if any_paused { "paused" } else { "completed" }.into();
-                        return Claim::Complete;
-                    };
-                    job.status = "running".into();
-                    job.current_row = idx;
-                    job.rows[idx].status = BatchRowStatus::Running;
-                    job.rows[idx].attempts += 1;
-                    let mut variables = BTreeMap::new();
-                    for (var_name, col_name) in &job.column_map {
-                        if let Some(val) = job.rows[idx].values.get(col_name) {
-                            variables.insert(var_name.clone(), val.clone());
-                        }
-                    }
-                    for (col, val) in &job.rows[idx].values {
-                        variables.entry(col.clone()).or_insert_with(|| val.clone());
-                    }
-                    Claim::Row {
-                        idx,
-                        playbook_id: job.playbook_id.clone(),
-                        variables,
-                        tab_id: explicit_tab_id.or(job.tab_id),
-                        allow_unattended_write: job.allow_unattended_write,
-                    }
-                })?
-                .ok_or_else(|| invalid("Batch job not found"))?;
-
-            let (idx, playbook_id, variables, reused_tab_id, job_allow_write) = match claim {
-                Claim::Stopped => return Ok(json!({ "batch": claimed_job, "done": false })),
-                Claim::Busy => {
-                    return Err(RpcError::new(
-                        ErrorCode::BrowserBusy,
-                        Retry::Safe,
-                        "Another row of this batch job is already running.",
-                    ));
-                }
-                Claim::Complete => return Ok(json!({ "batch": claimed_job, "done": true })),
-                Claim::Row {
-                    idx,
-                    playbook_id,
-                    variables,
-                    tab_id,
-                    allow_unattended_write,
-                } => (idx, playbook_id, variables, tab_id, allow_unattended_write),
-            };
-
-            let outcome = run_playbook_hybrid(
-                state,
-                ReplayRequest {
-                    playbook_id,
-                    variables,
-                    unattended: true,
-                    tab_id: reused_tab_id,
-                    allow_write_once,
-                    allow_unattended_write: job_allow_write,
-                    close_tab_on_done: false,
-                    source: Some("batch".into()),
-                    batch_id: Some(id.to_string()),
-                    batch_row_index: Some(idx),
-                    ..Default::default()
-                },
-            )
-            .await;
-
-            // Re-read the latest BatchJob under io_lock so mid-row pause/cancel is NEVER overwritten!
-            match outcome {
-                Ok(res) => {
-                    let status_str = res.status.clone();
-                    let summary_str = res.summary.clone();
-                    let audit_id = res.audit_id.clone();
-                    let returned_tab = res.tab_id;
-                    let updated = mgr.update_batch_if_exists(id, |job| {
-                        job.active_operation_id = None;
-                        if let Some(tid) = returned_tab {
-                            job.tab_id = Some(tid);
-                        }
-                        if let Some(row) = job.rows.get_mut(idx) {
-                            row.audit_id = audit_id;
-                            match status_str.as_str() {
-                                "ok" => {
-                                    row.status = BatchRowStatus::Succeeded;
-                                    row.error = None;
-                                }
-                                "paused_handoff" => {
-                                    row.status = BatchRowStatus::PausedHandoff;
-                                    row.error = Some(summary_str);
-                                    if job.status != "cancelled" {
-                                        job.status = "paused".into();
-                                    }
-                                }
-                                _ => {
-                                    row.status = BatchRowStatus::Failed;
-                                    row.error = Some(summary_str);
-                                }
-                            }
-                        }
-                        let all_done = !job.rows.iter().any(|r| {
-                            matches!(r.status, BatchRowStatus::Pending | BatchRowStatus::Running)
-                        });
-                        if all_done && job.status == "running" {
-                            let any_paused = job
-                                .rows
-                                .iter()
-                                .any(|r| r.status == BatchRowStatus::PausedHandoff);
-                            job.status = if any_paused { "paused" } else { "completed" }.into();
-                        }
-                        all_done
-                    })?;
-                    let (saved, all_done) = match updated {
-                        Some((j, done)) => (j, done),
-                        None => return Ok(json!({ "deleted": true, "done": true })),
-                    };
-                    Ok(json!({ "batch": saved, "rowIndex": idx, "outcome": res, "done": all_done }))
-                }
-                Err(err) => {
-                    let msg = err.message.clone();
-                    let updated = mgr.update_batch_if_exists(id, |job| {
-                        job.active_operation_id = None;
-                        if let Some(row) = job.rows.get_mut(idx) {
-                            row.status = BatchRowStatus::Failed;
-                            row.error = Some(msg);
-                        }
-                    })?;
-                    let saved = match updated {
-                        Some((j, _)) => j,
-                        None => return Ok(json!({ "deleted": true, "done": true })),
-                    };
-                    Ok(
-                        json!({ "batch": saved, "rowIndex": idx, "error": err.message, "done": false }),
-                    )
-                }
-            }
+            batch_runner::run_next(state, id, params).await
         }
         "batch.exportFailedCsv" => {
             let id = params["id"]

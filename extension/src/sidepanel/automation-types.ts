@@ -126,6 +126,7 @@ export type HandoffPause = {
   resumeStep?: number;
   resumeVariables?: Record<string, string>;
   createdAt: number;
+  resuming?: boolean;
   resolved: boolean;
   resolvedAt?: number;
 };
@@ -166,7 +167,7 @@ export type TabularData = {
 export type BatchRow = {
   index: number;
   values: Record<string, string>;
-  status: "pending" | "running" | "succeeded" | "failed" | "paused_handoff" | "skipped";
+  status: "pending" | "running" | "succeeded" | "failed" | "paused_handoff" | "needs_review" | "skipped";
   error?: string;
   auditId?: string;
   attempts: number;
@@ -187,6 +188,15 @@ export type BatchJob = {
   updatedAt: number;
 };
 
+export type BatchSummary = Pick<BatchJob, "id" | "name" | "status" | "playbookId" | "currentRow" | "updatedAt"> & {
+  total: number;
+  succeeded: number;
+  failed: number;
+  paused: number;
+  needsReview: number;
+  revision: number;
+};
+export type BatchPage = BatchSummary & Pick<BatchJob, "columns" | "rows">;
 export type SelfHealContext = {
   playbookId: string;
   playbookName: string;
@@ -199,7 +209,7 @@ export type SelfHealContext = {
 };
 
 export type ReplayOutcome = {
-  status: "ok" | "paused_handoff" | "needs_self_heal" | "failed";
+  status: "ok" | "paused_handoff" | "needs_self_heal" | "execution_unknown" | "failed";
   completedSteps: number;
   totalSteps: number;
   operationId?: string;

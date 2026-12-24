@@ -95,6 +95,7 @@ pub enum BatchRowStatus {
     Succeeded,
     Failed,
     PausedHandoff,
+    NeedsReview,
     Skipped,
 }
 
@@ -116,6 +117,8 @@ pub struct BatchRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchJob {
+    #[serde(default)]
+    pub revision: u64,
     pub id: String,
     pub name: String,
     pub playbook_id: String,
@@ -751,7 +754,9 @@ pub fn export_failed_rows_csv(job: &BatchJob) -> String {
         .filter(|r| {
             matches!(
                 r.status,
-                BatchRowStatus::Failed | BatchRowStatus::PausedHandoff
+                BatchRowStatus::Failed
+                    | BatchRowStatus::PausedHandoff
+                    | BatchRowStatus::NeedsReview
             )
         })
         .map(|r| {

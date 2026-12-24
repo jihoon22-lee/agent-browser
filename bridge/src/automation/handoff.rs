@@ -1,6 +1,15 @@
 //! Human-in-the-loop auto-handoff pause state (login expiry, 2FA/CAPTCHA, unapproved write, payment).
 use super::store::{read_json, truncate_utf8, validate_id, write_json_atomic};
-use crate::rpc::RpcError;
+use super::{
+    batch_runner::Claim,
+    replay::{ReplayOutcome, ReplayRequest, run_protected},
+    store::invalid,
+};
+use crate::{
+    MutexExt,
+    rpc::{ErrorCode, RpcError},
+    server::{conn::ServerState, now_ms},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -38,6 +47,16 @@ pub struct HandoffPause {
     pub resume_step: Option<usize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resume_variables: BTreeMap<String, String>,
+    #[serde(default)]
+    pub playbook_revision: Option<u64>,
+    #[serde(default)]
+    pub document_id: Option<String>,
+    #[serde(default)]
+    pub browser_id: Option<String>,
+    #[serde(default)]
+    pub approve_step: bool,
+    #[serde(default)]
+    pub resuming: bool,
     pub created_at: u64,
     #[serde(default)]
     pub resolved: bool,
@@ -62,7 +81,14 @@ pub fn record_handoff(path: &Path, mut pause: HandoffPause) -> Result<HandoffPau
     let mut list = load_handoffs(path)?;
     list.retain(|item| item.id != pause.id);
     list.insert(0, pause.clone());
-    list.truncate(MAX_HANDOFFS);
+    while list.len() > MAX_HANDOFFS {
+        let Some(i) = list.iter().rposition(|h| h.resolved) else {
+            return Err(invalid(
+                "처리할 인계가 너무 많습니다. 기존 대기 항목을 먼저 확인하세요.",
+            ));
+        };
+        list.remove(i);
+    }
     write_json_atomic(path, &list)?;
     Ok(pause)
 }
@@ -76,7 +102,7 @@ pub fn resolve_handoff(
     let mut list = load_handoffs(path)?;
     let mut updated = None;
     for item in &mut list {
-        if item.id == id {
+        if item.id == id && !item.resolved && !item.resuming {
             item.resolved = true;
             item.resolved_at = Some(now_ms);
             updated = Some(item.clone());
@@ -87,4 +113,83 @@ pub fn resolve_handoff(
         write_json_atomic(path, &list)?;
     }
     Ok(updated)
+}
+
+/// Persist the reservation before acting. After an interrupted resume, do not offer
+/// the same approval a second time without an explicit review.
+fn reserve(state: &ServerState, id: &str) -> Result<HandoffPause, RpcError> {
+    let mgr = &state.automation;
+    let _lock = mgr.io_lock.lock_or_recover();
+    let mut list = mgr.list_handoffs()?;
+    let h = list
+        .iter_mut()
+        .find(|h| h.id == id && !h.resolved && !h.resuming)
+        .ok_or_else(|| invalid("이미 처리했거나 재개 중인 인계입니다."))?;
+    if h.playbook_id.is_none()
+        || h.tab_id.is_none()
+        || h.resume_step.is_none()
+        || h.playbook_revision.is_none()
+        || h.browser_id.is_none()
+        || h.browser_id != state.registry.selected_client()
+    {
+        return Err(invalid(
+            "인계 대상이나 버전이 변경됐습니다. 탭과 플레이북을 다시 확인하세요.",
+        ));
+    }
+    h.resuming = true;
+    let copy = h.clone();
+    write_json_atomic(&mgr.handoffs_path(), &list)?;
+    Ok(copy)
+}
+
+pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcome, RpcError> {
+    let h = reserve(state, validate_id(id)?)?;
+    let out = async {
+        let req = ReplayRequest {
+            playbook_id: h
+                .playbook_id
+                .clone()
+                .ok_or_else(|| invalid("Missing playbook"))?,
+            tab_id: h.tab_id,
+            unattended: true,
+            allow_write_once: h.approve_step,
+            resume_from_step: h.resume_step.ok_or_else(|| invalid("Missing step"))?,
+            batch_id: h.batch_id.clone(),
+            batch_row_index: h.batch_row_index,
+            variables: h.resume_variables.clone(),
+            source: Some("handoff".into()),
+            ..Default::default()
+        };
+        let claim = if let (Some(bid), Some(i)) = (&h.batch_id, h.batch_row_index) {
+            Some(Claim::resume(
+                state.automation.batches.slot(bid)?,
+                i,
+                &req.playbook_id,
+            )?)
+        } else {
+            None
+        };
+        let out = run_protected(state, req, claim.as_ref(), Some(&h)).await;
+        if let Some(c) = claim {
+            c.finish_resume(&out)?;
+        }
+        out
+    }
+    .await;
+    let uncertain = matches!(&out,Err(e) if e.code==ErrorCode::ExecutionUnknown)
+        || matches!(&out,Ok(r) if r.status=="execution_unknown");
+    let resolved = matches!(&out,Ok(r) if r.status=="ok" || r.status=="paused_handoff" || r.completed_steps>h.resume_step.unwrap_or_default());
+    {
+        let mgr = &state.automation;
+        let _lock = mgr.io_lock.lock_or_recover();
+        let mut list = mgr.list_handoffs()?;
+        if let Some(saved) = list.iter_mut().find(|h| h.id == id) {
+            saved.resuming = uncertain;
+            saved.resolved = resolved;
+            saved.resolved_at = resolved.then(now_ms);
+            write_json_atomic(&mgr.handoffs_path(), &list)?;
+        }
+    }
+    super::emit_automation_event(state, serde_json::json!({"kind":"handoff.updated","id":id}));
+    out
 }

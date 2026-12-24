@@ -187,7 +187,7 @@ const AUTOMATION_BRIDGE_METHODS = new Set([
   "watch.list", "watch.save", "watch.delete", "watch.reportChange",
   "inbox.list", "inbox.markRead",
   "audit.list", "audit.get", "audit.record",
-  "handoff.list", "handoff.report", "handoff.resolve",
+  "handoff.list", "handoff.report", "handoff.resolve", "handoff.resume",
   "batch.parseFile", "batch.parseInline", "batch.list", "batch.get", "batch.create",
   "batch.delete", "batch.runNext", "batch.control", "batch.exportFailedCsv",
   "batch.exportWorkdir", "batch.handoffDownload", "batch.readUploadFile",

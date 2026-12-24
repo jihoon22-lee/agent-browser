@@ -429,15 +429,15 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         const tab = await getTab(api, Number(p.tabId));
         if (req.method === 'browser.hitlCheck') {
-            if (!tab.id || !tab.url || !isWeb(tab.url)) return { tabId: tab.id ?? null, url: tab.url ?? '', signal: null };
+            if (!tab.id || !tab.url || !isWeb(tab.url) || tab.pendingUrl)
+                throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면을 확인할 수 없습니다.');
             const top = (await interruptible(frames.list(tab.id), signal)).find(f => f.frameId === 0);
-            if (!top) return { tabId: tab.id, url: tab.url, signal: null };
-            await onPage(run, () => frames.inject(tab.id!, top)).catch(() => {});
-            const res = await interruptible(
-                api.sendToFrame(tab.id, top, { kind: 'hitl-check', expectedUrl: typeof p.expectedUrl === 'string' ? p.expectedUrl : undefined }).catch(() => ({ signal: null })),
-                signal,
-            );
-            return { tabId: tab.id, url: tab.url, signal: (res as { signal?: unknown } | null)?.signal ?? null };
+            if (!top?.documentId) throw new ProtocolError('FRAME_UNAVAILABLE', '작업 문서를 확인할 수 없습니다.');
+            await onPage(run, () => frames.inject(tab.id!, top));
+            const res = await onPage(run, () => api.sendToFrame(tab.id!, top, { kind: 'hitl-check', expectedUrl: p.expectedUrl })) as { ok?: boolean; signal?: unknown } | null;
+            if (!res?.ok || res.signal === undefined)
+                throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면 검사를 마치지 못했습니다.');
+            return { tabId: tab.id, url: tab.url, documentId: top.documentId, signal: res.signal };
         }
         const goto = req.method === 'browser.navigate' && (p.action ?? 'goto') === 'goto';
         if(req.method==='browser.snapshot'&&(tab.pendingUrl||(!isWeb(tab.url)&&tab.status==='loading'))){

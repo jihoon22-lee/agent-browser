@@ -325,23 +325,14 @@ export function AutomationHub({
       if (h.tabId) {
         await chrome.tabs.update(h.tabId, { active: true }).catch(() => {});
       }
-      await callAutomationBridge("handoff.resolve", { id: h.id });
       if (h.playbookId && h.resumeStep !== undefined) {
-        const out = await callAutomationBridge<ReplayOutcome>("playbook.run", {
-          playbookId: h.playbookId,
-          unattended: false,
-          resumeFromStep: h.resumeStep,
-          allowWriteOnce: true,
-          ...(h.tabId ? { tabId: h.tabId } : {}),
-          ...(h.batchId ? { batchId: h.batchId } : {}),
-          ...(h.batchRowIndex !== undefined ? { batchRowIndex: h.batchRowIndex } : {}),
-          variables: h.resumeVariables ?? {},
-        });
+        const out = await callAutomationBridge<ReplayOutcome>("handoff.resume", { id: h.id });
         setNotice(out.summary);
         if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
           setSelfHealOffer(formatSelfHealPrompt(out));
         }
       } else {
+        await callAutomationBridge("handoff.resolve", { id: h.id });
         setNotice("인계 확인 완료 처리했습니다.");
       }
       await refreshAll();
@@ -679,8 +670,8 @@ export function AutomationHub({
                     {h.tabId && (
                       <button type="button" onClick={() => void chrome.tabs.update(h.tabId!, { active: true }).catch(() => {})}>탭 보기</button>
                     )}
-                    <button type="button" className="primary" onClick={() => void focusAndResumeHandoff(h)}>
-                      확인 완료 · 이어서 진행
+                    <button type="button" className="primary" disabled={h.resuming} onClick={() => void focusAndResumeHandoff(h)}>
+                      {h.resuming ? "처리 여부 확인 필요" : "확인 완료 · 이어서 진행"}
                     </button>
                   </div>
                 </div>
