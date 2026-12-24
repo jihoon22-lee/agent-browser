@@ -1,3 +1,4 @@
+import { waitForQaReload } from './qa-reload';
 import {inputRecovery} from './input-recovery';
 import { advancedAvailable } from '../agents/opencode-v1/capabilities';
 import { advancedBrowser } from './advanced-browser';
@@ -213,24 +214,6 @@ async function readRecorderState(): Promise<RecorderSessionState> {
 async function writeRecorderState(next: RecorderSessionState): Promise<void> {
   await chrome.storage.session.set({ [RECORDER_STATE_KEY]: next }).catch(() => {});
   void chrome.runtime.sendMessage({ kind: "recorder-updated", state: next }).catch(() => {});
-}
-
-async function waitForTabLoad(tabId: number, action: () => Promise<void>, timeoutMs = 12_000): Promise<void> {
-  let done = false;
-  let resolveWait!: () => void;
-  const waited = new Promise<void>(r => { resolveWait = r; });
-  const finish = () => { if (!done) { done = true; chrome.tabs.onUpdated.removeListener(onUpd); clearTimeout(t); resolveWait(); } };
-  const onUpd = (id: number, info: chrome.tabs.OnUpdatedInfo) => { if (id === tabId && info.status === "complete") finish(); };
-  const t = setTimeout(finish, timeoutMs);
-  chrome.tabs.onUpdated.addListener(onUpd);
-  try {
-    await action();
-    const cur = await chrome.tabs.get(tabId).catch(() => undefined);
-    if (cur?.status === "complete") finish();
-    await waited;
-  } finally {
-    finish();
-  }
 }
 
 async function captureWatchSnapshot(tabId: number) {
@@ -742,9 +725,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tabId = tab.id;
       const beforeImg = tab.active ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }).catch(() => "") : "";
       const sinceMs = Date.now();
-      await waitForTabLoad(tabId, async () => { await chrome.tabs.reload(tabId); });
+      await waitForQaReload(tabId);
       await new Promise(r => setTimeout(r, 350));
-      const refreshed = await chrome.tabs.get(tabId).catch(() => tab);
+      const refreshed = await chrome.tabs.get(tabId);
       const afterImg = msg.kind === "qa-reload-capture" && refreshed.active
         ? await chrome.tabs.captureVisibleTab(refreshed.windowId, { format: "png" }).catch(() => "")
         : "";

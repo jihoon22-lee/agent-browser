@@ -186,8 +186,13 @@ export function AutomationHub({
         badgeVersion.current++;
         notifyBadge(items.filter(i => !i.read).length + pauses.filter(h => !h.resolved).length);
       } else {
-        const res = await callAutomationBridge<{ notes: SiteNote[] }>("sitenote.list");
-        if (current()) setSiteNotes(res.notes ?? []);
+        const [sn, pb] = await Promise.all([
+          callAutomationBridge<{ notes: SiteNote[] }>("sitenote.list"),
+          callAutomationBridge<{ playbooks: Playbook[] }>("playbook.list"),
+        ]);
+        if (!current()) return;
+        setSiteNotes(sn.notes ?? []);
+        setPlaybooks(pb.playbooks ?? []);
       }
     } catch (err) {
       if (current()) setError(err instanceof Error ? err.message : String(err));
@@ -224,7 +229,7 @@ export function AutomationHub({
       }
       const affected: Record<SubTab, string[]> = {
         playbooks: ["playbook"], schedules: ["playbook", "schedule", "watch"],
-        batch: ["batch", "handoff"], inbox: ["inbox", "handoff", "schedule", "watch", "audit"], "site-qa": ["sitenote"],
+        batch: ["batch", "handoff"], inbox: ["inbox", "handoff", "schedule", "watch", "audit"], "site-qa": ["sitenote", "playbook"],
       };
       if (visible && (!kind || affected[sub].includes(section))) {
         clearTimeout(pending.current);

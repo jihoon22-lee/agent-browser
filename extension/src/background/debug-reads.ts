@@ -12,7 +12,7 @@ export const isDebugKind = (kind: unknown) => typeof kind === 'string' && DEBUG_
 type ConsoleRecord = { level: string; text: string; at: string; atMs?: number; url?: string; line?: number };
 /** Only these fields: no header values, no bodies, nothing else from the event. */
 type NetworkRecord = { method: string; url: string; status: number | 'failed' | 'pending'; type: string; atMs?: number };
-type TabRecords = { since: number; console: ConsoleRecord[]; network: NetworkRecord[]; requests: Map<string, NetworkRecord>; owners: Map<NetworkRecord, string>; droppedConsole: number; droppedNetwork: number;
+type TabRecords = { since: number; droppedThrough?: number; console: ConsoleRecord[]; network: NetworkRecord[]; requests: Map<string, NetworkRecord>; owners: Map<NetworkRecord, string>; droppedConsole: number; droppedNetwork: number;
   /** A release of logged objects is in flight; `again` asks for one more after it. */
   releasing: boolean; again: boolean };
 
@@ -100,7 +100,11 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     const records = tabs.get(tabId);
     if (!records) return;
     const fresh = (at: unknown) => typeof at !== 'number' || at >= records.since;
-    const add = (record: ConsoleRecord) => { if (ring(records.console, record)) records.droppedConsole++; };
+    const dropped = (at?: number) => { records.droppedThrough = Math.max(records.droppedThrough ?? 0, at ?? now()); };
+    const add = (record: ConsoleRecord) => {
+      const evicted = ring(records.console, record);
+      if (evicted) { records.droppedConsole++; dropped(evicted.atMs); }
+    };
     // Replayed messages from before the attach hold objects too, so every console event triggers a release.
     if (method === 'Runtime.consoleAPICalled' || method === 'Runtime.exceptionThrown') release(tabId, records);
     if (method === 'Runtime.consoleAPICalled' && fresh(p?.timestamp)) {
@@ -125,6 +129,7 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
       const evicted = ring(records.network, record);
       if (evicted) {
         records.droppedNetwork++;
+        dropped(evicted.atMs);
         const owner = records.owners.get(evicted);
         if (owner !== undefined && records.requests.get(owner) === evicted) records.requests.delete(owner);
         records.owners.delete(evicted);
@@ -236,7 +241,8 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
         .map(({ atMs: _drop, ...rest }) => rest);
       return {
         attached: true,
-        recordingSince: iso(sinceMs ?? records.since),
+        complete: sinceMs === undefined || (sinceMs >= records.since && (records.droppedThrough ?? -1) < sinceMs),
+        recordingSince: iso(Math.max(sinceMs ?? 0, records.since)),
         errors,
         failedRequests,
         totalConsole: consoleList.length,
