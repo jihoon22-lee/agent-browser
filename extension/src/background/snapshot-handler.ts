@@ -49,8 +49,9 @@ export async function readSnapshot(
     if (since !== undefined && typeof p.query === 'string' && p.query.trim())
         throw new ProtocolError('INVALID_PARAMS', 'since reads what changed in the whole page; omit query.');
     // A slow subresource must not prevent reading an already available DOM.
-    const snapshotId = await deps.store.nextSnapshotId(), results: FrameSnapRecord[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
-    const allFrames = (await deps.frames.list(tabId)).map(f => ({ ...f })).sort((a, b) => a.frameId - b.frameId);
+    const [snapshotId, initialFrames] = await Promise.all([deps.store.nextSnapshotId(), deps.frames.list(tabId)]);
+    const results: FrameSnapRecord[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
+    const allFrames = initialFrames.map(f => ({ ...f })).sort((a, b) => a.frameId - b.frameId);
     /** Why a frame is read in full although `since` was given, or undefined when it can be compared:
      * only the same document of this operation's tab, as the earlier snapshot read it, is. */
     const fullReason = async (f: FrameInfo): Promise<SinceReason | undefined> => {

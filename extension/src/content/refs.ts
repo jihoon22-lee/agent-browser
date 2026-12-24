@@ -50,8 +50,7 @@ export class RefTable {
   nextOffset?: number | null;
   /** Forgets the entries numbered after `count`: the snapshot cut them for size and never printed them. */
   keep(count: number) { if (count < this.els.length) this.els.length = count; }
-  add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache): string {
-    const root = recordRoot(el);
+  add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache, root = recordRoot(el)): string {
     const form = formOf(el);
     const observation = root ? recordObservation(root,records) : undefined;
     this.els.push({ node: new WeakRef(el), parent: el.parentNode ? new WeakRef(el.parentNode) : null, form: form ? new WeakRef(form) : null, identity: this.identity(el,names), ownIdentity: this.identity(el,names,true), record: root ? new WeakRef(root) : null, recordIdentity: observation?.identity ?? '', keyedIdentity: observation?.keyedIdentity ?? '', recordKey: recordKey(root) });
