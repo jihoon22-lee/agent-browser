@@ -67,9 +67,9 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.discover`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록 |
-| Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` |
-| serve → Extension | `browser.*` 명령(`browser.click` 등) |
+| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.discover`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록, 자동화 관리 메서드(`playbook.*`, `sitenote.*`, `schedule.*`, `watch.*`, `inbox.*`, `audit.*`, `handoff.*`, `batch.*`) |
+| Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` (자동화 관리 메서드는 모두 `FORBIDDEN_METHOD`로 거부) |
+| serve → Extension | `browser.*` 명령(`browser.click` 등), `status.changed` 및 `automation.event` 이벤트 |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
 | 그 밖 | `FORBIDDEN_METHOD` |
 
