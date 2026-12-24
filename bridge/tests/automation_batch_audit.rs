@@ -216,7 +216,9 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             url: Some("https://erp.example/verify".into()),
             playbook_id: None,
             batch_id: None,
+            batch_row_index: None,
             resume_step: Some(2),
+            resume_variables: Default::default(),
             created_at: 1000,
             resolved: false,
             resolved_at: None,
@@ -351,4 +353,45 @@ fn calamine_parses_real_ooxml_xlsx_bytes() {
     assert_eq!(parsed.rows.len(), 1);
     assert_eq!(parsed.rows[0]["부서"], "플랫폼팀");
     assert_eq!(parsed.rows[0]["금액"], "45000");
+}
+
+#[test]
+fn tsv_duplicate_headers_unclosed_quotes_and_path_hardening() {
+    use agent_browser_bridge::automation::batch::{
+        assert_not_sensitive_location, parse_csv, parse_delimited, reject_unsafe_path_syntax,
+    };
+    use agent_browser_bridge::automation::store::validate_id;
+    use std::path::Path;
+
+    // TSV splits on tab, not comma.
+    let tsv = "이름\t비고\n홍길동\t서울, 강남\n";
+    let parsed = parse_delimited(tsv, '\t').unwrap();
+    assert_eq!(parsed.columns, vec!["이름", "비고"]);
+    assert_eq!(
+        parsed.rows[0].get("비고").map(String::as_str),
+        Some("서울, 강남")
+    );
+
+    // Duplicate CSV headers deduplicate without overwriting values.
+    let dup = parse_csv("이름,이름\nA,B\n").unwrap();
+    assert_eq!(dup.columns, vec!["이름", "이름_2"]);
+    assert_eq!(dup.rows[0].get("이름").map(String::as_str), Some("A"));
+    assert_eq!(dup.rows[0].get("이름_2").map(String::as_str), Some("B"));
+
+    // Unclosed quote is rejected instead of silently accepted.
+    assert!(parse_csv("a,b\n\"unclosed,1\n").is_err());
+
+    // Unsafe UNC / ADS / reserved Windows device names are rejected.
+    assert!(reject_unsafe_path_syntax(Path::new("\\\\attacker\\share\\a.csv")).is_err());
+    assert!(reject_unsafe_path_syntax(Path::new("/tmp/report.csv:hidden")).is_err());
+    assert!(validate_id("CON").is_err());
+    assert!(validate_id("nul").is_err());
+    assert!(validate_id("COM1").is_err());
+    assert!(validate_id("valid-id_1").is_ok());
+
+    // Bridge home path cannot be accessed via batch file RPCs.
+    let home = tempfile::tempdir().unwrap();
+    let secret_cfg = home.path().join("config.json");
+    std::fs::write(&secret_cfg, b"{}").unwrap();
+    assert!(assert_not_sensitive_location(&secret_cfg, home.path()).is_err());
 }

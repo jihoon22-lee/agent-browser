@@ -2,6 +2,7 @@
 use super::store::{read_json, truncate_utf8, validate_id, write_json_atomic};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +33,11 @@ pub struct HandoffPause {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_row_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_step: Option<usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resume_variables: BTreeMap<String, String>,
     pub created_at: u64,
     #[serde(default)]
     pub resolved: bool,

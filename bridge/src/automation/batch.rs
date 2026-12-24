@@ -1,8 +1,14 @@
-//! Local CSV / JSON / XLSX (pinned MIT `calamine`) parsing, sequential single-tab batch runner,
+//! Local CSV / TSV / JSON / XLSX (pinned MIT `calamine`) parsing, sequential single-tab batch runner,
 //! failed-row CSV retry export, workdir output writer, and scoped upload/download file handoff.
-use super::store::{invalid, io_err, truncate_utf8, validate_id, write_bytes_atomic};
+use super::store::{
+    invalid, io_err, is_windows_reserved_name, truncate_utf8, validate_id, write_bytes_atomic,
+};
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use calamine::{Data as CellData, Reader, open_workbook_auto_from_rs};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Cursor, Read};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 const B64_ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -59,13 +65,13 @@ pub fn b64_decode(input: &str) -> Result<Vec<u8>, RpcError> {
     }
     Ok(out)
 }
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::io::Cursor;
-use std::path::{Component, Path, PathBuf};
 
 pub const MAX_TABULAR_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_XLSX_UNCOMPRESSED_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_XLSX_ZIP_ENTRIES: usize = 1_000;
 pub const MAX_TABULAR_ROWS: usize = 5_000;
+pub const MAX_TABULAR_COLS: usize = 100;
+pub const MAX_CELL_BYTES: usize = 4_000;
 pub const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_DOWNLOAD_HANDOFF_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -122,6 +128,11 @@ pub struct BatchJob {
     pub status: String,
     #[serde(default)]
     pub current_row: usize,
+    /// Single working tab reused across rows so portal sessions/CSRF stay consistent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_operation_id: Option<String>,
     #[serde(default)]
     pub columns: Vec<String>,
     #[serde(default)]
@@ -132,16 +143,161 @@ pub struct BatchJob {
     pub updated_at: u64,
 }
 
-fn ensure_no_symlink(path: &Path) -> Result<(), RpcError> {
-    let meta = std::fs::symlink_metadata(path).map_err(|e| io_err("cannot inspect file", e))?;
-    if meta.file_type().is_symlink() {
-        return Err(invalid("Symbolic links are not allowed"));
+/// Rejects Windows UNC/device prefixes, NUL bytes, NTFS ADS (`:`), and Windows reserved device names.
+pub fn reject_unsafe_path_syntax(path: &Path) -> Result<(), RpcError> {
+    let raw = path.to_string_lossy();
+    if raw.contains('\0') {
+        return Err(invalid("NUL byte in path"));
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(invalid("Network/UNC paths are not allowed"));
+    }
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::UNC(_, _)
+                | Prefix::VerbatimUNC(_, _)
+                | Prefix::DeviceNS(_)
+                | Prefix::Verbatim(_) => {
+                    return Err(invalid("UNC and device paths are not allowed"));
+                }
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+            },
+            Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                if s.contains(':') {
+                    return Err(invalid(
+                        "Colon characters (NTFS ADS / drive-relative paths) are not allowed",
+                    ));
+                }
+                if is_windows_reserved_name(&s) {
+                    return Err(invalid("Reserved Windows device names are not allowed"));
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
 
+/// Checks every existing path component (ancestors AND leaf) so symlinked parent directories cannot bypass checks.
+fn ensure_no_symlink_ancestors(path: &Path) -> Result<(), RpcError> {
+    reject_unsafe_path_syntax(path)?;
+    let mut walk = PathBuf::new();
+    for comp in path.components() {
+        walk.push(comp.as_os_str());
+        if matches!(comp, Component::Normal(_)) {
+            match std::fs::symlink_metadata(&walk) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(invalid("Symbolic links are not allowed"));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(io_err("cannot inspect path", e));
+                }
+                Err(e) => return Err(io_err("cannot inspect path", e)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rejects reading/writing Bridge secret data (`home`) or well-known credential folders (`.ssh`, `.aws`, `.gnupg`).
+pub fn assert_not_sensitive_location(path: &Path, bridge_home: &Path) -> Result<(), RpcError> {
+    reject_unsafe_path_syntax(path)?;
+    let canon_home = std::fs::canonicalize(bridge_home).ok();
+    let canon_target = std::fs::canonicalize(path).or_else(|_| {
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("no parent"))
+            .and_then(std::fs::canonicalize)
+    });
+    if let (Some(home), Ok(target)) = (canon_home, canon_target.as_ref())
+        && target.starts_with(&home)
+    {
+        return Err(invalid(
+            "Bridge internal configuration and data paths cannot be accessed via batch file RPCs",
+        ));
+    }
+    let check_path = canon_target.as_deref().unwrap_or(path);
+    for comp in check_path.components() {
+        if let Component::Normal(part) = comp {
+            let lower = part.to_string_lossy().to_ascii_lowercase();
+            if matches!(lower.as_str(), ".ssh" | ".aws" | ".gnupg" | ".kube") {
+                return Err(invalid("Credential directories are not accessible"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ensures `path` is canonically contained within at least one registered profile directory.
+pub fn assert_within_allowed_roots(path: &Path, allowed_roots: &[PathBuf]) -> Result<(), RpcError> {
+    if allowed_roots.is_empty() {
+        return Err(invalid(
+            "Configure a harness profile working directory before using local file handoff",
+        ));
+    }
+    let canon_target =
+        std::fs::canonicalize(path).map_err(|e| io_err("cannot resolve target path", e))?;
+    for root in allowed_roots {
+        if let Ok(canon_root) = std::fs::canonicalize(root)
+            && canon_target.starts_with(&canon_root)
+        {
+            return Ok(());
+        }
+    }
+    Err(invalid(
+        "Path must stay strictly inside a configured profile working directory",
+    ))
+}
+
+fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, RpcError> {
+    let file = std::fs::File::open(path).map_err(|e| io_err("cannot open file", e))?;
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| io_err("cannot read file", e))?;
+    if buf.len() > max_bytes {
+        return Err(invalid(format!(
+            "File exceeds {} MiB limit",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(buf)
+}
+
+fn dedupe_columns(raw_headers: Vec<String>) -> Vec<String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    raw_headers
+        .into_iter()
+        .take(MAX_TABULAR_COLS)
+        .enumerate()
+        .map(|(i, h)| {
+            let trimmed = truncate_utf8(h.trim(), 120);
+            let base = if trimmed.is_empty() {
+                format!("col_{}", i + 1)
+            } else {
+                trimmed.to_string()
+            };
+            let count = seen.entry(base.clone()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                base
+            } else {
+                format!("{base}_{}", *count)
+            }
+        })
+        .collect()
+}
+
 /// Parses RFC 4180 CSV text (BOM-tolerant, quoted commas/newlines/escaped quotes).
 pub fn parse_csv(raw: &str) -> Result<TabularData, RpcError> {
+    parse_delimited(raw, ',')
+}
+
+/// Parses RFC 4180 delimited text (`,` for CSV, `\t` for TSV).
+pub fn parse_delimited(raw: &str, delimiter: char) -> Result<TabularData, RpcError> {
     if raw.len() > MAX_TABULAR_BYTES {
         return Err(invalid("CSV input exceeds 10 MiB limit"));
     }
@@ -167,7 +323,7 @@ pub fn parse_csv(raw: &str) -> Result<TabularData, RpcError> {
         } else {
             match c {
                 '"' if field.is_empty() => in_quotes = true,
-                ',' => {
+                ch if ch == delimiter => {
                     row.push(std::mem::take(&mut field));
                 }
                 '\r' => {
@@ -199,32 +355,28 @@ pub fn parse_csv(raw: &str) -> Result<TabularData, RpcError> {
             }
         }
     }
+    if in_quotes {
+        return Err(invalid("Unclosed quoted field in delimited input"));
+    }
     if !field.is_empty() || !row.is_empty() {
         row.push(field);
         if row.iter().any(|cell| !cell.trim().is_empty()) {
             records.push(row);
         }
     }
+    if records.len() > MAX_TABULAR_ROWS + 1 {
+        return Err(invalid("CSV exceeds 5,000 rows limit"));
+    }
     if records.is_empty() {
         return Ok(TabularData::default());
     }
-    let columns: Vec<String> = records[0]
-        .iter()
-        .enumerate()
-        .map(|(i, h)| {
-            let trimmed = h.trim();
-            if trimmed.is_empty() {
-                format!("col_{}", i + 1)
-            } else {
-                trimmed.to_string()
-            }
-        })
-        .collect();
+    let columns = dedupe_columns(records[0].clone());
     let mut rows = Vec::with_capacity(records.len().saturating_sub(1));
     for rec in records.into_iter().skip(1) {
         let mut map = BTreeMap::new();
         for (idx, col) in columns.iter().enumerate() {
-            map.insert(col.clone(), rec.get(idx).cloned().unwrap_or_default());
+            let val = rec.get(idx).map(String::as_str).unwrap_or("");
+            map.insert(col.clone(), truncate_utf8(val, MAX_CELL_BYTES).to_string());
         }
         rows.push(map);
     }
@@ -263,14 +415,20 @@ pub fn parse_json_tabular(raw: &str) -> Result<TabularData, RpcError> {
         let mut map = BTreeMap::new();
         for (k, v) in obj {
             if !columns.iter().any(|c| c == k) {
-                columns.push(k.clone());
+                if columns.len() >= MAX_TABULAR_COLS {
+                    continue;
+                }
+                columns.push(truncate_utf8(k, 120).to_string());
             }
             let text = match v {
                 serde_json::Value::Null => String::new(),
                 serde_json::Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            map.insert(k.clone(), text);
+            map.insert(
+                truncate_utf8(k, 120).to_string(),
+                truncate_utf8(&text, MAX_CELL_BYTES).to_string(),
+            );
         }
         rows.push(map);
     }
@@ -280,6 +438,114 @@ pub fn parse_json_tabular(raw: &str) -> Result<TabularData, RpcError> {
         sheet: None,
         sheets: Vec::new(),
     })
+}
+
+/// Inspects ZIP central-directory headers before handing OOXML/ODS bytes to `calamine`
+/// so zip bombs with huge uncompressed payloads are rejected before decompression.
+fn check_zip_uncompressed_bounds(bytes: &[u8]) -> Result<(), RpcError> {
+    if bytes.len() < 22 || !bytes.starts_with(b"PK\x03\x04") {
+        return Ok(());
+    }
+    // Locate End of Central Directory record (EOCD signature 0x06054b50) within last 64 KiB + 22 bytes.
+    let search_start = bytes.len().saturating_sub(65_557);
+    let mut eocd_pos = None;
+    for i in (search_start..=bytes.len() - 22).rev() {
+        if bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            eocd_pos = Some(i);
+            break;
+        }
+    }
+    let Some(pos) = eocd_pos else {
+        return Ok(());
+    };
+    let entry_count = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]) as usize;
+    if entry_count > MAX_XLSX_ZIP_ENTRIES {
+        return Err(invalid("Spreadsheet archive contains too many entries"));
+    }
+    let cd_size = u32::from_le_bytes([
+        bytes[pos + 12],
+        bytes[pos + 13],
+        bytes[pos + 14],
+        bytes[pos + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        bytes[pos + 16],
+        bytes[pos + 17],
+        bytes[pos + 18],
+        bytes[pos + 19],
+    ]) as usize;
+    if cd_offset.saturating_add(cd_size) > bytes.len() {
+        return Err(invalid("Corrupt spreadsheet archive central directory"));
+    }
+    let mut cursor = cd_offset;
+    let cd_end = cd_offset + cd_size;
+    let mut total_uncompressed: u64 = 0;
+    let mut seen = 0usize;
+    while cursor + 46 <= cd_end {
+        if bytes[cursor..cursor + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let uncomp = u32::from_le_bytes([
+            bytes[cursor + 24],
+            bytes[cursor + 25],
+            bytes[cursor + 26],
+            bytes[cursor + 27],
+        ]) as u64;
+        if uncomp == u32::MAX as u64 {
+            return Err(invalid(
+                "ZIP64 spreadsheets exceeding size bounds are rejected",
+            ));
+        }
+        total_uncompressed = total_uncompressed.saturating_add(uncomp);
+        if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES {
+            return Err(invalid(
+                "Spreadsheet uncompressed content exceeds 50 MiB safety limit",
+            ));
+        }
+        let name_len = u16::from_le_bytes([bytes[cursor + 28], bytes[cursor + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[cursor + 30], bytes[cursor + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[cursor + 32], bytes[cursor + 33]]) as usize;
+        cursor = cursor.saturating_add(46 + name_len + extra_len + comment_len);
+        seen += 1;
+        if seen > MAX_XLSX_ZIP_ENTRIES {
+            return Err(invalid("Spreadsheet archive contains too many entries"));
+        }
+    }
+    Ok(())
+}
+
+/// Converts Excel serial day number (1900 date system) into an ISO-8601 date or datetime string.
+fn format_excel_serial_date(serial: f64) -> String {
+    if !serial.is_finite() || serial < 0.0 || serial > 2_958_466.0 {
+        return serial.to_string();
+    }
+    let whole_days = serial.floor() as i64;
+    let frac = serial - (whole_days as f64);
+    // Excel 1900 epoch: serial 1 = 1900-01-01, serial 60 = bogus 1900-02-29, so >= 60 shifts by 25569 days to 1970-01-01.
+    let unix_days = if whole_days >= 60 {
+        whole_days - 25_569
+    } else {
+        whole_days - 25_568
+    };
+    let z = unix_days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    let total_secs = (frac * 86_400.0).round() as u32;
+    if total_secs == 0 || total_secs >= 86_400 {
+        format!("{year:04}-{m:02}-{d:02}")
+    } else {
+        let hh = total_secs / 3600;
+        let mm = (total_secs % 3600) / 60;
+        let ss = total_secs % 60;
+        format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+    }
 }
 
 fn cell_to_string(cell: &CellData) -> String {
@@ -295,9 +561,9 @@ fn cell_to_string(cell: &CellData) -> String {
             }
         }
         CellData::Bool(b) => b.to_string(),
-        CellData::DateTime(dt) => dt.to_string(),
+        CellData::DateTime(dt) => format_excel_serial_date(dt.as_f64()),
         CellData::DateTimeIso(s) | CellData::DurationIso(s) => s.clone(),
-        CellData::Error(e) => format!("{e:?}"),
+        CellData::Error(e) => e.to_string(),
     }
 }
 
@@ -306,6 +572,7 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
     if bytes.len() > MAX_TABULAR_BYTES {
         return Err(invalid("Spreadsheet exceeds 10 MiB limit"));
     }
+    check_zip_uncompressed_bounds(bytes)?;
     let cursor = Cursor::new(bytes);
     let mut workbook = open_workbook_auto_from_rs(cursor)
         .map_err(|e| invalid(format!("Cannot parse spreadsheet: {e}")))?;
@@ -326,7 +593,9 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
         .worksheet_range(&target_sheet)
         .map_err(|e| invalid(format!("Cannot read sheet '{target_sheet}': {e}")))?;
     let mut iter = range.rows();
-    let Some(header_row) = iter.next() else {
+    // Skip any leading empty rows before the header row.
+    let header_row = iter.find(|r| r.iter().any(|c| !cell_to_string(c).trim().is_empty()));
+    let Some(header_row) = header_row else {
         return Ok(TabularData {
             columns: Vec::new(),
             rows: Vec::new(),
@@ -334,33 +603,25 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
             sheets,
         });
     };
-    let columns: Vec<String> = header_row
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let s = cell_to_string(c).trim().to_string();
-            if s.is_empty() {
-                format!("col_{}", i + 1)
-            } else {
-                s
-            }
-        })
-        .collect();
+    let columns = dedupe_columns(header_row.iter().map(cell_to_string).collect());
     let mut rows = Vec::new();
     for r in iter {
-        if rows.len() >= MAX_TABULAR_ROWS {
-            return Err(invalid("Spreadsheet exceeds 5,000 rows limit"));
-        }
         let mut map = BTreeMap::new();
         let mut non_empty = false;
         for (idx, col) in columns.iter().enumerate() {
-            let val = r.get(idx).map(cell_to_string).unwrap_or_default();
-            if !val.trim().is_empty() {
+            let raw_val = r.get(idx).map(cell_to_string).unwrap_or_default();
+            if !raw_val.trim().is_empty() {
                 non_empty = true;
             }
-            map.insert(col.clone(), val);
+            map.insert(
+                col.clone(),
+                truncate_utf8(&raw_val, MAX_CELL_BYTES).to_string(),
+            );
         }
         if non_empty {
+            if rows.len() >= MAX_TABULAR_ROWS {
+                return Err(invalid("Spreadsheet exceeds 5,000 rows limit"));
+            }
             rows.push(map);
         }
     }
@@ -376,25 +637,27 @@ pub fn parse_tabular_file(path: &Path, sheet: Option<&str>) -> Result<TabularDat
     let path = path.to_path_buf();
     let sheet = sheet.map(str::to_string);
     crate::blocking_io(move || {
-        ensure_no_symlink(&path)?;
+        ensure_no_symlink_ancestors(&path)?;
         let meta = std::fs::metadata(&path).map_err(|e| io_err("cannot read tabular file", e))?;
         if !meta.is_file() {
             return Err(invalid("Selected path is not a regular file"));
         }
-        if meta.len() as usize > MAX_TABULAR_BYTES {
-            return Err(invalid("File exceeds 10 MiB limit"));
-        }
-        let bytes = std::fs::read(&path).map_err(|e| io_err("cannot read tabular file", e))?;
+        let bytes = read_bounded(&path, MAX_TABULAR_BYTES)?;
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
         match ext.as_str() {
-            "csv" | "tsv" => {
+            "csv" => {
                 let text = String::from_utf8(bytes)
                     .map_err(|_| invalid("CSV file must be valid UTF-8"))?;
                 parse_csv(&text)
+            }
+            "tsv" => {
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| invalid("TSV file must be valid UTF-8"))?;
+                parse_delimited(&text, '\t')
             }
             "json" => {
                 let text = String::from_utf8(bytes)
@@ -403,7 +666,7 @@ pub fn parse_tabular_file(path: &Path, sheet: Option<&str>) -> Result<TabularDat
             }
             "xlsx" | "xls" | "xlsb" | "ods" => parse_xlsx_bytes(&bytes, sheet.as_deref()),
             _ => Err(invalid(format!(
-                "Unsupported batch file format '.{ext}'; use .csv, .json, or .xlsx"
+                "Unsupported batch file format '.{ext}'; use .csv, .tsv, .json, or .xlsx"
             ))),
         }
     })
@@ -473,7 +736,7 @@ pub fn format_markdown_table(columns: &[String], rows: &[BTreeMap<String, String
     out.join("\n") + "\n"
 }
 
-/// Exports only failed rows from a `BatchJob` as RFC 4180 CSV for inspection or targeted retry.
+/// Exports failed and handoff-paused rows from a `BatchJob` as RFC 4180 CSV for inspection or retry.
 pub fn export_failed_rows_csv(job: &BatchJob) -> String {
     let mut cols = job.columns.clone();
     if !cols.iter().any(|c| c == "_rowIndex") {
@@ -485,7 +748,12 @@ pub fn export_failed_rows_csv(job: &BatchJob) -> String {
     let failed: Vec<BTreeMap<String, String>> = job
         .rows
         .iter()
-        .filter(|r| r.status == BatchRowStatus::Failed)
+        .filter(|r| {
+            matches!(
+                r.status,
+                BatchRowStatus::Failed | BatchRowStatus::PausedHandoff
+            )
+        })
         .map(|r| {
             let mut m = r.values.clone();
             m.insert("_rowIndex".into(), (r.index + 1).to_string());
@@ -510,9 +778,41 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
     if job.status.trim().is_empty() {
         job.status = "idle".into();
     }
+    job.columns = job
+        .columns
+        .into_iter()
+        .take(MAX_TABULAR_COLS)
+        .map(|c| truncate_utf8(&c, 120).to_string())
+        .collect();
+    job.column_map = job
+        .column_map
+        .into_iter()
+        .take(MAX_TABULAR_COLS)
+        .map(|(k, v)| {
+            (
+                truncate_utf8(&k, 64).to_string(),
+                truncate_utf8(&v, 120).to_string(),
+            )
+        })
+        .collect();
     job.rows.truncate(MAX_TABULAR_ROWS);
     for (idx, row) in job.rows.iter_mut().enumerate() {
         row.index = idx;
+        row.values = row
+            .values
+            .iter()
+            .take(MAX_TABULAR_COLS)
+            .map(|(k, v)| {
+                (
+                    truncate_utf8(k, 120).to_string(),
+                    truncate_utf8(v, MAX_CELL_BYTES).to_string(),
+                )
+            })
+            .collect();
+        row.error = row
+            .error
+            .as_deref()
+            .map(|e| truncate_utf8(e, 1000).to_string());
     }
     if job.created_at == 0 {
         job.created_at = now;
@@ -521,11 +821,13 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
     Ok(job)
 }
 
-/// Safely resolves a relative target inside `workdir`, rejecting `..`, roots, drive prefixes, and symlinks.
+/// Safely resolves a relative target inside `workdir`, rejecting `..`, roots, UNC, `:`, reserved names, and symlinks.
 fn resolve_contained_path(workdir: &Path, relative_subpath: &str) -> Result<PathBuf, RpcError> {
+    reject_unsafe_path_syntax(workdir)?;
     if !workdir.is_absolute() {
         return Err(invalid("workdir must be an absolute path"));
     }
+    ensure_no_symlink_ancestors(workdir)?;
     let rel = Path::new(relative_subpath.trim());
     if rel.as_os_str().is_empty() || rel.is_absolute() {
         return Err(invalid("relative output path is required"));
@@ -535,8 +837,8 @@ fn resolve_contained_path(workdir: &Path, relative_subpath: &str) -> Result<Path
         match comp {
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
-                if s.contains('\0') {
-                    return Err(invalid("NUL byte in path"));
+                if s.contains('\0') || s.contains(':') || is_windows_reserved_name(&s) {
+                    return Err(invalid("Unsafe component in relative output path"));
                 }
                 clean.push(part);
             }
@@ -557,7 +859,6 @@ fn resolve_contained_path(workdir: &Path, relative_subpath: &str) -> Result<Path
     if !target.starts_with(&canonical_root) {
         return Err(invalid("Output path escapes workdir"));
     }
-    // Check no existing parent component is a symlink pointing outside.
     let mut walk = canonical_root.clone();
     for comp in clean.components() {
         if let Component::Normal(part) = comp {
@@ -579,7 +880,8 @@ pub fn write_workdir_export(
     format: &str,
     data: &TabularData,
 ) -> Result<PathBuf, RpcError> {
-    let target = resolve_contained_path(workdir, relative_subpath)?;
+    let workdir = workdir.to_path_buf();
+    let relative_subpath = relative_subpath.to_string();
     let content = match format.to_ascii_lowercase().as_str() {
         "csv" => format_csv(&data.columns, &data.rows),
         "json" => serde_json::to_string_pretty(&data.rows)
@@ -591,6 +893,7 @@ pub fn write_workdir_export(
             )));
         }
     };
+    let target = crate::blocking_io(move || resolve_contained_path(&workdir, &relative_subpath))?;
     write_bytes_atomic(&target, content.as_bytes())?;
     Ok(target)
 }
@@ -601,14 +904,15 @@ fn plain_filename(name: &str) -> Result<String, RpcError> {
         || trimmed.len() > 200
         || trimmed == "."
         || trimmed == ".."
-        || trimmed.contains(['/', '\\', '\0'])
+        || trimmed.contains(['/', '\\', '\0', ':'])
+        || is_windows_reserved_name(trimmed)
     {
         return Err(invalid("Invalid plain filename"));
     }
     Ok(trimmed.to_string())
 }
 
-/// Copies a user-bound downloaded file into `<workdir>/downloads/<target_name>` safely.
+/// Copies a user-bound downloaded file into `<workdir>/downloads/<target_name>` safely via bounded streaming.
 pub fn copy_handoff_download_to_workdir(
     source_file: &Path,
     workdir: &Path,
@@ -618,7 +922,7 @@ pub fn copy_handoff_download_to_workdir(
     let workdir = workdir.to_path_buf();
     let filename = plain_filename(target_name)?;
     crate::blocking_io(move || {
-        ensure_no_symlink(&source_file)?;
+        ensure_no_symlink_ancestors(&source_file)?;
         let meta =
             std::fs::metadata(&source_file).map_err(|e| io_err("cannot stat download file", e))?;
         if !meta.is_file() {
@@ -632,9 +936,46 @@ pub fn copy_handoff_download_to_workdir(
             std::fs::create_dir_all(parent)
                 .map_err(|e| io_err("cannot create downloads dir", e))?;
         }
-        let bytes = std::fs::read(&source_file).map_err(|e| io_err("cannot read download", e))?;
-        write_bytes_atomic(&target, &bytes)?;
-        Ok(target)
+        // Stream directly to a private temp file and rename so we never double-buffer 50 MiB in RAM.
+        let tmp_path =
+            target.with_file_name(format!(".{filename}.tmp-{}", uuid::Uuid::new_v4().simple()));
+        let mut src = std::fs::File::open(&source_file)
+            .map_err(|e| io_err("cannot open download file", e))?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut dst = opts
+            .open(&tmp_path)
+            .map_err(|e| io_err("cannot create handoff temp file", e))?;
+        let copied = std::io::copy(
+            &mut (&mut src).take(MAX_DOWNLOAD_HANDOFF_BYTES.saturating_add(1)),
+            &mut dst,
+        );
+        match copied {
+            Ok(n) if n <= MAX_DOWNLOAD_HANDOFF_BYTES => {
+                let _ = dst.sync_all();
+                drop(dst);
+                std::fs::rename(&tmp_path, &target).map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    io_err("cannot commit handoff download", e)
+                })?;
+                Ok(target)
+            }
+            Ok(_) => {
+                drop(dst);
+                let _ = std::fs::remove_file(&tmp_path);
+                Err(invalid("Download file exceeds 50 MiB handoff limit"))
+            }
+            Err(e) => {
+                drop(dst);
+                let _ = std::fs::remove_file(&tmp_path);
+                Err(io_err("cannot copy download file", e))
+            }
+        }
     })
 }
 
@@ -642,20 +983,17 @@ pub fn copy_handoff_download_to_workdir(
 pub fn read_approved_upload_file(path: &Path) -> Result<(String, String, String), RpcError> {
     let path = path.to_path_buf();
     crate::blocking_io(move || {
-        ensure_no_symlink(&path)?;
+        ensure_no_symlink_ancestors(&path)?;
         let meta = std::fs::metadata(&path).map_err(|e| io_err("cannot stat upload file", e))?;
         if !meta.is_file() {
             return Err(invalid("Upload target is not a regular file"));
-        }
-        if meta.len() as usize > MAX_UPLOAD_BYTES {
-            return Err(invalid("Upload file exceeds 10 MiB limit"));
         }
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| invalid("Invalid upload filename"))?;
         let name = plain_filename(name)?;
-        let bytes = std::fs::read(&path).map_err(|e| io_err("cannot read upload file", e))?;
+        let bytes = read_bounded(&path, MAX_UPLOAD_BYTES)?;
         let mime = match path
             .extension()
             .and_then(|e| e.to_str())

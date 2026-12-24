@@ -148,3 +148,76 @@ fn watch_and_inbox_persistence_and_read_tracking() {
     assert_eq!(mgr.mark_inbox_read(Some(&item.id)).unwrap(), 1);
     assert!(mgr.list_inbox().unwrap()[0].read);
 }
+
+#[test]
+fn schedule_trigger_camel_case_wire_format_and_cron_hardening() {
+    use agent_browser_bridge::automation::cron::{ScheduleTrigger, next_due_ms, validate_trigger};
+
+    // CamelCase wire format sent by Extension must deserialize `atMs` and `tzOffsetMinutes`.
+    let at_val: ScheduleTrigger =
+        serde_json::from_value(json!({"type": "at", "atMs": 1_800_000_000_000u64})).unwrap();
+    assert_eq!(
+        at_val,
+        ScheduleTrigger::At {
+            at_ms: 1_800_000_000_000
+        }
+    );
+
+    let cron_val: ScheduleTrigger = serde_json::from_value(json!({
+        "type": "cron",
+        "expr": "0 9 * * 1-5",
+        "tzOffsetMinutes": 540
+    }))
+    .unwrap();
+    assert_eq!(
+        cron_val,
+        ScheduleTrigger::Cron {
+            expr: "0 9 * * 1-5".into(),
+            tz_offset_minutes: 540
+        }
+    );
+    // 2026-12-23T23:59:00Z = 2026-12-24 08:59 KST (Thursday) -> next 09:00 KST is 2026-12-24T00:00:00Z!
+    let just_before_kst_9am: u64 = 1_798_070_340_000;
+    let due = next_due_ms(&cron_val, just_before_kst_9am)
+        .unwrap()
+        .unwrap();
+    assert_eq!(due, 1_798_070_400_000);
+
+    // Huge step must fail validation instead of panicking/wrapping on overflow.
+    assert!(
+        validate_trigger(&ScheduleTrigger::Cron {
+            expr: "1-2/18446744073709551615 * * * *".into(),
+            tz_offset_minutes: 0
+        })
+        .is_err()
+    );
+
+    // Impossible date Feb 31 must fail validation instead of spinning 527,040 iterations.
+    assert!(
+        validate_trigger(&ScheduleTrigger::Cron {
+            expr: "0 9 31 2 *".into(),
+            tz_offset_minutes: 0
+        })
+        .is_err()
+    );
+
+    // N/S step syntax (5/15 -> 5, 20, 35, 50).
+    let step_trig = ScheduleTrigger::Cron {
+        expr: "5/15 * * * *".into(),
+        tz_offset_minutes: 0,
+    };
+    let at_min_6 = 1_798_070_400_000 + 6 * 60_000;
+    let next_step = next_due_ms(&step_trig, at_min_6).unwrap().unwrap();
+    assert_eq!(next_step, 1_798_070_400_000 + 20 * 60_000);
+
+    // Leap-year Feb 29 resolves within 8 years (2026 -> 2028-02-29 09:00 UTC).
+    let feb29 = ScheduleTrigger::Cron {
+        expr: "0 9 29 2 *".into(),
+        tz_offset_minutes: 0,
+    };
+    let due_feb29 = next_due_ms(&feb29, 1_798_070_400_000).unwrap();
+    assert!(
+        due_feb29.is_some(),
+        "Feb 29 schedule must resolve in next leap year"
+    );
+}

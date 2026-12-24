@@ -1,20 +1,23 @@
 //! Hybrid Playbook Replay Engine: 1st-pass deterministic `browser_batch` (0 LLM tokens),
-//! automatic HITL pause on unapproved writes/payments, and failure-only AI self-healing payload.
+//! automatic runtime + preflight HITL pause on login/2FA/CAPTCHA/unapproved writes/payments,
+//! guaranteed operation release (no BROWSER_BUSY leaks), secret-safe visual audit, and AI self-healing.
 use super::{
-    audit::{AuditRun, AuditStep, redact_params},
+    audit::{AuditRun, AuditStep, redact_params_with_secrets, scrub_secrets},
     handoff::{HandoffPause, HandoffReason},
-    playbook::{Playbook, PlaybookStep, is_high_risk_step, substitute_text},
+    playbook::{Playbook, PlaybookStep, is_high_risk_step, is_sensitive_name, substitute_text},
     store::invalid,
 };
 use crate::rpc::RpcError;
 use crate::server::{
     conn::ServerState,
     now_ms,
+    registry::CommandClass,
     router::{self, Caller},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 const BATCH_CHUNK: usize = 20;
 
@@ -32,12 +35,22 @@ pub struct ReplayRequest {
     pub operation_id: Option<String>,
     #[serde(default)]
     pub resume_from_step: usize,
+    /// Single-step explicit human resume approval (unlocks step == `resume_from_step`, including payment).
     #[serde(default)]
     pub allow_write_once: bool,
+    /// Job-level unattended write opt-in (from BatchJob/ScheduleJob); unlocks non-payment write steps,
+    /// but NEVER bypasses `payment` steps.
+    #[serde(default)]
+    pub allow_unattended_write: bool,
+    /// When true and this run opened a fresh background tab, close it on clean `"ok"` completion.
+    #[serde(default)]
+    pub close_tab_on_done: bool,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
     pub batch_id: Option<String>,
+    #[serde(default)]
+    pub batch_row_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,21 +92,65 @@ pub struct ReplayOutcome {
 pub struct PlannedReplay {
     pub batch_steps: Vec<(usize, PlaybookStep, Value)>,
     pub blocked_at: Option<(usize, &'static str, PlaybookStep)>,
+    pub resolved_vars: BTreeMap<String, String>,
+    pub sensitive_vars: BTreeSet<String>,
+}
+
+fn collect_placeholders(text: &str, out: &mut BTreeSet<String>) {
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let key = after[..end].trim();
+        if !key.is_empty() {
+            out.insert(key.to_string());
+        }
+        rest = &after[end + 2..];
+    }
+}
+
+fn step_referenced_vars(step: &PlaybookStep) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for raw in [
+        step.find.as_deref(),
+        step.text.as_deref(),
+        step.option.as_deref(),
+        step.url.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collect_placeholders(raw, &mut out);
+    }
+    out
 }
 
 fn effective_variables(
     pb: &Playbook,
     provided: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, RpcError> {
+    start_index: usize,
+) -> Result<(BTreeMap<String, String>, BTreeSet<String>), RpcError> {
+    let mut needed_in_remaining = BTreeSet::new();
+    for step in pb.steps.iter().skip(start_index) {
+        for name in step_referenced_vars(step) {
+            needed_in_remaining.insert(name);
+        }
+    }
     let mut resolved = BTreeMap::new();
+    let mut sensitive_vars = BTreeSet::new();
     for var in &pb.variables {
+        if var.sensitive || is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
+            sensitive_vars.insert(var.name.clone());
+        }
         if let Some(val) = provided.get(&var.name)
             && !val.is_empty()
         {
             resolved.insert(var.name.clone(), val.clone());
         } else if !var.sensitive && !var.default_value.is_empty() {
             resolved.insert(var.name.clone(), var.default_value.clone());
-        } else if var.required {
+        } else if var.required && (start_index == 0 || needed_in_remaining.contains(&var.name)) {
             return Err(invalid(format!(
                 "Missing required playbook variable: {}",
                 var.name
@@ -101,9 +158,12 @@ fn effective_variables(
         }
     }
     for (k, v) in provided {
+        if is_sensitive_name(k) {
+            sensitive_vars.insert(k.clone());
+        }
         resolved.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    Ok(resolved)
+    Ok((resolved, sensitive_vars))
 }
 
 fn step_to_batch_json(
@@ -154,7 +214,9 @@ fn step_to_batch_json(
     Ok(Value::Object(obj))
 }
 
-/// Plans the deterministic batch steps up to the first unapproved write/payment blocker (if unattended).
+/// Plans deterministic batch steps up to the first unapproved write/payment blocker (if unattended).
+/// `payment` steps ALWAYS require explicit `allow_write_once && idx == start_index` (never bypassed
+/// by playbook/job-level `allow_unattended_write`).
 pub fn plan_replay_segment(
     pb: &Playbook,
     provided: &BTreeMap<String, String>,
@@ -162,17 +224,36 @@ pub fn plan_replay_segment(
     unattended: bool,
     allow_write_once: bool,
 ) -> Result<PlannedReplay, RpcError> {
-    let vars = effective_variables(pb, provided)?;
+    plan_replay_segment_with_policy(
+        pb,
+        provided,
+        start_index,
+        unattended,
+        allow_write_once,
+        false,
+    )
+}
+
+pub fn plan_replay_segment_with_policy(
+    pb: &Playbook,
+    provided: &BTreeMap<String, String>,
+    start_index: usize,
+    unattended: bool,
+    allow_write_once: bool,
+    job_allow_unattended_write: bool,
+) -> Result<PlannedReplay, RpcError> {
+    let (vars, sensitive_vars) = effective_variables(pb, provided, start_index)?;
     let mut batch_steps = Vec::new();
     let mut blocked_at = None;
     for (idx, step) in pb.steps.iter().enumerate().skip(start_index) {
-        if unattended
-            && !pb.allow_unattended_write
-            && !(allow_write_once && idx == start_index)
-            && let Some(reason) = is_high_risk_step(step)
-        {
-            blocked_at = Some((idx, reason, step.clone()));
-            break;
+        if unattended && let Some(reason) = is_high_risk_step(step) {
+            let single_approved = allow_write_once && idx == start_index;
+            let write_permitted =
+                reason != "payment" && (pb.allow_unattended_write || job_allow_unattended_write);
+            if !single_approved && !write_permitted {
+                blocked_at = Some((idx, reason, step.clone()));
+                break;
+            }
         }
         let payload = step_to_batch_json(step, &vars)?;
         batch_steps.push((idx, step.clone(), payload));
@@ -180,6 +261,8 @@ pub fn plan_replay_segment(
     Ok(PlannedReplay {
         batch_steps,
         blocked_at,
+        resolved_vars: vars,
+        sensitive_vars,
     })
 }
 
@@ -206,8 +289,101 @@ pub fn build_self_heal_prompt(
     )
 }
 
+/// Ensures any operation created by `run_playbook_hybrid` is ALWAYS released on drop/exit so
+/// subsequent batch rows, schedules, self-heal, and chat prompts never wedge on `BROWSER_BUSY`.
+struct OwnedOpGuard<'a> {
+    state: &'a ServerState,
+    op_id: Option<String>,
+}
+
+impl<'a> OwnedOpGuard<'a> {
+    fn new(state: &'a ServerState, op_id: Option<String>) -> Self {
+        Self { state, op_id }
+    }
+    fn release_now(&mut self) {
+        if let Some(id) = self.op_id.take() {
+            let _ = self.state.ops.release(&id);
+            self.state.broadcast_status();
+        }
+    }
+}
+
+impl Drop for OwnedOpGuard<'_> {
+    fn drop(&mut self) {
+        self.release_now();
+    }
+}
+
+async fn probe_live_hitl(
+    state: &ServerState,
+    tab_id: Option<i64>,
+    expected_url: &str,
+) -> Option<(HandoffReason, String, String, Option<String>)> {
+    let tid = tab_id?;
+    let res = state
+        .registry
+        .send_command(
+            "browser.hitlCheck",
+            json!({ "tabId": tid, "expectedUrl": expected_url }),
+            CommandClass::Read,
+            Duration::from_secs(4),
+        )
+        .await
+        .ok()?;
+    let signal = res.get("signal").filter(|v| v.is_object())?;
+    let reason = match signal["reason"].as_str().unwrap_or("") {
+        "login_redirect" => HandoffReason::LoginRedirect,
+        "captcha_2fa" => HandoffReason::Captcha2fa,
+        "payment" => HandoffReason::Payment,
+        "repeated_failure" => HandoffReason::RepeatedFailure,
+        _ => HandoffReason::UnapprovedWrite,
+    };
+    let title = signal["title"]
+        .as_str()
+        .unwrap_or("사용자 확인이 필요한 화면이 감지되었습니다")
+        .to_string();
+    let detail = signal["detail"]
+        .as_str()
+        .unwrap_or("Chrome 탭에서 직접 확인한 뒤 [이어서 진행]을 누르세요.")
+        .to_string();
+    let url = res["url"].as_str().map(str::to_string);
+    Some((reason, title, detail, url))
+}
+
+async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Option<String> {
+    let tid = tab_id?;
+    let res = state
+        .registry
+        .send_command(
+            "browser.screenshot",
+            json!({ "tabId": tid }),
+            CommandClass::Read,
+            Duration::from_secs(2),
+        )
+        .await
+        .ok()?;
+    let mime = res["mimeType"].as_str().unwrap_or("image/png");
+    let b64 = res["base64"].as_str()?;
+    let data_url = format!("data:{mime};base64,{b64}");
+    if data_url.len() <= 256 * 1024 {
+        Some(data_url)
+    } else {
+        None
+    }
+}
+
+fn non_sensitive_resume_vars(planned: &PlannedReplay) -> BTreeMap<String, String> {
+    planned
+        .resolved_vars
+        .iter()
+        .filter(|(k, _)| !planned.sensitive_vars.contains(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// Executes a playbook using deterministic `browser_batch` first (0 LLM tokens),
-/// pausing for human handoff on unapproved writes and producing AI self-healing context on failures.
+/// pausing for human handoff on runtime HITL blockers or unapproved writes/payments,
+/// always releasing any operation it opened, and producing AI self-healing context on failures.
 pub async fn run_playbook_hybrid(
     state: &ServerState,
     req: ReplayRequest,
@@ -218,22 +394,31 @@ pub async fn run_playbook_hybrid(
         .get_playbook(&req.playbook_id)?
         .ok_or_else(|| invalid(format!("Playbook not found: {}", req.playbook_id)))?;
     let total_steps = pb.steps.len();
-    let planned = plan_replay_segment(
+    let planned = plan_replay_segment_with_policy(
         &pb,
         &req.variables,
         req.resume_from_step,
         req.unattended,
         req.allow_write_once,
+        req.allow_unattended_write,
     )?;
+
+    let secret_values: Vec<String> = planned
+        .sensitive_vars
+        .iter()
+        .filter_map(|k| planned.resolved_vars.get(k).cloned())
+        .filter(|v| v.len() >= 2)
+        .collect();
 
     let mut audit_steps = Vec::new();
     let mut extracted = Vec::new();
     let mut completed = req.resume_from_step;
     let caller = Caller::default();
+    let mut created_new_tab = false;
 
-    // Ensure an operation exists (attach explicit tab, reuse operation, or open startUrl in background tab).
-    let (op_id, tab_id) = if let Some(existing_op) = req.operation_id.clone() {
-        (existing_op, req.tab_id)
+    // Ensure an operation exists (reuse caller operation, attach explicit tab, or open startUrl).
+    let (op_id, tab_id, mut op_guard) = if let Some(existing_op) = req.operation_id.clone() {
+        (existing_op, req.tab_id, OwnedOpGuard::new(state, None))
     } else if let Some(tid) = req.tab_id {
         let res = router::call_tool_as(
             state,
@@ -251,7 +436,8 @@ pub async fn run_playbook_hybrid(
         let op = res
             .operation_id
             .ok_or_else(|| invalid("browser_tabs attach returned no operationId"))?;
-        (op, Some(tid))
+        let guard = OwnedOpGuard::new(state, Some(op.clone()));
+        (op, Some(tid), guard)
     } else {
         let start_url = if pb.start_url.trim().is_empty() {
             "about:blank".to_string()
@@ -274,6 +460,8 @@ pub async fn run_playbook_hybrid(
         let op = res
             .operation_id
             .ok_or_else(|| invalid("browser_tabs new returned no operationId"))?;
+        let guard = OwnedOpGuard::new(state, Some(op.clone()));
+        created_new_tab = true;
         let new_tab = res.data["currentTab"]
             .as_i64()
             .or_else(|| res.data["tab"]["tabId"].as_i64());
@@ -282,13 +470,90 @@ pub async fn run_playbook_hybrid(
             at_ms: now_ms(),
             kind: "navigate".into(),
             tool: "tabs.new".into(),
-            target: pb.start_url.clone(),
+            target: scrub_secrets(&pb.start_url, &secret_values),
             outcome: "ok".into(),
-            url: Some(pb.start_url.clone()),
+            url: Some(scrub_secrets(&pb.start_url, &secret_values)),
             ..Default::default()
         });
-        (op, new_tab)
+        (op, new_tab, guard)
     };
+
+    // Runtime HITL check before starting deterministic execution in unattended mode (detects login expiry / CAPTCHA / 2FA).
+    if req.unattended
+        && !req.allow_write_once
+        && let Some((reason, title, detail, live_url)) =
+            probe_live_hitl(state, tab_id, &pb.start_url).await
+    {
+        let thumb = capture_audit_thumbnail(state, tab_id).await;
+        let pause = state.automation.record_handoff(HandoffPause {
+            id: String::new(),
+            reason,
+            title: format!("'{}' — {title}", pb.name),
+            detail: detail.clone(),
+            operation_id: None,
+            tab_id,
+            url: live_url.or_else(|| Some(pb.start_url.clone())),
+            playbook_id: Some(pb.id.clone()),
+            batch_id: req.batch_id.clone(),
+            batch_row_index: req.batch_row_index,
+            resume_step: Some(req.resume_from_step),
+            resume_variables: non_sensitive_resume_vars(&planned),
+            created_at: now_ms(),
+            resolved: false,
+            resolved_at: None,
+        })?;
+        audit_steps.push(AuditStep {
+            index: req.resume_from_step + 1,
+            at_ms: now_ms(),
+            kind: "handoff".into(),
+            tool: "hitl.check".into(),
+            target: pause.title.clone(),
+            outcome: "paused_handoff".into(),
+            url: pause.url.clone(),
+            diff_summary: Some(detail.clone()),
+            thumbnail_data_url: thumb,
+            ..Default::default()
+        });
+        let audit_id = save_run_audit(
+            state,
+            &pb,
+            req.source.as_deref().unwrap_or("playbook"),
+            Some(&op_id),
+            "paused_handoff",
+            started_at,
+            &detail,
+            audit_steps,
+        );
+        state.automation.push_inbox_item(
+            "handoff",
+            &pause.title,
+            &pause.detail,
+            "warn",
+            tab_id,
+            pause.url.clone(),
+            audit_id.clone(),
+            Some(pause.id.clone()),
+            Some(pb.id.clone()),
+            None,
+        )?;
+        super::emit_automation_event(
+            state,
+            json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
+        );
+        op_guard.release_now();
+        return Ok(ReplayOutcome {
+            status: "paused_handoff".into(),
+            completed_steps: completed,
+            total_steps,
+            operation_id: None,
+            tab_id,
+            audit_id,
+            handoff: Some(pause),
+            self_heal: None,
+            extracted,
+            summary: detail,
+        });
+    }
 
     // Execute deterministic batch chunks without LLM roundtrips.
     for chunk in planned.batch_steps.chunks(BATCH_CHUNK) {
@@ -305,8 +570,94 @@ pub async fn run_playbook_hybrid(
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let stopped_reason = batch_out.verified["stopped"].as_str().map(str::to_string);
+        let batch_note = batch_out.data["note"].as_str().map(str::to_string);
+
         for (offset, (global_idx, pb_step, step_json)) in chunk.iter().enumerate() {
             let step_res = step_results.get(offset);
+            let step_uses_sensitive = step_referenced_vars(pb_step)
+                .iter()
+                .any(|v| planned.sensitive_vars.contains(v))
+                || pb_step.find.as_deref().is_some_and(is_sensitive_name);
+
+            // Handle clean early stop (e.g. dialogPending / observe / time / outputLimit) instead of generic STEP_FAILED.
+            if step_res.is_none()
+                && batch_out.ok
+                && matches!(stopped_reason.as_deref(), Some("dialogPending" | "observe"))
+            {
+                let detail = batch_note.clone().unwrap_or_else(|| {
+                    "브라우저 대화상자 또는 사용자 조작이 감지되어 실행을 일시정지했습니다.".into()
+                });
+                let thumb = capture_audit_thumbnail(state, tab_id).await;
+                let pause = state.automation.record_handoff(HandoffPause {
+                    id: String::new(),
+                    reason: HandoffReason::UnapprovedWrite,
+                    title: format!("'{}' 일시정지 — 확인 필요", pb.name),
+                    detail: detail.clone(),
+                    operation_id: None,
+                    tab_id,
+                    url: Some(pb.start_url.clone()),
+                    playbook_id: Some(pb.id.clone()),
+                    batch_id: req.batch_id.clone(),
+                    batch_row_index: req.batch_row_index,
+                    resume_step: Some(*global_idx),
+                    resume_variables: non_sensitive_resume_vars(&planned),
+                    created_at: now_ms(),
+                    resolved: false,
+                    resolved_at: None,
+                })?;
+                audit_steps.push(AuditStep {
+                    index: *global_idx + 1,
+                    at_ms: now_ms(),
+                    kind: "handoff".into(),
+                    tool: pb_step.tool.clone(),
+                    target: pb_step.find.clone().unwrap_or_default(),
+                    outcome: "paused_handoff".into(),
+                    diff_summary: Some(detail.clone()),
+                    thumbnail_data_url: thumb,
+                    ..Default::default()
+                });
+                let audit_id = save_run_audit(
+                    state,
+                    &pb,
+                    req.source.as_deref().unwrap_or("playbook"),
+                    Some(&op_id),
+                    "paused_handoff",
+                    started_at,
+                    &detail,
+                    audit_steps,
+                );
+                let _ = state.automation.push_inbox_item(
+                    "handoff",
+                    &pause.title,
+                    &pause.detail,
+                    "warn",
+                    tab_id,
+                    pause.url.clone(),
+                    audit_id.clone(),
+                    Some(pause.id.clone()),
+                    Some(pb.id.clone()),
+                    None,
+                );
+                super::emit_automation_event(
+                    state,
+                    json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
+                );
+                op_guard.release_now();
+                return Ok(ReplayOutcome {
+                    status: "paused_handoff".into(),
+                    completed_steps: completed,
+                    total_steps,
+                    operation_id: None,
+                    tab_id,
+                    audit_id,
+                    handoff: Some(pause),
+                    self_heal: None,
+                    extracted,
+                    summary: detail,
+                });
+            }
+
             let ok = step_res
                 .and_then(|r| r["ok"].as_bool())
                 .unwrap_or(batch_out.ok && offset == 0 && step_results.is_empty());
@@ -323,6 +674,11 @@ pub async fn run_playbook_hybrid(
                     "click" | "fill" | "select" | "press" | "navigate"
                 );
             if is_notable {
+                let thumb = if !ok {
+                    capture_audit_thumbnail(state, tab_id).await
+                } else {
+                    None
+                };
                 audit_steps.push(AuditStep {
                     index: *global_idx + 1,
                     at_ms: now_ms(),
@@ -334,18 +690,27 @@ pub async fn run_playbook_hybrid(
                         "write".into()
                     },
                     tool: pb_step.tool.clone(),
-                    target: pb_step
-                        .find
-                        .clone()
-                        .or_else(|| pb_step.url.clone())
-                        .unwrap_or_default(),
+                    target: scrub_secrets(
+                        pb_step
+                            .find
+                            .as_deref()
+                            .or(pb_step.url.as_deref())
+                            .unwrap_or(""),
+                        &secret_values,
+                    ),
                     outcome: if ok { "ok".into() } else { "failed".into() },
-                    url: step_res.and_then(|r| r["url"].as_str()).map(str::to_string),
-                    params_redacted: Some(redact_params(step_json)),
+                    url: step_res
+                        .and_then(|r| r["url"].as_str())
+                        .map(|u| scrub_secrets(u, &secret_values)),
+                    params_redacted: Some(redact_params_with_secrets(
+                        step_json,
+                        step_uses_sensitive,
+                        &secret_values,
+                    )),
                     diff_summary: step_res
                         .and_then(|r| r["error"]["message"].as_str())
-                        .map(str::to_string),
-                    thumbnail_data_url: None,
+                        .map(|m| scrub_secrets(m, &secret_values)),
+                    thumbnail_data_url: thumb,
                 });
             }
             if ok {
@@ -353,31 +718,29 @@ pub async fn run_playbook_hybrid(
             } else {
                 let err_code = step_res
                     .and_then(|r| r["error"]["code"].as_str())
+                    .map(str::to_string)
                     .or_else(|| {
-                        batch_out.error.as_ref().and_then(|e| {
-                            serde_json::to_value(e.code)
-                                .ok()
-                                .and_then(|v| v.as_str().map(str::to_string))
-                                .as_deref()
-                                .map(|_| "")
-                        })
+                        if step_res.is_none() {
+                            stopped_reason.clone()
+                        } else {
+                            None
+                        }
                     })
-                    .unwrap_or("STEP_FAILED")
-                    .to_string();
-                let err_code = if err_code.is_empty() {
-                    batch_out
-                        .error
-                        .as_ref()
-                        .map(|e| format!("{:?}", e.code))
-                        .unwrap_or_else(|| "STEP_FAILED".into())
-                } else {
-                    err_code
-                };
-                let err_msg = step_res
+                    .or_else(|| batch_out.error.as_ref().map(|e| format!("{:?}", e.code)))
+                    .unwrap_or_else(|| "STEP_FAILED".into());
+                let raw_err_msg = step_res
                     .and_then(|r| r["error"]["message"].as_str())
-                    .or_else(|| batch_out.error.as_ref().map(|e| e.message.as_str()))
-                    .unwrap_or("Playbook step failed during deterministic replay")
-                    .to_string();
+                    .map(str::to_string)
+                    .or_else(|| {
+                        if step_res.is_none() {
+                            batch_note.clone()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| batch_out.error.as_ref().map(|e| e.message.clone()))
+                    .unwrap_or_else(|| "Playbook step failed during deterministic replay".into());
+                let err_msg = scrub_secrets(&raw_err_msg, &secret_values);
                 let snapshot = batch_out
                     .data
                     .get("snapshot")
@@ -404,11 +767,13 @@ pub async fn run_playbook_hybrid(
                     &err_msg,
                     audit_steps,
                 );
+                // Release the operation BEFORE returning so AI self-heal in Chat can attach to `tab_id`!
+                op_guard.release_now();
                 return Ok(ReplayOutcome {
                     status: "needs_self_heal".into(),
                     completed_steps: completed,
                     total_steps,
-                    operation_id: Some(op_id),
+                    operation_id: None,
                     tab_id,
                     audit_id,
                     handoff: None,
@@ -421,16 +786,97 @@ pub async fn run_playbook_hybrid(
                 });
             }
         }
+
+        // After a chunk that navigated/clicked in unattended mode, re-check live page for HITL blockers.
+        if req.unattended
+            && completed < total_steps
+            && chunk
+                .iter()
+                .any(|(_, s, _)| matches!(s.tool.as_str(), "navigate" | "click" | "press"))
+            && let Some((reason, title, detail, live_url)) =
+                probe_live_hitl(state, tab_id, &pb.start_url).await
+        {
+            let thumb = capture_audit_thumbnail(state, tab_id).await;
+            let pause = state.automation.record_handoff(HandoffPause {
+                id: String::new(),
+                reason,
+                title: format!("'{}' — {title}", pb.name),
+                detail: detail.clone(),
+                operation_id: None,
+                tab_id,
+                url: live_url.or_else(|| Some(pb.start_url.clone())),
+                playbook_id: Some(pb.id.clone()),
+                batch_id: req.batch_id.clone(),
+                batch_row_index: req.batch_row_index,
+                resume_step: Some(completed),
+                resume_variables: non_sensitive_resume_vars(&planned),
+                created_at: now_ms(),
+                resolved: false,
+                resolved_at: None,
+            })?;
+            audit_steps.push(AuditStep {
+                index: completed + 1,
+                at_ms: now_ms(),
+                kind: "handoff".into(),
+                tool: "hitl.check".into(),
+                target: pause.title.clone(),
+                outcome: "paused_handoff".into(),
+                url: pause.url.clone(),
+                diff_summary: Some(detail.clone()),
+                thumbnail_data_url: thumb,
+                ..Default::default()
+            });
+            let audit_id = save_run_audit(
+                state,
+                &pb,
+                req.source.as_deref().unwrap_or("playbook"),
+                Some(&op_id),
+                "paused_handoff",
+                started_at,
+                &detail,
+                audit_steps,
+            );
+            let _ = state.automation.push_inbox_item(
+                "handoff",
+                &pause.title,
+                &pause.detail,
+                "warn",
+                tab_id,
+                pause.url.clone(),
+                audit_id.clone(),
+                Some(pause.id.clone()),
+                Some(pb.id.clone()),
+                None,
+            );
+            super::emit_automation_event(
+                state,
+                json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
+            );
+            op_guard.release_now();
+            return Ok(ReplayOutcome {
+                status: "paused_handoff".into(),
+                completed_steps: completed,
+                total_steps,
+                operation_id: None,
+                tab_id,
+                audit_id,
+                handoff: Some(pause),
+                self_heal: None,
+                extracted,
+                summary: detail,
+            });
+        }
     }
 
     // If stopped right before an unapproved write/payment step in unattended mode, emit HITL pause.
-    if let Some((blocked_idx, reason_str, step)) = planned.blocked_at {
+    if let Some((blocked_idx, reason_str, ref step)) = planned.blocked_at {
         let reason = if reason_str == "payment" {
             HandoffReason::Payment
         } else {
             HandoffReason::UnapprovedWrite
         };
         let target = step.find.as_deref().unwrap_or(&step.tool);
+        let thumb = capture_audit_thumbnail(state, tab_id).await;
         let pause = state.automation.record_handoff(HandoffPause {
             id: String::new(),
             reason,
@@ -440,12 +886,14 @@ pub async fn run_playbook_hybrid(
                 blocked_idx + 1,
                 target
             ),
-            operation_id: Some(op_id.clone()),
+            operation_id: None,
             tab_id,
             url: Some(pb.start_url.clone()),
             playbook_id: Some(pb.id.clone()),
             batch_id: req.batch_id.clone(),
+            batch_row_index: req.batch_row_index,
             resume_step: Some(blocked_idx),
+            resume_variables: non_sensitive_resume_vars(&planned),
             created_at: now_ms(),
             resolved: false,
             resolved_at: None,
@@ -458,6 +906,7 @@ pub async fn run_playbook_hybrid(
             target: target.to_string(),
             outcome: "paused_handoff".into(),
             diff_summary: Some(pause.detail.clone()),
+            thumbnail_data_url: thumb,
             ..Default::default()
         });
         let audit_id = save_run_audit(
@@ -486,11 +935,13 @@ pub async fn run_playbook_hybrid(
             state,
             json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
         );
+        // Release the operation while keeping the tab open for the user to inspect/confirm.
+        op_guard.release_now();
         return Ok(ReplayOutcome {
             status: "paused_handoff".into(),
             completed_steps: completed,
             total_steps,
-            operation_id: Some(op_id),
+            operation_id: None,
             tab_id,
             audit_id,
             handoff: Some(pause.clone()),
@@ -499,6 +950,25 @@ pub async fn run_playbook_hybrid(
             summary: pause.detail,
         });
     }
+
+    // Best-effort final visual audit thumbnail for write/navigate runs before closing/releasing.
+    if let Some(last_step) = audit_steps.last_mut()
+        && last_step.thumbnail_data_url.is_none()
+    {
+        last_step.thumbnail_data_url = capture_audit_thumbnail(state, tab_id).await;
+    }
+
+    // Close newly opened background tab on clean unattended completion when requested.
+    if req.close_tab_on_done && created_new_tab {
+        let _ = router::call_tool_as(
+            state,
+            &caller,
+            "browser_tabs",
+            json!({"operationId": op_id, "action": "close"}),
+        )
+        .await;
+    }
+    op_guard.release_now();
 
     let summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
     let audit_id = save_run_audit(
@@ -515,8 +985,12 @@ pub async fn run_playbook_hybrid(
         status: "ok".into(),
         completed_steps: completed,
         total_steps,
-        operation_id: Some(op_id),
-        tab_id,
+        operation_id: None,
+        tab_id: if req.close_tab_on_done && created_new_tab {
+            None
+        } else {
+            tab_id
+        },
         audit_id,
         handoff: None,
         self_heal: None,

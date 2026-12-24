@@ -4,7 +4,11 @@ use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ScheduleTrigger {
     Every {
         minutes: u32,
@@ -12,10 +16,11 @@ pub enum ScheduleTrigger {
     Cron {
         expr: String,
         /// Offset from UTC in minutes (e.g. Asia/Seoul = +540).
-        #[serde(default)]
+        #[serde(default, alias = "tz_offset_minutes")]
         tz_offset_minutes: i32,
     },
     At {
+        #[serde(alias = "at_ms")]
         at_ms: u64,
     },
 }
@@ -45,21 +50,22 @@ fn parse_field<const N: usize>(
         }
         return Ok((mask, true));
     }
+    let upper_bound = if wrap_seven_to_zero { max + 1 } else { max };
     for part in trimmed.split(',') {
         let part = part.trim();
         if part.is_empty() {
             return Err(invalid("empty cron list item"));
         }
-        let (range_part, step) = match part.split_once('/') {
+        let (range_part, step, has_step) = match part.split_once('/') {
             Some((lhs, rhs)) => {
                 let s: usize = rhs
                     .parse()
                     .ok()
-                    .filter(|v| *v >= 1)
+                    .filter(|v| *v >= 1 && *v <= upper_bound.max(1))
                     .ok_or_else(|| invalid(format!("invalid cron step: {rhs}")))?;
-                (lhs, s)
+                (lhs, s, true)
             }
-            None => (part, 1),
+            None => (part, 1, false),
         };
         let (start, end) = if range_part == "*" {
             (min, max)
@@ -78,10 +84,14 @@ fn parse_field<const N: usize>(
             let single: usize = range_part
                 .parse()
                 .map_err(|_| invalid(format!("invalid cron number: {range_part}")))?;
-            (single, single)
+            // Standard cron `N/S` means starting at N through max by step S.
+            if has_step {
+                (single, max)
+            } else {
+                (single, single)
+            }
         };
-        let upper_bound = if wrap_seven_to_zero { max + 1 } else { max };
-        if start < min || end > upper_bound {
+        if start < min || end > upper_bound || start > end {
             return Err(invalid(format!(
                 "cron value out of range {min}..={max}: {part}"
             )));
@@ -94,10 +104,21 @@ fn parse_field<const N: usize>(
                 cur
             };
             mask[slot] = true;
-            cur += step;
+            cur = cur.saturating_add(step);
+            if cur == usize::MAX {
+                break;
+            }
         }
     }
     Ok((mask, false))
+}
+
+fn max_days_in_month(month: usize) -> usize {
+    match month {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 fn parse_cron(expr: &str) -> Result<CronExpr, RpcError> {
@@ -112,6 +133,14 @@ fn parse_cron(expr: &str) -> Result<CronExpr, RpcError> {
     let (dom, dom_any) = parse_field::<32>(fields[2], 1, 31, false)?;
     let (months, _) = parse_field::<13>(fields[3], 1, 12, false)?;
     let (dow, dow_any) = parse_field::<7>(fields[4], 0, 6, true)?;
+    if !dom_any && dow_any {
+        let possible = (1..=12).any(|m| months[m] && (1..=max_days_in_month(m)).any(|d| dom[d]));
+        if !possible {
+            return Err(invalid(
+                "cron expression names a calendar date that never occurs (e.g. Feb 31)",
+            ));
+        }
+    }
     Ok(CronExpr {
         minutes,
         hours,
@@ -141,14 +170,7 @@ fn civil_from_days(z: i64) -> (i32, usize, usize, usize) {
 }
 
 impl CronExpr {
-    fn matches(&self, local_minute_epoch: i64) -> bool {
-        let day = local_minute_epoch.div_euclid(1440);
-        let min_of_day = local_minute_epoch.rem_euclid(1440) as usize;
-        let hour = min_of_day / 60;
-        let minute = min_of_day % 60;
-        if !self.minutes[minute] || !self.hours[hour] {
-            return false;
-        }
+    fn day_matches(&self, day: i64) -> bool {
         let (_year, month, dom, dow) = civil_from_days(day);
         if !self.months[month] {
             return false;
@@ -190,6 +212,7 @@ pub fn validate_trigger(trigger: &ScheduleTrigger) -> Result<(), RpcError> {
 }
 
 /// Computes the next UTC epoch millisecond strictly after `after_ms`.
+/// Jumps day-by-day up to 8 years ahead so leap-year Feb 29 schedules resolve in microseconds.
 pub fn next_due_ms(trigger: &ScheduleTrigger, after_ms: u64) -> Result<Option<u64>, RpcError> {
     validate_trigger(trigger)?;
     match trigger {
@@ -208,16 +231,37 @@ pub fn next_due_ms(trigger: &ScheduleTrigger, after_ms: u64) -> Result<Option<u6
             tz_offset_minutes,
         } => {
             let parsed = parse_cron(expr)?;
-            // Start at the next whole UTC minute strictly after `after_ms`.
             let start_utc_min = (after_ms / 60_000) as i64 + 1;
             let offset = i64::from(*tz_offset_minutes);
-            // Search up to 366 days ahead (527,040 minutes).
-            const MAX_SCAN_MINUTES: i64 = 366 * 1440;
-            for delta in 0..MAX_SCAN_MINUTES {
-                let utc_min = start_utc_min + delta;
-                let local_min = utc_min + offset;
-                if parsed.matches(local_min) {
-                    return Ok(Some((utc_min as u64) * 60_000));
+            let start_local_min = start_utc_min + offset;
+            let start_day = start_local_min.div_euclid(1440);
+            let first_min_of_day = start_local_min.rem_euclid(1440) as usize;
+            const MAX_SCAN_DAYS: i64 = 366 * 8;
+            for day_delta in 0..MAX_SCAN_DAYS {
+                let day = start_day + day_delta;
+                if !parsed.day_matches(day) {
+                    continue;
+                }
+                let min_start = if day_delta == 0 { first_min_of_day } else { 0 };
+                let hour_start = min_start / 60;
+                for hour in hour_start..24 {
+                    if !parsed.hours[hour] {
+                        continue;
+                    }
+                    let m_from = if hour == hour_start {
+                        min_start % 60
+                    } else {
+                        0
+                    };
+                    for minute in m_from..60 {
+                        if parsed.minutes[minute] {
+                            let local_min = day * 1440 + (hour as i64) * 60 + (minute as i64);
+                            let utc_min = local_min - offset;
+                            if utc_min >= start_utc_min {
+                                return Ok(Some((utc_min as u64) * 60_000));
+                            }
+                        }
+                    }
                 }
             }
             Ok(None)

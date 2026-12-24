@@ -11,6 +11,7 @@ pub const AUDIT_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const AUDIT_MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES: usize = 256 * 1024;
 const MAX_DIFF_BYTES: usize = 16 * 1024;
+const MAX_PARAMS_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,26 +54,54 @@ pub struct AuditRun {
     pub steps: Vec<AuditStep>,
 }
 
+pub fn scrub_secrets(text: &str, secret_values: &[String]) -> String {
+    let mut out = text.to_string();
+    for secret in secret_values {
+        if secret.len() >= 2 && out.contains(secret.as_str()) {
+            out = out.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    out
+}
+
 pub fn redact_params(value: &Value) -> Value {
+    redact_params_with_secrets(value, false, &[])
+}
+
+pub fn redact_params_with_secrets(
+    value: &Value,
+    force_redact_text: bool,
+    secret_values: &[String],
+) -> Value {
     match value {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
-            let sensitive_target = map
-                .get("find")
-                .and_then(Value::as_str)
-                .is_some_and(is_sensitive_name);
+            let sensitive_target = force_redact_text
+                || map
+                    .get("find")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_sensitive_name);
             for (k, v) in map {
                 if is_sensitive_name(k)
-                    || (sensitive_target && matches!(k.as_str(), "text" | "value"))
+                    || (sensitive_target && matches!(k.as_str(), "text" | "value" | "option"))
                 {
                     out.insert(k.clone(), Value::String("[REDACTED]".into()));
                 } else {
-                    out.insert(k.clone(), redact_params(v));
+                    out.insert(
+                        k.clone(),
+                        redact_params_with_secrets(v, false, secret_values),
+                    );
                 }
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(redact_params).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| redact_params_with_secrets(v, false, secret_values))
+                .collect(),
+        ),
+        Value::String(s) => Value::String(scrub_secrets(s, secret_values)),
         other => other.clone(),
     }
 }
@@ -92,15 +121,33 @@ fn sanitize_thumbnail(raw: Option<String>) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-pub fn sanitize_audit_run(mut run: AuditRun) -> Result<AuditRun, RpcError> {
+fn bound_params(value: Option<Value>) -> Option<Value> {
+    let val = redact_params(&value?);
+    if serde_json::to_string(&val)
+        .map(|s| s.len())
+        .unwrap_or(usize::MAX)
+        > MAX_PARAMS_BYTES
+    {
+        return Some(serde_json::json!({ "truncated": true }));
+    }
+    Some(val)
+}
+
+pub fn sanitize_audit_run(mut run: AuditRun, now_ms: u64) -> Result<AuditRun, RpcError> {
     run.id = validate_id(&run.id)?.to_string();
     run.title = truncate_utf8(run.title.trim(), 160).to_string();
     run.summary = truncate_utf8(run.summary.trim(), 1000).to_string();
+    if run.started_at == 0 {
+        run.started_at = now_ms;
+    }
+    if run.finished_at == 0 {
+        run.finished_at = now_ms;
+    }
     run.steps.truncate(120);
     for step in &mut run.steps {
         step.target = truncate_utf8(&step.target, 160).to_string();
         step.outcome = truncate_utf8(&step.outcome, 64).to_string();
-        step.params_redacted = step.params_redacted.as_ref().map(redact_params);
+        step.params_redacted = bound_params(step.params_redacted.take());
         step.diff_summary = step
             .diff_summary
             .as_deref()
@@ -118,7 +165,7 @@ pub fn save_audit_run(
     max_age_ms: u64,
     max_total_bytes: u64,
 ) -> Result<AuditRun, RpcError> {
-    let clean = sanitize_audit_run(run)?;
+    let clean = sanitize_audit_run(run, now_ms)?;
     let path = dir.join(format!("{}.json", clean.id));
     write_json_atomic(&path, &clean)?;
     prune_audit_dir(dir, now_ms, max_runs, max_age_ms, max_total_bytes)?;
@@ -130,8 +177,15 @@ pub fn load_audit_run(dir: &Path, id: &str) -> Result<Option<AuditRun>, RpcError
     read_json(&dir.join(format!("{id}.json")))
 }
 
+/// Lists audit runs newest-first without carrying heavy base64 thumbnails in the list payload.
+/// Full thumbnails and step payloads are returned by `load_audit_run` (`audit.get`).
 pub fn list_audit_runs(dir: &Path) -> Result<Vec<AuditRun>, RpcError> {
     let mut runs: Vec<AuditRun> = list_json_dir(dir, AUDIT_MAX_RUNS * 2)?;
+    for run in &mut runs {
+        for step in &mut run.steps {
+            step.thumbnail_data_url = None;
+        }
+    }
     runs.sort_by(|a, b| {
         b.finished_at
             .cmp(&a.finished_at)
@@ -140,7 +194,7 @@ pub fn list_audit_runs(dir: &Path) -> Result<Vec<AuditRun>, RpcError> {
     Ok(runs)
 }
 
-/// Prunes audit files exceeding age, count, or total byte ceilings (oldest first).
+/// Prunes audit files exceeding age, count, or total byte ceilings (strictly oldest first).
 pub fn prune_audit_dir(
     dir: &Path,
     now_ms: u64,
@@ -155,26 +209,43 @@ pub fn prune_audit_dir(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(super::store::io_err("cannot read audit dir", e)),
         };
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AuditHeader {
+            #[serde(default)]
+            started_at: u64,
+            #[serde(default)]
+            finished_at: u64,
+        }
         struct Item {
             path: PathBuf,
             timestamp: u64,
+            corrupt: bool,
             bytes: u64,
         }
         let mut items = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            if path.extension().and_then(|e| e.to_str()) != Some("json")
+                || path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+            {
                 continue;
             }
             let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            let ts = std::fs::read(&path)
+            let parsed = std::fs::read(&path)
                 .ok()
-                .and_then(|b| serde_json::from_slice::<AuditRun>(&b).ok())
-                .map(|r| r.finished_at.max(r.started_at))
-                .unwrap_or(0);
+                .and_then(|b| serde_json::from_slice::<AuditHeader>(&b).ok());
+            let (timestamp, corrupt) = match parsed {
+                Some(h) => (h.finished_at.max(h.started_at), false),
+                None => (0, true),
+            };
             items.push(Item {
                 path,
-                timestamp: ts,
+                timestamp,
+                corrupt,
                 bytes,
             });
         }
@@ -183,12 +254,17 @@ pub fn prune_audit_dir(
         let cutoff = now_ms.saturating_sub(max_age_ms);
         let mut kept_count = 0usize;
         let mut kept_bytes = 0u64;
+        let mut budget_exhausted = false;
         let mut removed = 0usize;
         for item in items {
-            let too_old = item.timestamp > 0 && item.timestamp < cutoff;
+            let too_old = item.corrupt || item.timestamp == 0 || item.timestamp < cutoff;
             let too_many = kept_count >= max_runs;
-            let too_big = kept_count > 0 && kept_bytes.saturating_add(item.bytes) > max_total_bytes;
+            let too_big = budget_exhausted
+                || (kept_count > 0 && kept_bytes.saturating_add(item.bytes) > max_total_bytes);
             if too_old || too_many || too_big {
+                if !too_old && too_big {
+                    budget_exhausted = true;
+                }
                 if std::fs::remove_file(&item.path).is_ok() {
                     removed += 1;
                 }

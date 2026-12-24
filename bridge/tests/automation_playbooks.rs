@@ -168,3 +168,133 @@ fn site_notes_require_user_approval_and_respect_1kb_budget() {
         ctx.len()
     );
 }
+
+#[test]
+fn replay_policy_secret_redaction_and_untrusted_skill_import() {
+    use agent_browser_bridge::automation::audit::{
+        AuditRun, AuditStep, list_audit_runs, redact_params_with_secrets, save_audit_run,
+    };
+    use agent_browser_bridge::automation::replay::plan_replay_segment_with_policy;
+    use serde_json::json;
+
+    // Prefix bypass `{{x}}rawSecret` on sensitive target must be masked.
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let pb = Playbook {
+        id: "pay-and-submit".into(),
+        name: "결제 및 제출".into(),
+        start_url: "https://erp.example.com/form".into(),
+        variables: vec![
+            PlaybookVariable {
+                name: "title".into(),
+                label: "제목".into(),
+                default_value: String::new(),
+                required: true,
+                sensitive: false,
+            },
+            PlaybookVariable {
+                name: "비밀번호".into(),
+                label: "비밀번호".into(),
+                default_value: "leaked".into(),
+                required: true,
+                sensitive: true,
+            },
+        ],
+        steps: vec![
+            PlaybookStep {
+                id: "s1".into(),
+                tool: "fill".into(),
+                find: Some("제목".into()),
+                text: Some("{{title}}".into()),
+                ..Default::default()
+            },
+            PlaybookStep {
+                id: "s2".into(),
+                tool: "fill".into(),
+                find: Some("비밀번호".into()),
+                text: Some("{{x}}RawSecret123".into()),
+                ..Default::default()
+            },
+            PlaybookStep {
+                id: "s3".into(),
+                tool: "click".into(),
+                find: Some("제출".into()),
+                ..Default::default()
+            },
+            PlaybookStep {
+                id: "s4".into(),
+                tool: "click".into(),
+                find: Some("결제하기".into()),
+                ..Default::default()
+            },
+        ],
+        allow_unattended_write: true,
+        ..Default::default()
+    };
+    let saved = mgr.save_playbook(pb).unwrap();
+    assert_eq!(saved.steps[1].text.as_deref(), Some("{{비밀번호}}"));
+
+    // Imported SKILL.md must NEVER retain allowUnattendedWrite: true.
+    let skill_md = to_skill_markdown(&saved);
+    let imported = from_skill_markdown(&skill_md).unwrap();
+    assert!(!imported.allow_unattended_write);
+
+    // Job-level allow_unattended_write unlocks non-payment submit step at idx 2,
+    // but NEVER unlocks payment step at idx 3!
+    let mut vars = BTreeMap::new();
+    vars.insert("title".into(), "출장비".into());
+    vars.insert("비밀번호".into(), "SuperSecret99".into());
+    let plan = plan_replay_segment_with_policy(&imported, &vars, 0, true, false, true).unwrap();
+    assert_eq!(plan.batch_steps.len(), 3);
+    assert_eq!(
+        plan.blocked_at.as_ref().map(|(i, r, _)| (*i, *r)),
+        Some((3, "payment"))
+    );
+
+    // Resuming at step 3 (payment) with explicit allow_write_once works even without step 0/1 vars!
+    let resumed =
+        plan_replay_segment_with_policy(&imported, &BTreeMap::new(), 3, true, true, false).unwrap();
+    assert_eq!(resumed.batch_steps.len(), 1);
+    assert!(resumed.blocked_at.is_none());
+
+    // Audit redaction masks sensitive values even when `find` has a non-keyword label ("로그인 입력").
+    let redacted = redact_params_with_secrets(
+        &json!({"tool": "fill", "find": "로그인 입력", "text": "SuperSecret99"}),
+        true,
+        &["SuperSecret99".into()],
+    );
+    assert_eq!(redacted["text"], "[REDACTED]");
+
+    // Audit list strips heavy thumbnails while keeping metadata.
+    let audit_dir = dir.path().join("aud");
+    let thumb = format!("data:image/png;base64,{}", "A".repeat(120));
+    save_audit_run(
+        &audit_dir,
+        AuditRun {
+            id: "aud-1".into(),
+            source: "playbook".into(),
+            title: "t".into(),
+            status: "ok".into(),
+            started_at: 1000,
+            finished_at: 2000,
+            summary: "ok".into(),
+            steps: vec![AuditStep {
+                index: 1,
+                at_ms: 1500,
+                kind: "write".into(),
+                tool: "click".into(),
+                thumbnail_data_url: Some(thumb),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        2000,
+        50,
+        10_000,
+        1024 * 1024,
+    )
+    .unwrap();
+    let listed = list_audit_runs(&audit_dir).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].steps[0].thumbnail_data_url.is_none());
+}

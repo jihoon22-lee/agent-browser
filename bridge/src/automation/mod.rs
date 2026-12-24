@@ -1,5 +1,5 @@
 //! Unified Bridge automation subsystem: playbooks, site notes, hybrid replay, scheduler,
-//! watches, inbox, HITL handoffs, visual audit log, and local CSV/JSON/XLSX batch runner.
+//! watches, inbox, HITL handoffs, visual audit log, and local CSV/TSV/JSON/XLSX batch runner.
 pub mod audit;
 pub mod batch;
 pub mod cron;
@@ -11,16 +11,17 @@ pub mod site_notes;
 pub mod store;
 
 use crate::MutexExt;
-use crate::rpc::RpcError;
+use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, now_ms};
 use audit::{
     AUDIT_MAX_AGE_MS, AUDIT_MAX_RUNS, AUDIT_MAX_TOTAL_BYTES, AuditRun, list_audit_runs,
     load_audit_run, save_audit_run,
 };
 use batch::{
-    BatchJob, BatchRow, BatchRowStatus, TabularData, copy_handoff_download_to_workdir,
-    export_failed_rows_csv, parse_csv, parse_json_tabular, parse_tabular_file, parse_xlsx_bytes,
-    read_approved_upload_file, sanitize_batch_job, write_workdir_export,
+    BatchJob, BatchRow, BatchRowStatus, MAX_TABULAR_BYTES, TabularData,
+    assert_not_sensitive_location, assert_within_allowed_roots, copy_handoff_download_to_workdir,
+    export_failed_rows_csv, parse_csv, parse_delimited, parse_json_tabular, parse_tabular_file,
+    parse_xlsx_bytes, read_approved_upload_file, sanitize_batch_job, write_workdir_export,
 };
 use handoff::{HandoffPause, load_handoffs, record_handoff, resolve_handoff};
 use playbook::{
@@ -28,8 +29,8 @@ use playbook::{
 };
 use replay::{ReplayRequest, run_playbook_hybrid};
 use scheduler::{
-    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job, sanitize_schedule,
-    sanitize_watch,
+    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, dispatch_isolated_prompt,
+    execute_schedule_job, sanitize_schedule, sanitize_watch,
 };
 use serde_json::{Value, json};
 use site_notes::{
@@ -40,8 +41,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use store::{
-    MAX_STORE_ITEMS, delete_json_file, invalid, list_json_dir, read_json, truncate_utf8,
-    validate_id, write_json_atomic,
+    MAX_STORE_ITEMS, check_store_capacity, delete_json_file, invalid, list_json_dir, read_json,
+    truncate_utf8, validate_id, write_json_atomic,
 };
 
 pub struct AutomationManager {
@@ -55,6 +56,10 @@ impl AutomationManager {
             home,
             io_lock: Mutex::new(()),
         }
+    }
+
+    pub fn home_dir(&self) -> &Path {
+        &self.home
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -100,6 +105,7 @@ impl AutomationManager {
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let clean = sanitize_playbook(pb, now_ms())?;
+        check_store_capacity(&self.playbooks_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.playbooks_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
         Ok(clean)
@@ -133,6 +139,7 @@ impl AutomationManager {
     pub fn save_site_note(&self, note: SiteNote) -> Result<SiteNote, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let clean = sanitize_site_note(note, now_ms())?;
+        check_store_capacity(&self.site_notes_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.site_notes_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
         Ok(clean)
@@ -164,18 +171,42 @@ impl AutomationManager {
         read_json(&self.schedules_dir().join(format!("{id}.json")))
     }
 
-    pub fn save_schedule(&self, job: ScheduleJob) -> Result<ScheduleJob, RpcError> {
+    pub fn save_schedule(&self, mut job: ScheduleJob) -> Result<ScheduleJob, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_schedule(job, now_ms())?;
+        let now = now_ms();
+        // If updating an existing schedule whose trigger changed, recompute next_due_at.
+        if !job.id.trim().is_empty()
+            && let Ok(valid_id) = validate_id(&job.id)
+            && let Ok(Some(existing)) =
+                read_json::<ScheduleJob>(&self.schedules_dir().join(format!("{valid_id}.json")))
+            && existing.trigger != job.trigger
+        {
+            job.next_due_at = None;
+        }
+        let clean = sanitize_schedule(job, now)?;
+        check_store_capacity(&self.schedules_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.schedules_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
         Ok(clean)
     }
 
-    pub(crate) fn persist_schedule_raw(&self, job: &ScheduleJob) -> Result<(), RpcError> {
+    pub(crate) fn update_schedule_if_exists<F>(
+        &self,
+        id: &str,
+        mutate: F,
+    ) -> Result<Option<ScheduleJob>, RpcError>
+    where
+        F: FnOnce(&mut ScheduleJob),
+    {
         let _guard = self.io_lock.lock_or_recover();
-        let id = validate_id(&job.id)?;
-        write_json_atomic(&self.schedules_dir().join(format!("{id}.json")), job)
+        let id = validate_id(id)?;
+        let path = self.schedules_dir().join(format!("{id}.json"));
+        let Some(mut cur) = read_json::<ScheduleJob>(&path)? else {
+            return Ok(None);
+        };
+        mutate(&mut cur);
+        write_json_atomic(&path, &cur)?;
+        Ok(Some(cur))
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<bool, RpcError> {
@@ -191,12 +222,37 @@ impl AutomationManager {
         Ok(list)
     }
 
+    pub fn get_watch(&self, id: &str) -> Result<Option<PageWatch>, RpcError> {
+        let id = validate_id(id)?;
+        read_json(&self.watches_dir().join(format!("{id}.json")))
+    }
+
     pub fn save_watch(&self, watch: PageWatch) -> Result<PageWatch, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let clean = sanitize_watch(watch, now_ms())?;
+        check_store_capacity(&self.watches_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.watches_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
         Ok(clean)
+    }
+
+    pub(crate) fn update_watch_if_exists<F>(
+        &self,
+        id: &str,
+        mutate: F,
+    ) -> Result<Option<PageWatch>, RpcError>
+    where
+        F: FnOnce(&mut PageWatch),
+    {
+        let _guard = self.io_lock.lock_or_recover();
+        let id = validate_id(id)?;
+        let path = self.watches_dir().join(format!("{id}.json"));
+        let Some(mut cur) = read_json::<PageWatch>(&path)? else {
+            return Ok(None);
+        };
+        mutate(&mut cur);
+        write_json_atomic(&path, &cur)?;
+        Ok(Some(cur))
     }
 
     pub fn delete_watch(&self, id: &str) -> Result<bool, RpcError> {
@@ -314,9 +370,30 @@ impl AutomationManager {
     pub fn save_batch(&self, job: BatchJob) -> Result<BatchJob, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let clean = sanitize_batch_job(job, now_ms())?;
+        check_store_capacity(&self.batches_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.batches_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
         Ok(clean)
+    }
+
+    pub(crate) fn update_batch_if_exists<F, R>(
+        &self,
+        id: &str,
+        mutate: F,
+    ) -> Result<Option<(BatchJob, R)>, RpcError>
+    where
+        F: FnOnce(&mut BatchJob) -> R,
+    {
+        let _guard = self.io_lock.lock_or_recover();
+        let id = validate_id(id)?;
+        let path = self.batches_dir().join(format!("{id}.json"));
+        let Some(mut cur) = read_json::<BatchJob>(&path)? else {
+            return Ok(None);
+        };
+        let result = mutate(&mut cur);
+        cur.updated_at = now_ms();
+        write_json_atomic(&path, &cur)?;
+        Ok(Some((cur, result)))
     }
 
     pub fn delete_batch(&self, id: &str) -> Result<bool, RpcError> {
@@ -330,6 +407,33 @@ pub(crate) fn emit_automation_event(state: &ServerState, data: Value) {
     state
         .registry
         .broadcast(&crate::rpc::Envelope::evt("automation.event", data).to_text());
+}
+
+fn ensure_selected_browser(state: &ServerState, client_id: Option<&str>) -> Result<(), RpcError> {
+    if let (Some(caller), Some(selected)) = (client_id, state.registry.selected_client())
+        && caller != selected
+    {
+        return Err(RpcError::new(
+            ErrorCode::BrowserBusy,
+            Retry::Never,
+            "Another Chrome profile is currently selected for automation. Switch browser selection in the Browser tab first.",
+        ));
+    }
+    Ok(())
+}
+
+fn registered_profile_dirs(state: &ServerState) -> Vec<PathBuf> {
+    let Ok(listed) = state.runtime.list() else {
+        return Vec::new();
+    };
+    listed["profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["directory"].as_str())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .collect()
 }
 
 pub fn is_extension_automation_method(method: &str) -> bool {
@@ -383,7 +487,7 @@ pub async fn handle_rpc(
     state: &ServerState,
     method: &str,
     params: &Value,
-    _client_id: Option<&str>,
+    client_id: Option<&str>,
 ) -> Result<Value, RpcError> {
     let mgr = &state.automation;
     match method {
@@ -399,13 +503,18 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("playbook").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid playbook: {e}")))?;
             let saved = mgr.save_playbook(pb)?;
+            emit_automation_event(state, json!({ "kind": "playbook.saved", "id": saved.id }));
             Ok(json!({ "playbook": saved }))
         }
         "playbook.delete" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_playbook(id)? }))
+            let deleted = mgr.delete_playbook(id)?;
+            if deleted {
+                emit_automation_event(state, json!({ "kind": "playbook.deleted", "id": id }));
+            }
+            Ok(json!({ "deleted": deleted }))
         }
         "playbook.match" => {
             let url = params["url"]
@@ -430,12 +539,52 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("markdown is required"))?;
             let parsed = from_skill_markdown(markdown)?;
             let saved = mgr.save_playbook(parsed)?;
+            emit_automation_event(state, json!({ "kind": "playbook.saved", "id": saved.id }));
             Ok(json!({ "playbook": saved }))
         }
         "playbook.run" => {
+            ensure_selected_browser(state, client_id)?;
             let req: ReplayRequest = serde_json::from_value(params.clone())
                 .map_err(|e| invalid(format!("Invalid replay request: {e}")))?;
+            let batch_link = req.batch_id.clone().zip(req.batch_row_index);
             let outcome = run_playbook_hybrid(state, req).await?;
+            // If this replay resumed a handoff-paused batch row, update that BatchJob row cleanly.
+            if let Some((bid, row_idx)) = batch_link {
+                let status_str = outcome.status.clone();
+                let summary_str = outcome.summary.clone();
+                let audit_id = outcome.audit_id.clone();
+                let _ = mgr.update_batch_if_exists(&bid, |job| {
+                    if let Some(row) = job.rows.get_mut(row_idx) {
+                        row.audit_id = audit_id.or(row.audit_id.take());
+                        match status_str.as_str() {
+                            "ok" => {
+                                row.status = BatchRowStatus::Succeeded;
+                                row.error = None;
+                            }
+                            "paused_handoff" => {
+                                row.status = BatchRowStatus::PausedHandoff;
+                                row.error = Some(summary_str);
+                                job.status = "paused".into();
+                            }
+                            _ => {
+                                row.status = BatchRowStatus::Failed;
+                                row.error = Some(summary_str);
+                            }
+                        }
+                    }
+                    if !job.rows.iter().any(|r| {
+                        matches!(
+                            r.status,
+                            BatchRowStatus::Pending
+                                | BatchRowStatus::Running
+                                | BatchRowStatus::PausedHandoff
+                        )
+                    }) && job.status != "cancelled"
+                    {
+                        job.status = "completed".into();
+                    }
+                });
+            }
             serde_json::to_value(outcome).map_err(|e| invalid(e.to_string()))
         }
 
@@ -445,13 +594,18 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("note").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid site note: {e}")))?;
             let saved = mgr.save_site_note(note)?;
+            emit_automation_event(state, json!({ "kind": "sitenote.saved", "id": saved.id }));
             Ok(json!({ "note": saved }))
         }
         "sitenote.delete" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_site_note(id)? }))
+            let deleted = mgr.delete_site_note(id)?;
+            if deleted {
+                emit_automation_event(state, json!({ "kind": "sitenote.deleted", "id": id }));
+            }
+            Ok(json!({ "deleted": deleted }))
         }
         "sitenote.match" => {
             let url = params["url"]
@@ -487,17 +641,27 @@ pub async fn handle_rpc(
             let enabled = params["enabled"]
                 .as_bool()
                 .ok_or_else(|| invalid("enabled boolean is required"))?;
-            let mut job = mgr
-                .get_schedule(id)?
+            let now = now_ms();
+            let mut next_err: Option<RpcError> = None;
+            let saved = mgr
+                .update_schedule_if_exists(id, |job| {
+                    job.enabled = enabled;
+                    job.updated_at = now;
+                    if enabled {
+                        match cron::next_due_ms(&job.trigger, now) {
+                            Ok(next) => job.next_due_at = next,
+                            Err(e) => next_err = Some(e),
+                        }
+                    }
+                })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
-            job.enabled = enabled;
-            if enabled {
-                job.next_due_at = cron::next_due_ms(&job.trigger, now_ms())?;
+            if let Some(err) = next_err {
+                return Err(err);
             }
-            let saved = mgr.save_schedule(job)?;
             Ok(json!({ "schedule": saved }))
         }
         "schedule.runNow" => {
+            ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
@@ -530,31 +694,69 @@ pub async fn handle_rpc(
                 .unwrap_or("페이지 변경이 감지되었습니다.");
             let tab_id = params["tabId"].as_i64();
             let now = now_ms();
-            let mut found = None;
-            for mut w in mgr.list_watches()? {
-                if w.id == id {
+            let summary_clipped = truncate_utf8(summary, 500).to_string();
+            let watch = mgr
+                .update_watch_if_exists(id, |w| {
                     w.last_checked_at = Some(now);
                     w.last_changed_at = Some(now);
                     w.last_status = "changed".into();
-                    w.last_summary = truncate_utf8(summary, 500).to_string();
+                    w.last_summary = summary_clipped.clone();
                     w.trigger_count = w.trigger_count.saturating_add(1);
-                    let saved = mgr.save_watch(w)?;
-                    found = Some(saved);
-                    break;
+                    w.updated_at = now;
+                })?
+                .ok_or_else(|| invalid("Watch not found"))?;
+            let mut extra_note = String::new();
+            let mut session_id = None;
+            let mut audit_id = None;
+            // Execute watch-linked playbook or follow-up prompt when configured.
+            if let Some(ref pb_id) = watch.playbook_id {
+                if let Ok(res) = run_playbook_hybrid(
+                    state,
+                    ReplayRequest {
+                        playbook_id: pb_id.clone(),
+                        unattended: true,
+                        close_tab_on_done: true,
+                        source: Some("watch".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                {
+                    audit_id = res.audit_id;
+                    extra_note = format!(" · 후속 플레이북: {}", res.summary);
+                }
+            } else if !watch.prompt.trim().is_empty() {
+                let watch_prompt = format!(
+                    "[페이지 감시 변화 감지: {} ({})]\n변경 요약: {summary}\n\n{}",
+                    watch.name, watch.url, watch.prompt
+                );
+                if let Ok((sid, msg)) = dispatch_isolated_prompt(
+                    state,
+                    &watch.name,
+                    watch.profile_id.as_deref(),
+                    &watch_prompt,
+                    watch.session_isolation,
+                    None,
+                    false,
+                )
+                .await
+                {
+                    session_id = Some(sid);
+                    extra_note = format!(" · {msg}");
                 }
             }
-            let watch = found.ok_or_else(|| invalid("Watch not found"))?;
+            let full_summary = format!("{summary}{extra_note}");
             let item = mgr.push_inbox_item(
                 "watch",
                 &format!("페이지 변화 감지: {}", watch.name),
-                summary,
+                &full_summary,
                 "info",
                 tab_id,
                 Some(watch.url.clone()),
-                None,
+                audit_id,
                 None,
                 watch.playbook_id.clone(),
-                None,
+                session_id,
             )?;
             emit_automation_event(
                 state,
@@ -629,34 +831,59 @@ pub async fn handle_rpc(
                 .as_str()
                 .ok_or_else(|| invalid("path is required"))?;
             let sheet = params.get("sheet").and_then(Value::as_str);
-            let data = parse_tabular_file(Path::new(path), sheet)?;
+            let p = Path::new(path);
+            assert_not_sensitive_location(p, mgr.home_dir())?;
+            let data = parse_tabular_file(p, sheet)?;
             Ok(json!({ "data": data }))
         }
         "batch.parseInline" => {
             let format = params["format"]
                 .as_str()
-                .ok_or_else(|| invalid("format is required"))?;
-            let sheet = params.get("sheet").and_then(Value::as_str);
-            let data = match format.to_ascii_lowercase().as_str() {
+                .ok_or_else(|| invalid("format is required"))?
+                .to_ascii_lowercase();
+            let sheet = params
+                .get("sheet")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let text_opt = params
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let b64_opt = params
+                .get("base64")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if let Some(ref b64) = b64_opt
+                && b64.len() > (MAX_TABULAR_BYTES * 4 / 3) + 16
+            {
+                return Err(invalid("Spreadsheet base64 input exceeds 10 MiB limit"));
+            }
+            let data = crate::blocking_io(move || match format.as_str() {
                 "csv" => parse_csv(
-                    params["text"]
-                        .as_str()
+                    text_opt
+                        .as_deref()
                         .ok_or_else(|| invalid("text is required"))?,
-                )?,
+                ),
+                "tsv" => parse_delimited(
+                    text_opt
+                        .as_deref()
+                        .ok_or_else(|| invalid("text is required"))?,
+                    '\t',
+                ),
                 "json" => parse_json_tabular(
-                    params["text"]
-                        .as_str()
+                    text_opt
+                        .as_deref()
                         .ok_or_else(|| invalid("text is required"))?,
-                )?,
+                ),
                 "xlsx" | "xls" | "ods" => {
-                    let b64 = params["base64"]
-                        .as_str()
+                    let b64 = b64_opt
+                        .as_deref()
                         .ok_or_else(|| invalid("base64 is required for spreadsheet input"))?;
                     let bytes = batch::b64_decode(b64)?;
-                    parse_xlsx_bytes(&bytes, sheet)?
+                    parse_xlsx_bytes(&bytes, sheet.as_deref())
                 }
-                other => return Err(invalid(format!("Unsupported format: {other}"))),
-            };
+                other => Err(invalid(format!("Unsupported format: {other}"))),
+            })?;
             Ok(json!({ "data": data }))
         }
         "batch.list" => Ok(json!({ "batches": mgr.list_batches()? })),
@@ -704,6 +931,8 @@ pub async fn handle_rpc(
                 allow_unattended_write: params["allowUnattendedWrite"] == true,
                 status: "idle".into(),
                 current_row: 0,
+                tab_id: None,
+                active_operation_id: None,
                 columns: data.columns,
                 rows,
                 created_at: 0,
@@ -725,106 +954,206 @@ pub async fn handle_rpc(
             let action = params["action"]
                 .as_str()
                 .ok_or_else(|| invalid("action is required"))?;
-            let mut job = mgr
-                .get_batch(id)?
-                .ok_or_else(|| invalid("Batch job not found"))?;
-            match action {
-                "pause" => job.status = "paused".into(),
-                "resume" => job.status = "running".into(),
-                "cancel" => job.status = "cancelled".into(),
-                "retryFailed" => {
-                    for row in &mut job.rows {
-                        if row.status == BatchRowStatus::Failed
-                            || row.status == BatchRowStatus::PausedHandoff
-                        {
-                            row.status = BatchRowStatus::Pending;
-                            row.error = None;
-                        }
+            let mut op_to_abort: Option<String> = None;
+            let mut bad_action = false;
+            let saved = mgr
+                .update_batch_if_exists(id, |job| match action {
+                    "pause" => job.status = "paused".into(),
+                    "resume" => job.status = "running".into(),
+                    "cancel" => {
+                        job.status = "cancelled".into();
+                        op_to_abort = job.active_operation_id.take();
                     }
-                    job.status = "idle".into();
-                }
-                _ => return Err(invalid(format!("Unknown batch action: {action}"))),
+                    "retryFailed" => {
+                        for row in &mut job.rows {
+                            if matches!(
+                                row.status,
+                                BatchRowStatus::Failed
+                                    | BatchRowStatus::PausedHandoff
+                                    | BatchRowStatus::Running
+                            ) {
+                                row.status = BatchRowStatus::Pending;
+                                row.error = None;
+                            }
+                        }
+                        job.status = "idle".into();
+                    }
+                    _ => bad_action = true,
+                })?
+                .ok_or_else(|| invalid("Batch job not found"))?;
+            if bad_action {
+                return Err(invalid(format!("Unknown batch action: {action}")));
             }
-            let saved = mgr.save_batch(job)?;
-            Ok(json!({ "batch": saved }))
+            if let Some(op) = op_to_abort {
+                let _ = state.ops.release(&op);
+                state.broadcast_status();
+            }
+            Ok(json!({ "batch": saved.0 }))
         }
         "batch.runNext" => {
+            ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let tab_id = params["tabId"].as_i64();
+            let explicit_tab_id = params["tabId"].as_i64();
             let allow_write_once = params["allowWriteOnce"] == true;
-            let mut job = mgr
-                .get_batch(id)?
+
+            // Atomically claim the next Pending row under io_lock to prevent duplicate concurrent execution.
+            enum Claim {
+                Stopped,
+                Busy,
+                Complete,
+                Row {
+                    idx: usize,
+                    playbook_id: String,
+                    variables: BTreeMap<String, String>,
+                    tab_id: Option<i64>,
+                    allow_unattended_write: bool,
+                },
+            }
+            let (claimed_job, claim) = mgr
+                .update_batch_if_exists(id, |job| {
+                    if job.status == "cancelled" || job.status == "paused" {
+                        return Claim::Stopped;
+                    }
+                    if job.rows.iter().any(|r| r.status == BatchRowStatus::Running) {
+                        return Claim::Busy;
+                    }
+                    let Some(idx) = job
+                        .rows
+                        .iter()
+                        .position(|r| r.status == BatchRowStatus::Pending)
+                    else {
+                        let any_paused = job
+                            .rows
+                            .iter()
+                            .any(|r| r.status == BatchRowStatus::PausedHandoff);
+                        job.status = if any_paused { "paused" } else { "completed" }.into();
+                        return Claim::Complete;
+                    };
+                    job.status = "running".into();
+                    job.current_row = idx;
+                    job.rows[idx].status = BatchRowStatus::Running;
+                    job.rows[idx].attempts += 1;
+                    let mut variables = BTreeMap::new();
+                    for (var_name, col_name) in &job.column_map {
+                        if let Some(val) = job.rows[idx].values.get(col_name) {
+                            variables.insert(var_name.clone(), val.clone());
+                        }
+                    }
+                    for (col, val) in &job.rows[idx].values {
+                        variables.entry(col.clone()).or_insert_with(|| val.clone());
+                    }
+                    Claim::Row {
+                        idx,
+                        playbook_id: job.playbook_id.clone(),
+                        variables,
+                        tab_id: explicit_tab_id.or(job.tab_id),
+                        allow_unattended_write: job.allow_unattended_write,
+                    }
+                })?
                 .ok_or_else(|| invalid("Batch job not found"))?;
-            if job.status == "cancelled" || job.status == "paused" {
-                return Ok(json!({ "batch": job, "done": false }));
-            }
-            let next_idx = job
-                .rows
-                .iter()
-                .position(|r| r.status == BatchRowStatus::Pending);
-            let Some(idx) = next_idx else {
-                job.status = "completed".into();
-                let saved = mgr.save_batch(job)?;
-                return Ok(json!({ "batch": saved, "done": true }));
-            };
-            job.status = "running".into();
-            job.current_row = idx;
-            job.rows[idx].status = BatchRowStatus::Running;
-            job.rows[idx].attempts += 1;
-            let mut variables = BTreeMap::new();
-            for (var_name, col_name) in &job.column_map {
-                if let Some(val) = job.rows[idx].values.get(col_name) {
-                    variables.insert(var_name.clone(), val.clone());
+
+            let (idx, playbook_id, variables, reused_tab_id, job_allow_write) = match claim {
+                Claim::Stopped => return Ok(json!({ "batch": claimed_job, "done": false })),
+                Claim::Busy => {
+                    return Err(RpcError::new(
+                        ErrorCode::BrowserBusy,
+                        Retry::Safe,
+                        "Another row of this batch job is already running.",
+                    ));
                 }
-            }
-            for (col, val) in &job.rows[idx].values {
-                variables.entry(col.clone()).or_insert_with(|| val.clone());
-            }
+                Claim::Complete => return Ok(json!({ "batch": claimed_job, "done": true })),
+                Claim::Row {
+                    idx,
+                    playbook_id,
+                    variables,
+                    tab_id,
+                    allow_unattended_write,
+                } => (idx, playbook_id, variables, tab_id, allow_unattended_write),
+            };
+
             let outcome = run_playbook_hybrid(
                 state,
                 ReplayRequest {
-                    playbook_id: job.playbook_id.clone(),
+                    playbook_id,
                     variables,
                     unattended: true,
-                    tab_id,
-                    allow_write_once: job.allow_unattended_write || allow_write_once,
+                    tab_id: reused_tab_id,
+                    allow_write_once,
+                    allow_unattended_write: job_allow_write,
+                    close_tab_on_done: false,
                     source: Some("batch".into()),
-                    batch_id: Some(job.id.clone()),
+                    batch_id: Some(id.to_string()),
+                    batch_row_index: Some(idx),
                     ..Default::default()
                 },
             )
             .await;
+
+            // Re-read the latest BatchJob under io_lock so mid-row pause/cancel is NEVER overwritten!
             match outcome {
                 Ok(res) => {
-                    job.rows[idx].audit_id = res.audit_id.clone();
-                    match res.status.as_str() {
-                        "ok" => {
-                            job.rows[idx].status = BatchRowStatus::Succeeded;
-                            job.rows[idx].error = None;
+                    let status_str = res.status.clone();
+                    let summary_str = res.summary.clone();
+                    let audit_id = res.audit_id.clone();
+                    let returned_tab = res.tab_id;
+                    let updated = mgr.update_batch_if_exists(id, |job| {
+                        job.active_operation_id = None;
+                        if let Some(tid) = returned_tab {
+                            job.tab_id = Some(tid);
                         }
-                        "paused_handoff" => {
-                            job.rows[idx].status = BatchRowStatus::PausedHandoff;
-                            job.rows[idx].error = Some(res.summary.clone());
-                            job.status = "paused".into();
+                        if let Some(row) = job.rows.get_mut(idx) {
+                            row.audit_id = audit_id;
+                            match status_str.as_str() {
+                                "ok" => {
+                                    row.status = BatchRowStatus::Succeeded;
+                                    row.error = None;
+                                }
+                                "paused_handoff" => {
+                                    row.status = BatchRowStatus::PausedHandoff;
+                                    row.error = Some(summary_str);
+                                    if job.status != "cancelled" {
+                                        job.status = "paused".into();
+                                    }
+                                }
+                                _ => {
+                                    row.status = BatchRowStatus::Failed;
+                                    row.error = Some(summary_str);
+                                }
+                            }
                         }
-                        _ => {
-                            job.rows[idx].status = BatchRowStatus::Failed;
-                            job.rows[idx].error = Some(res.summary.clone());
+                        let all_done = !job.rows.iter().any(|r| {
+                            matches!(r.status, BatchRowStatus::Pending | BatchRowStatus::Running)
+                        });
+                        if all_done && job.status == "running" {
+                            let any_paused = job
+                                .rows
+                                .iter()
+                                .any(|r| r.status == BatchRowStatus::PausedHandoff);
+                            job.status = if any_paused { "paused" } else { "completed" }.into();
                         }
-                    }
-                    let all_done = !job.rows.iter().any(|r| r.status == BatchRowStatus::Pending);
-                    if all_done && job.status == "running" {
-                        job.status = "completed".into();
-                    }
-                    let saved = mgr.save_batch(job)?;
+                        all_done
+                    })?;
+                    let (saved, all_done) = match updated {
+                        Some((j, done)) => (j, done),
+                        None => return Ok(json!({ "deleted": true, "done": true })),
+                    };
                     Ok(json!({ "batch": saved, "rowIndex": idx, "outcome": res, "done": all_done }))
                 }
                 Err(err) => {
-                    job.rows[idx].status = BatchRowStatus::Failed;
-                    job.rows[idx].error = Some(err.message.clone());
-                    let saved = mgr.save_batch(job)?;
+                    let msg = err.message.clone();
+                    let updated = mgr.update_batch_if_exists(id, |job| {
+                        job.active_operation_id = None;
+                        if let Some(row) = job.rows.get_mut(idx) {
+                            row.status = BatchRowStatus::Failed;
+                            row.error = Some(msg);
+                        }
+                    })?;
+                    let saved = match updated {
+                        Some((j, _)) => j,
+                        None => return Ok(json!({ "deleted": true, "done": true })),
+                    };
                     Ok(
                         json!({ "batch": saved, "rowIndex": idx, "error": err.message, "done": false }),
                     )
@@ -853,7 +1182,10 @@ pub async fn handle_rpc(
             let data: TabularData =
                 serde_json::from_value(params.get("data").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid tabular data: {e}")))?;
-            let saved = write_workdir_export(Path::new(workdir), subpath, format, &data)?;
+            let wd = Path::new(workdir);
+            assert_not_sensitive_location(wd, mgr.home_dir())?;
+            assert_within_allowed_roots(wd, &registered_profile_dirs(state))?;
+            let saved = write_workdir_export(wd, subpath, format, &data)?;
             Ok(json!({ "path": saved.to_string_lossy() }))
         }
         "batch.handoffDownload" => {
@@ -866,18 +1198,22 @@ pub async fn handle_rpc(
             let target_name = params["targetName"]
                 .as_str()
                 .ok_or_else(|| invalid("targetName is required"))?;
-            let saved = copy_handoff_download_to_workdir(
-                Path::new(source),
-                Path::new(workdir),
-                target_name,
-            )?;
+            let src = Path::new(source);
+            let wd = Path::new(workdir);
+            assert_not_sensitive_location(src, mgr.home_dir())?;
+            assert_not_sensitive_location(wd, mgr.home_dir())?;
+            assert_within_allowed_roots(wd, &registered_profile_dirs(state))?;
+            let saved = copy_handoff_download_to_workdir(src, wd, target_name)?;
             Ok(json!({ "path": saved.to_string_lossy() }))
         }
         "batch.readUploadFile" => {
             let path = params["path"]
                 .as_str()
                 .ok_or_else(|| invalid("path is required"))?;
-            let (name, mime, data_url) = read_approved_upload_file(Path::new(path))?;
+            let p = Path::new(path);
+            assert_not_sensitive_location(p, mgr.home_dir())?;
+            assert_within_allowed_roots(p, &registered_profile_dirs(state))?;
+            let (name, mime, data_url) = read_approved_upload_file(p)?;
             Ok(json!({ "name": name, "mime": mime, "dataUrl": data_url }))
         }
         _ => Err(invalid(format!("Unknown automation method: {method}"))),
