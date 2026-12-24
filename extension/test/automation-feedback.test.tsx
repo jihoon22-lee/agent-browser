@@ -161,3 +161,59 @@ it("requires the requested tab to finish a new load and reports timeouts", async
   await expect(waitForQaReload(7, 1000)).rejects.toThrow("닫힌 탭");
   expect(listeners.size).toBe(0);
 });
+
+it("surfaces disconnects and unreachable responses with the original method and error", async () => {
+  const { callAutomationBridge, formatSelfHealPrompt, missingRequiredVariables, openAutomationCanvas } =
+    await import("../src/sidepanel/automation-types");
+  for (const [response, reason] of [
+    [undefined, "playbook.list"],
+    [{ ok:false,error:{code:"BROWSER_BUSY"} }, "BROWSER_BUSY"],
+    [{ ok:false,error:{code:"INTERNAL",message:"파일 읽기 실패"} }, "파일 읽기 실패"],
+  ] as const) {
+    send.mockResolvedValueOnce(response);
+    await expect(callAutomationBridge("playbook.list")).rejects.toThrow(reason);
+  }
+  expect(formatSelfHealPrompt({} as any)).toBe("");
+  expect(formatSelfHealPrompt({selfHeal:{prompt:"review",snapshot:{}}} as any)).toBe("review");
+  expect(formatSelfHealPrompt({selfHeal:{prompt:"review"}} as any)).toBe("review");
+  expect(missingRequiredVariables({} as Playbook)).toHaveLength(0);
+  expect(missingRequiredVariables({ variables:[
+    { name:"optional",required:false,defaultValue:"" },
+    { name:"empty",required:true,defaultValue:" " },
+    { name:"configured",required:true,defaultValue:"known" },
+  ] } as Playbook).map(v=>v.name)).toEqual(["empty"]);
+  openAutomationCanvas("batch");
+  expect(openTab).not.toHaveBeenCalled();
+});
+
+it("clears a previous QA result when the selected routine disappears or the start is rejected", async()=>{
+  await act(async () => play());
+  const select=host.querySelector("select")!;
+  await act(async () => { select.value=pb.id; select.dispatchEvent(new Event("change",{bubbles:true})); });
+  send.mockResolvedValueOnce({ok:true,result:summary}).mockResolvedValueOnce({ok:true,result:{status:"failed",summary:"조회 실패"}})
+    .mockResolvedValueOnce({ok:true,result:{...summary,title:undefined,url:undefined}});
+  await click("QA 재검증 실행");
+  expect(host.textContent).toContain("FAIL");
+  send.mockResolvedValueOnce({ok:true,result:{...summary,tabId:null}});
+  await click("QA 재검증 실행");
+  expect(host.textContent).toContain("대상 탭");
+  expect(host.textContent).not.toContain("FAIL");
+  send.mockResolvedValueOnce({ok:true,result:summary}).mockResolvedValueOnce({ok:true,result:{status:"ok"}}).mockRejectedValueOnce(new Error("disconnected"));
+  await click("QA 재검증 실행");
+  expect(host.textContent).toContain("QA 후속 수집");
+  await act(async () => play([]));
+  const previous = send.mock.calls.length;
+  await click("QA 재검증 실행");
+  expect(host.textContent).toContain("다시 선택");
+  expect(send.mock.calls.length).toBe(previous);
+});
+
+it("keeps the notification module usable if the optional APIs or session store are unavailable", async()=>{
+  const notice = {id:"x", title:"title", message:"text",target:{tabId:1}};
+  contains.mockRejectedValueOnce(new Error("unavailable"));
+  expect(await hasNotificationsPermission()).toBe(false);
+  Object.assign(chrome.storage.session, { get: vi.fn(async()=>{throw Error("offline");}) });
+  expect(await notifyAutomationEvent(notice)).toBe(true);
+  Object.assign(chrome, {notifications:undefined});
+  expect(await notifyAutomationEvent(notice)).toBe(false);
+});
