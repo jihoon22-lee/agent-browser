@@ -119,3 +119,96 @@ describe("semantic demonstration recorder", () => {
     expect(JSON.stringify(session.events())).not.toContain("sk-live-secret-999");
   });
 });
+
+it("keeps same-tick edits in distinct rows separate and emits the final edit before Enter", async () => {
+  const { attachDomRecorder } = await import("../src/content/recorder");
+  document.body.innerHTML = '<ul><li>First<input aria-label="Quantity"></li><li>Second<input aria-label="Quantity"></li></ul>';
+  const fields = document.querySelectorAll("input");
+  const session = createRecorderSession("https://fixture.test/");
+  for (const [i, field] of [...fields].entries()) {
+    field.value = String(i);
+    session.recordInput(field);
+  }
+  expect(session.events().map(e => e.value)).toEqual(["0", "1"]);
+  const events: ReturnType<typeof session.events> = [];
+  const stop = attachDomRecorder(window, event => events.push(event));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const field = fields[0]!;
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    field.value = "revised";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(events.map(e => e.kind)).toEqual(["fill", "fill", "press"]);
+    expect(events[1]?.value).toBe("revised");
+  } finally { stop(); vi.useRealTimers(); }
+});
+
+it("records composed clicks, selections and navigation and stops with the session", async () => {
+  const { attachDomRecorder } = await import("../src/content/recorder");
+  document.body.innerHTML = '<div></div><select aria-label="City"><option>Busan</option></select><input type="checkbox" aria-label="Done"><textarea aria-label="Note">note</textarea>';
+  const host = document.querySelector("div")!;
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = "<button><span>Details</span></button>";
+  const session = createRecorderSession("https://fixture.test/");
+  const events: ReturnType<typeof session.events> = [];
+  const stop = attachDomRecorder(window, event => events.push(event));
+  const button = shadow.querySelector("span")!;
+  const check = document.querySelector("input")!;
+  const select = document.querySelector("select")!;
+  const area = document.querySelector("textarea")!;
+  button.click();
+  check.click();
+  select.click(); select.dispatchEvent(new Event("change"));
+  area.click(); area.dispatchEvent(new Event("change"));
+  Object.defineProperty(host, "isContentEditable", { value: true });
+  host.setAttribute("aria-label", "Comment");
+  host.textContent = "annotation";
+  host.dispatchEvent(new Event("blur"));
+  stop();
+  button.click();
+  expect(events.map(e => e.kind)).toEqual(["click", "select", "select", "fill", "fill"]);
+  expect(events[0]?.name).toBe("Details");
+  expect(events[1]?.checked).toBe(true);
+  expect(events[2]?.option).toBe("Busan");
+  session.recordNavigate("https://fixture.test/");
+  session.recordNavigate("https://fixture.test/next?q=test#jump");
+  session.recordKey("x", area);
+  session.recordKey("Tab", area);
+  session.recordKey("Escape");
+  session.recordSelect(check);
+  session.recordSelect(select);
+  const draft = buildPlaybookDraftFromEvents("", [...session.events(), ...events]);
+  expect(draft.startUrl).toBe("https://fixture.test/next");
+  expect(draft.markdown).toContain("Busan");
+  expect(draft.steps.map(s => s.tool).slice(0, 3)).toEqual(["navigate", "press", "press"]);
+  session.clear();
+  expect(session.events()).toHaveLength(0);
+});
+
+it("retains whole recorded inputs within the byte budget and asks again for oversized values", () => {
+  document.body.innerHTML = '<textarea aria-label="상품 수량과 품목을 확인하기 위한 아주 긴 한국어 이름입니다"></textarea>';
+  const session = createRecorderSession("https://fixture.test/");
+  const input = document.querySelector("textarea")!;
+  input.value = "x".repeat(600);
+  session.recordInput(input);
+  session.recordKey("Enter", input);
+  input.value = "한".repeat(400);
+  session.recordInput(input);
+  const draft = buildPlaybookDraftFromEvents("", session.events());
+  expect(draft.variables[0]?.defaultValue).toHaveLength(600);
+  expect(draft.variables[1]).toMatchObject({ defaultValue: "", required: true });
+  expect(draft.variables[0]?.name).not.toBe(draft.variables[1]?.name);
+  expect(draft.variables.every(v => new TextEncoder().encode(v.name).length <= 64)).toBe(true);
+});
+
+it("retains the beginning of a long recording and marks the overflow explicitly", () => {
+  const session = createRecorderSession("https://fixture.test");
+  for (let i = 1; i <= 201; i++) session.recordNavigate("https://fixture.test/row/" + i);
+  expect(session.events()).toHaveLength(200);
+  expect(session.events()[0]?.url).toBe("https://fixture.test/row/1");
+  expect(session.overflowed()).toBe(true);
+  session.clear();
+  expect(session.overflowed()).toBe(false);
+});

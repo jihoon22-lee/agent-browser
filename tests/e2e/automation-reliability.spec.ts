@@ -280,3 +280,31 @@ test("A122 handoffs keep only variables used after the pause and recover interru
   expect(await p.locator("#name").inputValue()).toBe("");
   await p.close();
 });
+
+test("A122 live recording preserves first steps and reports overflow, QA runs on the selected tab", async () => {
+  const page = await world.open("quality.html");
+  await page.bringToFront();
+  const tabId = await world.tabId(page);
+  const send = (kind: string, extras: Record<string, unknown> = {}) => world.adminPage.evaluate(
+    msg => chrome.runtime.sendMessage(msg), { kind, tabId, ...extras });
+  expect((await send("recorder-start")).ok).toBe(true);
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    for(let i=0; i<201; i++) {
+      button.textContent = "Index " + i;
+      button.click();
+    }
+  });
+  await expect.poll(async () => (await send("recorder-status")).result.events.length).toBe(200);
+  const recording = await send("recorder-stop");
+  expect(recording.result.overflow).toBe(true);
+  expect(recording.result.events[0].name).toBe("Index 0");
+  expect(recording.result.events[199].name).toBe("Index 199");
+  const before = await send("qa-before-reload");
+  expect(before.ok).toBe(true);
+  const after = await send("qa-after-capture", { sinceMs: before.result.sinceMs });
+  expect(after.result.tabId).toBe(tabId);
+  expect(await page.getByText("Index 0", { exact: true }).count()).toBe(0);
+  await page.close();
+});

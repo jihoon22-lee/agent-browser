@@ -78,12 +78,19 @@ function deriveUrlPattern(raw: string): string {
   return clean.endsWith("*") ? clean : `${clean}*`;
 }
 
+const byteLength = (value: string) => new TextEncoder().encode(value).length;
+
 function slugVariable(raw: string, fallbackIdx: number): string {
   const cleaned = raw
     .replace(/[^\p{L}\p{N}_]+/gu, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 28);
-  return cleaned || `입력값_${fallbackIdx}`;
+    .replace(/^_+|_+$/g, "");
+  // Leave room for the uniqueness suffix within the Bridge's 64-byte cap.
+  let result = "";
+  for (const ch of cleaned) {
+    if (result.length >= 28 || byteLength(result + ch) > 60) break;
+    result += ch;
+  }
+  return result || `입력값_${fallbackIdx}`;
 }
 
 export function isSensitiveField(el: Element): boolean {
@@ -138,7 +145,7 @@ export function captureElementDescriptor(el: Element): ElementDescriptor {
 function fieldIdentity(el: Element, desc: ElementDescriptor): string {
   const id = el.getAttribute("id") || "";
   const name = el.getAttribute("name") || "";
-  return `${desc.tag}|${id}|${name}|${desc.name}`;
+  return JSON.stringify([desc.tag, id, name, desc.name, desc.context]);
 }
 
 function isEditableElement(el: Element): boolean {
@@ -151,13 +158,16 @@ function isEditableElement(el: Element): boolean {
   return (el as HTMLElement).isContentEditable === true;
 }
 
-export function createRecorderSession(initialUrl: string) {
+export function createRecorderSession(initialUrl: string, onEvent?: (event: RecordedEvent) => void) {
   const recorded: RecordedEvent[] = [];
   let currentUrl = initialUrl;
+  let overflow = false;
 
   const push = (ev: RecordedEvent) => {
-    if (recorded.length >= 200) recorded.shift();
-    recorded.push(ev);
+    if (overflow) return;
+    if (recorded.length >= 200) overflow = true;
+    else recorded.push(ev);
+    onEvent?.({ ...ev });
   };
 
   return {
@@ -186,12 +196,15 @@ export function createRecorderSession(initialUrl: string) {
             ? (el.textContent ?? "")
             : "";
       const key = fieldIdentity(el, desc);
-      const safeValue = sensitive ? "" : clipText(rawValue, 500);
+      // An oversized default must be supplied at execution time. A truncated
+      // prefix would silently cause different data to be submitted.
+      const safeValue = sensitive || rawValue.length > 1000 || byteLength(rawValue) > 1000 ? "" : rawValue;
       const last = recorded.at(-1);
       if (last && last.kind === "fill" && last.fieldKey === key && last.url === url) {
         last.at = Date.now();
         last.value = safeValue;
         last.sensitive = sensitive;
+        onEvent?.({ ...last });
         return;
       }
       push({
@@ -244,6 +257,7 @@ export function createRecorderSession(initialUrl: string) {
         url,
         role: desc?.role,
         name: desc?.name || undefined,
+        context: desc?.context || undefined,
         key,
       });
     },
@@ -255,7 +269,9 @@ export function createRecorderSession(initialUrl: string) {
     events(): RecordedEvent[] {
       return recorded.map(e => ({ ...e }));
     },
+    overflowed: () => overflow,
     clear() {
+      overflow = false;
       recorded.length = 0;
     },
   };
@@ -354,6 +370,8 @@ export function buildPlaybookDraftFromEvents(
         id: stepId,
         tool: "press",
         find: ev.name || undefined,
+        role: ev.role,
+        context: ev.context,
         key: ev.key || "Enter",
         highRisk: risk !== null,
       });
@@ -399,21 +417,9 @@ export function attachDomRecorder(
   win: Window,
   emit: (event: RecordedEvent) => void,
 ): () => void {
-  const session = createRecorderSession(win.location.href);
-  const flushLatest = () => {
-    const all = session.events();
-    const last = all.at(-1);
-    if (last) emit(last);
-  };
+  const session = createRecorderSession(win.location.href, emit);
   const recordFieldIfEditable = (target: Element | null) => {
-    if (!target || !isEditableElement(target)) return;
-    const before = session.events();
-    session.recordInput(target, win.location.href);
-    const after = session.events();
-    const last = after.at(-1);
-    if (last && (after.length > before.length || last.at !== before.at(-1)?.at)) {
-      emit(last);
-    }
+    if (target && isEditableElement(target)) session.recordInput(target, win.location.href);
   };
   const onClick = (ev: Event) => {
     const raw = realEventTarget(ev);
@@ -427,17 +433,13 @@ export function attachDomRecorder(
       ) ?? raw;
     if (isEditableElement(target) || target instanceof HTMLSelectElement) return;
     if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio")) return;
-    const before = session.events().length;
     session.recordClick(target, win.location.href);
-    if (session.events().length > before) flushLatest();
   };
   const onChange = (ev: Event) => {
     const target = realEventTarget(ev);
     if (!target) return;
     if (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio"))) {
-      const before = session.events().length;
       session.recordSelect(target, win.location.href);
-      if (session.events().length > before) flushLatest();
       return;
     }
     recordFieldIfEditable(target);
@@ -455,7 +457,6 @@ export function attachDomRecorder(
     // Flush current editable input BEFORE recording Enter so Enter-submit never drops or reorders the fill.
     recordFieldIfEditable(target);
     session.recordKey(ev.key, target ?? undefined, win.location.href);
-    flushLatest();
   };
 
   win.document.addEventListener("click", onClick, true);

@@ -194,7 +194,7 @@ const AUTOMATION_BRIDGE_METHODS = new Set([
   "batch.exportWorkdir", "batch.handoffDownload", "batch.readUploadFile",
 ]);
 const RECORDER_STATE_KEY = "liveRecorderState";
-type RecorderSessionState = { active: boolean; tabId: number | null; startedAt: number; events: RecordedEvent[] };
+type RecorderSessionState = { active: boolean; tabId: number | null; startedAt: number; events: RecordedEvent[]; overflow?: boolean };
 let recorderQueue: Promise<void> = Promise.resolve();
 
 function serializeRecorder<T>(fn: () => Promise<T>): Promise<T> {
@@ -204,16 +204,36 @@ function serializeRecorder<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function readRecorderState(): Promise<RecorderSessionState> {
-  const raw = (await chrome.storage.session.get(RECORDER_STATE_KEY).catch(() => ({}))) as Record<string, unknown>;
+  const raw = (await chrome.storage.session.get(RECORDER_STATE_KEY)) as Record<string, unknown>;
   const saved = raw[RECORDER_STATE_KEY] as RecorderSessionState | undefined;
   return saved && typeof saved === "object"
-    ? { active: saved.active === true, tabId: typeof saved.tabId === "number" ? saved.tabId : null, startedAt: Number(saved.startedAt) || 0, events: Array.isArray(saved.events) ? saved.events : [] }
+    ? { active: saved.active === true, overflow: !!saved.overflow, tabId: typeof saved.tabId === "number" ? saved.tabId : null, startedAt: Number(saved.startedAt) || 0, events: Array.isArray(saved.events) ? saved.events : [] }
     : { active: false, tabId: null, startedAt: 0, events: [] };
 }
 
 async function writeRecorderState(next: RecorderSessionState): Promise<void> {
-  await chrome.storage.session.set({ [RECORDER_STATE_KEY]: next }).catch(() => {});
-  void chrome.runtime.sendMessage({ kind: "recorder-updated", state: next }).catch(() => {});
+  await chrome.storage.session.set({ [RECORDER_STATE_KEY]: next });
+  const state = { active: next.active, count: next.events.length, overflow: !!next.overflow };
+  void chrome.runtime.sendMessage({ kind: "recorder-updated", state }).catch(() => {});
+}
+
+function recorderError() {
+  const message = "녹화 기록을 저장하거나 읽지 못했습니다. 녹화를 중지하고 단계를 확인하세요.";
+  void chrome.runtime.sendMessage({ kind: "recorder-error", message }).catch(() => {});
+  return { ok: false, error: { message } };
+}
+
+async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
+  if (st.overflow) return;
+  const last = st.events.at(-1);
+  if (last && ev.kind === "fill" && last.kind === "fill" && ev.fieldKey && last.fieldKey === ev.fieldKey && last.url === ev.url) {
+    st.events[st.events.length - 1] = ev;
+  } else if (st.events.length >= 200) {
+    st.overflow = true;
+  } else {
+    st.events.push(ev);
+  }
+  await writeRecorderState(st);
 }
 
 async function captureWatchSnapshot(tabId: number) {
@@ -481,16 +501,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const st = await readRecorderState();
       if (!st.active) return;
       if (st.tabId !== null && senderTabId !== st.tabId) return;
-      const events = [...st.events];
-      const last = events.at(-1);
-      if (last && ev.kind === "fill" && last.kind === "fill" && ev.fieldKey && last.fieldKey === ev.fieldKey && last.url === ev.url) {
-        events[events.length - 1] = ev;
-      } else {
-        events.push(ev);
-        if (events.length > 200) events.shift();
-      }
-      await writeRecorderState({ ...st, events });
-    }).finally(() => sendResponse({ ok: true }));
+      await appendRecording(st, ev);
+    }).then(() => sendResponse({ ok: true }), () => sendResponse(recorderError()));
     return true;
   }
   // Extension pages only; a content script must never be able to reach the bridge or read its status.
@@ -661,7 +673,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
       await chrome.tabs.sendMessage(tab.id, { kind: "recorder-start" });
       const next: RecorderSessionState = { active: true, tabId: tab.id, startedAt: Date.now(), events: [] };
-      await writeRecorderState(next);
+      try { await writeRecorderState(next); }
+      catch (error) {
+        await chrome.tabs.sendMessage(tab.id, { kind: "recorder-stop" }).catch(() => {});
+        throw error;
+      }
       return next;
     }).then(
       result => sendResponse({ ok: true, result }),
@@ -683,7 +699,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg?.kind === "recorder-status") {
-    void readRecorderState().then(st => sendResponse({ ok: true, result: st }));
+    void serializeRecorder(readRecorderState).then(st => sendResponse({ ok: true, result: st }), () => sendResponse(recorderError()));
     return true;
   }
   if (msg?.kind === "watch-check-now" && msg.watch) {
@@ -771,7 +787,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     if (st.active && st.tabId === tabId) {
       await writeRecorderState({ ...st, active: false });
     }
-  });
+  }).catch(recorderError);
 });
 // Chrome swaps a tab for a new id when it unloads it to save memory; the Bridge moves the operation along.
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => { emitTabEvent("tab.replaced", { removedTabId, addedTabId }); });
@@ -784,12 +800,11 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionQ
       if (!st.active || st.tabId !== tabId) return;
       const last = st.events.at(-1);
       if (!last || last.url !== url) {
-        const events = [...st.events, { at: Date.now(), kind: "navigate" as const, url }].slice(-200);
-        await writeRecorderState({ ...st, events });
+        await appendRecording(st, { at: Date.now(), kind: "navigate", url });
       }
       await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] }).catch(() => {});
-      await chrome.tabs.sendMessage(tabId, { kind: "recorder-start" }).catch(() => {});
-    });
+      await chrome.tabs.sendMessage(tabId, { kind: "recorder-start" });
+    }).catch(recorderError);
   }
   if (marked === null || !shouldRemark(tabId, frameId, marked)) {
     if (marked === null) refreshMarkers();

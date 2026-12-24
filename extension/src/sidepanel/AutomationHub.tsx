@@ -250,10 +250,12 @@ export function AutomationHub({
     }).catch(() => {});
     const listener = (msg: unknown) => {
       if (!msg || typeof msg !== "object") return;
-      const m = msg as { kind?: string; event?: string; state?: { active?: boolean; events?: RecordedEvent[] } };
+      const m = msg as { kind?: string; message?: string; state?: { active?: boolean; events?: RecordedEvent[]; count?: number; overflow?: boolean } };
+      if (m.kind === "recorder-error" && m.message) setError(m.message);
       if (m.kind === "recorder-updated" && m.state) {
         setRecording(m.state.active === true);
-        setRecordedCount(Array.isArray(m.state.events) ? m.state.events.length : 0);
+        setRecordedCount(m.state.count ?? m.state.events?.length ?? 0);
+        if (m.state.overflow) setNotice("녹화 한도를 넘어 처음 200단계만 보관했습니다. 녹화를 중지하고 내용을 확인하세요.");
       }
     };
     chrome.runtime.onMessage.addListener(listener);
@@ -271,8 +273,9 @@ export function AutomationHub({
         setNotice("시연 녹화가 시작되었습니다. Chrome 탭에서 원하는 작업을 직접 수행한 뒤 [녹화 중지]를 누르세요.");
       } else {
         const res = await chrome.runtime.sendMessage({ kind: "recorder-stop" });
-        setRecording(false);
         if (!res?.ok) throw new Error(res?.error?.message ?? "녹화를 중지하지 못했습니다.");
+        setRecording(false);
+        if (res.result?.overflow) setNotice("처음 200단계까지만 녹화되었습니다. 이후 동작은 포함되지 않습니다.");
         const events = (res?.result?.events ?? []) as RecordedEvent[];
         setReviewDraft(buildPlaybookDraftFromEvents("새 시연 플레이북", events));
       }
