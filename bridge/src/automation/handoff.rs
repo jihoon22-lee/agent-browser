@@ -79,6 +79,12 @@ pub fn record_handoff(path: &Path, mut pause: HandoffPause) -> Result<HandoffPau
     pause.title = truncate_utf8(pause.title.trim(), 160).to_string();
     pause.detail = truncate_utf8(pause.detail.trim(), 800).to_string();
     let mut list = load_handoffs(path)?;
+    if list
+        .iter()
+        .any(|item| item.id == pause.id && !item.resolved)
+    {
+        return Err(invalid("기존 인계가 대기 중입니다."));
+    }
     list.retain(|item| item.id != pause.id);
     list.insert(0, pause.clone());
     while list.len() > MAX_HANDOFFS {
@@ -115,9 +121,59 @@ pub fn resolve_handoff(
     Ok(updated)
 }
 
+pub(super) fn close(
+    mgr: &super::AutomationManager,
+    id: &str,
+    review: bool,
+) -> Result<Option<HandoffPause>, RpcError> {
+    let id = validate_id(id)?;
+    let _lock = mgr.io_lock.lock_or_recover();
+    if mgr.active_handoffs.lock_or_recover().contains(id) {
+        return Err(invalid(
+            "인계가 실행 중입니다. 결과를 확인한 다음 종료하세요.",
+        ));
+    }
+    let mut list = mgr.list_handoffs()?;
+    let Some(item) = list.iter_mut().find(|h| h.id == id && !h.resolved) else {
+        return Ok(None);
+    };
+    if (item.resuming || item.playbook_id.is_some()) && !review {
+        return Err(invalid("작업 결과를 직접 확인하고 인계를 종료하세요."));
+    }
+    if let (Some(batch), Some(index)) = (&item.batch_id, item.batch_row_index)
+        && mgr.batches.get(batch, |_| ())?.is_some()
+    {
+        super::batch_runner::abandon(mgr.batches.slot(batch)?, index, id)?;
+    }
+    item.resuming = false;
+    item.resolved = true;
+    item.resolved_at = Some(now_ms());
+    item.resume_variables.clear();
+    let done = item.clone();
+    write_json_atomic(&mgr.handoffs_path(), &list)?;
+    Ok(Some(done))
+}
+
+struct ActiveApproval<'a> {
+    manager: &'a super::AutomationManager,
+    id: String,
+}
+
+impl Drop for ActiveApproval<'_> {
+    fn drop(&mut self) {
+        self.manager
+            .active_handoffs
+            .lock_or_recover()
+            .remove(&self.id);
+    }
+}
+
 /// Persist the reservation before acting. After an interrupted resume, do not offer
 /// the same approval a second time without an explicit review.
-fn reserve(state: &ServerState, id: &str) -> Result<HandoffPause, RpcError> {
+fn reserve<'a>(
+    state: &'a ServerState,
+    id: &str,
+) -> Result<(HandoffPause, ActiveApproval<'a>), RpcError> {
     let mgr = &state.automation;
     let _lock = mgr.io_lock.lock_or_recover();
     let mut list = mgr.list_handoffs()?;
@@ -139,11 +195,18 @@ fn reserve(state: &ServerState, id: &str) -> Result<HandoffPause, RpcError> {
     h.resuming = true;
     let copy = h.clone();
     write_json_atomic(&mgr.handoffs_path(), &list)?;
-    Ok(copy)
+    mgr.active_handoffs.lock_or_recover().insert(id.to_string());
+    Ok((
+        copy,
+        ActiveApproval {
+            manager: mgr,
+            id: id.to_string(),
+        },
+    ))
 }
 
 pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcome, RpcError> {
-    let h = reserve(state, validate_id(id)?)?;
+    let (h, _approval) = reserve(state, validate_id(id)?)?;
     let out = async {
         let req = ReplayRequest {
             playbook_id: h
@@ -165,6 +228,7 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
                 state.automation.batches.slot(bid)?,
                 i,
                 &req.playbook_id,
+                &h.id,
             )?)
         } else {
             None
@@ -186,6 +250,9 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
         if let Some(saved) = list.iter_mut().find(|h| h.id == id) {
             saved.resuming = uncertain;
             saved.resolved = resolved;
+            if resolved {
+                saved.resume_variables.clear();
+            }
             saved.resolved_at = resolved.then(now_ms);
             write_json_atomic(&mgr.handoffs_path(), &list)?;
         }

@@ -230,3 +230,52 @@ test("A122 failed audit writes surface a warning without repeating the browser a
     await page.close();
   }
 });
+
+test("A122 an abandoned batch handoff enters review without executing the step", async () => {
+  const p = await world.open("quality.html");
+  const tabId = await world.tabId(p);
+  const pb = "review-batch";
+  await save(pb, [{ tool: "click", find: "Change", highRisk: true }]);
+  const id = await create(pb);
+  const paused = await admin("batch.runNext", { id, tabId });
+  const h = paused.outcome.handoff;
+  expect(h.batchId).toBe(id);
+  await p.reload();
+  await expect(admin("handoff.resume", { id: h.id })).rejects.toThrow();
+  await admin("handoff.resolve", { id: h.id, review: true });
+  const job = (await admin("batch.get", { id })).batch;
+  expect(job.rows[0].status).toBe("needs_review");
+  await expect(admin("batch.control", { id, action: "resume" })).rejects.toThrow();
+  await admin("batch.control", { id, action: "reviewSkip", rowIndex: 0 });
+  await expect(admin("handoff.resume", { id: h.id })).rejects.toThrow();
+  expect(await p.evaluate(() => (window as any).quality.counts.change ?? 0)).toBe(0);
+  expect((await admin("batch.get", { id })).batch.status).toBe("completed");
+  await admin("batch.delete", { id });
+  await p.close();
+});
+
+test("A122 handoffs keep only variables used after the pause and recover interrupted approvals", async () => {
+  const p = await world.open("quality.html");
+  const tabId = await world.tabId(p);
+  const pb = "resume-only-needed";
+  await save(pb, [{ tool: "click", find: "Change", highRisk: true }, { tool: "fill", find: "Name", text: "{{name}}" }]);
+  const variables = { name: "fixture", unused: "other column" };
+  const paused = await admin("playbook.run", { playbookId: pb, variables, unattended: true, tabId });
+  const id = paused.handoff.id;
+  expect(paused.handoff.resumeVariables).toEqual({ name: "fixture" });
+  const read = world.relay.nextCommand("browser.hitlCheck");
+  world.relay.holdReplies("browser.hitlCheck");
+  const result = admin("handoff.resume", { id }).catch(() => null);
+  try {
+    await world.relay.waitHeld((await read).id!);
+    await expect(admin("handoff.resolve", { id, review: true })).rejects.toThrow();
+    await world.restartBridge();
+  } finally {
+    world.relay.clearHolds();
+    await result;
+  }
+  await expect(admin("handoff.resume", { id })).rejects.toThrow();
+  expect((await admin("handoff.resolve", { id, review: true })).handoff.resolved).toBe(true);
+  expect(await p.locator("#name").inputValue()).toBe("");
+  await p.close();
+});

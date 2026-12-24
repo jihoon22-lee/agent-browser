@@ -93,3 +93,24 @@ it("does not replace the new tab's approved notes with a late response from the 
   expect(context).toHaveBeenLastCalledWith("");
   expect(host.innerHTML).toBe("");
 });
+
+it("offers manual review when the worker stopped during a batch approval", async () => {
+  const h = { id: "pending", batchId: "job", playbookId: "play", resumeStep: 3, resuming: true, title: "확인", resolved: false };
+  reply.mockImplementation(async msg => {
+    if (msg.method === "handoff.list") return { handoffs: [h] };
+    if (msg.method === "handoff.resolve") {
+      h.resolved = true;
+      return { handoff: h };
+    }
+    return {};
+  });
+  await act(async () => root.render(hub(true)));
+  await tab("인박스");
+  const button = Array.from(host.querySelectorAll("button")).find(b => b.textContent === "실행 없이 인계 종료");
+  expect(button).toBeDefined();
+  await act(async () => button!.click());
+  expect(calls.find(req => req.method === "handoff.resolve")?.params).toEqual({ id: "pending", review: true });
+  expect(methods()).not.toContain("handoff.resume");
+  expect(host.textContent).toContain("배치에서");
+  expect(badge).toHaveBeenLastCalledWith(0);
+});

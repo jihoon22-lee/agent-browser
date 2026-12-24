@@ -136,6 +136,9 @@ pub struct BatchJob {
     pub tab_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_operation_id: Option<String>,
+    /// Only the pause that stopped this attempt can approve the next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_handoff_id: Option<String>,
     #[serde(default)]
     pub columns: Vec<String>,
     #[serde(default)]

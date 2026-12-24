@@ -87,6 +87,7 @@ impl Claim {
                             job.tab_id = Some(tid);
                         }
                         row.audit_id.clone_from(&res.audit_id);
+                        job.pending_handoff_id = res.handoff.as_ref().map(|h| h.id.clone());
                         match res.status.as_str() {
                             "ok" if res.audit_id.is_none() => {
                                 (Status::Succeeded, Some(&res.summary))
@@ -129,7 +130,12 @@ impl Claim {
         }
         Ok(reply)
     }
-    pub fn resume(handle: Handle, index: usize, playbook: &str) -> Result<Self, RpcError> {
+    pub fn resume(
+        handle: Handle,
+        index: usize,
+        playbook: &str,
+        handoff: &str,
+    ) -> Result<Self, RpcError> {
         let mut slot = handle.lock_or_recover();
         if slot.active.is_some() {
             return Err(busy());
@@ -137,6 +143,7 @@ impl Claim {
         slot.update(|job| {
             if job.status == "cancelled"
                 || job.playbook_id != playbook
+                || job.pending_handoff_id.as_deref() != Some(handoff)
                 || job
                     .rows
                     .get(index)
@@ -159,6 +166,37 @@ impl Claim {
     pub fn finish_resume(&self, out: &Result<ReplayOutcome, RpcError>) -> Result<(), RpcError> {
         self.finish(out, &json!({"delta":true}), true).map(|_| ())
     }
+}
+
+/// Close a stale approval without granting another action. Persist the row
+/// first, so a crash during the second write cannot leave a runnable approval.
+pub(super) fn abandon(handle: Handle, index: usize, handoff: &str) -> Result<(), RpcError> {
+    let mut slot = handle.lock_or_recover();
+    if slot.active.is_some() {
+        return Err(busy());
+    }
+    let job = slot.read()?;
+    if job.status == "cancelled"
+        || job
+            .pending_handoff_id
+            .as_deref()
+            .is_some_and(|id| id != handoff)
+        || job
+            .rows
+            .get(index)
+            .is_none_or(|r| r.status != Status::PausedHandoff)
+    {
+        return Ok(());
+    }
+    slot.update(|job| {
+        job.pending_handoff_id = None;
+        job.rows[index].status = Status::NeedsReview;
+        job.rows[index].error = Some(
+            "인계가 종료됐습니다. 실행 결과를 확인한 뒤 이 행을 건너뛰거나 다시 시도하세요.".into(),
+        );
+        refresh(job);
+        Ok(((), vec![index]))
+    })
 }
 
 pub(super) fn control(state: &ServerState, id: &str, params: &Value) -> Result<Value, RpcError> {

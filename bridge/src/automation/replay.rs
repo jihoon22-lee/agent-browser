@@ -394,11 +394,15 @@ async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Op
     }
 }
 
-fn non_sensitive_resume_vars(planned: &PlannedReplay) -> BTreeMap<String, String> {
+fn non_sensitive_resume_vars(
+    planned: &PlannedReplay,
+    remaining: &[PlaybookStep],
+) -> BTreeMap<String, String> {
+    let needed: BTreeSet<_> = remaining.iter().flat_map(step_referenced_vars).collect();
     planned
         .resolved_vars
         .iter()
-        .filter(|(k, _)| !planned.sensitive_vars.contains(*k))
+        .filter(|(k, _)| needed.contains(*k) && !planned.sensitive_vars.contains(*k))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -826,7 +830,7 @@ pub(super) async fn run_protected(
             batch_id: req.batch_id.clone(),
             batch_row_index: req.batch_row_index,
             resume_step: Some(completed),
-            resume_variables: non_sensitive_resume_vars(&planned),
+            resume_variables: non_sensitive_resume_vars(&planned, &pb.steps[completed..]),
             created_at: now_ms(),
             resolved: false,
             resolved_at: None,

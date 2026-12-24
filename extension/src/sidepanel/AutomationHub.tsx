@@ -420,6 +420,16 @@ export function AutomationHub({
     });
   };
 
+  const closeForReview = async (h: HandoffPause) => {
+    await runSafe(async () => {
+      await callAutomationBridge("handoff.resolve", { id: h.id, review: true });
+      setNotice(h.batchId
+        ? "이 단계를 실행하지 않고 인계를 종료했습니다. 배치에서 해당 행의 실행 결과를 확인하세요."
+        : "이 단계를 실행하지 않고 인계를 종료했습니다.");
+      await refresh();
+    });
+  };
+
   const activeHandoffs = handoffs.filter(h => !h.resolved);
   const unreadInbox = inbox.filter(i => !i.read).length;
 
@@ -752,6 +762,9 @@ export function AutomationHub({
                     <button type="button" className="primary" disabled={h.resuming} onClick={() => void focusAndResumeHandoff(h)}>
                       {h.resuming ? "처리 여부 확인 필요" : "확인 완료 · 이어서 진행"}
                     </button>
+                    {h.playbookId && (
+                      <button type="button" className="quiet" onClick={() => void closeForReview(h)}>실행 없이 인계 종료</button>
+                    )}
                   </div>
                 </div>
               ))}

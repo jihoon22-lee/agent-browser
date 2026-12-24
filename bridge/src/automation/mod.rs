@@ -51,6 +51,7 @@ pub struct AutomationManager {
     home: PathBuf,
     batches: batch_store::BatchStore,
     audits: Mutex<audit::AuditIndex>,
+    active_handoffs: Mutex<std::collections::HashSet<String>>,
     schedule_lane: tokio::sync::Mutex<()>,
     io_lock: Mutex<()>,
 }
@@ -62,6 +63,7 @@ impl AutomationManager {
             batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
             audits: Mutex::default(),
+            active_handoffs: Mutex::default(),
             io_lock: Mutex::new(()),
         }
     }
@@ -747,7 +749,7 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let resolved = mgr.resolve_handoff(id)?;
+            let resolved = handoff::close(mgr, id, params["review"] == true)?;
             if let Some(ref h) = resolved {
                 emit_automation_event(state, json!({"kind": "handoff.resolved", "handoff": h}));
             }
@@ -864,6 +866,7 @@ pub async fn handle_rpc(
                 current_row: 0,
                 tab_id: None,
                 active_operation_id: None,
+                pending_handoff_id: None,
                 columns: data.columns,
                 rows,
                 created_at: 0,

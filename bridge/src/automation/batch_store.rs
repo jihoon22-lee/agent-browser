@@ -28,6 +28,8 @@ struct Change {
     status: String,
     current: usize,
     tab: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<String>,
     updated: u64,
     rows: Vec<RowChange>,
 }
@@ -85,6 +87,7 @@ fn replay(path: &Path, job: &mut BatchJob) -> Result<(), RpcError> {
         job.status = c.status;
         job.current_row = c.current;
         job.tab_id = c.tab;
+        job.pending_handoff_id = c.handoff;
         job.updated_at = c.updated;
     }
     if end != bytes.len() {
@@ -210,6 +213,7 @@ impl Slot {
             status: job.status.clone(),
             current: job.current_row,
             tab: job.tab_id,
+            handoff: job.pending_handoff_id.clone(),
             updated: job.updated_at,
             rows: indices
                 .into_iter()
@@ -404,6 +408,7 @@ mod tests {
                 revision: saved.revision,
                 current: 0,
                 tab: None,
+                handoff: None,
                 updated: 4,
                 status: "running".into(),
                 rows: vec![(0, BatchRowStatus::Running, 1, None, None)],
