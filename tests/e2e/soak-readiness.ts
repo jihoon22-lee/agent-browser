@@ -29,3 +29,11 @@ export async function waitForResponsiveFrames(
     clearTimeout(timer);
   }
 }
+
+export function soakSamples(env: Record<string, string | undefined>) {
+  const calls = Number(env.AB_SOAK_CALLS ?? 10_000);
+  const recoveries = Number(env.AB_SOAK_RECOVERIES ?? 30);
+  if (!Number.isInteger(calls) || calls < 1 || calls > 100_000) throw Error("AB_SOAK_CALLS must be 1..100000");
+  if (!Number.isInteger(recoveries) || recoveries < 1 || recoveries > 100) throw Error("AB_SOAK_RECOVERIES must be 1..100");
+  return { calls, recoveries };
+}
