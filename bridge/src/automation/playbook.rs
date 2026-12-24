@@ -291,6 +291,9 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
     }
     pb.description = truncate_utf8(pb.description.trim(), 600).to_string();
     pb.start_url = truncate_utf8(pb.start_url.trim(), 2000).to_string();
+    if pb.url_patterns.len() > 20 || pb.url_patterns.iter().any(|s| s.len() > 500) {
+        return Err(invalid("URL 패턴은 20개, 항목별 500바이트까지 지원합니다."));
+    }
     pb.url_patterns = pb
         .url_patterns
         .into_iter()
@@ -303,9 +306,17 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
     {
         pb.url_patterns.push(origin);
     }
-    pb.variables.truncate(MAX_PLAYBOOK_VARS);
+    if pb.steps.len() > MAX_PLAYBOOK_STEPS || pb.variables.len() > MAX_PLAYBOOK_VARS {
+        return Err(invalid(
+            "플레이북은 최대 100단계와 50개 변수, URL 패턴 20개까지 지원합니다.",
+        ));
+    }
+    let mut names = std::collections::HashSet::new();
     for var in &mut pb.variables {
-        var.name = truncate_utf8(var.name.trim(), 64).to_string();
+        var.name = var.name.trim().to_string();
+        if var.name.is_empty() || var.name.len() > 64 || !names.insert(var.name.clone()) {
+            return Err(invalid("변수 이름은 중복 없이 1~64바이트로 지정하세요."));
+        }
         var.label = truncate_utf8(var.label.trim(), 120).to_string();
         if is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
             var.sensitive = true;
@@ -314,10 +325,12 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             // Never persist raw password/OTP defaults on disk.
             var.default_value.clear();
         } else {
-            var.default_value = truncate_utf8(&var.default_value, 1000).to_string();
+            if var.default_value.len() > 1000 {
+                return Err(invalid("변수 기본값이 1,000바이트를 초과합니다."));
+            }
         }
     }
-    pb.steps.truncate(MAX_PLAYBOOK_STEPS);
+
     for (idx, step) in pb.steps.iter_mut().enumerate() {
         if step.id.trim().is_empty() {
             step.id = format!("step-{}", idx + 1);

@@ -6,7 +6,7 @@ use super::store::{
 use crate::rpc::{ErrorCode, Retry, RpcError};
 use calamine::{Data as CellData, Reader, open_workbook_auto_from_rs};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -270,28 +270,54 @@ fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, RpcError> {
     Ok(buf)
 }
 
-fn dedupe_columns(raw_headers: Vec<String>) -> Vec<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    raw_headers
-        .into_iter()
-        .take(MAX_TABULAR_COLS)
-        .enumerate()
-        .map(|(i, h)| {
-            let trimmed = truncate_utf8(h.trim(), 120);
-            let base = if trimmed.is_empty() {
-                format!("col_{}", i + 1)
-            } else {
-                trimmed.to_string()
-            };
-            let count = seen.entry(base.clone()).or_insert(0);
-            *count += 1;
-            if *count == 1 {
-                base
-            } else {
-                format!("{base}_{}", *count)
-            }
-        })
-        .collect()
+fn unique_name(base: &str, used: impl Fn(&str) -> bool) -> String {
+    if !used(base) {
+        return base.into();
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{base}_{n}");
+        if !used(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn dedupe_columns(headers: Vec<String>) -> Result<Vec<String>, RpcError> {
+    if headers.len() > MAX_TABULAR_COLS {
+        return Err(invalid("입력 열은 100개까지 지원합니다."));
+    }
+    let mut used = HashSet::new();
+    let original: HashSet<_> = headers.iter().map(|s| s.trim()).collect();
+    let mut names = Vec::with_capacity(headers.len());
+    for (i, header) in headers.iter().enumerate() {
+        let mut name = header.trim().to_owned();
+        if name.is_empty() {
+            name = format!("col_{}", i + 1);
+        }
+        if used.contains(&name) || (header.trim().is_empty() && original.contains(name.as_str())) {
+            name = unique_name(&name, |s| used.contains(s) || original.contains(s));
+        }
+        if name.len() > 120 {
+            return Err(invalid(format!(
+                "{}번째 열 이름이 120바이트를 초과합니다.",
+                i + 1
+            )));
+        }
+        used.insert(name.clone());
+        names.push(name);
+    }
+    Ok(names)
+}
+
+fn check_cell(value: &str, row: usize, col: usize) -> Result<(), RpcError> {
+    if value.len() > MAX_CELL_BYTES {
+        return Err(invalid(format!(
+            "데이터 {row}행 {col}열이 {MAX_CELL_BYTES}바이트를 초과합니다. 값을 줄인 뒤 다시 불러오세요."
+        )));
+    }
+    Ok(())
 }
 
 /// Parses RFC 4180 CSV text (BOM-tolerant, quoted commas/newlines/escaped quotes).
@@ -327,6 +353,9 @@ pub fn parse_delimited(raw: &str, delimiter: char) -> Result<TabularData, RpcErr
             match c {
                 '"' if field.is_empty() => in_quotes = true,
                 ch if ch == delimiter => {
+                    if row.len() + 1 >= MAX_TABULAR_COLS {
+                        return Err(invalid("입력 열은 100개까지 지원합니다."));
+                    }
                     row.push(std::mem::take(&mut field));
                 }
                 '\r' => {
@@ -373,13 +402,20 @@ pub fn parse_delimited(raw: &str, delimiter: char) -> Result<TabularData, RpcErr
     if records.is_empty() {
         return Ok(TabularData::default());
     }
-    let columns = dedupe_columns(records[0].clone());
+    let columns = dedupe_columns(records[0].clone())?;
     let mut rows = Vec::with_capacity(records.len().saturating_sub(1));
     for rec in records.into_iter().skip(1) {
+        if rec.len() > columns.len() {
+            return Err(invalid(format!(
+                "데이터 {}행의 열 수가 머리글보다 많습니다.",
+                rows.len() + 1
+            )));
+        }
         let mut map = BTreeMap::new();
         for (idx, col) in columns.iter().enumerate() {
             let val = rec.get(idx).map(String::as_str).unwrap_or("");
-            map.insert(col.clone(), truncate_utf8(val, MAX_CELL_BYTES).to_string());
+            check_cell(val, rows.len() + 1, idx + 1)?;
+            map.insert(col.clone(), val.to_owned());
         }
         rows.push(map);
     }
@@ -391,47 +427,72 @@ pub fn parse_delimited(raw: &str, delimiter: char) -> Result<TabularData, RpcErr
     })
 }
 
+// serde_json::Value silently replaces duplicate object members. Validate each
+// row while the duplicate keys are still visible to the deserializer.
+struct JsonRow(BTreeMap<String, serde_json::Value>);
+impl<'de> Deserialize<'de> for JsonRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct RowVisitor;
+        impl<'de> serde::de::Visitor<'de> for RowVisitor {
+            type Value = JsonRow;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON row object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> Result<JsonRow, A::Error> {
+                let mut row = BTreeMap::new();
+                while let Some((k, v)) = a.next_entry::<String, serde_json::Value>()? {
+                    if row.insert(k, v).is_some() {
+                        return Err(serde::de::Error::custom("duplicate JSON column"));
+                    }
+                }
+                Ok(JsonRow(row))
+            }
+        }
+        d.deserialize_map(RowVisitor)
+    }
+}
+
 pub fn parse_json_tabular(raw: &str) -> Result<TabularData, RpcError> {
     if raw.len() > MAX_TABULAR_BYTES {
         return Err(invalid("JSON input exceeds 10 MiB limit"));
     }
-    let parsed: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| invalid(format!("Invalid JSON: {e}")))?;
-    let array = if let Some(arr) = parsed.as_array() {
-        arr
-    } else if let Some(arr) = parsed.get("rows").and_then(|v| v.as_array()) {
-        arr
+    #[derive(Deserialize)]
+    struct Wrapper {
+        rows: Vec<JsonRow>,
+    }
+    let array = if raw.trim_start().starts_with('[') {
+        serde_json::from_str::<Vec<JsonRow>>(raw)
     } else {
-        return Err(invalid(
-            "JSON batch file must be an array of objects or { rows: [...] }",
-        ));
-    };
+        serde_json::from_str::<Wrapper>(raw).map(|w| w.rows)
+    }
+    .map_err(|e| invalid(format!("Invalid JSON batch: {e}")))?;
     if array.len() > MAX_TABULAR_ROWS {
         return Err(invalid("JSON batch exceeds 5,000 rows limit"));
     }
     let mut columns = Vec::new();
     let mut rows = Vec::with_capacity(array.len());
-    for item in array {
-        let Some(obj) = item.as_object() else {
-            return Err(invalid("Every JSON batch row must be an object"));
-        };
+    for JsonRow(obj) in array {
         let mut map = BTreeMap::new();
-        for (k, v) in obj {
-            if !columns.iter().any(|c| c == k) {
-                if columns.len() >= MAX_TABULAR_COLS {
-                    continue;
-                }
-                columns.push(truncate_utf8(k, 120).to_string());
+        for (col, (key, value)) in obj.into_iter().enumerate() {
+            if key.trim().is_empty() || key.len() > 120 {
+                return Err(invalid("JSON 열 이름은 1~120바이트여야 합니다."));
             }
-            let text = match v {
+            if !columns.contains(&key) {
+                if columns.len() >= MAX_TABULAR_COLS {
+                    return Err(invalid("JSON 열이 100개를 초과합니다."));
+                }
+                columns.push(key.clone());
+            }
+            let text = match value {
                 serde_json::Value::Null => String::new(),
-                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::String(s) => s,
                 other => other.to_string(),
             };
-            map.insert(
-                truncate_utf8(k, 120).to_string(),
-                truncate_utf8(&text, MAX_CELL_BYTES).to_string(),
-            );
+            check_cell(&text, rows.len() + 1, col + 1)?;
+            map.insert(key, text);
         }
         rows.push(map);
     }
@@ -606,7 +667,7 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
             sheets,
         });
     };
-    let columns = dedupe_columns(header_row.iter().map(cell_to_string).collect());
+    let columns = dedupe_columns(header_row.iter().map(cell_to_string).collect())?;
     let mut rows = Vec::new();
     for r in iter {
         let mut map = BTreeMap::new();
@@ -616,10 +677,8 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
             if !raw_val.trim().is_empty() {
                 non_empty = true;
             }
-            map.insert(
-                col.clone(),
-                truncate_utf8(&raw_val, MAX_CELL_BYTES).to_string(),
-            );
+            check_cell(&raw_val, rows.len() + 1, idx + 1)?;
+            map.insert(col.clone(), raw_val);
         }
         if non_empty {
             if rows.len() >= MAX_TABULAR_ROWS {
@@ -742,12 +801,9 @@ pub fn format_markdown_table(columns: &[String], rows: &[BTreeMap<String, String
 /// Exports failed and handoff-paused rows from a `BatchJob` as RFC 4180 CSV for inspection or retry.
 pub fn export_failed_rows_csv(job: &BatchJob) -> String {
     let mut cols = job.columns.clone();
-    if !cols.iter().any(|c| c == "_rowIndex") {
-        cols.push("_rowIndex".into());
-    }
-    if !cols.iter().any(|c| c == "_error") {
-        cols.push("_error".into());
-    }
+    let index_col = unique_name("_rowIndex", |s| cols.iter().any(|c| c == s));
+    let error_col = unique_name("_error", |s| cols.iter().any(|c| c == s));
+    cols.extend([index_col.clone(), error_col.clone()]);
     let failed: Vec<BTreeMap<String, String>> = job
         .rows
         .iter()
@@ -761,8 +817,8 @@ pub fn export_failed_rows_csv(job: &BatchJob) -> String {
         })
         .map(|r| {
             let mut m = r.values.clone();
-            m.insert("_rowIndex".into(), (r.index + 1).to_string());
-            m.insert("_error".into(), r.error.clone().unwrap_or_default());
+            m.insert(index_col.clone(), (r.index + 1).to_string());
+            m.insert(error_col.clone(), r.error.clone().unwrap_or_default());
             m
         })
         .collect();
@@ -783,41 +839,37 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
     if job.status.trim().is_empty() {
         job.status = "idle".into();
     }
-    job.columns = job
-        .columns
-        .into_iter()
-        .take(MAX_TABULAR_COLS)
-        .map(|c| truncate_utf8(&c, 120).to_string())
-        .collect();
-    job.column_map = job
-        .column_map
-        .into_iter()
-        .take(MAX_TABULAR_COLS)
-        .map(|(k, v)| {
-            (
-                truncate_utf8(&k, 64).to_string(),
-                truncate_utf8(&v, 120).to_string(),
-            )
-        })
-        .collect();
-    job.rows.truncate(MAX_TABULAR_ROWS);
+    let columns: HashSet<_> = job.columns.iter().map(String::as_str).collect();
+    if job.rows.len() > MAX_TABULAR_ROWS
+        || job.columns.len() > MAX_TABULAR_COLS
+        || columns.len() != job.columns.len()
+        || columns.iter().any(|c| c.trim().is_empty() || c.len() > 120)
+    {
+        return Err(invalid("배치 입력 행 수, 열 수 또는 열 이름을 확인하세요."));
+    }
+    if job.column_map.len() > MAX_TABULAR_COLS
+        || job
+            .column_map
+            .iter()
+            .any(|(k, v)| k.len() > 64 || (!v.is_empty() && !columns.contains(v.as_str())))
+    {
+        return Err(invalid("배치 열 매핑을 확인하세요."));
+    }
     for (idx, row) in job.rows.iter_mut().enumerate() {
         row.index = idx;
-        row.values = row
-            .values
-            .iter()
-            .take(MAX_TABULAR_COLS)
-            .map(|(k, v)| {
-                (
-                    truncate_utf8(k, 120).to_string(),
-                    truncate_utf8(v, MAX_CELL_BYTES).to_string(),
-                )
-            })
-            .collect();
+        for (j, (key, value)) in row.values.iter().enumerate() {
+            if !columns.contains(key.as_str()) {
+                return Err(invalid(format!(
+                    "{}행에 알 수 없는 열이 있습니다.",
+                    idx + 1
+                )));
+            }
+            check_cell(value, idx + 1, j + 1)?;
+        }
         row.error = row
             .error
             .as_deref()
-            .map(|e| truncate_utf8(e, 1000).to_string());
+            .map(|e| truncate_utf8(e, 1000).to_owned());
     }
     if job.created_at == 0 {
         job.created_at = now;
