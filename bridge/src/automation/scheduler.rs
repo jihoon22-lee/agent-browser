@@ -331,11 +331,48 @@ pub fn evaluate_due_schedules(
     actions
 }
 
+// This runs once, after the port is bound and before the first RPC is accepted.
+// No browser action or model request is retried on an ambiguous shutdown.
+fn recover_interrupted(state: &ServerState) -> Result<(), RpcError> {
+    let mgr = &state.automation;
+    for job in mgr
+        .list_schedules()?
+        .into_iter()
+        .filter(|s| s.last_status == "running")
+    {
+        let summary =
+            "Bridge가 실행 중 종료됐습니다. 실제 처리 결과를 확인한 뒤 예약을 다시 활성화하세요.";
+        mgr.update_schedule_if_exists(&job.id, |current| {
+            current.enabled = false;
+            current.next_due_at = None;
+            current.last_status = "execution_unknown".into();
+            current.last_summary = summary.into();
+            current.updated_at = now_ms().max(current.updated_at.saturating_add(1));
+        })?;
+        mgr.push_inbox_item(
+            "schedule",
+            &format!("실행 결과 확인 필요 · {}", job.name),
+            summary,
+            "warn",
+            None,
+            None,
+            None,
+            None,
+            job.playbook_id,
+            job.dedicated_session_id,
+        )?;
+    }
+    Ok(())
+}
+
 /// Spawns the lightweight background tick loop inside `serve`. Never launches Chrome itself.
 pub fn spawn_scheduler_loop(
     state: Arc<ServerState>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
+    if let Err(err) = recover_interrupted(&state) {
+        tracing::warn!(code=?err.code, "cannot restore an interrupted schedule");
+    }
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -374,7 +411,10 @@ async fn tick_once(state: &ServerState) {
     };
     jobs.sort_by_key(|j| j.next_due_at);
     for original in jobs {
-        if !original.enabled || original.next_due_at.is_none_or(|due| due > now_ms()) {
+        if original.last_status == "running"
+            || !original.enabled
+            || original.next_due_at.is_none_or(|due| due > now_ms())
+        {
             continue;
         }
         let _permit = state.automation.schedule_lane.lock().await;
@@ -658,6 +698,13 @@ pub async fn execute_schedule_job(
     late: bool,
 ) -> Result<Value, RpcError> {
     let now = now_ms();
+    // Edits and toggles preserve the in-progress run. Deletion, replacement
+    // or another run must not receive this completion.
+    let same_run = |cur: &ScheduleJob| {
+        cur.created_at == job.created_at
+            && cur.run_count == job.run_count
+            && cur.last_run_at == job.last_run_at
+    };
     if let Some(ref pb_id) = job.playbook_id {
         let outcome = run_playbook_hybrid(
             state,
@@ -721,16 +768,19 @@ pub async fn execute_schedule_job(
                 let sum = final_summary.clone();
                 let ded = used_session.clone();
                 state.automation.update_schedule_if_exists(&job.id, |cur| {
-                    if cur.updated_at != job.updated_at || cur.created_at != job.created_at {
+                    if !same_run(cur) {
                         return;
                     }
                     cur.last_status = st;
                     cur.last_summary = sum;
                     cur.last_run_at = Some(now);
-                    if ded.is_some() {
+                    if ded.is_some()
+                        && cur.profile_id == job.profile_id
+                        && cur.session_isolation == SessionIsolation::Dedicated
+                    {
                         cur.dedicated_session_id = ded;
                     }
-                    cur.updated_at = now_ms();
+                    cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
                 })?;
                 let severity = match res.status.as_str() {
                     "ok" => "ok",
@@ -771,13 +821,13 @@ pub async fn execute_schedule_job(
             Err(err) => {
                 let msg = err.message.clone();
                 state.automation.update_schedule_if_exists(&job.id, |cur| {
-                    if cur.updated_at != job.updated_at || cur.created_at != job.created_at {
+                    if !same_run(cur) {
                         return;
                     }
                     cur.last_status = "failed".into();
                     cur.last_summary = msg;
                     cur.last_run_at = Some(now);
-                    cur.updated_at = now_ms();
+                    cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
                 })?;
                 let _ = state.automation.push_inbox_item(
                     "schedule",
@@ -822,16 +872,19 @@ pub async fn execute_schedule_job(
             let sum_clone = summary.clone();
             let ded_clone = ded.clone();
             state.automation.update_schedule_if_exists(&job.id, |cur| {
-                if cur.updated_at != job.updated_at || cur.created_at != job.created_at {
+                if !same_run(cur) {
                     return;
                 }
                 cur.last_status = "dispatched".into();
                 cur.last_summary = sum_clone;
                 cur.last_run_at = Some(now);
-                if ded_clone.is_some() {
+                if ded_clone.is_some()
+                    && cur.profile_id == job.profile_id
+                    && cur.session_isolation == SessionIsolation::Dedicated
+                {
                     cur.dedicated_session_id = ded_clone;
                 }
-                cur.updated_at = now_ms();
+                cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
             })?;
             let _ = state.automation.push_inbox_item(
                 "schedule",
@@ -861,13 +914,13 @@ pub async fn execute_schedule_job(
         Err(err) => {
             let msg = err.message.clone();
             state.automation.update_schedule_if_exists(&job.id, |cur| {
-                if cur.updated_at != job.updated_at || cur.created_at != job.created_at {
+                if !same_run(cur) {
                     return;
                 }
                 cur.last_status = "failed".into();
                 cur.last_summary = msg;
                 cur.last_run_at = Some(now);
-                cur.updated_at = now_ms();
+                cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
             })?;
             let _ = state.automation.push_inbox_item(
                 "schedule",

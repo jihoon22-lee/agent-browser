@@ -308,3 +308,28 @@ test("A122 live recording preserves first steps and reports overflow, QA runs on
   expect(await page.getByText("Index 0", { exact: true }).count()).toBe(0);
   await page.close();
 });
+
+test("A122 interrupted manual schedules retain their run and require review on restart", async () => {
+  const id = "manual-interrupted";
+  await save(id, [{ tool: "snapshot" }]);
+  const schedule = { id, name: id, playbookId: id, trigger: { type: "every", minutes: 30 } };
+  const job = async () => (await admin("schedule.list")).schedules.find((j: any) => j.id === id);
+  await admin("schedule.save", { schedule });
+  const request = world.relay.nextCommand("browser.snapshot");
+  world.relay.holdReplies("browser.snapshot");
+  const outcome = admin("schedule.runNow", { id }).catch(() => null);
+  try {
+    await world.relay.waitHeld((await request).id!);
+    const started = await job();
+    expect(started).toMatchObject({ lastStatus:"running", runCount:1 });
+    await world.restartBridge();
+  } finally {
+    world.relay.clearHolds();
+    await outcome;
+  }
+  expect(await job()).toMatchObject({ lastStatus:"execution_unknown", enabled:false, runCount:1 });
+  expect((await admin("inbox.list")).items.some((i: any) => i.kind==="schedule" && i.severity==="warn" && i.title.includes(id))).toBe(true);
+  await admin("schedule.save", { schedule:{ ...schedule, name:"edited", enabled:false } });
+  expect(await job()).toMatchObject({ name:"edited", runCount:1, lastStatus:"execution_unknown" });
+  await admin("schedule.delete", { id });
+});

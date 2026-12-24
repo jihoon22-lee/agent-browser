@@ -184,16 +184,40 @@ impl AutomationManager {
     pub fn save_schedule(&self, mut job: ScheduleJob) -> Result<ScheduleJob, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let now = now_ms();
-        // If updating an existing schedule whose trigger changed, recompute next_due_at.
-        if !job.id.trim().is_empty()
-            && let Ok(valid_id) = validate_id(&job.id)
-            && let Ok(Some(existing)) =
-                read_json::<ScheduleJob>(&self.schedules_dir().join(format!("{valid_id}.json")))
-            && existing.trigger != job.trigger
-        {
-            job.next_due_at = None;
+        let previous = if job.id.trim().is_empty() {
+            None
+        } else {
+            self.get_schedule(&job.id)?
+        };
+        // Timing, run history and the dedicated session belong to the Bridge.
+        // Keep a pending deadline on simple edits, never take it from a stale form.
+        job.next_due_at = previous
+            .as_ref()
+            .filter(|old| old.trigger == job.trigger && old.enabled && job.enabled)
+            .and_then(|old| old.next_due_at);
+        job.created_at = previous.as_ref().map_or(now, |old| old.created_at);
+        job.run_count = previous.as_ref().map_or(0, |old| old.run_count);
+        job.last_run_at = previous.as_ref().and_then(|old| old.last_run_at);
+        job.last_summary = previous
+            .as_ref()
+            .map(|old| old.last_summary.clone())
+            .unwrap_or_default();
+        job.last_status = previous
+            .as_ref()
+            .map(|old| old.last_status.clone())
+            .unwrap_or_default();
+        let mut clean = sanitize_schedule(job, now)?;
+        clean.dedicated_session_id = previous
+            .as_ref()
+            .filter(|old| {
+                clean.session_isolation == scheduler::SessionIsolation::Dedicated
+                    && old.session_isolation == clean.session_isolation
+                    && old.profile_id == clean.profile_id
+            })
+            .and_then(|old| old.dedicated_session_id.clone());
+        if let Some(old) = previous {
+            clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
-        let clean = sanitize_schedule(job, now)?;
         check_store_capacity(&self.schedules_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.schedules_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
@@ -659,7 +683,13 @@ pub async fn handle_rpc(
                 )
             })?;
             let job = mgr
-                .get_schedule(id)?
+                .update_schedule_if_exists(id, |job| {
+                    job.run_count = job.run_count.saturating_add(1);
+                    job.last_run_at = Some(now_ms());
+                    job.last_status = "running".into();
+                    job.last_summary = "예약 수동 실행 중".into();
+                    job.updated_at = now_ms().max(job.updated_at.saturating_add(1));
+                })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
             execute_schedule_job(state, job, false).await
         }
