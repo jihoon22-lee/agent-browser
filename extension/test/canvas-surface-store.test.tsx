@@ -131,6 +131,7 @@ describe("surface-store multi-turn merging and canvas sync", () => {
     });
 
     await act(async () => root.render(createElement(CanvasApp, { canvasId })));
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.textContent).toContain("초기 캔버스 내용");
 
     // Live update from a subsequent turn updates canvas in place
@@ -169,4 +170,19 @@ describe("surface-store multi-turn merging and canvas sync", () => {
       text: "캔버스에서 실행",
     }));
   });
+});
+
+it("reuses unchanged parsed card blocks and updates changed text even when the part ID stays the same",()=>{
+  const block=(n:number)=>"~~~a2ui\n"+JSON.stringify({updateDataModel:{surfaceId:"s",path:"/n",value:n}})+"\n~~~";
+  const part={id:"p",type:"text",text:block(1)};
+  const messages=[{info:{role:"assistant",id:"m"},parts:[part]}] as UiMessage[];
+  const parse=vi.spyOn(JSON,"parse");
+  try{
+    const first=collectSessionSurfaces(messages).get("s")!;
+    parse.mockClear();
+    expect(collectSessionSurfaces(messages).get("s")!.mergedSource).toBe(first.mergedSource);
+    expect(parse).not.toHaveBeenCalled();
+    part.text=block(2);
+    expect(collectSessionSurfaces(messages).get("s")!.mergedSource).toContain('"value":2');
+  }finally{parse.mockRestore();}
 });

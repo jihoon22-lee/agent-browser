@@ -49,6 +49,17 @@ class A2uiErrorBoundary extends Component<{ fallback: ReactNode; children: React
   static getDerivedStateFromError() { return { failed: true }; }
   override render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
+/** Canvas and pinned cards use the same import and degrade to readable source on load failure. */
+export function DeferredA2uiCard(props: A2uiCardProps) {
+  return (
+    <A2uiErrorBoundary fallback={<pre>{props.source}</pre>}>
+      <Suspense fallback={<p className="muted">카드를 불러오는 중…</p>}>
+        <LazyA2uiCard {...props} />
+      </Suspense>
+    </A2uiErrorBoundary>
+  );
+}
+
 function inline(text: string, depth = 0): ReactNode[] {
   if (depth > 4) return [text];
   const result: ReactNode[] = [];

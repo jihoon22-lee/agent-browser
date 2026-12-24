@@ -266,7 +266,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return ()=>{control.cancelled=true;};
   },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
-  const openedCanvasIds = useRef(new Set<string>());
+  const openedCanvases = useRef(new Map<string, { source: string; title: string }>());
+  useEffect(() => { openedCanvases.current.clear(); }, [wb.sessionId, wb.profileId, wb.directory]);
   const sessionSurfaces = useMemo(() => collectSessionSurfaces(messages), [messages]);
   const pinnedSurfaceSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const pinnedSurfaces = useMemo(
@@ -292,17 +293,17 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   }, [wb.sessionId]);
 
   useEffect(() => {
-    if (!wb.sessionId || openedCanvasIds.current.size === 0) return;
-    for (const surfaceId of openedCanvasIds.current) {
+    if (!wb.sessionId) return;
+    const title = currentSession?.title || "AgentBrowser 캔버스";
+    for (const [surfaceId, previous] of openedCanvases.current) {
       const rec = sessionSurfaces.get(surfaceId);
-      if (!rec) continue;
-      void syncCanvasSurface({
-        sessionId: wb.sessionId,
-        surfaceId,
-        title: currentSession?.title || "AgentBrowser 캔버스",
-        source: rec.mergedSource,
-        updatedAt: Date.now(),
-      }).catch(() => {});
+      if (!rec || (previous.source === rec.mergedSource && previous.title === title)) continue;
+      const next = { title, source: rec.mergedSource };
+      openedCanvases.current.set(surfaceId, next);
+      void syncCanvasSurface({ sessionId: wb.sessionId, surfaceId, ...next, updatedAt: Date.now() })
+        .catch(() => {
+          if (openedCanvases.current.get(surfaceId) === next) openedCanvases.current.set(surfaceId, previous);
+        });
     }
   }, [wb.sessionId, sessionSurfaces, currentSession?.title]);
 
@@ -448,14 +449,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
 
   const popOutSurface = useCallback((source: string, surfaceId: string) => {
     const sid = wb.sessionId || "default";
-    openedCanvasIds.current.add(surfaceId);
-    const merged = sessionSurfaces.get(surfaceId)?.mergedSource ?? source;
-    void openCanvasSurface({
-      sessionId: sid,
-      surfaceId,
+    const entry = {
       title: currentSession?.title || "AgentBrowser 캔버스",
-      source: merged,
-    }).catch(() => {});
+      source: sessionSurfaces.get(surfaceId)?.mergedSource ?? source,
+    };
+    openedCanvases.current.set(surfaceId, entry);
+    void openCanvasSurface({ sessionId: sid, surfaceId, ...entry }).catch(() => {
+      if (openedCanvases.current.get(surfaceId) === entry) openedCanvases.current.delete(surfaceId);
+    });
   }, [wb.sessionId, sessionSurfaces, currentSession?.title]);
 
   const usage = useMemo(() => computeUsage(messages as MessageRecord[], model as ModelInfo | undefined, wb.sessionId), [messages, model, wb.sessionId]);

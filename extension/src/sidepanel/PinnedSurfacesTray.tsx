@@ -1,10 +1,8 @@
-import { lazy, Suspense, useState } from "react";
-import { SafeMarkdown } from "./SafeMarkdown";
+import { useState } from "react";
+import { DeferredA2uiCard, SafeMarkdown } from "./SafeMarkdown";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/action";
 import type { SessionSurfaceRecord } from "./a2ui/surface-store";
 import { ChevronIcon, SparkleIcon } from "./Icons";
-
-const LazyA2uiCard = lazy(() => import("./a2ui/A2uiCard").then(m => ({ default: m.A2uiCard })));
 
 function PlainPinnedMarkdown({ markdown }: { markdown: string }) {
   return <SafeMarkdown text={markdown} />;
@@ -44,18 +42,17 @@ export function PinnedSurfacesTray({
       {open && (
         <div className="pinned-tray-list">
           {surfaces.map(record => (
-            <Suspense key={record.surfaceId} fallback={<div className="a2ui-loading muted">고정 카드를 불러오는 중…</div>}>
-              <LazyA2uiCard
-                source={record.mergedSource}
-                markdownRenderer={PlainPinnedMarkdown}
-                onAction={onAction}
-                onSendPrompt={onSendPrompt}
-                onDraftPrompt={onDraftPrompt}
-                onPopOut={onPopOut}
-                onPin={(_, id) => onUnpin(id)}
-                pinned
-              />
-            </Suspense>
+            <DeferredA2uiCard
+              key={record.surfaceId}
+              source={record.mergedSource}
+              markdownRenderer={PlainPinnedMarkdown}
+              onAction={onAction}
+              onSendPrompt={onSendPrompt}
+              onDraftPrompt={onDraftPrompt}
+              onPopOut={onPopOut}
+              onPin={(_, id) => onUnpin(id)}
+              pinned
+            />
           ))}
         </div>
       )}
