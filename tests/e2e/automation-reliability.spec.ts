@@ -336,7 +336,9 @@ test("A122 interrupted manual schedules retain their run and require review on r
 
 for (const modal of ["alert", "confirm"] as const) {
   test("A122 " + modal + " during the last mouse press leaves a batch row for review", async () => {
-    const page = await world.open("quality.html");
+    // The interrupted schedule leaves its original tab open for inspection.
+    // world.tabId matches by URL, so do not attach to that tab by accident.
+    const page = await world.open("quality.html?interrupted-click=" + modal);
     const settings = (on: boolean) => world.adminPage.evaluate(value =>
       (globalThis as any).chrome.storage.local.set({ advancedBrowser: value, trustedInput: value }), on);
     let dialog: import("@playwright/test").Dialog | undefined;
