@@ -9,7 +9,7 @@ Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. **OpenCode v2
 [공식 Releases](https://github.com/jihoon22-lee/agent-browser/releases)에서 같은 버전의 ZIP과 `SHA256SUMS`를 각각 받습니다. **압축을 풀거나 실행하기 전에** ZIP의 SHA256을 별도로 받은 체크섬의 해당 ZIP 행 또는 GitHub 자산의 SHA256 digest와 비교합니다.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-0.12.1-windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-0.12.2-windows-x64.zip
 ```
 
 다르면 공식 릴리스에서 다시 받습니다. 현재 exe에는 Authenticode 서명이 없습니다. ZIP 안의 `package-manifest.json`은 파일 누락·변경 확인용이며 다운로드 출처를 증명하지 않습니다.
@@ -69,6 +69,8 @@ WSL 경로는 해당 배포판 기준으로 입력합니다. Windows에 설치�
 ## 4. 업데이트
 
 자동 업데이트는 없습니다. 새 릴리스의 변경 기록과 체크섬을 확인한 뒤 다음 순서로 진행합니다.
+
+**0.12.2로 업데이트할 때** 실행 중인 배치를 일시정지하고 현재 행의 처리 결과를 확인하세요. 업데이트 후에는 Bridge와 확장의 버전이 모두 0.12.2인지 확인합니다. 이전 인계의 문서나 플레이북 버전을 확인할 수 없으면 **실행 없이 인계 종료**로 마치고, 배치 화면에서 해당 행을 검토하세요. 배치 폴더의 원본과 진행 파일은 함께 보존하세요.
 
 1. 진행 중인 대화와 브라우저 작업을 마치거나 중단합니다. 웹페이지의 미저장 입력을 저장하고 패널의 미전송 초안도 보관합니다.
 2. 새 ZIP을 검증하고 **기존 설치와 다른 폴더**에 전체 압축 해제합니다. 실행 중인 exe나 `extension` 위에 직접 덮어쓰지 않습니다.
