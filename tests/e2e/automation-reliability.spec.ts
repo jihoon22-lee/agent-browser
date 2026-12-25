@@ -131,16 +131,29 @@ test("A122 summary, page and incremental batch results preserve older callers",a
 });
 test("A122 schedules with equal due times run serially without missing a job",async()=>{
   const groups=Number(process.env.AB_RESERVATION_GROUPS||1);
+  if (!Number.isInteger(groups) || groups < 1 || groups > 100) throw Error("AB_RESERVATION_GROUPS must be 1..100");
   test.setTimeout(90000+groups*35000);
   await save("same-time",[{tool:"snapshot"}]);
   for(let i=0;i<groups;i++){
+    const begin = world.relay.commandTimings.length;
     const atMs=Date.now()+1500;
     const ids=Array.from({length:4},(_,k)=>"simultaneous-"+k);
     for(const id of ids)await admin("schedule.save",{schedule:{id,name:id,playbookId:"same-time",trigger:{type:"at",atMs}}});
     const list=async()=> (await admin("schedule.list")).schedules.filter((s:any)=>ids.includes(s.id));
-    await expect.poll(async()=>(await list()).filter((s:any)=>s.lastStatus==="ok"||s.lastStatus==="failed").length,{timeout:32000}).toBe(4);
-    const jobs=await list();
-    expect(jobs.map((s:any)=>[s.lastStatus,s.runCount,s.enabled])).toEqual(ids.map(()=>["ok",1,false]));
+    const progress = async () => (await list()).map((s: any) => ({
+      id: s.id, status: s.lastStatus, attempts: s.runCount, enabled: s.enabled,
+    })).sort((a: any, b: any) => a.id.localeCompare(b.id));
+    const expected = ids.map(id => ({ id, status: "ok", attempts: 1, enabled: false }));
+    try {
+      await expect.poll(progress, {timeout:32000}).toEqual(expected);
+      expect(await progress()).toEqual(expected);
+    } catch (error) {
+      console.log("SCHEDULE_INCOMPLETE " + JSON.stringify({group:i+1,lateMs:Date.now()-atMs,
+        methods:world.relay.commands.slice(-8).map(c=>c.method), timings:world.relay.commandTimings.slice(begin),
+        disconnects:world.relay.disconnects}));
+      throw error;
+    }
+    if(groups>1)console.log("SCHEDULE " + JSON.stringify({group:i+1, lateMs:Date.now()-atMs, jobs:ids.length}));
     for(const id of ids)await admin("schedule.delete",{id});
   }
 });
