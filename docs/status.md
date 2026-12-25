@@ -2,7 +2,14 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.12.2 — 성능·품질·안정성 검증 (2026-12-25)
+## v0.12.2 — 게시 및 이 PC 운영 배포 완료 (2026-12-25)
+
+[PR #108](https://github.com/jihoon22-lee/agent-browser/pull/108)을 [main be213fa](https://github.com/jihoon22-lee/agent-browser/commit/be213fa099c6afe4580962917800aec95024af96)에 병합했다. [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51695339613)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51697634052)가 모두 13개 작업을 통과했다. PR 검증 트리와 병합 트리가 일치했다. 두 Windows 빌드의 매니페스트 대상 50개 중 두 실행 파일만 해시가 달랐고 배포에는 main 산출물을 사용했다. 이 커밋에 주석 태그 `v0.12.2`를 붙여 한국 시각 2026-12-25 10:12:26에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.12.2)로 게시했다.
+
+- main CI의 Windows 패키지에서 `agent-browser-0.12.2-windows-x64.zip`(6,009,355B)과 `SHA256SUMS`를 게시했다. ZIP SHA-256은 `abb5f5db94d457f486ee66d2080f8d6491689cda4b6780ccca4d6ac2dd343707`이다. GitHub 자산 두 개의 digest, 릴리스 본문·링크, 원격 태그와 대상 커밋을 대조했다. 재다운로드한 두 파일은 CI 원본과 같았다. Windows PowerShell 5.1로 해제한 51개 파일도 ZIP 원문과 일치했다. 확장 파일 27개가 로컬 빌드와 같았고 고지 대상은 214개였다.
+- 게시본으로 격리된 v0.12.1 설치를 다시 업데이트해 Chrome 자동 재연결, 기존 탭 조작, 설정·데이터 보존, 진단과 제거를 확인했다. 사용자 설치에서 실행 중인 MCP 프로세스와 연결된 Chrome이 없고 관리 런타임과 Pi·OMP가 유휴 상태임을 재확인한 다음, 2026-12-25 10:15:08에 기존 Windows 설치를 게시본의 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir $agentBrowserInstall`로 업데이트했다. 설치 ID·경로·포트·페어링, 구성 및 소유 정보 파일 4개의 해시, 자동 시작 바로 가기의 해시·대상·인수·작업 폴더를 대조해 보존을 확인했다.
+- 릴리스 매니페스트의 파일 50개와 설치 관리 파일 전체 53개의 SHA-256이 각각 기록과 일치했다. 실행 중인 Bridge·설치 상태·확장 파일이 모두 0.12.2다. `doctor --json` 및 `diagnose.ps1`에서 오류 0건, Chrome·실행 환경 미연결 경고 4건(`extension`, `mcp`, `model`, `opencode`)은 업데이트 전후 동일했다. 사용자의 Chrome이 연결되지 않아 운영 프로필에 실제 로드된 버전은 확인하지 않았다.
+- 병합한 작업 브랜치를 로컬과 원격에서 삭제했다. Windows 시험 프로필·임시 설치·다운로드·압축 해제 파일, 임시 실행 경로를 사용하는 프로세스, 로컬 Rust 빌드와 E2E 임시 결과를 정리했다. 기존 개발 환경과 설치 관리자가 보존하는 데이터는 유지했다.
 
 작업 기준은 main `cd8216b`와 v0.12.1 게시본이다. [계획과 판정 기준](plans/0122.md), [실측 결과와 미달 항목](review-0.12.2.md), [재현 절차](testing.md)를 함께 본다. 주요 변경은 [변경 기록](../CHANGELOG.md)에 정리했다.
 
@@ -10,9 +17,9 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 - WSL에서 pnpm 9, Node 24.18.0으로 확장 및 E2E 타입 검사, Vite 빌드, Biome 314파일과 `check-extension-size.mjs`를 통과했다. Vitest 136파일 1,768건과 대형 표 3건, 자동화 12모듈 지정 검사 74건 통과. 지정 검사의 V8 커버리지는 라인 98.98%, 분기 82.81%, 함수 94.16%다. CI의 Node 합성 회귀 181건, `ci-checks.test.mjs` 8건, `package_release_test.py` 4건, 로컬 및 패키지 문서 링크, actionlint 1.7.12, `git diff --check`도 확인했다.
 - `cargo test --offline --locked -p agent-browser-bridge`는 532건 통과, 별도 자식 프로세스용 보조 함수 1건 제외. `cargo fmt --check`, `cargo clippy --offline --locked -p agent-browser-bridge --all-targets -- -D warnings`, `cargo xwin build --offline --locked -p agent-browser-bridge --release --target x86_64-pc-windows-msvc`를 통과했다.
-- Linux Chromium 156.0.8078.4 첫 전체 검사 중 워커 종료 검사 R26이 기존 저장 키를 보고 실패했다. 진행 중인 명령이 분할 저장소에 정확히 한 건 있는지 검사하도록 고쳐 Linux와 실제 Windows에서 각각 3회 통과했다. 자동화 18건과 기본 실행에서 제외되는 다운로드 3건, 북마크 2건, 뒤로 가기 캐시 4건도 격리된 프로필로 통과했다.
+- Linux Chromium 156.0.8078.4 첫 전체 검사 중 워커 종료 검사 R26이 기존 저장 키를 보고 실패했다. 진행 중인 명령이 분할 저장소에 정확히 한 건 있는지 검사하도록 고쳐 Linux와 실제 Windows에서 각각 3회 통과했다. Linux Chromium 전체를 다시 실행해 자동화 18건 포함 387건이 통과했다. 기본 실행에서 제외되는 다운로드 3건, 북마크 2건, 뒤로 가기 캐시 4건을 별도로 실행해 합계 396건이 통과했다.
 - Windows Node 24.18.1 및 Chrome 159.0.8154.113에서 `automation-reliability.spec.ts`와 `automation-v012.spec.ts` 합계 18건을 통과했다. 마지막 클릭 중 경고창과 확인창이 열리면 실제 클릭과 완료 단계가 모두 0이고 배치 및 감사 기록이 결과 확인 필요가 되는지 검증했다. 합성 시험에서 앞선 예약 탭과 URL이 겹쳐 대상 탭을 잘못 찾던 문제도 수정했다.
-- Windows에서 합성 배치 취소 1천 회, 실행 도중 재시작 100회, 1회 승인 100회, 5천 행 전체 실행, 연속 읽기 10만 회, 서비스 워커 복구 100회를 확인했다. 개발 빌드에서 같은 시각 예약 4건씩 100그룹이 통과했다. 후보 빌드 반복 중 한 그룹은 32초 안에 네 건의 완료를 모두 확인하지 못했다. 동일한 제한 시간으로 각 예약 ID·상태·실행 횟수·활성 여부를 대조하는 검사를 추가했다.
+- Windows에서 합성 배치 취소 1천 회, 실행 도중 재시작 100회, 1회 승인 100회, 5천 행 전체 실행, 연속 읽기 10만 회, 서비스 워커 복구 100회를 확인했다. 개발 빌드에서 같은 시각 예약 4건씩 100그룹이 통과했다. 후보 빌드 반복 중 한 그룹은 32초 안에 네 건의 완료를 모두 확인하지 못했다. 동일한 제한 시간으로 각 예약 ID·상태·실행 횟수·활성 여부를 대조하도록 보강해 100그룹 모두 다시 통과했다. main Windows 빌드로 4개 중 한 작업의 실제 단계 응답만 누락시키면 읽기는 복구 필요, 쓰기는 결과 확인 필요가 됐다. 각 시험에서 다른 세 건은 완료됐고 다음 주기에도 재실행되지 않았다. 응답을 누락한 쓰기는 합성 페이지에서 실제 클릭 1회였다.
 - WSL에서 Windows 실행 파일을 호출하는 `interop-check.mjs` 첫 일반 경로 시험에서 확인용 Windows Node 호출이 실패했다. 시험 프로세스와 임시 폴더가 제거된 것을 확인하고 동일 조건으로 다시 실행해 일반 및 한글·공백 경로 모두 통과했다. PowerShell 5.1 `package.tests.ps1`의 ZIP 재현성, 허용 목록, 설치·반복 설치·진단·제거, `ManagedPathTests`의 관리 경로 및 권한 변경 제한 경로 회귀를 통과했다. 설치 화면과 고급 설정은 Windows에서 10·12.5·15·20pt 화면을 직접 확인했다. OS 배율을 바꾼 검사는 아니다.
 - `release-upgrade.windows.mjs`로 격리된 v0.12.1 설치를 로컬 후보 ZIP으로 업데이트했다. 기존 탭 조작, 확장 자동 재연결, 페어링·설정·자동 시작 및 합성 사용자 파일 보존, 진단, 제거를 확인했다. 운영 PC 사전 진단은 0.12.1, 오류 0건, 연결 관련 경고 4건이다.
 
@@ -20,11 +27,11 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 
 GitHub의 기존 업데이트 알림을 확인해 jsdom 30.1.2가 사용하는 테스트용 parse5를 8.0.1에서 8.1.1로, 해당 경로의 entities를 9.0.0으로 잠갔다. pnpm 9.15.9의 `--frozen-lockfile` 설치와 실제 jsdom 경로의 버전을 확인했다. 전후 로컬 ZIP의 매니페스트 대상 50개 중 `third-party-inventory.json`의 잠금 파일 해시만 달랐다. 확장 27개 파일, 실행 파일과 고지 대상 214개는 같았다.
 
-Zod 관련 기존 알림은 남는다. 현재 A2UI 버전과 확인한 `@a2ui/react` 0.17.3, `@a2ui/web_core` 0.19.1도 모두 `^3.25.76`을 요구한다. 4.6.6으로 강제 교체하지 않았다. [배열 입력 제한](../extension/src/sidepanel/a2ui/constants.ts)과 경계 테스트는 유지했다. 이 제한으로 의존성 알림이 해소됐다고 보지 않는다.
+병합 뒤 parse5 업데이트 알림이 해소됐다. Zod 관련 기존 알림 2건(패키지 선언과 잠금 파일)은 남는다. 현재 A2UI 버전과 확인한 `@a2ui/react` 0.17.3, `@a2ui/web_core` 0.19.1도 모두 `^3.25.76`을 요구한다. 4.6.6으로 강제 교체하지 않았다. [배열 입력 제한](../extension/src/sidepanel/a2ui/constants.ts)과 경계 테스트는 유지했다. 이 제한으로 의존성 알림이 해소됐다고 보지 않는다.
 
 ### 제한
 
-- 초기 패널 크기와 5천 행 배치 처리 목표는 충족했다. 전체 확장 크기와 일부 DOM 지연은 목표를 넘겼다. 1만 행 생성 직후에는 후보 빌드도 시간 초과될 수 있다. 확장이 없는 Chrome에서도 긴 프레임 지연이 관측됐다. zstd ZIP은 실제 Windows PowerShell 5.1에서 풀리지 않아 표준 DEFLATE ZIP을 유지했다.
+- 초기 패널 크기와 5천 행 배치 처리 목표는 충족했다. 전체 확장 크기와 일부 조작 지연은 목표를 넘겼다. PR의 Windows 패키지 대조에서는 20개 중 19개 지표가 빨라졌고 18개가 목표를 충족했다. 신뢰 입력 탭 목록은 4.8 → 6.4ms, DOM 5천 행 읽기는 73.5 → 65.5ms로 각각 5ms, 60ms 목표를 넘었다. 1만 행 생성 직후에는 후보 빌드도 시간 초과될 수 있다. 확장이 없는 Chrome에서도 긴 프레임 지연이 관측됐다. zstd ZIP은 실제 Windows PowerShell 5.1에서 풀리지 않아 표준 DEFLATE ZIP을 유지했다.
 - 실제 모델 호출·외부 웹 과제, 사용자 Chrome 프로필에서의 조작, 로그아웃 후 재로그인, 운영 데스크톱 알림 클릭은 검증하지 않았다. 이번 검사는 합성 데이터만 사용했다.
 
 ## v0.12.1 — 게시 및 이 PC 운영 배포 완료 (2026-12-24)
