@@ -69,7 +69,7 @@ pub struct SelfHealContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayOutcome {
-    /// `ok`, `paused_handoff`, `needs_self_heal`, or `failed`.
+    /// `ok`, `paused_handoff`, `needs_self_heal`, or `execution_unknown`.
     pub status: String,
     pub completed_steps: usize,
     pub total_steps: usize,
@@ -663,9 +663,22 @@ pub(super) async fn run_protected(
                 break;
             }
 
-            let ok = step_res
-                .and_then(|r| r["ok"].as_bool())
-                .unwrap_or(batch_out.ok && offset == 0 && step_results.is_empty());
+            // A tool can acknowledge a partially dispatched gesture so an
+            // interactive caller can recover. Replay cannot infer completion
+            // or approve a dialog, even if this was the final step.
+            let interrupted = step_res.is_some_and(|s| {
+                let proof = &s["verified"];
+                proof["incomplete"] == true
+                    || proof["inputRecoveryRequired"] == true
+                    || proof["dialogPending"] == true
+                    || proof["expectationMet"] == false
+            });
+            let missing = step_res.is_none() && batch_out.ok && step_results.is_empty();
+            let unconfirmed = interrupted || missing;
+            let ok = !unconfirmed && step_res.is_some_and(|s| s["ok"] == true);
+            let review_note = unconfirmed.then_some(
+                "입력이 중단되었거나 완료를 확인하지 못했습니다. 대화상자와 작업 탭을 확인하세요.",
+            );
             if let Some(data) = step_res
                 .and_then(|r| r.get("data"))
                 .filter(|d| !d.is_null())
@@ -679,7 +692,7 @@ pub(super) async fn run_protected(
                     "click" | "fill" | "select" | "press" | "navigate"
                 );
             if is_notable {
-                let thumb = if !ok {
+                let thumb = if !ok && !interrupted {
                     capture_audit_thumbnail(state, tab_id).await
                 } else {
                     None
@@ -703,7 +716,12 @@ pub(super) async fn run_protected(
                             .unwrap_or(""),
                         &secret_values,
                     ),
-                    outcome: if ok { "ok".into() } else { "failed".into() },
+                    outcome: match (ok, unconfirmed) {
+                        (true, _) => "ok",
+                        (_, true) => "execution_unknown",
+                        _ => "failed",
+                    }
+                    .into(),
                     url: step_res
                         .and_then(|r| r["url"].as_str())
                         .map(|u| scrub_secrets(u, &secret_values)),
@@ -712,8 +730,8 @@ pub(super) async fn run_protected(
                         step_uses_sensitive,
                         &secret_values,
                     )),
-                    diff_summary: step_res
-                        .and_then(|r| r["error"]["message"].as_str())
+                    diff_summary: review_note
+                        .or_else(|| step_res.and_then(|r| r["error"]["message"].as_str()))
                         .map(|m| scrub_secrets(m, &secret_values)),
                     thumbnail_data_url: thumb,
                 });
@@ -733,8 +751,8 @@ pub(super) async fn run_protected(
                     })
                     .or_else(|| batch_out.error.as_ref().map(|e| format!("{:?}", e.code)))
                     .unwrap_or_else(|| "STEP_FAILED".into());
-                let raw_err_msg = step_res
-                    .and_then(|r| r["error"]["message"].as_str())
+                let raw_err_msg = review_note
+                    .or_else(|| step_res.and_then(|r| r["error"]["message"].as_str()))
                     .map(str::to_string)
                     .or_else(|| {
                         if step_res.is_none() {
@@ -751,7 +769,8 @@ pub(super) async fn run_protected(
                     .get("snapshot")
                     .cloned()
                     .unwrap_or(Value::Null);
-                let uncertain = err_code == "EXECUTION_UNKNOWN"
+                let uncertain = unconfirmed
+                    || err_code == "EXECUTION_UNKNOWN"
                     || err_code == "ExecutionUnknown"
                     || step_res
                         .is_some_and(|s| s["executed"] == "unknown" || s["executed"] == "yes")
@@ -775,7 +794,11 @@ pub(super) async fn run_protected(
                     &pb,
                     req.source.as_deref().unwrap_or("playbook"),
                     Some(&op_id),
-                    "failed",
+                    if uncertain {
+                        "execution_unknown"
+                    } else {
+                        "failed"
+                    },
                     started_at,
                     &err_msg,
                     audit_steps,

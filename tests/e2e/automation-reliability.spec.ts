@@ -333,3 +333,41 @@ test("A122 interrupted manual schedules retain their run and require review on r
   expect(await job()).toMatchObject({ name:"edited", runCount:1, lastStatus:"execution_unknown" });
   await admin("schedule.delete", { id });
 });
+
+for (const modal of ["alert", "confirm"] as const) {
+  test("A122 " + modal + " during the last mouse press leaves a batch row for review", async () => {
+    const page = await world.open("quality.html");
+    const settings = (on: boolean) => world.adminPage.evaluate(value =>
+      (globalThis as any).chrome.storage.local.set({ advancedBrowser: value, trustedInput: value }), on);
+    let dialog: import("@playwright/test").Dialog | undefined;
+    page.on("dialog", d => { dialog = d; });
+    try {
+      await settings(true);
+      await page.evaluate(type => document.getElementById("change")!.addEventListener("mousedown", () => {
+        document.body.dataset.interrupted = "true";
+        if (type === "confirm") confirm("Synthetic interrupted click");
+        else alert("Synthetic interrupted click");
+      }), modal);
+      const playbookId = "interrupt-click-" + modal;
+      await save(playbookId, [{ tool: "click", find: "Change" }]);
+      const id = await create(playbookId);
+      const result = await admin("batch.runNext", { id, tabId: await world.tabId(page) });
+      await dialog?.dismiss().catch(() => {});
+      expect(await page.getAttribute("body", "data-interrupted")).toBe("true");
+      expect(await page.evaluate(() => (window as any).quality.counts.change ?? 0)).toBe(0);
+      expect(result.outcome.status).toBe("execution_unknown");
+      expect(result.outcome.completedSteps).toBe(0);
+      expect(result.batch.rows[0].status).toBe("needs_review");
+      expect(result.batch.status).toBe("paused");
+      const audit = (await admin("audit.get", { id: result.outcome.auditId })).run;
+      expect(audit.status).toBe("execution_unknown");
+      expect(audit.steps.at(-1).outcome).toBe("execution_unknown");
+      expect((await admin("batch.runNext", { id })).batch.rows[0].attempts).toBe(1);
+      await admin("batch.delete", { id });
+    } finally {
+      await dialog?.dismiss().catch(() => {});
+      await settings(false);
+      await page.close();
+    }
+  });
+}
