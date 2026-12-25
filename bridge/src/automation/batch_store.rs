@@ -13,7 +13,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -239,11 +239,51 @@ impl Slot {
     }
 }
 
-/// Keep the working set small even with 200 imported spreadsheets. An in-flight
-/// guard owns a handle and cannot be evicted or replaced by an independent lock.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    let meta = path.metadata()?;
+    Ok((meta.len(), meta.modified()?))
+}
+
+// A summary can outlive a spreadsheet in the working set, but never an open
+// handle. Changes inside this process remove the summary before loading a job.
+// The stamps also notice files replaced or removed outside the process.
+fn stamps(path: &Path) -> Option<(Stamp, Option<Stamp>)> {
+    let checkpoint = stamp(path).ok()?;
+    let log = match stamp(&path.with_extension("progress")) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    Some((checkpoint, log))
+}
+
+struct ColdSummary {
+    stamp: (Stamp, Option<Stamp>),
+    updated: u64,
+    value: Value,
+}
+
+#[derive(Default)]
+struct WorkingSet {
+    open: VecDeque<(String, Handle)>,
+    cold: HashMap<String, ColdSummary>,
+}
+
+fn cache_key(id: &str) -> String {
+    if cfg!(windows) {
+        id.to_ascii_lowercase()
+    } else {
+        id.into()
+    }
+}
+
+/// Only three inactive spreadsheets stay in memory. An in-flight guard owns
+/// a handle and cannot be evicted or replaced by an independent lock.
 pub(super) struct BatchStore {
     dir: PathBuf,
-    slots: Mutex<VecDeque<(String, Handle)>>,
+    slots: Mutex<WorkingSet>,
     create: Mutex<()>,
 }
 
@@ -257,16 +297,14 @@ impl BatchStore {
     }
     pub fn slot(&self, id: &str) -> Result<Handle, RpcError> {
         let id = validate_id(id)?;
-        let key = if cfg!(windows) {
-            id.to_ascii_lowercase()
-        } else {
-            id.into()
-        };
+        let key = cache_key(id);
         let mut slots = self.slots.lock_or_recover();
+        slots.cold.remove(&key);
         let entry = slots
+            .open
             .iter()
             .position(|(k, _)| *k == key)
-            .and_then(|i| slots.remove(i))
+            .and_then(|i| slots.open.remove(i))
             .map(|(_, v)| v)
             .unwrap_or_else(|| {
                 Arc::new(Mutex::new(Slot {
@@ -275,16 +313,33 @@ impl BatchStore {
                     active: None,
                 }))
             });
-        while slots.len() >= 3 {
-            let Some(index) = slots.iter().position(|(_, v)| Arc::strong_count(v) == 1) else {
+        while slots.open.len() >= 3 {
+            let Some(index) = slots
+                .open
+                .iter()
+                .position(|(_, v)| Arc::strong_count(v) == 1)
+            else {
                 break;
             };
-            slots.remove(index);
+            if let Some((id, old)) = slots.open.remove(index)
+                && slots.cold.len() < MAX_STORE_ITEMS
+                && let Ok(slot) = old.try_lock()
+                && let Some(job) = &slot.job
+                && let Some(stamp) = stamps(&slot.path)
+            {
+                slots.cold.insert(
+                    id,
+                    ColdSummary {
+                        stamp,
+                        updated: job.updated_at,
+                        value: summary(job),
+                    },
+                );
+            }
         }
-        slots.push_back((key, entry.clone()));
+        slots.open.push_back((key, entry.clone()));
         Ok(entry)
     }
-
     pub fn save(&self, mut job: BatchJob) -> Result<BatchJob, RpcError> {
         let _create = self.create.lock_or_recover();
         let handle = self.slot(&job.id)?;
@@ -310,22 +365,48 @@ impl BatchStore {
         Ok(slot.job.as_ref().map(f))
     }
     pub fn list<T>(&self, f: impl Fn(&BatchJob) -> T) -> Result<Vec<T>, RpcError> {
+        self.scan(|id, _| self.get(id, |job| (job.updated_at, f(job))))
+    }
+    pub fn summaries(&self) -> Result<Vec<Value>, RpcError> {
+        self.scan(|id, path| {
+            let key = cache_key(validate_id(id)?);
+            let cached = {
+                let slots = self.slots.lock_or_recover();
+                slots
+                    .cold
+                    .get(&key)
+                    .map(|s| (s.stamp, s.updated, s.value.clone()))
+            };
+            if let Some((stamp, updated, row)) = cached
+                && Some(stamp) == stamps(path)
+            {
+                return Ok(Some((updated, row)));
+            }
+            self.get(id, |job| (job.updated_at, summary(job)))
+        })
+    }
+    fn scan<T>(
+        &self,
+        read: impl Fn(&str, &Path) -> Result<Option<(u64, T)>, RpcError>,
+    ) -> Result<Vec<T>, RpcError> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(it) => it,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
             Err(e) => return Err(io_err("list batches", e)),
         };
         let mut result = vec![];
-        for entry in entries
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
-            .take(MAX_STORE_ITEMS)
-        {
-            let path = entry.path();
+        for entry in entries {
+            let path = entry.map_err(|e| io_err("read batch entry", e))?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            if result.len() >= MAX_STORE_ITEMS {
+                break;
+            }
             let Some(id) = path.file_stem().and_then(|v| v.to_str()) else {
                 continue;
             };
-            if let Some(x) = self.get(id, |job| (job.updated_at, f(job)))? {
+            if let Some(x) = read(id, &path)? {
                 result.push(x);
             }
         }
@@ -434,5 +515,93 @@ mod tests {
             store.get("fixture", |j| j.status.clone()).unwrap().unwrap(),
             "running"
         );
+    }
+
+    #[test]
+    fn listing_summaries_does_not_evict_the_current_spreadsheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BatchStore::new(dir.path().to_owned());
+        for i in 0..8 {
+            store
+                .save(BatchJob {
+                    id: format!("job{i}"),
+                    ..initial()
+                })
+                .unwrap();
+        }
+        let current = Arc::downgrade(&store.slot("job7").unwrap());
+        for _ in 0..2 {
+            let rows = store.summaries().unwrap();
+            assert_eq!(rows.len(), 8);
+            assert!(
+                rows.iter()
+                    .all(|v| v.get("rows").is_none() && v["total"] == 1)
+            );
+        }
+        assert!(
+            current.upgrade().is_some(),
+            "listing reopened cold sheets and evicted the working set"
+        );
+        let h = store.slot("job0").unwrap();
+        h.lock_or_recover()
+            .update(|job| {
+                job.rows[0].status = BatchRowStatus::Succeeded;
+                Ok(((), vec![0]))
+            })
+            .unwrap();
+        drop(h);
+        for i in 1..8 {
+            store.get(&format!("job{i}"), |_| ()).unwrap();
+        }
+        let succeeded = || {
+            store
+                .summaries()
+                .unwrap()
+                .into_iter()
+                .find(|v| v["id"] == "job0")
+                .unwrap()["succeeded"]
+                .clone()
+        };
+        assert_eq!(succeeded(), 1);
+        store.delete("job0").unwrap();
+        assert_eq!(store.summaries().unwrap().len(), 7);
+        store
+            .save(BatchJob {
+                id: "job0".into(),
+                ..initial()
+            })
+            .unwrap();
+        assert_eq!(succeeded(), 0);
+    }
+
+    #[test]
+    fn a_cached_summary_does_not_mask_new_progress_or_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BatchStore::new(dir.path().to_owned());
+        store.save(initial()).unwrap();
+        let evict = || {
+            for i in 0..3 {
+                store.slot(&format!("other{i}")).unwrap();
+            }
+        };
+        evict();
+        let path = dir.path().join("fixture.progress");
+        append(
+            &path,
+            &Change {
+                revision: 1,
+                current: 0,
+                tab: None,
+                handoff: None,
+                updated: 2,
+                status: "completed".into(),
+                rows: vec![(0, BatchRowStatus::Succeeded, 1, None, None)],
+            },
+        )
+        .unwrap();
+        assert_eq!(store.summaries().unwrap()[0]["succeeded"], 1);
+        evict();
+        fs::write(&path, b"broken\n").unwrap();
+        assert!(store.summaries().is_err());
     }
 }

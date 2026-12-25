@@ -847,7 +847,12 @@ pub async fn handle_rpc(
             Ok(json!({ "data": data }))
         }
         "batch.list" => {
-            Ok(json!({ "batches": mgr.batches.list(|job|batch_store::view(job,params))? }))
+            let batches = if params["summary"] == true || params["delta"] == true {
+                mgr.batches.summaries()?
+            } else {
+                mgr.batches.list(|job| batch_store::view(job, params))?
+            };
+            Ok(json!({ "batches": batches }))
         }
         "batch.get" => {
             let id = params["id"]
