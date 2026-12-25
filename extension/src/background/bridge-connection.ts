@@ -47,8 +47,10 @@ const MANAGEMENT_TIMEOUT_MS: Record<string, number> = {
   "profile.save": 30_000,
   // Automation replay / batch / schedule execution can run multi-step browser_batch calls (75s+ budget).
   "playbook.run": 180_000,
+  "handoff.resume": 180_000,
   "batch.runNext": 180_000,
   "schedule.runNow": 180_000,
+  "watch.reportChange": 180_000,
   "batch.parseFile": 60_000,
   "batch.parseInline": 60_000,
 };

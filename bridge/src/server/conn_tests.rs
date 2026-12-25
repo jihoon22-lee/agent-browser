@@ -154,6 +154,7 @@ fn automation_methods_are_extension_only_and_denied_for_mcp() {
         "inbox.list",
         "audit.list",
         "handoff.report",
+        "handoff.resume",
         "batch.parseFile",
         "batch.exportWorkdir",
         "batch.readUploadFile",

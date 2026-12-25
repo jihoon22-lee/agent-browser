@@ -7,7 +7,7 @@ use super::{
     playbook::{Playbook, PlaybookStep, is_high_risk_step, is_sensitive_name, substitute_text},
     store::invalid,
 };
-use crate::rpc::RpcError;
+use crate::rpc::{ErrorCode, RpcError};
 use crate::server::{
     conn::ServerState,
     now_ms,
@@ -69,7 +69,7 @@ pub struct SelfHealContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayOutcome {
-    /// `ok`, `paused_handoff`, `needs_self_heal`, or `failed`.
+    /// `ok`, `paused_handoff`, `needs_self_heal`, or `execution_unknown`.
     pub status: String,
     pub completed_steps: usize,
     pub total_steps: usize,
@@ -314,40 +314,62 @@ impl Drop for OwnedOpGuard<'_> {
     }
 }
 
+struct Blocker {
+    reason: HandoffReason,
+    title: String,
+    detail: String,
+    approve_step: bool,
+}
+struct Screen {
+    document_id: String,
+    blocker: Option<Blocker>,
+}
 async fn probe_live_hitl(
     state: &ServerState,
     tab_id: Option<i64>,
     expected_url: &str,
-) -> Option<(HandoffReason, String, String, Option<String>)> {
-    let tid = tab_id?;
+) -> Result<Screen, RpcError> {
+    let tid = tab_id.ok_or_else(|| invalid("작업 탭이 없습니다."))?;
     let res = state
         .registry
         .send_command(
             "browser.hitlCheck",
-            json!({ "tabId": tid, "expectedUrl": expected_url }),
+            json!({"tabId":tid,"expectedUrl":expected_url}),
             CommandClass::Read,
             Duration::from_secs(4),
         )
-        .await
-        .ok()?;
-    let signal = res.get("signal").filter(|v| v.is_object())?;
-    let reason = match signal["reason"].as_str().unwrap_or("") {
-        "login_redirect" => HandoffReason::LoginRedirect,
-        "captcha_2fa" => HandoffReason::Captcha2fa,
-        "payment" => HandoffReason::Payment,
-        "repeated_failure" => HandoffReason::RepeatedFailure,
-        _ => HandoffReason::UnapprovedWrite,
-    };
-    let title = signal["title"]
+        .await?;
+    let document_id = res["documentId"]
         .as_str()
-        .unwrap_or("사용자 확인이 필요한 화면이 감지되었습니다")
-        .to_string();
-    let detail = signal["detail"]
-        .as_str()
-        .unwrap_or("Chrome 탭에서 직접 확인한 뒤 [이어서 진행]을 누르세요.")
-        .to_string();
-    let url = res["url"].as_str().map(str::to_string);
-    Some((reason, title, detail, url))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            invalid("페이지 상태를 확인하지 못했습니다. 최신 Chrome 확장과 작업 탭을 확인하세요.")
+        })?
+        .to_owned();
+    let blocker = res
+        .get("signal")
+        .filter(|v| v.is_object())
+        .map(|signal| Blocker {
+            reason: match signal["reason"].as_str() {
+                Some("login_redirect") => HandoffReason::LoginRedirect,
+                Some("captcha_2fa") => HandoffReason::Captcha2fa,
+                Some("payment") => HandoffReason::Payment,
+                _ => HandoffReason::RepeatedFailure,
+            },
+            title: signal["title"]
+                .as_str()
+                .unwrap_or("사용자 확인 필요")
+                .into(),
+            detail: signal["detail"]
+                .as_str()
+                .unwrap_or("Chrome 탭에서 현재 상태를 확인하세요.")
+                .into(),
+            approve_step: false,
+        });
+    Ok(Screen {
+        document_id,
+        blocker,
+    })
 }
 
 async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Option<String> {
@@ -372,11 +394,15 @@ async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Op
     }
 }
 
-fn non_sensitive_resume_vars(planned: &PlannedReplay) -> BTreeMap<String, String> {
+fn non_sensitive_resume_vars(
+    planned: &PlannedReplay,
+    remaining: &[PlaybookStep],
+) -> BTreeMap<String, String> {
+    let needed: BTreeSet<_> = remaining.iter().flat_map(step_referenced_vars).collect();
     planned
         .resolved_vars
         .iter()
-        .filter(|(k, _)| !planned.sensitive_vars.contains(*k))
+        .filter(|(k, _)| needed.contains(*k) && !planned.sensitive_vars.contains(*k))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -388,12 +414,28 @@ pub async fn run_playbook_hybrid(
     state: &ServerState,
     req: ReplayRequest,
 ) -> Result<ReplayOutcome, RpcError> {
+    run_protected(state, req, None, None).await
+}
+
+pub(super) async fn run_protected(
+    state: &ServerState,
+    req: ReplayRequest,
+    claim: Option<&super::batch_runner::Claim>,
+    resume: Option<&HandoffPause>,
+) -> Result<ReplayOutcome, RpcError> {
     let started_at = now_ms();
     let pb = state
         .automation
         .get_playbook(&req.playbook_id)?
         .ok_or_else(|| invalid(format!("Playbook not found: {}", req.playbook_id)))?;
     let total_steps = pb.steps.len();
+    if req.resume_from_step >= total_steps
+        || resume.is_some_and(|h| h.playbook_revision != Some(pb.updated_at))
+    {
+        return Err(invalid(
+            "플레이북 단계 또는 버전이 변경됐습니다. 실행 전 다시 확인하세요.",
+        ));
+    }
     let planned = plan_replay_segment_with_policy(
         &pb,
         &req.variables,
@@ -478,93 +520,118 @@ pub async fn run_playbook_hybrid(
         (op, new_tab, guard)
     };
 
-    // Runtime HITL check before starting deterministic execution in unattended mode (detects login expiry / CAPTCHA / 2FA).
-    if req.unattended
-        && !req.allow_write_once
-        && let Some((reason, title, detail, live_url)) =
-            probe_live_hitl(state, tab_id, &pb.start_url).await
-    {
-        let thumb = capture_audit_thumbnail(state, tab_id).await;
-        let pause = state.automation.record_handoff(HandoffPause {
-            id: String::new(),
-            reason,
-            title: format!("'{}' — {title}", pb.name),
-            detail: detail.clone(),
-            operation_id: None,
-            tab_id,
-            url: live_url.or_else(|| Some(pb.start_url.clone())),
-            playbook_id: Some(pb.id.clone()),
-            batch_id: req.batch_id.clone(),
-            batch_row_index: req.batch_row_index,
-            resume_step: Some(req.resume_from_step),
-            resume_variables: non_sensitive_resume_vars(&planned),
-            created_at: now_ms(),
-            resolved: false,
-            resolved_at: None,
-        })?;
-        audit_steps.push(AuditStep {
-            index: req.resume_from_step + 1,
-            at_ms: now_ms(),
-            kind: "handoff".into(),
-            tool: "hitl.check".into(),
-            target: pause.title.clone(),
-            outcome: "paused_handoff".into(),
-            url: pause.url.clone(),
-            diff_summary: Some(detail.clone()),
-            thumbnail_data_url: thumb,
-            ..Default::default()
-        });
-        let audit_id = save_run_audit(
-            state,
-            &pb,
-            req.source.as_deref().unwrap_or("playbook"),
-            Some(&op_id),
-            "paused_handoff",
-            started_at,
-            &detail,
-            audit_steps,
-        );
-        state.automation.push_inbox_item(
-            "handoff",
-            &pause.title,
-            &pause.detail,
-            "warn",
-            tab_id,
-            pause.url.clone(),
-            audit_id.clone(),
-            Some(pause.id.clone()),
-            Some(pb.id.clone()),
-            None,
-        )?;
-        super::emit_automation_event(
-            state,
-            json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
-        );
-        op_guard.release_now();
-        return Ok(ReplayOutcome {
-            status: "paused_handoff".into(),
-            completed_steps: completed,
-            total_steps,
-            operation_id: None,
-            tab_id,
-            audit_id,
-            handoff: Some(pause),
-            self_heal: None,
-            extracted,
-            summary: detail,
-        });
+    if let Some(claim) = claim {
+        claim.bind(&op_id)?;
     }
-
-    // Execute deterministic batch chunks without LLM roundtrips.
-    for chunk in planned.batch_steps.chunks(BATCH_CHUNK) {
-        let step_values: Vec<Value> = chunk.iter().map(|(_, _, v)| v.clone()).collect();
-        let batch_out = router::call_tool_as(
-            state,
-            &caller,
-            "browser_batch",
-            json!({"operationId": op_id, "steps": step_values}),
-        )
-        .await;
+    let mut remaining = planned.batch_steps.as_slice();
+    let mut screen_id = None;
+    let mut stopped = None;
+    while !remaining.is_empty() || planned.blocked_at.is_some() {
+        state.ops.check_active(&op_id)?;
+        let first = completed == req.resume_from_step;
+        // Read-only steps can share a batch. Recheck the live page at each
+        // write boundary, including a new document reached within one playbook.
+        let reads = remaining
+            .iter()
+            .take_while(|(_, s, _)| matches!(s.tool.as_str(), "snapshot" | "extract" | "wait"))
+            .count();
+        if req.unattended && (first || reads == 0) {
+            let screen = match probe_live_hitl(state, tab_id, &pb.start_url).await {
+                Ok(s) => s,
+                Err(e) if first => return Err(e),
+                Err(_) => {
+                    stopped = Some(Blocker {
+                        reason: HandoffReason::RepeatedFailure,
+                        title: "화면 확인 실패".into(),
+                        detail: "다음 동작 전에 작업 탭 상태를 확인하세요.".into(),
+                        approve_step: false,
+                    });
+                    break;
+                }
+            };
+            if first
+                && let Some(h) = resume
+                && h.approve_step
+                && h.document_id.as_ref() != Some(&screen.document_id)
+            {
+                return Err(invalid(
+                    "확인한 문서가 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
+                ));
+            }
+            screen_id = Some(screen.document_id);
+            if let Some(mut signal) = screen.blocker {
+                let payment = signal.reason == HandoffReason::Payment;
+                let approved = payment
+                    && first
+                    && resume.is_some_and(|h| h.reason == HandoffReason::Payment && h.approve_step);
+                if !approved {
+                    if first && resume.is_some() {
+                        return Err(invalid(signal.detail));
+                    }
+                    signal.approve_step = payment;
+                    stopped = Some(signal);
+                    break;
+                }
+            }
+        }
+        if remaining.is_empty() {
+            if let Some((idx, kind, step)) = &planned.blocked_at {
+                let target = step.find.as_deref().unwrap_or(&step.tool);
+                stopped = Some(Blocker {
+                    reason: if *kind == "payment" {
+                        HandoffReason::Payment
+                    } else {
+                        HandoffReason::UnapprovedWrite
+                    },
+                    title: format!("{}단계 확인 필요", idx + 1),
+                    detail: format!("‘{target}’ 동작 하나를 승인하면 해당 단계만 실행됩니다."),
+                    approve_step: true,
+                });
+            }
+            break;
+        }
+        let len = reads.clamp(1, BATCH_CHUNK);
+        let (chunk, rest) = remaining.split_at(len);
+        remaining = rest;
+        state.ops.check_active(&op_id)?;
+        let mut step_values: Vec<Value> = chunk.iter().map(|(_, _, v)| v.clone()).collect();
+        let mut lookup_error = None;
+        if let (Some((_, step, _)), Some(value)) = (chunk.first(), step_values.first_mut())
+            && let Some(find) = value["find"].as_str()
+            && (step.role.is_some() || step.context.is_some() || screen_id.is_some())
+        {
+            match router::recorded_target(
+                state,
+                &op_id,
+                &format!("browser_{}", step.tool),
+                find,
+                step.role.as_deref(),
+                step.context.as_deref(),
+                screen_id.as_deref(),
+            )
+            .await
+            {
+                Ok(reference) => {
+                    if let Some(map) = value.as_object_mut() {
+                        map.remove("find");
+                        map.insert("ref".into(), reference);
+                    }
+                }
+                Err(error) => lookup_error = Some(*error),
+            }
+        }
+        let batch_out = match lookup_error {
+            Some(error) => error,
+            None => {
+                router::call_tool_as(
+                    state,
+                    &caller,
+                    "browser_batch",
+                    json!({"operationId": op_id, "steps": step_values}),
+                )
+                .await
+            }
+        };
 
         let step_results = batch_out.data["steps"]
             .as_array()
@@ -585,82 +652,33 @@ pub async fn run_playbook_hybrid(
                 && batch_out.ok
                 && matches!(stopped_reason.as_deref(), Some("dialogPending" | "observe"))
             {
-                let detail = batch_note.clone().unwrap_or_else(|| {
-                    "브라우저 대화상자 또는 사용자 조작이 감지되어 실행을 일시정지했습니다.".into()
+                stopped = Some(Blocker {
+                    reason: HandoffReason::RepeatedFailure,
+                    title: "브라우저 조작 확인".into(),
+                    detail: batch_note.clone().unwrap_or_else(|| {
+                        "브라우저 대화상자 또는 사용자 조작이 감지되었습니다.".into()
+                    }),
+                    approve_step: false,
                 });
-                let thumb = capture_audit_thumbnail(state, tab_id).await;
-                let pause = state.automation.record_handoff(HandoffPause {
-                    id: String::new(),
-                    reason: HandoffReason::UnapprovedWrite,
-                    title: format!("'{}' 일시정지 — 확인 필요", pb.name),
-                    detail: detail.clone(),
-                    operation_id: None,
-                    tab_id,
-                    url: Some(pb.start_url.clone()),
-                    playbook_id: Some(pb.id.clone()),
-                    batch_id: req.batch_id.clone(),
-                    batch_row_index: req.batch_row_index,
-                    resume_step: Some(*global_idx),
-                    resume_variables: non_sensitive_resume_vars(&planned),
-                    created_at: now_ms(),
-                    resolved: false,
-                    resolved_at: None,
-                })?;
-                audit_steps.push(AuditStep {
-                    index: *global_idx + 1,
-                    at_ms: now_ms(),
-                    kind: "handoff".into(),
-                    tool: pb_step.tool.clone(),
-                    target: pb_step.find.clone().unwrap_or_default(),
-                    outcome: "paused_handoff".into(),
-                    diff_summary: Some(detail.clone()),
-                    thumbnail_data_url: thumb,
-                    ..Default::default()
-                });
-                let audit_id = save_run_audit(
-                    state,
-                    &pb,
-                    req.source.as_deref().unwrap_or("playbook"),
-                    Some(&op_id),
-                    "paused_handoff",
-                    started_at,
-                    &detail,
-                    audit_steps,
-                );
-                let _ = state.automation.push_inbox_item(
-                    "handoff",
-                    &pause.title,
-                    &pause.detail,
-                    "warn",
-                    tab_id,
-                    pause.url.clone(),
-                    audit_id.clone(),
-                    Some(pause.id.clone()),
-                    Some(pb.id.clone()),
-                    None,
-                );
-                super::emit_automation_event(
-                    state,
-                    json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
-                );
-                op_guard.release_now();
-                return Ok(ReplayOutcome {
-                    status: "paused_handoff".into(),
-                    completed_steps: completed,
-                    total_steps,
-                    operation_id: None,
-                    tab_id,
-                    audit_id,
-                    handoff: Some(pause),
-                    self_heal: None,
-                    extracted,
-                    summary: detail,
-                });
+                break;
             }
 
-            let ok = step_res
-                .and_then(|r| r["ok"].as_bool())
-                .unwrap_or(batch_out.ok && offset == 0 && step_results.is_empty());
+            // A tool can acknowledge a partially dispatched gesture so an
+            // interactive caller can recover. Replay cannot infer completion
+            // or approve a dialog, even if this was the final step.
+            let interrupted = step_res.is_some_and(|s| {
+                let proof = &s["verified"];
+                proof["incomplete"] == true
+                    || proof["inputRecoveryRequired"] == true
+                    || proof["dialogPending"] == true
+                    || proof["expectationMet"] == false
+            });
+            let missing = step_res.is_none() && batch_out.ok && step_results.is_empty();
+            let unconfirmed = interrupted || missing;
+            let ok = !unconfirmed && step_res.is_some_and(|s| s["ok"] == true);
+            let review_note = unconfirmed.then_some(
+                "입력이 중단되었거나 완료를 확인하지 못했습니다. 대화상자와 작업 탭을 확인하세요.",
+            );
             if let Some(data) = step_res
                 .and_then(|r| r.get("data"))
                 .filter(|d| !d.is_null())
@@ -674,7 +692,7 @@ pub async fn run_playbook_hybrid(
                     "click" | "fill" | "select" | "press" | "navigate"
                 );
             if is_notable {
-                let thumb = if !ok {
+                let thumb = if !ok && !interrupted {
                     capture_audit_thumbnail(state, tab_id).await
                 } else {
                     None
@@ -698,7 +716,12 @@ pub async fn run_playbook_hybrid(
                             .unwrap_or(""),
                         &secret_values,
                     ),
-                    outcome: if ok { "ok".into() } else { "failed".into() },
+                    outcome: match (ok, unconfirmed) {
+                        (true, _) => "ok",
+                        (_, true) => "execution_unknown",
+                        _ => "failed",
+                    }
+                    .into(),
                     url: step_res
                         .and_then(|r| r["url"].as_str())
                         .map(|u| scrub_secrets(u, &secret_values)),
@@ -707,8 +730,8 @@ pub async fn run_playbook_hybrid(
                         step_uses_sensitive,
                         &secret_values,
                     )),
-                    diff_summary: step_res
-                        .and_then(|r| r["error"]["message"].as_str())
+                    diff_summary: review_note
+                        .or_else(|| step_res.and_then(|r| r["error"]["message"].as_str()))
                         .map(|m| scrub_secrets(m, &secret_values)),
                     thumbnail_data_url: thumb,
                 });
@@ -728,8 +751,8 @@ pub async fn run_playbook_hybrid(
                     })
                     .or_else(|| batch_out.error.as_ref().map(|e| format!("{:?}", e.code)))
                     .unwrap_or_else(|| "STEP_FAILED".into());
-                let raw_err_msg = step_res
-                    .and_then(|r| r["error"]["message"].as_str())
+                let raw_err_msg = review_note
+                    .or_else(|| step_res.and_then(|r| r["error"]["message"].as_str()))
                     .map(str::to_string)
                     .or_else(|| {
                         if step_res.is_none() {
@@ -746,6 +769,15 @@ pub async fn run_playbook_hybrid(
                     .get("snapshot")
                     .cloned()
                     .unwrap_or(Value::Null);
+                let uncertain = unconfirmed
+                    || err_code == "EXECUTION_UNKNOWN"
+                    || err_code == "ExecutionUnknown"
+                    || step_res
+                        .is_some_and(|s| s["executed"] == "unknown" || s["executed"] == "yes")
+                    || batch_out
+                        .error
+                        .as_ref()
+                        .is_some_and(|e| e.code == ErrorCode::ExecutionUnknown);
                 let prompt = build_self_heal_prompt(&pb, *global_idx, pb_step, &err_code, &err_msg);
                 let self_heal = SelfHealContext {
                     playbook_id: pb.id.clone(),
@@ -757,12 +789,16 @@ pub async fn run_playbook_hybrid(
                     snapshot,
                     prompt,
                 };
-                let audit_id = save_run_audit(
+                let (audit_id, alert) = save_run_audit(
                     state,
                     &pb,
                     req.source.as_deref().unwrap_or("playbook"),
                     Some(&op_id),
-                    "failed",
+                    if uncertain {
+                        "execution_unknown"
+                    } else {
+                        "failed"
+                    },
                     started_at,
                     &err_msg,
                     audit_steps,
@@ -770,159 +806,88 @@ pub async fn run_playbook_hybrid(
                 // Release the operation BEFORE returning so AI self-heal in Chat can attach to `tab_id`!
                 op_guard.release_now();
                 return Ok(ReplayOutcome {
-                    status: "needs_self_heal".into(),
+                    status: if uncertain {
+                        "execution_unknown"
+                    } else {
+                        "needs_self_heal"
+                    }
+                    .into(),
                     completed_steps: completed,
                     total_steps,
                     operation_id: None,
                     tab_id,
                     audit_id,
                     handoff: None,
-                    self_heal: Some(self_heal),
+                    self_heal: (!uncertain).then_some(self_heal),
                     extracted,
-                    summary: format!(
-                        "{}단계에서 실패해 AI 자가복구가 필요합니다: {err_msg}",
-                        *global_idx + 1
-                    ),
+                    summary: (if uncertain {
+                        format!(
+                            "{}단계 실행 결과를 직접 확인하세요. {err_msg}",
+                            *global_idx + 1
+                        )
+                    } else {
+                        format!("{}단계에서 실패했습니다. {err_msg}", *global_idx + 1)
+                    }) + alert,
                 });
             }
         }
 
-        // After a chunk that navigated/clicked in unattended mode, re-check live page for HITL blockers.
-        if req.unattended
-            && completed < total_steps
-            && chunk
-                .iter()
-                .any(|(_, s, _)| matches!(s.tool.as_str(), "navigate" | "click" | "press"))
-            && let Some((reason, title, detail, live_url)) =
-                probe_live_hitl(state, tab_id, &pb.start_url).await
-        {
-            let thumb = capture_audit_thumbnail(state, tab_id).await;
-            let pause = state.automation.record_handoff(HandoffPause {
-                id: String::new(),
-                reason,
-                title: format!("'{}' — {title}", pb.name),
-                detail: detail.clone(),
-                operation_id: None,
-                tab_id,
-                url: live_url.or_else(|| Some(pb.start_url.clone())),
-                playbook_id: Some(pb.id.clone()),
-                batch_id: req.batch_id.clone(),
-                batch_row_index: req.batch_row_index,
-                resume_step: Some(completed),
-                resume_variables: non_sensitive_resume_vars(&planned),
-                created_at: now_ms(),
-                resolved: false,
-                resolved_at: None,
-            })?;
-            audit_steps.push(AuditStep {
-                index: completed + 1,
-                at_ms: now_ms(),
-                kind: "handoff".into(),
-                tool: "hitl.check".into(),
-                target: pause.title.clone(),
-                outcome: "paused_handoff".into(),
-                url: pause.url.clone(),
-                diff_summary: Some(detail.clone()),
-                thumbnail_data_url: thumb,
-                ..Default::default()
-            });
-            let audit_id = save_run_audit(
-                state,
-                &pb,
-                req.source.as_deref().unwrap_or("playbook"),
-                Some(&op_id),
-                "paused_handoff",
-                started_at,
-                &detail,
-                audit_steps,
-            );
-            let _ = state.automation.push_inbox_item(
-                "handoff",
-                &pause.title,
-                &pause.detail,
-                "warn",
-                tab_id,
-                pause.url.clone(),
-                audit_id.clone(),
-                Some(pause.id.clone()),
-                Some(pb.id.clone()),
-                None,
-            );
-            super::emit_automation_event(
-                state,
-                json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
-            );
-            op_guard.release_now();
-            return Ok(ReplayOutcome {
-                status: "paused_handoff".into(),
-                completed_steps: completed,
-                total_steps,
-                operation_id: None,
-                tab_id,
-                audit_id,
-                handoff: Some(pause),
-                self_heal: None,
-                extracted,
-                summary: detail,
-            });
+        if stopped.is_some() {
+            break;
         }
     }
-
-    // If stopped right before an unapproved write/payment step in unattended mode, emit HITL pause.
-    if let Some((blocked_idx, reason_str, ref step)) = planned.blocked_at {
-        let reason = if reason_str == "payment" {
-            HandoffReason::Payment
-        } else {
-            HandoffReason::UnapprovedWrite
-        };
-        let target = step.find.as_deref().unwrap_or(&step.tool);
+    if let Some(blocker) = stopped {
+        state.ops.check_active(&op_id)?;
         let thumb = capture_audit_thumbnail(state, tab_id).await;
+        let op = state.ops.check_active(&op_id)?;
+        let detail = blocker.detail;
         let pause = state.automation.record_handoff(HandoffPause {
             id: String::new(),
-            reason,
-            title: format!("'{}' 실행 일시정지 — 확인 필요", pb.name),
-            detail: format!(
-                "{}단계('{}')는 무인 실행이 허용되지 않은 쓰기/결제 동작입니다. 확인 후 이어서 진행하세요.",
-                blocked_idx + 1,
-                target
-            ),
+            reason: blocker.reason,
+            title: format!("'{}' — {}", pb.name, blocker.title),
+            detail: detail.clone(),
             operation_id: None,
             tab_id,
             url: Some(pb.start_url.clone()),
             playbook_id: Some(pb.id.clone()),
             batch_id: req.batch_id.clone(),
             batch_row_index: req.batch_row_index,
-            resume_step: Some(blocked_idx),
-            resume_variables: non_sensitive_resume_vars(&planned),
+            resume_step: Some(completed),
+            resume_variables: non_sensitive_resume_vars(&planned, &pb.steps[completed..]),
             created_at: now_ms(),
             resolved: false,
             resolved_at: None,
+            playbook_revision: Some(pb.updated_at),
+            document_id: screen_id,
+            browser_id: Some(op.client_id),
+            approve_step: blocker.approve_step,
+            resuming: false,
         })?;
         audit_steps.push(AuditStep {
-            index: blocked_idx + 1,
+            index: completed + 1,
             at_ms: now_ms(),
             kind: "handoff".into(),
-            tool: step.tool.clone(),
-            target: target.to_string(),
+            tool: "hitl.check".into(),
+            target: pause.title.clone(),
             outcome: "paused_handoff".into(),
-            diff_summary: Some(pause.detail.clone()),
+            diff_summary: Some(detail.clone()),
             thumbnail_data_url: thumb,
             ..Default::default()
         });
-        let audit_id = save_run_audit(
+        let (audit_id, alert) = save_run_audit(
             state,
             &pb,
             req.source.as_deref().unwrap_or("playbook"),
             Some(&op_id),
             "paused_handoff",
             started_at,
-            &pause.detail,
+            &detail,
             audit_steps,
         );
-        state.automation.push_inbox_item(
+        let inbox = state.automation.push_inbox_item(
             "handoff",
             &pause.title,
-            &pause.detail,
+            &(detail.clone() + alert),
             "warn",
             tab_id,
             pause.url.clone(),
@@ -930,12 +895,11 @@ pub async fn run_playbook_hybrid(
             Some(pause.id.clone()),
             Some(pb.id.clone()),
             None,
-        )?;
+        );
         super::emit_automation_event(
             state,
-            json!({"kind": "handoff.paused", "handoff": pause, "auditId": audit_id}),
+            json!({"kind":"handoff.paused","handoff":pause,"auditId":audit_id}),
         );
-        // Release the operation while keeping the tab open for the user to inspect/confirm.
         op_guard.release_now();
         return Ok(ReplayOutcome {
             status: "paused_handoff".into(),
@@ -944,10 +908,14 @@ pub async fn run_playbook_hybrid(
             operation_id: None,
             tab_id,
             audit_id,
-            handoff: Some(pause.clone()),
+            handoff: Some(pause),
             self_heal: None,
             extracted,
-            summary: pause.detail,
+            summary: (if inbox.is_err() {
+                format!("{detail} (인박스 기록 실패)")
+            } else {
+                detail
+            }) + alert,
         });
     }
 
@@ -971,7 +939,7 @@ pub async fn run_playbook_hybrid(
     op_guard.release_now();
 
     let summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
-    let audit_id = save_run_audit(
+    let (audit_id, alert) = save_run_audit(
         state,
         &pb,
         req.source.as_deref().unwrap_or("playbook"),
@@ -995,7 +963,7 @@ pub async fn run_playbook_hybrid(
         handoff: None,
         self_heal: None,
         extracted,
-        summary,
+        summary: summary + alert,
     })
 }
 
@@ -1009,7 +977,7 @@ fn save_run_audit(
     started_at: u64,
     summary: &str,
     steps: Vec<AuditStep>,
-) -> Option<String> {
+) -> (Option<String>, &'static str) {
     let id = format!("aud-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let run = AuditRun {
         id: id.clone(),
@@ -1023,5 +991,17 @@ fn save_run_audit(
         summary: summary.to_string(),
         steps,
     };
-    state.automation.save_audit_run(run).ok().map(|r| r.id)
+    match state.automation.save_audit_run(run) {
+        Ok(saved) => (Some(saved.id), ""),
+        Err(_) => {
+            super::emit_automation_event(
+                state,
+                json!({"kind": "audit.failed", "playbookId": pb.id}),
+            );
+            (
+                None,
+                " (감사 기록 실패 · 저장 공간과 쓰기 권한을 확인하세요.)",
+            )
+        }
+    }
 }

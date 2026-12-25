@@ -188,39 +188,48 @@ export async function loadCachedWatches(): Promise<StoredWatch[]> {
   return Array.isArray(data[WATCH_DEFINITIONS_KEY]) ? (data[WATCH_DEFINITIONS_KEY] as StoredWatch[]) : [];
 }
 
+const WATCH_PREFIX = "pageWatchBaseline:";
+const keyFor = (id: string) => WATCH_PREFIX + id;
+// Reserve space for settings, pairing, drafts and other extension records.
+const WATCH_MAX_BYTES = 1024 * 1024;
+const LOCAL_BUDGET = 8 * WATCH_MAX_BYTES;
+
 export async function loadWatchBaseline(watchId: string): Promise<PageBaseline | null> {
   if (typeof chrome === "undefined" || !chrome.storage?.local) return null;
-  const data = await chrome.storage.local.get(WATCH_BASELINES_KEY);
-  const map = (data[WATCH_BASELINES_KEY] ?? {}) as Record<string, PageBaseline>;
-  return map[watchId] ?? null;
+  const key = keyFor(watchId);
+  const data = await chrome.storage.local.get(key);
+  if (data[key]) return data[key] as PageBaseline;
+  const legacy = await chrome.storage.local.get(WATCH_BASELINES_KEY);
+  return (legacy[WATCH_BASELINES_KEY] as Record<string, PageBaseline> | undefined)?.[watchId] ?? null;
 }
 
 export function saveWatchBaseline(watchId: string, baseline: PageBaseline): Promise<void> {
   if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
-  baselineWriteChain = baselineWriteChain
-    .catch(() => {})
-    .then(async () => {
-      const data = await chrome.storage.local.get(WATCH_BASELINES_KEY);
-      const map = { ...((data[WATCH_BASELINES_KEY] ?? {}) as Record<string, PageBaseline>), [watchId]: baseline };
-      await chrome.storage.local.set({ [WATCH_BASELINES_KEY]: map });
-    });
+  baselineWriteChain = baselineWriteChain.catch(() => {}).then(async () => {
+    const store = chrome.storage.local;
+    const key = keyFor(watchId);
+    const bytes = new TextEncoder().encode(JSON.stringify(baseline)).length + key.length;
+    if (bytes > WATCH_MAX_BYTES) throw Error("감시 기준이 1 MiB를 초과했습니다. 이전 기준을 유지합니다.");
+    const [used, prior] = await Promise.all([store.getBytesInUse(null), store.getBytesInUse(key)]);
+    if (used - prior + bytes > LOCAL_BUDGET) throw Error("감시 저장 공간이 부족합니다. 사용하지 않는 감시를 삭제하세요.");
+    await store.set({[key]: baseline});
+  });
   return baselineWriteChain;
 }
 
 export function pruneWatchBaselines(validIds: Set<string>): Promise<void> {
   if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
-  baselineWriteChain = baselineWriteChain
-    .catch(() => {})
-    .then(async () => {
-      const data = await chrome.storage.local.get(WATCH_BASELINES_KEY);
-      const map = (data[WATCH_BASELINES_KEY] ?? {}) as Record<string, PageBaseline>;
-      const next: Record<string, PageBaseline> = {};
-      let changed = false;
-      for (const [k, v] of Object.entries(map)) {
-        if (validIds.has(k)) next[k] = v;
-        else changed = true;
-      }
-      if (changed) await chrome.storage.local.set({ [WATCH_BASELINES_KEY]: next });
-    });
+  baselineWriteChain = baselineWriteChain.catch(() => {}).then(async () => {
+    const store = chrome.storage.local;
+    const keys = typeof store.getKeys === "function" ? await store.getKeys() : Object.keys(await store.get(null));
+    const remove = keys.filter(k => k.startsWith(WATCH_PREFIX) && !validIds.has(k.slice(WATCH_PREFIX.length)));
+    if (remove.length) await store.remove(remove);
+    const old = (await store.get(WATCH_BASELINES_KEY))[WATCH_BASELINES_KEY] as Record<string, PageBaseline> | undefined;
+    if (!old) return;
+    const replacements = Object.entries(old).filter(([id]) => validIds.has(id) && !keys.includes(keyFor(id)));
+    // Replace the old map in one storage operation. A quota error preserves the old baseline.
+    await store.set({[WATCH_BASELINES_KEY]: {}, ...Object.fromEntries(replacements.map(([id,v]) => [keyFor(id),v]))});
+    await store.remove(WATCH_BASELINES_KEY);
+  });
   return baselineWriteChain;
 }

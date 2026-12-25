@@ -191,3 +191,24 @@ it('stops retrying request-finish when the panel goes away or the request change
     expect(other).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
 });
+
+it("matches notes on the captured target and refuses a page change during matching", async () => {
+  const { requestSiteNotes } = await import("../src/sidepanel/request-target");
+  const tab = { id: 10, windowId: 2, url: "https://selected.test/page" };
+  const target = { tabId: 10, windowId: 2 };
+  const get = vi.fn(async () => ({ ...tab }));
+  const sendMessage = vi.fn(async () => ({ ok: true, result: { context: "approved" } }));
+  vi.stubGlobal("chrome", { tabs: { get }, runtime: { sendMessage } });
+  expect(await requestSiteNotes(null)).toBe("");
+  expect(get).not.toHaveBeenCalled();
+  expect(await requestSiteNotes(target)).toBe("approved");
+  expect(sendMessage).toHaveBeenCalledWith({ kind: "bridge", method: "sitenote.match", params: { url: tab.url, maxBytes: 1024 } });
+  sendMessage.mockImplementationOnce(async () => {
+    tab.url = "https://changed.test/";
+    return { ok: true, result: { context: "outdated" } };
+  });
+  await expect(requestSiteNotes(target)).rejects.toThrow(TARGET_UNAVAILABLE);
+  tab.windowId = 3;
+  await expect(requestSiteNotes(target)).rejects.toThrow(TARGET_UNAVAILABLE);
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+});

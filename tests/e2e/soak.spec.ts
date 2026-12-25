@@ -1,9 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { startWorld } from "./harness";
 import { distribution } from "./metrics-report.mjs";
-import { waitForResponsiveFrames } from "./soak-readiness";
+import { waitForResponsiveFrames, soakSamples } from "./soak-readiness";
 
-test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker recoveries", async () => {
+const { calls, recoveries } = soakSamples(process.env);
+test(`large pages, completion latency, ${calls} uninterrupted reads and ${recoveries} worker recoveries`, async () => {
   const world = await startWorld();
   const checked = async (name:string, args:Record<string,unknown>) => {
     const start = performance.now();
@@ -57,16 +58,16 @@ test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker 
     await checked("browser_snapshot",{operationId});
     const before = world.relay.disconnects, started = performance.now();
     let failed = 0;
-    for(let i=1;i<=10_000;i++) {
+    for(let i=1;i<=calls;i++) {
       const reply = i%10 === 0 ? await world.mcp.call("browser_snapshot",{operationId})
         : await world.mcp.call("browser_tabs",{action:"list"});
       if(!reply.ok) failed++;
     }
-    const steady = {calls:10_000,failed,ms:Math.round(performance.now()-started),disconnects:world.relay.disconnects-before};
+    const steady = {calls,failed,ms:Math.round(performance.now()-started),disconnects:world.relay.disconnects-before};
     console.log("Steady",steady);
     await checked("browser_tabs",{action:"release",operationId});
     const recovery:number[] = [];
-    for(let i=0;i<30;i++) {
+    for(let i=0;i<recoveries;i++) {
       const start = performance.now();
       await world.restartWorker();
       await checked("browser_tabs",{action:"list"});
@@ -77,6 +78,6 @@ test("large pages, completion latency, 10,000 uninterrupted reads and 30 worker 
     console.log("SOAK "+JSON.stringify(results));
     expect(steady.failed).toBe(0);
     expect(steady.disconnects).toBe(0);
-    expect(results.recovery?.n).toBe(30);
+    expect(results.recovery?.n).toBe(recoveries);
   } finally { await world.stop(); }
 });

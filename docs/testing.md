@@ -5,6 +5,30 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.12.2 자동화와 장시간 검사
+
+- `pnpm --filter agent-browser-extension test:automation`은 자동화 패널·녹화·감시·알림·배치·감사 등 12개 모듈을 대상으로 V8 라인 90%, 분기 80%, 함수 90% 기준을 검사한다. 전체 확장 커버리지는 별도다. 확장 빌드 뒤 `node scripts/check-extension-size.mjs`로 초기 패널의 정적 JavaScript 의존성 750,000바이트와 카드 라이브러리 지연 로딩을 확인한다.
+- `automation-reliability.spec.ts`는 기본 한 번씩 실행한다. 마지막 마우스 입력 중 경고창·확인창이 뜰 때 클릭 횟수, 배치 상태, 재시도 차단 및 감사 결과도 확인한다. Windows에서 같은 테스트를 길게 실행하려면 준비된 Windows 테스트 폴더에서 Windows Node로 실행한다. 테스트용 새 Chrome 프로필·격리된 Bridge 데이터·합성 페이지만 사용한다. 시각이 같은 예약은 한 그룹당 네 개다.
+- 장시간 시험은 배치와 연속 호출을 구분한다. 배치 검사는 100·1,000·5,000행에서 각 20건의 목록 조회와 한 행 처리를 측정하고 5천 행은 끝까지 실행한다. Bridge 재시작 후 모든 행의 상태·시도 횟수·입력값을 비교한다. 읽기 시험은 호출 열 번 중 아홉 번은 탭 목록, 한 번은 화면 읽기다. 새 DOM 생성 직후 시험에서 실패했다면 그 결과도 남기고, 별도로 프레임이 안정된 뒤의 지연을 측정한다.
+
+```powershell
+$env:AB_BATCH_CANCEL_SAMPLES = '1000'
+$env:AB_BATCH_RESTART_SAMPLES = '100'
+$env:AB_HANDOFF_SAMPLES = '100'
+$env:AB_RESERVATION_GROUPS = '100'
+node tests/e2e/windows-run.ts -- automation-reliability.spec.ts
+$env:AB_BATCH_FULL = '1'
+node tests/e2e/windows-run.ts -- --config soak.config.ts
+Remove-Item Env:AB_BATCH_FULL
+node tests/e2e/windows-run.ts -- --config soak.config.ts
+$env:AB_SOAK_RENDERED = '1'
+$env:AB_SOAK_CALLS = '100000'
+$env:AB_SOAK_RECOVERIES = '100'
+node tests/e2e/windows-run.ts -- --config soak.config.ts
+```
+
+기본 호출 수는 1만 회, 복구는 30회다. 긴 시험은 별도 PowerShell 프로세스에서 실행하며 같은 프로세스를 일반 검사에 재사용하지 않는다. 실제 모델의 공개 웹 과제 성적은 이 결과에서 추정하지 않는다.
+
 ## v0.9.5 회귀 확인
 
 - 로컬에서 OpenCode 2.6 실행기 감지와 실제 WSL 서버 시작을 검증하더라도 버전 간 공개 웹 비교는 OpenCode 2.5.1과 같은 허용 모델, Code Mode 끔으로 고정한다. 운영 설치와 전역 설정을 바꾸지 않는다.

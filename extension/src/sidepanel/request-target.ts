@@ -1,3 +1,4 @@
+import { callAutomationBridge } from './automation-types';
 import { isWeb } from '../background/tabs';
 export type RequestTarget = { tabId: number; windowId: number };
 export type RequestLease = { instance?:string; requestId: string; messageId: string; sessionId: string; profileId: string; directory: string; createdAt?: number; command?: boolean; vision?: {model:string;image:'supported'|'unsupported'|'unknown';toolcall:boolean};
@@ -33,6 +34,23 @@ export async function resolveRequestTarget(chosen:number|null):Promise<RequestTa
   if(!tab?.id||!Number.isInteger(tab.windowId)||tab.pendingUrl||!isWeb(tab.url))throw new Error(TARGET_UNAVAILABLE);
   return {tabId:tab.id,windowId:tab.windowId};
 }
+/** Note suggestions shown while composing are advisory. Only the captured
+ * request tab is authoritative, and it must survive the asynchronous match. */
+export async function requestSiteNotes(target: RequestTarget | null): Promise<string> {
+  if (!target) return "";
+  const url = async (): Promise<string> => {
+    const tab = await chrome.tabs.get(target.tabId).catch(() => undefined);
+    if (!tab || tab.id !== target.tabId || tab.windowId !== target.windowId || tab.pendingUrl || !isWeb(tab.url)) {
+      throw new Error(TARGET_UNAVAILABLE);
+    }
+    return tab.url!;
+  };
+  const before = await url();
+  const result = await callAutomationBridge<{ context?: string }>("sitenote.match", { url: before, maxBytes: 1024 });
+  if (await url() !== before) throw new Error(TARGET_UNAVAILABLE);
+  return result?.context ?? "";
+}
+
 export type TargetChoice={windowId:number;type:'normal'|'popup';focused:boolean;tabs:Array<{tabId:number;title:string;url:string;active:boolean}>};
 /** Web tabs of normal and popup-type windows, grouped by window. Extension and Chrome pages are left out. */
 export async function listRequestTargets():Promise<TargetChoice[]> {

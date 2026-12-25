@@ -66,6 +66,26 @@ function inspectSurfaceIds(source: string): Array<{ surfaceId: string; isCreate:
   return out;
 }
 
+type Fence = { source: string; surfaces: Map<string, boolean> };
+// Weak keys retain no history after a message is dropped. Streaming can replace
+// the text on the very same part, so object identity alone is insufficient.
+const parsedParts = new WeakMap<object, { text: string; fences: Fence[] }>();
+
+function parsedFences(part: object, text: string): Fence[] {
+  const cached = parsedParts.get(part);
+  if (cached?.text === text) return cached.fences;
+  const fences = extractA2uiFences(text).map(source => {
+    const surfaces = new Map<string, boolean>();
+    for (const { surfaceId, isCreate } of inspectSurfaceIds(source)) {
+      surfaces.set(surfaceId, isCreate || !!surfaces.get(surfaceId));
+    }
+    if (!surfaces.size) surfaces.set("surface_0", false);
+    return { source, surfaces };
+  });
+  parsedParts.set(part, { text, fences });
+  return fences;
+}
+
 /**
  * Collects all A2UI surfaces across a session's assistant messages and merges multi-turn
  * `updateComponents` / `updateDataModel` streams targeting the same `surfaceId` so pinned
@@ -77,11 +97,8 @@ export function collectSessionSurfaces(messages: UiMessage[]): Map<string, Sessi
     if (message.info.role !== "assistant") continue;
     for (const part of message.parts ?? []) {
       if (part.type !== "text" || typeof part.text !== "string" || part.synthetic || part.ignored) continue;
-      for (const source of extractA2uiFences(part.text)) {
-        const refs = inspectSurfaceIds(source);
-        const ids = refs.length ? [...new Set(refs.map(r => r.surfaceId))] : ["surface_0"];
-        for (const surfaceId of ids) {
-          const isCreate = refs.some(r => r.surfaceId === surfaceId && r.isCreate);
+      for (const { source, surfaces } of parsedFences(part, part.text)) {
+        for (const [surfaceId, isCreate] of surfaces) {
           const existing = map.get(surfaceId);
           if (!existing) {
             map.set(surfaceId, {
@@ -94,13 +111,15 @@ export function collectSessionSurfaces(messages: UiMessage[]): Map<string, Sessi
             });
           } else {
             existing.sources.push(source);
-            existing.mergedSource = existing.sources.join("\n");
             existing.latestMessageId = message.info.id;
             if (!isCreate) existing.updateOnlyMessageIds.add(message.info.id);
           }
         }
       }
     }
+  }
+  for (const entry of map.values()) {
+    if (entry.sources.length > 1) entry.mergedSource = entry.sources.join("\n");
   }
   return map;
 }

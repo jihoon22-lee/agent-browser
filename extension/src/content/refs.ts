@@ -50,8 +50,7 @@ export class RefTable {
   nextOffset?: number | null;
   /** Forgets the entries numbered after `count`: the snapshot cut them for size and never printed them. */
   keep(count: number) { if (count < this.els.length) this.els.length = count; }
-  add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache): string {
-    const root = recordRoot(el);
+  add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache, root = recordRoot(el)): string {
     const form = formOf(el);
     const observation = root ? recordObservation(root,records) : undefined;
     this.els.push({ node: new WeakRef(el), parent: el.parentNode ? new WeakRef(el.parentNode) : null, form: form ? new WeakRef(form) : null, identity: this.identity(el,names), ownIdentity: this.identity(el,names,true), record: root ? new WeakRef(root) : null, recordIdentity: observation?.identity ?? '', keyedIdentity: observation?.keyedIdentity ?? '', recordKey: recordKey(root) });
@@ -163,7 +162,13 @@ export function sideRefs(els: Element[]): string[] {
  * table it is compared with. Older tables leave the registry; their baselines are no longer needed. */
 export function registerTable(t: RefTable): RefTable {
   tables.push(t);
-  while (tables.length > KEEP) { const old = tables.shift()!; old.baseline = undefined; }
+  while (tables.length > KEEP) {
+    const old = tables.shift()!;
+    old.baseline = undefined;
+    // Each retained diff points directly to the owners of the refs it reports.
+    // The evicted table's own ancestors are never searched and would form an unbounded chain.
+    old.carried.clear();
+  }
   // Keep `since` baselines only for the latest BASELINE_KEEP tables to bound memory while preserving older WeakRef entries.
   for (let i = 0; i < tables.length - BASELINE_KEEP; i++) tables[i]!.baseline = undefined;
   return t;
@@ -174,7 +179,12 @@ export function newTable(snapshotId: number, frameId: number): RefTable {
 /** A table still in the registry, or one a kept table carries forward. */
 function findTable(snapshotId: number, frameId: number): RefTable | undefined {
   const match = (t: RefTable) => t.snapshotId === snapshotId && t.frameId === frameId;
-  return tables.find(match) ?? tables.flatMap(t => [...t.carried]).find(match);
+  const current = tables.find(match);
+  if (current) return current;
+  for (const table of tables) {
+    for (const owner of table.carried) if (match(owner)) return owner;
+  }
+  return undefined;
 }
 /** The frame as one of the latest snapshots saw it, for `since`; undefined once it left the registry. */
 export function baselineOf(snapshotId: number, frameId: number): Baseline | undefined {

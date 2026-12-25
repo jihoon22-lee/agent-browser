@@ -122,6 +122,8 @@ fn watch_and_inbox_persistence_and_read_tracking() {
             last_changed_at: None,
             last_status: String::new(),
             last_summary: String::new(),
+            recent_events: vec![],
+            dedicated_session_id: None,
             trigger_count: 0,
             created_at: 0,
             updated_at: 0,
@@ -220,4 +222,79 @@ fn schedule_trigger_camel_case_wire_format_and_cron_hardening() {
         due_feb29.is_some(),
         "Feb 29 schedule must resolve in next leap year"
     );
+}
+
+#[test]
+fn deferred_actions_reject_truncated_destinations_instructions_and_duplicate_vars() {
+    use agent_browser_bridge::automation::{
+        playbook::{Playbook, sanitize_playbook},
+        scheduler::{sanitize_schedule, sanitize_watch},
+        site_notes::{SiteNote, sanitize_site_note},
+    };
+    let job = |vars: serde_json::Value| {
+        let input = json!({"id":"s","name":"test","trigger":{"type":"every","minutes":15},
+            "variables": vars, "prompt":"fixture"});
+        serde_json::from_value::<ScheduleJob>(input).unwrap()
+    };
+    let mut exact = job(json!({"sku": "a".repeat(1000)}));
+    exact.prompt = "X".repeat(4000);
+    assert_eq!(
+        sanitize_schedule(exact.clone(), 1).unwrap().variables["sku"].len(),
+        1000
+    );
+    exact.prompt.push('가');
+    assert!(sanitize_schedule(exact, 1).is_err());
+    for vars in [
+        json!({"name":"a", " name ":"b"}),
+        json!({"order":"가".repeat(334)}),
+        json!({"":"a"}),
+        json!({("x".repeat(65)):"a"}),
+        json!(
+            (0..51)
+                .map(|i| (i.to_string(), "value"))
+                .collect::<BTreeMap<_, _>>()
+        ),
+    ] {
+        assert!(sanitize_schedule(job(vars), 1).is_err());
+    }
+    let mut bad_profile = job(json!({}));
+    bad_profile.profile_id = Some("p".repeat(81));
+    assert!(sanitize_schedule(bad_profile, 1).is_err());
+    let long_url = format!("https://fixture.test/{}", "x".repeat(2001));
+    let watch: PageWatch =
+        serde_json::from_value(json!({"id":"w","name":"test","url":long_url})).unwrap();
+    assert!(sanitize_watch(watch, 1).is_err());
+    let pb = Playbook {
+        id: "p".into(),
+        name: "test".into(),
+        start_url: long_url.clone(),
+        ..Default::default()
+    };
+    assert!(sanitize_playbook(pb, 1).is_err());
+    let note = SiteNote {
+        id: "n".into(),
+        title: "note".into(),
+        notes: "sample".into(),
+        origin: "https://fixture.test".into(),
+        url_pattern: Some(long_url),
+        approved_by_user: true,
+        ..Default::default()
+    };
+    assert!(sanitize_site_note(note, 1).is_err());
+}
+
+#[test]
+fn an_invalid_watch_condition_cannot_be_saved_as_a_working_rule() {
+    use agent_browser_bridge::automation::scheduler::sanitize_watch;
+    for condition in [
+        json!({"kind":"keyword_added","keyword":"  "}),
+        json!({"kind":"number_threshold","label":"Count","operator":">=","threshold":"oops"}),
+        json!({"kind":"unknown"}),
+    ] {
+        let watch: PageWatch = serde_json::from_value(
+            json!({"id":"w","name":"test","url":"https://fixture.test/","condition":condition}),
+        )
+        .unwrap();
+        assert!(sanitize_watch(watch, 1).is_err());
+    }
 }

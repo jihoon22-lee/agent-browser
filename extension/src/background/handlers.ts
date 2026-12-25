@@ -54,7 +54,7 @@ const PAGE_REPLY_MS = 10_000;
 const REPLY_MARGIN_MS = { read: 500, write: 1_500 };
 /** A page given less than this had no fair chance to answer; its silence says nothing about a dialog. */
 const FAIR_WAIT_MS = 1_000;
-const UNRESPONSIVE = 'The page did not answer in time. A page dialog (alert, confirm or prompt) may be open: answer it in Chrome, then take a new browser_snapshot before repeating anything.';
+const UNRESPONSIVE = 'The page did not answer in time. Chrome may still be rendering a large page. A page dialog (alert, confirm or prompt) may be open: answer it in Chrome, then take a new browser_snapshot before repeating anything.';
 const OUT_OF_TIME = 'The page did not answer before this request ran out of time. Take a new browser_snapshot before repeating anything.';
 const OUT_OF_TIME_WRITE = 'No reply before this request ran out of time; the action may or may not have happened. Take a new browser_snapshot before repeating anything.';
 /** Nothing reached the page: the request spent its time waiting (behind another write, or on Chrome). */
@@ -65,6 +65,7 @@ const unanswered = (e: unknown) => ['page-unresponsive', 'deadline'].includes(St
 /** Rejects when the content script has not replied within `ms`. The reply itself may still arrive later.
  * When `extend` returns true (e.g. a modal dialog is open), the deadline pauses until it clears. */
 function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () => boolean, signal?: AbortSignal): Promise<T> {
+    const startedAt = Date.now();
     const fair = ms >= FAIR_WAIT_MS, reason = fair ? 'page-unresponsive' : 'deadline';
     return new Promise<T>((resolve, reject) => {
         let done = false;
@@ -87,8 +88,8 @@ function answered<T>(work: Promise<T>, ms: number, write: boolean, extend?: () =
             done = true;
             cleanup();
             reject(write
-                ? new ProtocolError('EXECUTION_UNKNOWN', fair ? UNRESPONSIVE : OUT_OF_TIME_WRITE, 'unsafe', { reason })
-                : new ProtocolError('TIMEOUT', fair ? UNRESPONSIVE : OUT_OF_TIME, 'safe', { reason }));
+                ? new ProtocolError('EXECUTION_UNKNOWN', fair ? UNRESPONSIVE : OUT_OF_TIME_WRITE, 'unsafe', { reason, waitedMs: Date.now() - startedAt })
+                : new ProtocolError('TIMEOUT', fair ? UNRESPONSIVE : OUT_OF_TIME, 'safe', { reason, waitedMs: Date.now() - startedAt }));
         };
         timer = setTimeout(onExpire, Math.max(0, ms));
         work.then(value => { if (!done) { done = true; cleanup(); resolve(value); } },
@@ -429,15 +430,15 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         const tab = await getTab(api, Number(p.tabId));
         if (req.method === 'browser.hitlCheck') {
-            if (!tab.id || !tab.url || !isWeb(tab.url)) return { tabId: tab.id ?? null, url: tab.url ?? '', signal: null };
+            if (!tab.id || !tab.url || !isWeb(tab.url) || tab.pendingUrl)
+                throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면을 확인할 수 없습니다.');
             const top = (await interruptible(frames.list(tab.id), signal)).find(f => f.frameId === 0);
-            if (!top) return { tabId: tab.id, url: tab.url, signal: null };
-            await onPage(run, () => frames.inject(tab.id!, top)).catch(() => {});
-            const res = await interruptible(
-                api.sendToFrame(tab.id, top, { kind: 'hitl-check', expectedUrl: typeof p.expectedUrl === 'string' ? p.expectedUrl : undefined }).catch(() => ({ signal: null })),
-                signal,
-            );
-            return { tabId: tab.id, url: tab.url, signal: (res as { signal?: unknown } | null)?.signal ?? null };
+            if (!top?.documentId) throw new ProtocolError('FRAME_UNAVAILABLE', '작업 문서를 확인할 수 없습니다.');
+            await onPage(run, () => frames.inject(tab.id!, top));
+            const res = await onPage(run, () => api.sendToFrame(tab.id!, top, { kind: 'hitl-check', expectedUrl: p.expectedUrl })) as { ok?: boolean; signal?: unknown } | null;
+            if (!res?.ok || res.signal === undefined)
+                throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면 검사를 마치지 못했습니다.');
+            return { tabId: tab.id, url: tab.url, documentId: top.documentId, signal: res.signal };
         }
         const goto = req.method === 'browser.navigate' && (p.action ?? 'goto') === 'goto';
         if(req.method==='browser.snapshot'&&(tab.pendingUrl||(!isWeb(tab.url)&&tab.status==='loading'))){

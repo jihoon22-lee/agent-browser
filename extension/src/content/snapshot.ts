@@ -1,8 +1,8 @@
 import { ariaChecked, checkableRole, optionLabel } from "./choices";
-import { accessibleName, composedClosest, composedParent, createStyleCache, deepActiveElement, isDisabled, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
+import { accessibleName, composedClosest, composedParent, createStyleCache, deepActiveElement, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
-import { recordText, recordObservation, type RecordObservation } from './record-context';
+import { recordRoot, recordObservation, type RecordObservation } from './record-context';
 
 export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; opensNewTab?: boolean; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
@@ -282,6 +282,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const table = new RefTable(o.snapshotId, o.frameId, offset);
   const elements: SnapElement[] = [];
   const nodes: Element[] = [];
+  const contexts: string[] = [];
   const limits = new Set<string>();
   if (typeof o.since === "number" && !base) limits.add("since-unavailable");
   const clip = (value: string, size: number) => {
@@ -300,11 +301,18 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const searchRows = !query || !prefilter || !document.body
     || Boolean(document.body.querySelector(`:scope * :is(${SKIP})`))
     || (document.body.textContent ?? "").toLowerCase().replace(/\s/g, "").includes(compactQuery);
+  // For a plain leaf button there is no other name or value if there
+  // are no labels and neither the DOM nor rendered page contains the query.
+  // Keep both checks: CSS can transform text and a label may live elsewhere.
+  const pageMiss = !!query && prefilter && !skipText && !!page
+    && !page.toLowerCase().replace(/\s/g, "").includes(compactQuery);
+  const skipPlainButtons = o.checkLayout && !searchRows && pageMiss && !document.querySelector("label");
   if (base && base.text === null) limits.add("since-text-unavailable");
   // A query keeps only the lines that mention it, so a long page costs only what was asked for.
   // A diff keeps only the lines added or removed since the earlier snapshot.
   const fullText = skipText ? ""
     : base ? (base.text === null ? page : diffLines(base.text, page))
+    : pageMiss ? ""
     : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
     : page;
   // Null marks counted but unpublished controls. Keep removal metadata only
@@ -315,7 +323,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const seen = new Set<BaselineEntry>(), carried = new Set<string>();
   const counts = { added: 0, changed: 0, unchanged: 0 };
   const focused = deepActiveElement(document);
-  // isDisabled for a fingerprint, with its inert/aria-disabled walk done once per ancestor for the whole snapshot.
+  // Check disabled states for fingerprints and output, with its inert/aria-disabled walk done once per ancestor for the whole snapshot.
   const disabledMarks = new Map<Element, boolean>();
   const disabledAbove = (node: Element | null): boolean => {
     if (!node) return false;
@@ -329,8 +337,10 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
 
   const text = sliceText(fullText, o.offset, Math.min(o.maxChars, 20000));
   // JSON escaping can make a character several times larger on the wire.
-  while (JSON.stringify(text).length > MAX_SNAPSHOT_CHARS / 2 || utf8Bytes(JSON.stringify(text)) > MAX_SNAPSHOT_BYTES / 2) {
+  let encodedText = JSON.stringify(text);
+  while (encodedText.length > MAX_SNAPSHOT_CHARS / 2 || utf8Bytes(encodedText) > MAX_SNAPSHOT_BYTES / 2) {
     Object.assign(text, sliceText(fullText, o.offset, Math.max(1, Math.floor(text.returnedChars * .8))));
+    encodedText = JSON.stringify(text);
     limits.add("snapshot-size-limited");
   }
   const result: FrameSnapshot = {
@@ -338,7 +348,8 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     elements, elementsTruncated: false, elementsTotal: 0, elementsOffset: offset, elementsNextOffset: null, limits: [],
   };
   let budgetFull = false;
-  let usedChars = JSON.stringify(result).length, usedBytes = utf8Bytes(JSON.stringify(result));
+  const header = JSON.stringify(result);
+  let usedChars = header.length, usedBytes = utf8Bytes(header);
   // A PDF or image tab is a viewer around content the DOM does not hold.
   if (document.contentType && !/^text\/|html|xml/i.test(document.contentType)) limits.add("document-content-not-readable");
   controls.forEach(({ el, inShadow, pointer }) => {
@@ -364,6 +375,8 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     // Match only what a snapshot would show: a password value must not become a search oracle.
     let name: string | undefined;
     if (query) {
+      if (skipPlainButtons && !inShadow && el instanceof HTMLButtonElement
+        && !el.hasAttributes() && !el.firstElementChild && !el.shadowRoot) return;
       const fullName = accessibleName(el, false, Infinity, names);
       const shownValue = el instanceof HTMLInputElement && el.type === "password" ? ""
         : el instanceof HTMLSelectElement ? [...el.selectedOptions].map(optionLabel).join(" ") || el.value
@@ -397,7 +410,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     }
     const state = stateOf(el);
     if (state.length) e.state = state;
-    if (isDisabled(el)) e.disabled = true;
+    if (el.matches(":disabled") || disabledAbove(el)) e.disabled = true;
     if (el instanceof HTMLAnchorElement) {
       e.href = clip(el.href, 2048);
       if (el.target === "_blank") e.opensNewTab = true;
@@ -412,8 +425,10 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       budgetFull = true; limits.add("snapshot-size-limited"); return;
     }
     usedChars += encoded.length + 24; usedBytes += itemBytes;
-    print ??= fingerprint(el, pointer, focused, el.matches(":disabled") || disabledAbove(el));
-    e.ref = table.add(el, records, names);
+    print ??= fingerprint(el, pointer, focused, !!e.disabled);
+    const root = recordRoot(el);
+    e.ref = table.add(el, records, names, root);
+    contexts.push(root ? recordObservation(root, records).text : "");
     const entry = { print, ref: e.ref, role: e.role, name: e.name };
     known.set(el, entry);
     entries.add(entry);
@@ -440,7 +455,7 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   elements.forEach((e, i) => {
     const groupKey = key(e);
     const group = groups.get(groupKey)!;
-    let context = recordText(nodes[i]!,records);
+    let context = contexts[i]!;
     if (!context && group.length > 1) {
       let countsMap = groupCounts.get(groupKey);
       if (!countsMap) { countsMap = ancestorCounts(group); groupCounts.set(groupKey, countsMap); }

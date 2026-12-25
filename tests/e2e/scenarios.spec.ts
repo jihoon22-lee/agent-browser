@@ -363,10 +363,11 @@ test('R26 actual worker termination during a write preserves its in-flight tombs
  const work=world.mcp.call('browser_click',{operationId,ref:ref(snap,'제출')});const command=await commandSeen;
  await expect.poll(async()=>Object.values((await world.log()).submitCounts)).toEqual([1]);
  await expect.poll(()=>world.adminPage.evaluate(async id=>{
-  const key='commandSession.requests';
-  const stored=await (globalThis as any).chrome.storage.session.get(key);
-  return stored[key]?.[id!]?.state;
- },command.id)).toBe('inflight');
+  const stored=await (globalThis as any).chrome.storage.session.get(null);
+  // Check the durable entry without duplicating the storage partition function.
+  return Object.keys(stored).filter(k=>/^commandSession\.requests\.\d+$/.test(k) && stored[k]?.[id!])
+    .map(k=>stored[k][id!].state);
+ },command.id)).toEqual(['inflight']);
  await world.restartWorker();expect((await work).error?.code).toBe('EXECUTION_UNKNOWN');
  const replay:any=await world.relay.replay(command);expect(replay.ok).toBe(false);expect(replay.error.code).toBe('EXECUTION_UNKNOWN');
  expect(Object.values((await world.log()).submitCounts)).toEqual([1]);

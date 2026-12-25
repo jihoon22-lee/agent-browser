@@ -16,6 +16,7 @@ use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
 pub(crate) use batch::BATCH_TOOLS;
 use batch::run_batch;
+pub(crate) use find::recorded_target;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::Duration;

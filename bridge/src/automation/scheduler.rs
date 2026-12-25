@@ -2,20 +2,18 @@
 use super::{
     cron::{ScheduleTrigger, next_due_ms, validate_trigger},
     replay::{ReplayRequest, run_playbook_hybrid},
-    store::{invalid, truncate_utf8, validate_id},
+    store::{checked_field, invalid, truncate_utf8, validate_id},
 };
 use crate::rpc::RpcError;
 use crate::server::{conn::ServerState, now_ms, operation::RequestScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
 
 pub const MAX_INBOX_ITEMS: usize = 200;
 const MISSED_THRESHOLD_MS: u64 = 120_000;
-const MAX_CONCURRENT_SCHEDULE_RUNS: usize = 2;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +101,10 @@ pub struct PageWatch {
     pub last_summary: String,
     #[serde(default)]
     pub trigger_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_session_id: Option<String>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -167,27 +169,34 @@ pub fn sanitize_schedule(mut job: ScheduleJob, now: u64) -> Result<ScheduleJob, 
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| truncate_utf8(s, 80).to_string());
+        .map(|s| checked_field(s, 80, "프로필 ID"))
+        .transpose()?;
     if job.playbook_id.is_none() && job.prompt.trim().is_empty() {
         return Err(invalid("schedule requires either a playbookId or a prompt"));
     }
-    job.prompt = truncate_utf8(job.prompt.trim(), 4000).to_string();
-    job.variables = job
-        .variables
-        .into_iter()
-        .take(50)
-        .map(|(k, v)| {
-            (
-                truncate_utf8(k.trim(), 64).to_string(),
-                truncate_utf8(&v, 1000).to_string(),
-            )
-        })
-        .filter(|(k, _)| !k.is_empty())
-        .collect();
+    job.prompt = checked_field(&job.prompt, 4000, "예약 지시")?;
+    if job.variables.len() > super::playbook::MAX_PLAYBOOK_VARS {
+        return Err(invalid("예약 변수는 최대 50개입니다."));
+    }
+    let mut variables = BTreeMap::new();
+    for (key, value) in job.variables {
+        let key = checked_field(&key, 64, "예약 변수 이름")?;
+        if key.is_empty() || variables.contains_key(&key) {
+            return Err(invalid("예약 변수 이름이 비어 있거나 중복됩니다."));
+        }
+        if value.len() > 1000 {
+            return Err(invalid("예약 변수 값이 1,000바이트를 초과했습니다."));
+        }
+        variables.insert(key, value);
+    }
+    job.variables = variables;
     if job.created_at == 0 {
         job.created_at = now;
     }
     job.updated_at = now;
+    if job.enabled && matches!(job.trigger,ScheduleTrigger::At{at_ms} if at_ms<=now) {
+        return Err(invalid("한 번 실행할 예약은 미래 시각을 지정하세요."));
+    }
     if job.enabled && job.next_due_at.is_none() {
         job.next_due_at = next_due_ms(&job.trigger, now)?;
     }
@@ -208,7 +217,7 @@ pub fn sanitize_watch(mut watch: PageWatch, now: u64) -> Result<PageWatch, RpcEr
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(invalid("watch url must start with http:// or https://"));
     }
-    watch.url = truncate_utf8(url, 2000).to_string();
+    watch.url = checked_field(url, 2000, "감시 URL")?;
     if watch.interval_minutes == 0 || watch.interval_minutes > 1440 {
         return Err(invalid("intervalMinutes must be between 1 and 1440"));
     }
@@ -232,8 +241,34 @@ pub fn sanitize_watch(mut watch: PageWatch, now: u64) -> Result<PageWatch, RpcEr
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| truncate_utf8(s, 80).to_string());
-    watch.prompt = truncate_utf8(watch.prompt.trim(), 4000).to_string();
+        .map(|s| checked_field(s, 80, "프로필 ID"))
+        .transpose()?;
+    watch.prompt = checked_field(&watch.prompt, 4000, "감시 지시")?;
+    if watch.condition.is_null() {
+        watch.condition = json!({"kind":"any_change"});
+    }
+    let condition = &watch.condition;
+    let provided = |key: &str| {
+        condition[key]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    match condition["kind"].as_str() {
+        Some("any_change" | "table_row_added") => {}
+        Some("keyword_added" | "keyword_removed") if provided("keyword") => {}
+        Some("number_threshold")
+            if provided("label")
+                && matches!(
+                    condition["operator"].as_str(),
+                    Some(">" | "<" | ">=" | "<=" | "!=")
+                )
+                && condition["threshold"].as_f64().is_some_and(f64::is_finite) => {}
+        _ => {
+            return Err(invalid(
+                "감시 조건의 종류와 키워드 또는 수치 기준을 확인하세요.",
+            ));
+        }
+    }
     if watch.created_at == 0 {
         watch.created_at = now;
     }
@@ -296,12 +331,48 @@ pub fn evaluate_due_schedules(
     actions
 }
 
+// This runs once, after the port is bound and before the first RPC is accepted.
+// No browser action or model request is retried on an ambiguous shutdown.
+fn recover_interrupted(state: &ServerState) -> Result<(), RpcError> {
+    let mgr = &state.automation;
+    for job in mgr
+        .list_schedules()?
+        .into_iter()
+        .filter(|s| s.last_status == "running")
+    {
+        let summary =
+            "Bridge가 실행 중 종료됐습니다. 실제 처리 결과를 확인한 뒤 예약을 다시 활성화하세요.";
+        mgr.update_schedule_if_exists(&job.id, |current| {
+            current.enabled = false;
+            current.next_due_at = None;
+            current.last_status = "execution_unknown".into();
+            current.last_summary = summary.into();
+            current.updated_at = now_ms().max(current.updated_at.saturating_add(1));
+        })?;
+        mgr.push_inbox_item(
+            "schedule",
+            &format!("실행 결과 확인 필요 · {}", job.name),
+            summary,
+            "warn",
+            None,
+            None,
+            None,
+            None,
+            job.playbook_id,
+            job.dedicated_session_id,
+        )?;
+    }
+    Ok(())
+}
+
 /// Spawns the lightweight background tick loop inside `serve`. Never launches Chrome itself.
 pub fn spawn_scheduler_loop(
     state: Arc<ServerState>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
-    let run_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_SCHEDULE_RUNS));
+    if let Err(err) = recover_interrupted(&state) {
+        tracing::warn!(code=?err.code, "cannot restore an interrupted schedule");
+    }
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -315,94 +386,96 @@ pub fn spawn_scheduler_loop(
                     }
                 }
                 _ = ticker.tick() => {
-                    tick_once(&state, &run_slots).await;
+                    tokio::select! {
+                        _ = shutdown.changed() => break,
+                        _ = tick_once(&state) => {}
+                    }
                 }
             }
         }
     });
 }
 
-async fn tick_once(state: &Arc<ServerState>, run_slots: &Arc<Semaphore>) {
-    let connected = state
+// Browser operations outside the panel are exclusive. The queue is the list
+// of due jobs itself: leave unclaimed work on disk while the user holds the gate.
+async fn tick_once(state: &ServerState) {
+    let Some(client) = state
         .registry
-        .snapshot()
-        .iter()
-        .any(|b| b.selected && b.connected);
-    if !connected {
+        .selected_client()
+        .filter(|id| state.registry.has_client(id))
+    else {
         return;
-    }
+    };
     let Ok(mut jobs) = state.automation.list_schedules() else {
         return;
     };
-    let actions = evaluate_due_schedules(&mut jobs, now_ms(), true);
-    if actions.is_empty() {
-        return;
-    }
-    // Persist ONLY the jobs actually affected by `actions` (never clobber or resurrect unrelated schedules).
-    let touched_ids: HashSet<&str> = actions
-        .iter()
-        .map(|a| match a {
-            ScheduleAction::Run { job_id, .. } | ScheduleAction::SkippedMissed { job_id, .. } => {
-                job_id.as_str()
-            }
-        })
-        .collect();
-    for job in jobs.iter().filter(|j| touched_ids.contains(j.id.as_str())) {
-        let next_due = job.next_due_at;
-        let enabled = job.enabled;
-        let last_status = job.last_status.clone();
-        let last_summary = job.last_summary.clone();
-        let last_run_at = job.last_run_at;
-        let run_count = job.run_count;
-        let updated_at = job.updated_at;
-        let _ = state.automation.update_schedule_if_exists(&job.id, |cur| {
-            cur.next_due_at = next_due;
-            cur.enabled = enabled;
-            if !last_status.is_empty() {
-                cur.last_status = last_status;
-                cur.last_summary = last_summary;
-            }
-            cur.last_run_at = last_run_at.or(cur.last_run_at);
-            cur.run_count = cur.run_count.max(run_count);
-            cur.updated_at = updated_at;
-        });
-    }
-    for action in actions {
+    jobs.sort_by_key(|j| j.next_due_at);
+    for original in jobs {
+        if original.last_status == "running"
+            || !original.enabled
+            || original.next_due_at.is_none_or(|due| due > now_ms())
+        {
+            continue;
+        }
+        let _permit = state.automation.schedule_lane.lock().await;
+        if state.registry.selected_client().as_ref() != Some(&client)
+            || !state.registry.has_client(&client)
+        {
+            break;
+        }
+        if original.playbook_id.is_some()
+            && (state.ops.current().is_some() || !state.ops.scoped_requests().is_empty())
+        {
+            continue;
+        }
+        let mut action = None;
+        let Ok(Some(job)) = state
+            .automation
+            .update_schedule_if_exists(&original.id, |current| {
+                if *current != original {
+                    return;
+                }
+                action =
+                    evaluate_due_schedules(std::slice::from_mut(current), now_ms(), true).pop();
+                if matches!(action, Some(ScheduleAction::Run { .. })) {
+                    current.last_status = "running".into();
+                    current.last_summary = "예약 실행 중".into();
+                }
+            })
+        else {
+            continue;
+        };
         match action {
-            ScheduleAction::SkippedMissed { job_id, .. } => {
-                if let Some(job) = jobs.iter().find(|j| j.id == job_id) {
-                    let _ = state.automation.push_inbox_item(
-                        "schedule",
-                        &format!("놓친 예약 건너뜀: {}", job.name),
-                        &job.last_summary,
-                        "info",
-                        None,
-                        None,
-                        None,
-                        None,
-                        job.playbook_id.clone(),
-                        job.dedicated_session_id.clone(),
-                    );
-                    super::emit_automation_event(
-                        state,
-                        json!({"kind": "schedule.skipped", "jobId": job.id, "name": job.name}),
-                    );
+            Some(ScheduleAction::Run { late, .. }) => {
+                if let Err(err) = execute_schedule_job(state, job, late).await {
+                    tracing::warn!(code=?err.code,"scheduled execution did not complete");
                 }
             }
-            ScheduleAction::Run { job_id, late } => {
-                if let Some(job) = jobs.iter().find(|j| j.id == job_id).cloned() {
-                    let st = Arc::clone(state);
-                    let slots = Arc::clone(run_slots);
-                    tokio::spawn(async move {
-                        let Ok(_permit) = slots.acquire_owned().await else {
-                            return;
-                        };
-                        let _ = execute_schedule_job(&st, job, late).await;
-                    });
-                }
+            Some(ScheduleAction::SkippedMissed { .. }) => {
+                let _ = state.automation.push_inbox_item(
+                    "schedule",
+                    &format!("놓친 예약 건너뜀: {}", job.name),
+                    &job.last_summary,
+                    "info",
+                    None,
+                    None,
+                    None,
+                    None,
+                    job.playbook_id.clone(),
+                    job.dedicated_session_id.clone(),
+                );
+                super::emit_automation_event(
+                    state,
+                    json!({"kind":"schedule.skipped","jobId":job.id,"name":job.name}),
+                );
             }
+            None => {}
         }
     }
+}
+
+fn message_id() -> String {
+    format!("msg_{}", uuid::Uuid::new_v4().simple())
 }
 
 /// Dispatches an isolated prompt directly into the configured OpenCode v1/v2, Pi, or OMP profile
@@ -482,10 +555,7 @@ pub async fn dispatch_isolated_prompt(
             "sched-req-{}",
             &uuid::Uuid::new_v4().simple().to_string()[..12]
         );
-        let message_id = format!(
-            "msg-sched-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..12]
-        );
+        let message_id = message_id();
         let scope = RequestScope {
             profile: chosen_profile.clone(),
             directory,
@@ -525,18 +595,32 @@ pub async fn dispatch_isolated_prompt(
         .map(|s| s.trim_end_matches('/').to_string())
         .ok_or_else(|| invalid("하네스 서버 주소(baseUrl)가 없습니다."))?;
     let api_v2 = ensured["apiVersion"].as_str() == Some("v2");
-    let username = ensured["username"].as_str().map(str::to_string);
-    let password = ensured["password"].as_str().map(str::to_string);
+    let directory = ensured["directory"].as_str().filter(|dir| !dir.is_empty());
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| invalid(format!("HTTP client error: {e}")))?;
-
-    let apply_auth = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
-        match (&username, &password) {
-            (Some(u), Some(p)) if !u.is_empty() => req.basic_auth(u, Some(p)),
-            _ => req,
+    let post = |url: &str| {
+        let mut url = reqwest::Url::parse(url).map_err(|_| invalid("Invalid runtime URL"))?;
+        if let Some(dir) = directory {
+            let key = if api_v2 {
+                "location[directory]"
+            } else {
+                "directory"
+            };
+            url.query_pairs_mut().append_pair(key, dir);
         }
+        let mut request = http.post(url);
+        if let Some(password) = ensured["password"].as_str().filter(|p| !p.is_empty()) {
+            request = request.basic_auth(
+                ensured["username"]
+                    .as_str()
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or("opencode"),
+                Some(password),
+            );
+        }
+        Ok::<_, RpcError>(request)
     };
 
     let session_id = if isolation == SessionIsolation::Dedicated
@@ -549,13 +633,15 @@ pub async fn dispatch_isolated_prompt(
         } else {
             format!("{base_url}/session")
         };
-        let resp = apply_auth(
-            http.post(&create_url)
-                .json(&json!({ "title": session_title })),
-        )
-        .send()
-        .await
-        .map_err(|e| invalid(format!("하네스 세션 생성 실패: {e}")))?;
+        let mut body = json!({"title":session_title});
+        if api_v2 && let Some(dir) = directory {
+            body["location"] = json!({"directory":dir});
+        }
+        let resp = post(&create_url)?
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| invalid(format!("하네스 세션 생성 실패: {e}")))?;
         if !resp.status().is_success() {
             return Err(invalid(format!(
                 "하네스 세션 생성 HTTP 오류: {}",
@@ -573,10 +659,7 @@ pub async fn dispatch_isolated_prompt(
             .to_string()
     };
 
-    let msg_id = format!(
-        "msg-sched-{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..12]
-    );
+    let msg_id = message_id();
     let (send_url, payload) = if api_v2 {
         (
             format!("{base_url}/api/session/{session_id}/prompt"),
@@ -592,7 +675,8 @@ pub async fn dispatch_isolated_prompt(
             }),
         )
     };
-    let send_resp = apply_auth(http.post(&send_url).json(&payload))
+    let send_resp = post(&send_url)?
+        .json(&payload)
         .send()
         .await
         .map_err(|e| invalid(format!("하네스 프롬프트 전달 실패: {e}")))?;
@@ -614,6 +698,13 @@ pub async fn execute_schedule_job(
     late: bool,
 ) -> Result<Value, RpcError> {
     let now = now_ms();
+    // Edits and toggles preserve the in-progress run. Deletion, replacement
+    // or another run must not receive this completion.
+    let same_run = |cur: &ScheduleJob| {
+        cur.created_at == job.created_at
+            && cur.run_count == job.run_count
+            && cur.last_run_at == job.last_run_at
+    };
     if let Some(ref pb_id) = job.playbook_id {
         let outcome = run_playbook_hybrid(
             state,
@@ -629,7 +720,7 @@ pub async fn execute_schedule_job(
         )
         .await;
         match outcome {
-            Ok(res) => {
+            Ok(mut res) => {
                 let mut final_summary = if late {
                     format!("(지연 실행) {}", res.summary)
                 } else {
@@ -662,29 +753,39 @@ pub async fn execute_schedule_job(
                             if job.session_isolation == SessionIsolation::Dedicated {
                                 used_session = Some(sid);
                             }
+                            res.status = "dispatched".into();
                             final_summary = format!("{final_summary} · {msg}");
                         }
                         Err(e) => {
+                            res.status = "partial_failure".into();
                             final_summary =
                                 format!("{final_summary} · 후속 프롬프트 전달 실패: {}", e.message);
                         }
                     }
                 }
+                res.summary.clone_from(&final_summary);
                 let st = res.status.clone();
                 let sum = final_summary.clone();
                 let ded = used_session.clone();
-                let _ = state.automation.update_schedule_if_exists(&job.id, |cur| {
+                state.automation.update_schedule_if_exists(&job.id, |cur| {
+                    if !same_run(cur) {
+                        return;
+                    }
                     cur.last_status = st;
                     cur.last_summary = sum;
                     cur.last_run_at = Some(now);
-                    if ded.is_some() {
+                    if ded.is_some()
+                        && cur.profile_id == job.profile_id
+                        && cur.session_isolation == SessionIsolation::Dedicated
+                    {
                         cur.dedicated_session_id = ded;
                     }
-                    cur.updated_at = now;
-                });
+                    cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
+                })?;
                 let severity = match res.status.as_str() {
                     "ok" => "ok",
-                    "paused_handoff" => "warn",
+                    "dispatched" => "info",
+                    "paused_handoff" | "partial_failure" => "warn",
                     _ => "error",
                 };
                 let _ = state.automation.push_inbox_item(
@@ -719,12 +820,15 @@ pub async fn execute_schedule_job(
             }
             Err(err) => {
                 let msg = err.message.clone();
-                let _ = state.automation.update_schedule_if_exists(&job.id, |cur| {
+                state.automation.update_schedule_if_exists(&job.id, |cur| {
+                    if !same_run(cur) {
+                        return;
+                    }
                     cur.last_status = "failed".into();
                     cur.last_summary = msg;
                     cur.last_run_at = Some(now);
-                    cur.updated_at = now;
-                });
+                    cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
+                })?;
                 let _ = state.automation.push_inbox_item(
                     "schedule",
                     &format!("예약 실패: {}", job.name),
@@ -767,20 +871,26 @@ pub async fn execute_schedule_job(
             };
             let sum_clone = summary.clone();
             let ded_clone = ded.clone();
-            let _ = state.automation.update_schedule_if_exists(&job.id, |cur| {
-                cur.last_status = "ok".into();
+            state.automation.update_schedule_if_exists(&job.id, |cur| {
+                if !same_run(cur) {
+                    return;
+                }
+                cur.last_status = "dispatched".into();
                 cur.last_summary = sum_clone;
                 cur.last_run_at = Some(now);
-                if ded_clone.is_some() {
+                if ded_clone.is_some()
+                    && cur.profile_id == job.profile_id
+                    && cur.session_isolation == SessionIsolation::Dedicated
+                {
                     cur.dedicated_session_id = ded_clone;
                 }
-                cur.updated_at = now;
-            });
+                cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
+            })?;
             let _ = state.automation.push_inbox_item(
                 "schedule",
                 &format!("예약 실행: {}", job.name),
                 &summary,
-                "ok",
+                "info",
                 None,
                 None,
                 None,
@@ -794,7 +904,7 @@ pub async fn execute_schedule_job(
                     "kind": "schedule.ran",
                     "jobId": job.id,
                     "name": job.name,
-                    "status": "ok",
+                    "status": "dispatched",
                     "summary": summary,
                     "sessionId": sid,
                 }),
@@ -803,12 +913,15 @@ pub async fn execute_schedule_job(
         }
         Err(err) => {
             let msg = err.message.clone();
-            let _ = state.automation.update_schedule_if_exists(&job.id, |cur| {
+            state.automation.update_schedule_if_exists(&job.id, |cur| {
+                if !same_run(cur) {
+                    return;
+                }
                 cur.last_status = "failed".into();
                 cur.last_summary = msg;
                 cur.last_run_at = Some(now);
-                cur.updated_at = now;
-            });
+                cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
+            })?;
             let _ = state.automation.push_inbox_item(
                 "schedule",
                 &format!("예약 실패: {}", job.name),
@@ -824,4 +937,155 @@ pub async fn execute_schedule_job(
             Err(err)
         }
     }
+}
+
+/// One durable event reservation before dispatch. Reconnecting workers resend the same
+/// ID for an unacknowledged baseline; they must not trigger an extra playbook or prompt.
+pub(super) async fn report_change(
+    state: &ServerState,
+    params: &Value,
+    client_id: Option<&str>,
+) -> Result<Value, RpcError> {
+    let mgr = &state.automation;
+    let id = params["id"]
+        .as_str()
+        .ok_or_else(|| invalid("id is required"))?;
+    let event = params["eventId"].as_str().map(validate_id).transpose()?;
+    let summary = truncate_utf8(
+        params["summary"]
+            .as_str()
+            .unwrap_or("페이지 변경이 감지되었습니다."),
+        500,
+    );
+    let _permit = mgr.schedule_lane.lock().await;
+    super::ensure_selected_browser(state, client_id)?;
+    let now = now_ms();
+    let mut duplicate = false;
+    let mut stale = false;
+    let mut watch = mgr
+        .update_watch_if_exists(id, |w| {
+            if let Some(key) = event
+                && w.recent_events.iter().any(|e| e == key)
+            {
+                duplicate = true;
+                return;
+            }
+            if !w.enabled
+                || params["url"].as_str().is_some_and(|url| url != w.url)
+                || params.get("condition").is_some_and(|c| c != &w.condition)
+            {
+                stale = true;
+                return;
+            }
+            if let Some(key) = event {
+                w.recent_events.insert(0, key.into());
+                w.recent_events.truncate(32);
+            }
+            w.last_checked_at = Some(now);
+            w.last_changed_at = Some(now);
+            w.last_status = "changed".into();
+            w.last_summary = summary.into();
+            w.trigger_count = w.trigger_count.saturating_add(1);
+            w.updated_at = now.max(w.updated_at.saturating_add(1));
+        })?
+        .ok_or_else(|| invalid("Watch not found"))?;
+    if stale {
+        return Err(invalid("감시 설정이 바뀌어 후속 작업을 중지했습니다."));
+    }
+    if duplicate {
+        return Ok(json!({"duplicate":true,"watch":watch}));
+    }
+    let mut audit = None;
+    let mut session = None;
+    let mut status = "changed".to_owned();
+    let mut detail = summary.to_owned();
+    if let Some(ref pb_id) = watch.playbook_id {
+        match run_playbook_hybrid(
+            state,
+            ReplayRequest {
+                playbook_id: pb_id.clone(),
+                unattended: true,
+                close_tab_on_done: true,
+                source: Some("watch".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        {
+            Ok(res) => {
+                audit = res.audit_id;
+                status = res.status;
+                detail = format!("{detail} · 후속 플레이북: {}", res.summary);
+            }
+            Err(e) => {
+                status = "failed".into();
+                detail = format!("{detail} · 후속 플레이북 실패: {}", e.message);
+            }
+        }
+    } else if !watch.prompt.trim().is_empty() {
+        let prompt = format!(
+            "[페이지 감시 변화 감지: {} ({})]\n변경 요약: {summary}\n\n{}",
+            watch.name, watch.url, watch.prompt
+        );
+        match dispatch_isolated_prompt(
+            state,
+            &watch.name,
+            watch.profile_id.as_deref(),
+            &prompt,
+            watch.session_isolation,
+            watch.dedicated_session_id.as_deref(),
+            false,
+        )
+        .await
+        {
+            Ok((sid, msg)) => {
+                session = Some(sid);
+                status = "dispatched".into();
+                detail = format!("{detail} · {msg}");
+            }
+            Err(e) => {
+                status = "failed".into();
+                detail = format!("{detail} · 후속 프롬프트 전달 실패: {}", e.message);
+            }
+        }
+    }
+    if status != "changed" {
+        let revision = watch.updated_at;
+        if let Some(saved) = mgr.update_watch_if_exists(id, |w| {
+            if w.updated_at != revision {
+                return;
+            }
+            w.last_status = status.clone();
+            w.last_summary = truncate_utf8(&detail, 800).into();
+            if w.session_isolation == SessionIsolation::Dedicated && session.is_some() {
+                w.dedicated_session_id = session.clone();
+            }
+            w.updated_at = now_ms();
+        })? {
+            watch = saved;
+        }
+    }
+    let severity = match status.as_str() {
+        "changed" | "dispatched" => "info",
+        "ok" => "ok",
+        "paused_handoff" => "warn",
+        _ => "error",
+    };
+    let item = mgr.push_inbox_item(
+        "watch",
+        &format!("페이지 변화 감지: {}", watch.name),
+        &detail,
+        severity,
+        params["tabId"].as_i64(),
+        Some(watch.url.clone()),
+        audit,
+        None,
+        watch.playbook_id.clone(),
+        session,
+    )?;
+    super::emit_automation_event(
+        state,
+        json!({"kind":"watch.changed","id":id,"status":status,"inboxItem":item}),
+    );
+    Ok(json!({"watch":watch,"inboxItem":item}))
 }

@@ -178,3 +178,21 @@ it("reads Chrome's accessibility tree, labelled apart from the DOM snapshot, pag
   expect(second.text).toMatchObject({ offset: 2, totalNodes: 4, returnedNodes: 2, nextOffset: null });
   expect(second.text.content.split('\n')[0]).toBe('  - button "Save" disabled');
 });
+
+it("does not certify a QA interval if monitoring started late or a record in the interval was lost", async () => {
+  const t = setup();
+  const before = t.tick(10);
+  t.tick(5);
+  await t.reads.api.attach(1);
+  expect(t.reads.summarize(1, before)).toMatchObject({ complete: false });
+  const start = t.tick(1);
+  expect(t.reads.summarize(1, start)).toMatchObject({ complete: true });
+  for (let i = 0; i < 501; i++) {
+    t.emit("Runtime.consoleAPICalled", { type: i ? "log" : "error", timestamp: t.tick(1), args: [] });
+  }
+  expect(t.reads.summarize(1, start)).toMatchObject({ complete: false });
+  const next = t.tick(10);
+  expect(t.reads.summarize(1, next)).toMatchObject({ complete: true });
+  for (let i = 0; i < 501; i++) t.emit("Network.requestWillBeSent", { requestId: String(i), request: { method: "GET", url: "test" } });
+  expect(t.reads.summarize(1, next)).toMatchObject({ complete: false });
+});

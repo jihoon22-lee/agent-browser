@@ -14,6 +14,7 @@ pub(super) struct Listing {
     elements: Vec<Value>,
     complete: bool,
     top_complete: bool,
+    top_document: Option<String>,
 }
 
 impl Listing {
@@ -48,6 +49,11 @@ impl Listing {
             elements,
             complete,
             top_complete,
+            top_document: frames
+                .iter()
+                .find(|f| f["frameId"] == 0)
+                .and_then(|f| f["documentId"].as_str())
+                .map(str::to_owned),
         }
     }
 }
@@ -285,6 +291,49 @@ async fn read(
     }
 }
 
+/// Replay constraints are private to the extension. Never fall back to a
+/// different row (even a unique name) after the recorded row disappears.
+pub(crate) async fn recorded_target(
+    state: &ServerState,
+    op_id: &str,
+    tool: &str,
+    name: &str,
+    role: Option<&str>,
+    context: Option<&str>,
+    document: Option<&str>,
+) -> Result<Value, Box<ToolOutcome>> {
+    let mut listing = read(state, op_id, tool, Some(name), super::FOLLOW_UP_TIMEOUT).await?;
+    let reject = |err| Box::new(ToolOutcome::failure(tool, Some(op_id), true, err));
+    if document.is_some_and(|v| listing.top_document.as_deref() != Some(v)) {
+        return Err(reject(RpcError::new(
+            ErrorCode::StaleElement,
+            Retry::Never,
+            "The document changed after the live page check.",
+        )));
+    }
+    let context = context.map(fold).filter(|s| !s.is_empty());
+    let role = role.map(fold).filter(|s| !s.is_empty());
+    if context.is_some() || role.is_some() {
+        if !listing.complete {
+            return Err(reject(not_found(
+                "Recorded target search was incomplete.".into(),
+                &[],
+            )));
+        }
+        let wanted = fold(name);
+        listing.elements.retain(|e| {
+            let row = fold(e["context"].as_str().unwrap_or_default());
+            fold(e["name"].as_str().unwrap_or_default()) == wanted
+                && role.as_ref().is_none_or(|v| e["role"] == v.as_str())
+                && context.as_ref().is_none_or(|v| {
+                    *v == row || (!row.is_empty() && *v == format!("{row} {wanted}"))
+                })
+        });
+    }
+    let candidate = pick(&listing, tool, name).map_err(reject)?;
+    Ok(candidate["ref"].clone())
+}
+
 /// Replaces `find` in `args` with the ref it names and returns `{ref, role, name}` (Null without `find`).
 /// A batch passes its `listing` so later finds reuse one read until the page changes; a listing kept
 /// from an earlier step is read again once if it does not name the target (the step may have added it).
@@ -396,6 +445,7 @@ mod tests {
             elements: elements.as_array().unwrap().clone(),
             complete: true,
             top_complete: true,
+            top_document: None,
         }
     }
     fn page() -> Listing {

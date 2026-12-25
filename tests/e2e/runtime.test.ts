@@ -71,3 +71,13 @@ test("a frame that never returns is also bounded by the diagnostic deadline", as
   t.mock.timers.tick(180_000);
   await assert.rejects(result, /did not become responsive/);
 });
+
+test("soak sample sizes retain the short run and reject empty or unbounded measurements", async () => {
+  const { soakSamples } = await import("./soak-readiness.ts");
+  assert.deepEqual(soakSamples({}), { calls: 10000, recoveries: 30 });
+  assert.deepEqual(soakSamples({ AB_SOAK_CALLS: "100000", AB_SOAK_RECOVERIES: "100" }), { calls: 100000, recoveries: 100 });
+  for (const value of ["0", "NaN", "100001", "1.2"]) {
+    assert.throws(() => soakSamples({ AB_SOAK_CALLS: value }));
+    assert.throws(() => soakSamples({ AB_SOAK_RECOVERIES: value }));
+  }
+});

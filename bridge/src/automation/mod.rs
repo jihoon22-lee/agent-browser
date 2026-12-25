@@ -2,6 +2,8 @@
 //! watches, inbox, HITL handoffs, visual audit log, and local CSV/TSV/JSON/XLSX batch runner.
 pub mod audit;
 pub mod batch;
+mod batch_runner;
+mod batch_store;
 pub mod cron;
 pub mod handoff;
 pub mod playbook;
@@ -15,7 +17,7 @@ use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{conn::ServerState, now_ms};
 use audit::{
     AUDIT_MAX_AGE_MS, AUDIT_MAX_RUNS, AUDIT_MAX_TOTAL_BYTES, AuditRun, list_audit_runs,
-    load_audit_run, save_audit_run,
+    load_audit_run,
 };
 use batch::{
     BatchJob, BatchRow, BatchRowStatus, MAX_TABULAR_BYTES, TabularData,
@@ -29,8 +31,8 @@ use playbook::{
 };
 use replay::{ReplayRequest, run_playbook_hybrid};
 use scheduler::{
-    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, dispatch_isolated_prompt,
-    execute_schedule_job, sanitize_schedule, sanitize_watch,
+    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job, sanitize_schedule,
+    sanitize_watch,
 };
 use serde_json::{Value, json};
 use site_notes::{
@@ -47,13 +49,21 @@ use store::{
 
 pub struct AutomationManager {
     home: PathBuf,
+    batches: batch_store::BatchStore,
+    audits: Mutex<audit::AuditIndex>,
+    active_handoffs: Mutex<std::collections::HashSet<String>>,
+    schedule_lane: tokio::sync::Mutex<()>,
     io_lock: Mutex<()>,
 }
 
 impl AutomationManager {
     pub fn new(home: PathBuf) -> Self {
         Self {
+            schedule_lane: tokio::sync::Mutex::new(()),
+            batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
+            audits: Mutex::default(),
+            active_handoffs: Mutex::default(),
             io_lock: Mutex::new(()),
         }
     }
@@ -80,9 +90,6 @@ impl AutomationManager {
     fn audit_dir(&self) -> PathBuf {
         self.data_dir().join("audit")
     }
-    fn batches_dir(&self) -> PathBuf {
-        self.data_dir().join("batches")
-    }
     fn inbox_path(&self) -> PathBuf {
         self.data_dir().join("inbox.json")
     }
@@ -104,7 +111,10 @@ impl AutomationManager {
 
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_playbook(pb, now_ms())?;
+        let mut clean = sanitize_playbook(pb, now_ms())?;
+        if let Some(old) = self.get_playbook(&clean.id)? {
+            clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
+        }
         check_store_capacity(&self.playbooks_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.playbooks_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
@@ -174,16 +184,40 @@ impl AutomationManager {
     pub fn save_schedule(&self, mut job: ScheduleJob) -> Result<ScheduleJob, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let now = now_ms();
-        // If updating an existing schedule whose trigger changed, recompute next_due_at.
-        if !job.id.trim().is_empty()
-            && let Ok(valid_id) = validate_id(&job.id)
-            && let Ok(Some(existing)) =
-                read_json::<ScheduleJob>(&self.schedules_dir().join(format!("{valid_id}.json")))
-            && existing.trigger != job.trigger
-        {
-            job.next_due_at = None;
+        let previous = if job.id.trim().is_empty() {
+            None
+        } else {
+            self.get_schedule(&job.id)?
+        };
+        // Timing, run history and the dedicated session belong to the Bridge.
+        // Keep a pending deadline on simple edits, never take it from a stale form.
+        job.next_due_at = previous
+            .as_ref()
+            .filter(|old| old.trigger == job.trigger && old.enabled && job.enabled)
+            .and_then(|old| old.next_due_at);
+        job.created_at = previous.as_ref().map_or(now, |old| old.created_at);
+        job.run_count = previous.as_ref().map_or(0, |old| old.run_count);
+        job.last_run_at = previous.as_ref().and_then(|old| old.last_run_at);
+        job.last_summary = previous
+            .as_ref()
+            .map(|old| old.last_summary.clone())
+            .unwrap_or_default();
+        job.last_status = previous
+            .as_ref()
+            .map(|old| old.last_status.clone())
+            .unwrap_or_default();
+        let mut clean = sanitize_schedule(job, now)?;
+        clean.dedicated_session_id = previous
+            .as_ref()
+            .filter(|old| {
+                clean.session_isolation == scheduler::SessionIsolation::Dedicated
+                    && old.session_isolation == clean.session_isolation
+                    && old.profile_id == clean.profile_id
+            })
+            .and_then(|old| old.dedicated_session_id.clone());
+        if let Some(old) = previous {
+            clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
-        let clean = sanitize_schedule(job, now)?;
         check_store_capacity(&self.schedules_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.schedules_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
@@ -229,7 +263,19 @@ impl AutomationManager {
 
     pub fn save_watch(&self, watch: PageWatch) -> Result<PageWatch, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_watch(watch, now_ms())?;
+        let mut clean = sanitize_watch(watch, now_ms())?;
+        if let Some(old) = self.get_watch(&clean.id)? {
+            clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
+            clean.recent_events = old.recent_events;
+            clean.dedicated_session_id = if clean.profile_id == old.profile_id {
+                old.dedicated_session_id
+            } else {
+                None
+            };
+        } else {
+            clean.recent_events.clear();
+            clean.dedicated_session_id = None;
+        }
         check_store_capacity(&self.watches_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.watches_dir().join(format!("{}.json", clean.id));
         write_json_atomic(&path, &clean)?;
@@ -336,15 +382,20 @@ impl AutomationManager {
 
     // --- Audit Runs ---
     pub fn save_audit_run(&self, run: AuditRun) -> Result<AuditRun, RpcError> {
-        let _guard = self.io_lock.lock_or_recover();
-        save_audit_run(
-            &self.audit_dir(),
-            run,
-            now_ms(),
-            AUDIT_MAX_RUNS,
-            AUDIT_MAX_AGE_MS,
-            AUDIT_MAX_TOTAL_BYTES,
-        )
+        crate::blocking_io(|| {
+            self.audits.lock_or_recover().save(
+                &self.audit_dir(),
+                run,
+                now_ms(),
+                AUDIT_MAX_RUNS,
+                AUDIT_MAX_AGE_MS,
+                AUDIT_MAX_TOTAL_BYTES,
+            )
+        })
+    }
+
+    pub fn audit_summaries(&self) -> Result<Vec<audit::AuditSummary>, RpcError> {
+        crate::blocking_io(|| self.audits.lock_or_recover().list(&self.audit_dir()))
     }
 
     pub fn list_audit_runs(&self) -> Result<Vec<AuditRun>, RpcError> {
@@ -357,49 +408,16 @@ impl AutomationManager {
 
     // --- Batch Jobs ---
     pub fn list_batches(&self) -> Result<Vec<BatchJob>, RpcError> {
-        let mut list: Vec<BatchJob> = list_json_dir(&self.batches_dir(), MAX_STORE_ITEMS)?;
-        list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-        Ok(list)
+        self.batches.list(Clone::clone)
     }
-
     pub fn get_batch(&self, id: &str) -> Result<Option<BatchJob>, RpcError> {
-        let id = validate_id(id)?;
-        read_json(&self.batches_dir().join(format!("{id}.json")))
+        self.batches.get(id, Clone::clone)
     }
-
     pub fn save_batch(&self, job: BatchJob) -> Result<BatchJob, RpcError> {
-        let _guard = self.io_lock.lock_or_recover();
-        let clean = sanitize_batch_job(job, now_ms())?;
-        check_store_capacity(&self.batches_dir(), &clean.id, MAX_STORE_ITEMS)?;
-        let path = self.batches_dir().join(format!("{}.json", clean.id));
-        write_json_atomic(&path, &clean)?;
-        Ok(clean)
+        self.batches.save(sanitize_batch_job(job, now_ms())?)
     }
-
-    pub(crate) fn update_batch_if_exists<F, R>(
-        &self,
-        id: &str,
-        mutate: F,
-    ) -> Result<Option<(BatchJob, R)>, RpcError>
-    where
-        F: FnOnce(&mut BatchJob) -> R,
-    {
-        let _guard = self.io_lock.lock_or_recover();
-        let id = validate_id(id)?;
-        let path = self.batches_dir().join(format!("{id}.json"));
-        let Some(mut cur) = read_json::<BatchJob>(&path)? else {
-            return Ok(None);
-        };
-        let result = mutate(&mut cur);
-        cur.updated_at = now_ms();
-        write_json_atomic(&path, &cur)?;
-        Ok(Some((cur, result)))
-    }
-
     pub fn delete_batch(&self, id: &str) -> Result<bool, RpcError> {
-        let _guard = self.io_lock.lock_or_recover();
-        let id = validate_id(id)?;
-        delete_json_file(&self.batches_dir().join(format!("{id}.json")))
+        self.batches.delete(id)
     }
 }
 
@@ -468,6 +486,7 @@ pub fn is_extension_automation_method(method: &str) -> bool {
             | "handoff.list"
             | "handoff.report"
             | "handoff.resolve"
+            | "handoff.resume"
             | "batch.parseFile"
             | "batch.parseInline"
             | "batch.list"
@@ -546,48 +565,24 @@ pub async fn handle_rpc(
             ensure_selected_browser(state, client_id)?;
             let req: ReplayRequest = serde_json::from_value(params.clone())
                 .map_err(|e| invalid(format!("Invalid replay request: {e}")))?;
-            let batch_link = req.batch_id.clone().zip(req.batch_row_index);
-            let outcome = run_playbook_hybrid(state, req).await?;
-            // If this replay resumed a handoff-paused batch row, update that BatchJob row cleanly.
-            if let Some((bid, row_idx)) = batch_link {
-                let status_str = outcome.status.clone();
-                let summary_str = outcome.summary.clone();
-                let audit_id = outcome.audit_id.clone();
-                let _ = mgr.update_batch_if_exists(&bid, |job| {
-                    if let Some(row) = job.rows.get_mut(row_idx) {
-                        row.audit_id = audit_id.or(row.audit_id.take());
-                        match status_str.as_str() {
-                            "ok" => {
-                                row.status = BatchRowStatus::Succeeded;
-                                row.error = None;
-                            }
-                            "paused_handoff" => {
-                                row.status = BatchRowStatus::PausedHandoff;
-                                row.error = Some(summary_str);
-                                job.status = "paused".into();
-                            }
-                            _ => {
-                                row.status = BatchRowStatus::Failed;
-                                row.error = Some(summary_str);
-                            }
-                        }
-                    }
-                    if !job.rows.iter().any(|r| {
-                        matches!(
-                            r.status,
-                            BatchRowStatus::Pending
-                                | BatchRowStatus::Running
-                                | BatchRowStatus::PausedHandoff
-                        )
-                    }) && job.status != "cancelled"
-                    {
-                        job.status = "completed".into();
-                    }
-                });
+            if req.batch_id.is_some()
+                || req.batch_row_index.is_some()
+                || req.allow_write_once
+                || req.resume_from_step != 0
+            {
+                return Err(invalid("인계 ID를 사용해 대기 중인 단계를 재개하세요."));
             }
+            let outcome = run_playbook_hybrid(state, req).await?;
             serde_json::to_value(outcome).map_err(|e| invalid(e.to_string()))
         }
-
+        "handoff.resume" => {
+            ensure_selected_browser(state, client_id)?;
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| invalid("id is required"))?;
+            let outcome = handoff::resume(state, id).await?;
+            serde_json::to_value(outcome).map_err(|e| invalid(e.to_string()))
+        }
         "sitenote.list" => Ok(json!({ "notes": mgr.list_site_notes()? })),
         "sitenote.save" => {
             let note: SiteNote =
@@ -620,6 +615,14 @@ pub async fn handle_rpc(
             Ok(json!({ "notes": notes, "context": context }))
         }
 
+        "schedule.list" if params["includePlaybooks"] == true => {
+            let choices: Vec<_> = mgr
+                .list_playbooks()?
+                .into_iter()
+                .map(|pb| json!({"id": pb.id, "name": pb.name}))
+                .collect();
+            Ok(json!({ "schedules": mgr.list_schedules()?, "choices": choices }))
+        }
         "schedule.list" => Ok(json!({ "schedules": mgr.list_schedules()? })),
         "schedule.save" => {
             let job: ScheduleJob =
@@ -645,14 +648,21 @@ pub async fn handle_rpc(
             let mut next_err: Option<RpcError> = None;
             let saved = mgr
                 .update_schedule_if_exists(id, |job| {
-                    job.enabled = enabled;
-                    job.updated_at = now;
                     if enabled {
                         match cron::next_due_ms(&job.trigger, now) {
-                            Ok(next) => job.next_due_at = next,
-                            Err(e) => next_err = Some(e),
+                            Ok(Some(next)) => job.next_due_at = Some(next),
+                            Ok(None) => {
+                                next_err = Some(invalid("다음 실행 시각이 없습니다."));
+                                return;
+                            }
+                            Err(e) => {
+                                next_err = Some(e);
+                                return;
+                            }
                         }
                     }
+                    job.enabled = enabled;
+                    job.updated_at = now.max(job.updated_at.saturating_add(1));
                 })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
             if let Some(err) = next_err {
@@ -665,8 +675,21 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
+            let _permit = mgr.schedule_lane.try_lock().map_err(|_| {
+                RpcError::new(
+                    ErrorCode::BrowserBusy,
+                    Retry::Safe,
+                    "예약 실행이 진행 중입니다.",
+                )
+            })?;
             let job = mgr
-                .get_schedule(id)?
+                .update_schedule_if_exists(id, |job| {
+                    job.run_count = job.run_count.saturating_add(1);
+                    job.last_run_at = Some(now_ms());
+                    job.last_status = "running".into();
+                    job.last_summary = "예약 수동 실행 중".into();
+                    job.updated_at = now_ms().max(job.updated_at.saturating_add(1));
+                })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
             execute_schedule_job(state, job, false).await
         }
@@ -686,96 +709,26 @@ pub async fn handle_rpc(
             Ok(json!({ "deleted": mgr.delete_watch(id)? }))
         }
         "watch.reportChange" => {
-            let id = params["id"]
-                .as_str()
-                .ok_or_else(|| invalid("id is required"))?;
-            let summary = params["summary"]
-                .as_str()
-                .unwrap_or("페이지 변경이 감지되었습니다.");
-            let tab_id = params["tabId"].as_i64();
-            let now = now_ms();
-            let summary_clipped = truncate_utf8(summary, 500).to_string();
-            let watch = mgr
-                .update_watch_if_exists(id, |w| {
-                    w.last_checked_at = Some(now);
-                    w.last_changed_at = Some(now);
-                    w.last_status = "changed".into();
-                    w.last_summary = summary_clipped.clone();
-                    w.trigger_count = w.trigger_count.saturating_add(1);
-                    w.updated_at = now;
-                })?
-                .ok_or_else(|| invalid("Watch not found"))?;
-            let mut extra_note = String::new();
-            let mut session_id = None;
-            let mut audit_id = None;
-            // Execute watch-linked playbook or follow-up prompt when configured.
-            if let Some(ref pb_id) = watch.playbook_id {
-                if let Ok(res) = run_playbook_hybrid(
-                    state,
-                    ReplayRequest {
-                        playbook_id: pb_id.clone(),
-                        unattended: true,
-                        close_tab_on_done: true,
-                        source: Some("watch".into()),
-                        ..Default::default()
-                    },
-                )
-                .await
-                {
-                    audit_id = res.audit_id;
-                    extra_note = format!(" · 후속 플레이북: {}", res.summary);
-                }
-            } else if !watch.prompt.trim().is_empty() {
-                let watch_prompt = format!(
-                    "[페이지 감시 변화 감지: {} ({})]\n변경 요약: {summary}\n\n{}",
-                    watch.name, watch.url, watch.prompt
-                );
-                if let Ok((sid, msg)) = dispatch_isolated_prompt(
-                    state,
-                    &watch.name,
-                    watch.profile_id.as_deref(),
-                    &watch_prompt,
-                    watch.session_isolation,
-                    None,
-                    false,
-                )
-                .await
-                {
-                    session_id = Some(sid);
-                    extra_note = format!(" · {msg}");
-                }
-            }
-            let full_summary = format!("{summary}{extra_note}");
-            let item = mgr.push_inbox_item(
-                "watch",
-                &format!("페이지 변화 감지: {}", watch.name),
-                &full_summary,
-                "info",
-                tab_id,
-                Some(watch.url.clone()),
-                audit_id,
-                None,
-                watch.playbook_id.clone(),
-                session_id,
-            )?;
-            emit_automation_event(
-                state,
-                json!({
-                    "kind": "watch.changed",
-                    "watch": watch,
-                    "inboxItem": item,
-                    "diff": params.get("diff").cloned().unwrap_or(Value::Null),
-                }),
-            );
-            Ok(json!({ "watch": watch, "inboxItem": item }))
+            ensure_selected_browser(state, client_id)?;
+            scheduler::report_change(state, params, client_id).await
         }
 
+        "inbox.list" if params["summary"] == true => {
+            let unread = mgr.list_inbox()?.iter().filter(|i| !i.read).count();
+            let pending = mgr.list_handoffs()?.iter().filter(|h| !h.resolved).count();
+            Ok(json!({ "unread": unread, "pending": pending }))
+        }
         "inbox.list" => Ok(json!({ "items": mgr.list_inbox()? })),
         "inbox.markRead" => {
             let id = params.get("id").and_then(Value::as_str);
-            Ok(json!({ "updated": mgr.mark_inbox_read(id)? }))
+            let count = mgr.mark_inbox_read(id)?;
+            if count > 0 {
+                emit_automation_event(state, json!({"kind":"inbox.read"}));
+            }
+            Ok(json!({ "updated": count }))
         }
 
+        "audit.list" if params["summary"] == true => Ok(json!({ "runs": mgr.audit_summaries()? })),
         "audit.list" => Ok(json!({ "runs": mgr.list_audit_runs()? })),
         "audit.get" => {
             let id = params["id"]
@@ -796,6 +749,13 @@ pub async fn handle_rpc(
             let pause: HandoffPause =
                 serde_json::from_value(params.get("handoff").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid handoff payload: {e}")))?;
+            if pause.playbook_id.is_some()
+                || pause.batch_id.is_some()
+                || pause.resuming
+                || pause.resume_step.is_some()
+            {
+                return Err(invalid("Use a playbook to create a resumable handoff."));
+            }
             let saved = mgr.record_handoff(pause)?;
             let item = mgr.push_inbox_item(
                 "handoff",
@@ -819,7 +779,7 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let resolved = mgr.resolve_handoff(id)?;
+            let resolved = handoff::close(mgr, id, params["review"] == true)?;
             if let Some(ref h) = resolved {
                 emit_automation_event(state, json!({"kind": "handoff.resolved", "handoff": h}));
             }
@@ -886,12 +846,19 @@ pub async fn handle_rpc(
             })?;
             Ok(json!({ "data": data }))
         }
-        "batch.list" => Ok(json!({ "batches": mgr.list_batches()? })),
+        "batch.list" => {
+            let batches = if params["summary"] == true || params["delta"] == true {
+                mgr.batches.summaries()?
+            } else {
+                mgr.batches.list(|job| batch_store::view(job, params))?
+            };
+            Ok(json!({ "batches": batches }))
+        }
         "batch.get" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "batch": mgr.get_batch(id)? }))
+            Ok(json!({ "batch": mgr.batches.get(id,|job|batch_store::view(job,params))? }))
         }
         "batch.create" => {
             let name = params["name"]
@@ -924,6 +891,7 @@ pub async fn handle_rpc(
                 })
                 .collect();
             let job = BatchJob {
+                revision: 0,
                 id: String::new(),
                 name: name.to_string(),
                 playbook_id: playbook_id.to_string(),
@@ -933,13 +901,14 @@ pub async fn handle_rpc(
                 current_row: 0,
                 tab_id: None,
                 active_operation_id: None,
+                pending_handoff_id: None,
                 columns: data.columns,
                 rows,
                 created_at: 0,
                 updated_at: 0,
             };
             let saved = mgr.save_batch(job)?;
-            Ok(json!({ "batch": saved }))
+            Ok(json!({ "batch": batch_store::view(&saved,params) }))
         }
         "batch.delete" => {
             let id = params["id"]
@@ -948,217 +917,22 @@ pub async fn handle_rpc(
             Ok(json!({ "deleted": mgr.delete_batch(id)? }))
         }
         "batch.control" => {
+            ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let action = params["action"]
-                .as_str()
-                .ok_or_else(|| invalid("action is required"))?;
-            let mut op_to_abort: Option<String> = None;
-            let mut bad_action = false;
-            let saved = mgr
-                .update_batch_if_exists(id, |job| match action {
-                    "pause" => job.status = "paused".into(),
-                    "resume" => job.status = "running".into(),
-                    "cancel" => {
-                        job.status = "cancelled".into();
-                        op_to_abort = job.active_operation_id.take();
-                    }
-                    "retryFailed" => {
-                        for row in &mut job.rows {
-                            if matches!(
-                                row.status,
-                                BatchRowStatus::Failed
-                                    | BatchRowStatus::PausedHandoff
-                                    | BatchRowStatus::Running
-                            ) {
-                                row.status = BatchRowStatus::Pending;
-                                row.error = None;
-                            }
-                        }
-                        job.status = "idle".into();
-                    }
-                    _ => bad_action = true,
-                })?
-                .ok_or_else(|| invalid("Batch job not found"))?;
-            if bad_action {
-                return Err(invalid(format!("Unknown batch action: {action}")));
-            }
-            if let Some(op) = op_to_abort {
-                let _ = state.ops.release(&op);
+            let reply = batch_runner::control(state, id, params)?;
+            if params["action"] == "cancel" {
                 state.broadcast_status();
             }
-            Ok(json!({ "batch": saved.0 }))
+            Ok(reply)
         }
         "batch.runNext" => {
             ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let explicit_tab_id = params["tabId"].as_i64();
-            let allow_write_once = params["allowWriteOnce"] == true;
-
-            // Atomically claim the next Pending row under io_lock to prevent duplicate concurrent execution.
-            enum Claim {
-                Stopped,
-                Busy,
-                Complete,
-                Row {
-                    idx: usize,
-                    playbook_id: String,
-                    variables: BTreeMap<String, String>,
-                    tab_id: Option<i64>,
-                    allow_unattended_write: bool,
-                },
-            }
-            let (claimed_job, claim) = mgr
-                .update_batch_if_exists(id, |job| {
-                    if job.status == "cancelled" || job.status == "paused" {
-                        return Claim::Stopped;
-                    }
-                    if job.rows.iter().any(|r| r.status == BatchRowStatus::Running) {
-                        return Claim::Busy;
-                    }
-                    let Some(idx) = job
-                        .rows
-                        .iter()
-                        .position(|r| r.status == BatchRowStatus::Pending)
-                    else {
-                        let any_paused = job
-                            .rows
-                            .iter()
-                            .any(|r| r.status == BatchRowStatus::PausedHandoff);
-                        job.status = if any_paused { "paused" } else { "completed" }.into();
-                        return Claim::Complete;
-                    };
-                    job.status = "running".into();
-                    job.current_row = idx;
-                    job.rows[idx].status = BatchRowStatus::Running;
-                    job.rows[idx].attempts += 1;
-                    let mut variables = BTreeMap::new();
-                    for (var_name, col_name) in &job.column_map {
-                        if let Some(val) = job.rows[idx].values.get(col_name) {
-                            variables.insert(var_name.clone(), val.clone());
-                        }
-                    }
-                    for (col, val) in &job.rows[idx].values {
-                        variables.entry(col.clone()).or_insert_with(|| val.clone());
-                    }
-                    Claim::Row {
-                        idx,
-                        playbook_id: job.playbook_id.clone(),
-                        variables,
-                        tab_id: explicit_tab_id.or(job.tab_id),
-                        allow_unattended_write: job.allow_unattended_write,
-                    }
-                })?
-                .ok_or_else(|| invalid("Batch job not found"))?;
-
-            let (idx, playbook_id, variables, reused_tab_id, job_allow_write) = match claim {
-                Claim::Stopped => return Ok(json!({ "batch": claimed_job, "done": false })),
-                Claim::Busy => {
-                    return Err(RpcError::new(
-                        ErrorCode::BrowserBusy,
-                        Retry::Safe,
-                        "Another row of this batch job is already running.",
-                    ));
-                }
-                Claim::Complete => return Ok(json!({ "batch": claimed_job, "done": true })),
-                Claim::Row {
-                    idx,
-                    playbook_id,
-                    variables,
-                    tab_id,
-                    allow_unattended_write,
-                } => (idx, playbook_id, variables, tab_id, allow_unattended_write),
-            };
-
-            let outcome = run_playbook_hybrid(
-                state,
-                ReplayRequest {
-                    playbook_id,
-                    variables,
-                    unattended: true,
-                    tab_id: reused_tab_id,
-                    allow_write_once,
-                    allow_unattended_write: job_allow_write,
-                    close_tab_on_done: false,
-                    source: Some("batch".into()),
-                    batch_id: Some(id.to_string()),
-                    batch_row_index: Some(idx),
-                    ..Default::default()
-                },
-            )
-            .await;
-
-            // Re-read the latest BatchJob under io_lock so mid-row pause/cancel is NEVER overwritten!
-            match outcome {
-                Ok(res) => {
-                    let status_str = res.status.clone();
-                    let summary_str = res.summary.clone();
-                    let audit_id = res.audit_id.clone();
-                    let returned_tab = res.tab_id;
-                    let updated = mgr.update_batch_if_exists(id, |job| {
-                        job.active_operation_id = None;
-                        if let Some(tid) = returned_tab {
-                            job.tab_id = Some(tid);
-                        }
-                        if let Some(row) = job.rows.get_mut(idx) {
-                            row.audit_id = audit_id;
-                            match status_str.as_str() {
-                                "ok" => {
-                                    row.status = BatchRowStatus::Succeeded;
-                                    row.error = None;
-                                }
-                                "paused_handoff" => {
-                                    row.status = BatchRowStatus::PausedHandoff;
-                                    row.error = Some(summary_str);
-                                    if job.status != "cancelled" {
-                                        job.status = "paused".into();
-                                    }
-                                }
-                                _ => {
-                                    row.status = BatchRowStatus::Failed;
-                                    row.error = Some(summary_str);
-                                }
-                            }
-                        }
-                        let all_done = !job.rows.iter().any(|r| {
-                            matches!(r.status, BatchRowStatus::Pending | BatchRowStatus::Running)
-                        });
-                        if all_done && job.status == "running" {
-                            let any_paused = job
-                                .rows
-                                .iter()
-                                .any(|r| r.status == BatchRowStatus::PausedHandoff);
-                            job.status = if any_paused { "paused" } else { "completed" }.into();
-                        }
-                        all_done
-                    })?;
-                    let (saved, all_done) = match updated {
-                        Some((j, done)) => (j, done),
-                        None => return Ok(json!({ "deleted": true, "done": true })),
-                    };
-                    Ok(json!({ "batch": saved, "rowIndex": idx, "outcome": res, "done": all_done }))
-                }
-                Err(err) => {
-                    let msg = err.message.clone();
-                    let updated = mgr.update_batch_if_exists(id, |job| {
-                        job.active_operation_id = None;
-                        if let Some(row) = job.rows.get_mut(idx) {
-                            row.status = BatchRowStatus::Failed;
-                            row.error = Some(msg);
-                        }
-                    })?;
-                    let saved = match updated {
-                        Some((j, _)) => j,
-                        None => return Ok(json!({ "deleted": true, "done": true })),
-                    };
-                    Ok(
-                        json!({ "batch": saved, "rowIndex": idx, "error": err.message, "done": false }),
-                    )
-                }
-            }
+            batch_runner::run_next(state, id, params).await
         }
         "batch.exportFailedCsv" => {
             let id = params["id"]

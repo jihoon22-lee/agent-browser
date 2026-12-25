@@ -24,9 +24,8 @@ import {
   VALID_TONES,
 } from "./constants";
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
+import { isRecord } from "./json-stream";
+export { isRecord };
 
 export function isDynamicExpr(value: unknown): boolean {
   if (!isRecord(value)) return false;

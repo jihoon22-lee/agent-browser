@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTheme } from "../theme/themes";
-import { A2uiCard, type A2uiActionEvent, type A2uiActionResult } from "../sidepanel/a2ui/A2uiCard";
-import { SafeMarkdown } from "../sidepanel/SafeMarkdown";
+import type { A2uiActionEvent, A2uiActionResult } from "../sidepanel/a2ui/action";
+import { DeferredA2uiCard, SafeMarkdown } from "../sidepanel/SafeMarkdown";
 import { canvasStorageKey, type CanvasSurfacePayload } from "../sidepanel/a2ui/surface-store";
 import { SparkleIcon } from "../sidepanel/Icons";
 import { AuditReplayView } from "./AuditReplayView";
@@ -110,7 +110,7 @@ export function CanvasApp({
             <p className="muted">세션이 종료되었거나 브라우저가 재시작되어 임시 캔버스 데이터가 정리되었습니다. 사이드 패널에서 카드의 [크게 보기]를 다시 눌러 주세요.</p>
           </section>
         ) : (
-          <A2uiCard
+          <DeferredA2uiCard
             source={entry.source}
             markdownRenderer={PlainCanvasMarkdown}
             onAction={handleA2uiAction}

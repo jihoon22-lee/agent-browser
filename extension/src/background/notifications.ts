@@ -5,6 +5,20 @@ export type NotificationTarget = {
 };
 
 const TARGETS_KEY = "automationNotificationTargets";
+let targetUpdates: Promise<void> = Promise.resolve();
+
+// Bursts of schedule and handoff events share one bounded session entry.
+// Serialize the read/modify/write so simultaneous notices keep distinct targets.
+function saveTarget(id: string, target: NotificationTarget) {
+  const persist = async () => {
+    const existing = ((await chrome.storage.session.get(TARGETS_KEY))[TARGETS_KEY] ?? {}) as Record<string, NotificationTarget>;
+    delete existing[id];
+    const entries = Object.entries({ ...existing, [id]: target }).slice(-40);
+    await chrome.storage.session.set({ [TARGETS_KEY]: Object.fromEntries(entries) });
+  };
+  targetUpdates = targetUpdates.then(persist).catch(() => {});
+  return targetUpdates;
+}
 
 export async function hasNotificationsPermission(): Promise<boolean> {
   if (typeof chrome === "undefined" || !chrome.permissions?.contains) return false;
@@ -24,12 +38,8 @@ export async function notifyAutomationEvent(input: {
   if (!(await hasNotificationsPermission())) return false;
   if (typeof chrome === "undefined" || !chrome.notifications?.create) return false;
   const id = `ab-auto:${input.id}`;
-  if (input.target && chrome.storage?.session) {
-    const existing = ((await chrome.storage.session.get(TARGETS_KEY))[TARGETS_KEY] ?? {}) as Record<string, NotificationTarget>;
-    const entries = Object.entries({ ...existing, [id]: input.target }).slice(-40);
-    await chrome.storage.session.set({ [TARGETS_KEY]: Object.fromEntries(entries) }).catch(() => {});
-  }
-  await new Promise<void>(resolve => {
+  if (input.target && chrome.storage?.session) await saveTarget(id, input.target);
+  return new Promise<boolean>(resolve => {
     try {
       chrome.notifications.create(
         id,
@@ -40,13 +50,12 @@ export async function notifyAutomationEvent(input: {
           message: input.message.slice(0, 300),
           priority: 1,
         },
-        () => resolve(),
+        created => resolve(!chrome.runtime?.lastError && !!created),
       );
     } catch {
-      resolve();
+      resolve(false);
     }
   });
-  return true;
 }
 
 let clickHandlerRegistered = false;
@@ -77,6 +86,6 @@ export function registerNotificationClickHandler(): void {
       if (target.url && /^https?:\/\//i.test(target.url)) {
         await chrome.tabs.create({ url: target.url }).catch(() => {});
       }
-    })();
+    })().catch(() => {});
   });
 }

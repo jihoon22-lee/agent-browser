@@ -219,6 +219,11 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             batch_row_index: None,
             resume_step: Some(2),
             resume_variables: Default::default(),
+            playbook_revision: None,
+            document_id: None,
+            browser_id: None,
+            approve_step: false,
+            resuming: false,
             created_at: 1000,
             resolved: false,
             resolved_at: None,
@@ -394,4 +399,69 @@ fn tsv_duplicate_headers_unclosed_quotes_and_path_hardening() {
     let secret_cfg = home.path().join("config.json");
     std::fs::write(&secret_cfg, b"{}").unwrap();
     assert!(assert_not_sensitive_location(&secret_cfg, home.path()).is_err());
+}
+
+#[test]
+fn duplicate_names_remain_unique_and_limits_never_discard_input() {
+    use agent_browser_bridge::automation::batch::{
+        parse_csv, parse_json_tabular, sanitize_batch_job,
+    };
+    let csv = parse_csv("a,a,a_2\nfirst,second,third").unwrap();
+    assert_eq!(
+        csv.columns
+            .iter()
+            .map(|c| csv.rows[0][c].as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    assert!(parse_csv("a,b\n1,2,3").is_err());
+    assert!(parse_csv(&format!("a\n{}", "가".repeat(1334))).is_err());
+    assert!(parse_csv(&"a,".repeat(101)).is_err());
+    let k = "A".repeat(121);
+    assert!(parse_json_tabular(&format!(r#"[{{"{k}X":1,"{k}Y":2}}]"#)).is_err());
+    assert!(parse_json_tabular(r#"[{"a":1,"a":2}]"#).is_err());
+    assert!(parse_json_tabular(&format!("[{{\"name\":\"{}\"}}]", "z".repeat(4001))).is_err());
+    let too_many = BatchJob {
+        name: "oversized".into(),
+        playbook_id: "pb".into(),
+        rows: vec![BatchRow::default(); 5001],
+        ..Default::default()
+    };
+    assert!(sanitize_batch_job(too_many, 1000).is_err());
+}
+
+#[test]
+fn exports_preserve_user_columns_named_like_metadata() {
+    let job = BatchJob {
+        columns: vec!["_rowIndex".into(), "_error".into()],
+        rows: vec![BatchRow {
+            status: BatchRowStatus::Failed,
+            values: BTreeMap::from([
+                ("_rowIndex".into(), "real index".into()),
+                ("_error".into(), "real error".into()),
+            ]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let csv = export_failed_rows_csv(&job);
+    assert!(csv.contains("real index,real error"));
+}
+
+#[test]
+fn oversized_playbooks_must_not_claim_their_last_step_was_saved() {
+    use agent_browser_bridge::automation::playbook::{Playbook, PlaybookStep, sanitize_playbook};
+    let pb = Playbook {
+        id: "long".into(),
+        name: "long".into(),
+        steps: vec![
+            PlaybookStep {
+                tool: "snapshot".into(),
+                ..Default::default()
+            };
+            101
+        ],
+        ..Default::default()
+    };
+    assert!(sanitize_playbook(pb, 1000).is_err());
 }

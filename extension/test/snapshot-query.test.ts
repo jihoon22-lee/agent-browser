@@ -177,3 +177,39 @@ it("reuses a container's style without retaining a style for every row in a nati
   expect(rows.slice(2).every(row => read.mock.calls.filter(([el]) => el === row).length === 1)).toBe(true);
   expect(rows.slice(2).filter(row => cache.style.has(row))).toHaveLength(0);
 });
+
+it("avoids per-button rendered text reads for a proven miss on plain visible rows", () => {
+  document.body.innerHTML = "<main>" + "<div><span>Record</span><button>Action</button></div>".repeat(40)
+    + '<button aria-label="Ticket">Other</button><button value="Ticket">Save</button></main>';
+  for (const el of document.querySelectorAll("*")) el.checkVisibility = () => true;
+  const read = vi.fn(() => "Action");
+  for (const button of document.querySelectorAll("div button")) {
+    Object.defineProperty(button, "innerText", { get: read });
+  }
+  // Emulate Chrome's single native innerText read on the body. jsdom otherwise
+  // implements no innerText and forces the fallback walk over every button.
+  Object.defineProperty(document.body, "innerText", { value: document.body.textContent, configurable: true });
+  try {
+    const result = takeSnapshot({ ...opts, checkLayout: true, query: "ticket" });
+    expect(result.elements.map(e => e.name)).toEqual(["Ticket", "Save"]);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    Reflect.deleteProperty(document.body, "innerText");
+  }
+});
+
+it("uses the page's rendered text and real labels when looking for simple buttons", () => {
+  document.body.innerHTML = '<label>승인 번호 <button>OK</button></label><button>Continue</button>';
+  for (const el of document.querySelectorAll("*")) el.checkVisibility = () => true;
+  expect(takeSnapshot({ ...opts, checkLayout: true, query: "승인 번호" }).elements).toHaveLength(1);
+  document.body.innerHTML = "<button>item</button>";
+  const button = document.querySelector("button")!;
+  button.checkVisibility = () => true;
+  Object.defineProperty(document.body, "innerText", { value: "ＩＴＥＭ", configurable: true });
+  Object.defineProperty(button, "innerText", { value: "ＩＴＥＭ" });
+  try {
+    expect(takeSnapshot({ ...opts, checkLayout: true, query: "ＩＴＥＭ" }).elements).toHaveLength(1);
+  } finally {
+    Reflect.deleteProperty(document.body, "innerText");
+  }
+});

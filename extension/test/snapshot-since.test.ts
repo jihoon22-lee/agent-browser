@@ -231,3 +231,23 @@ it("does not suppress shadow text from a noninteractive host or expose a hidden 
   expect(page.text.content).not.toContain("Secret shadow");
   expect(page.elements).toHaveLength(0);
 });
+
+it("retains direct ref owners without a transitive chain of expired tables", async () => {
+  const { tableOfRef } = await import("../src/content/refs");
+  document.body.innerHTML = "<button>A</button><button>B</button>";
+  const buttons = document.querySelectorAll("button");
+  let page = snap();
+  const initial = page.elements[0]!.ref;
+  for (let i = 0; i < 80; i++) {
+    const el = buttons[i%2]!;
+    el.setAttribute("aria-pressed", el.getAttribute("aria-pressed") === "true" ? "false" : "true");
+    const previous = page;
+    page = snap({since: previous.snapshotId});
+    expect(page.diff?.unchanged).toBe(1);
+    if (i > 0) expect(resolveRef(previous.elements[0]!.ref)).toBe(buttons[(i+1)%2]);
+  }
+  const retained = new Set([tableOfRef(page.elements[0]!.ref)!]);
+  for (const t of retained) for (const owner of t.carried) retained.add(owner);
+  expect(retained.size).toBeLessThanOrEqual(22);
+  expect(()=>resolveRef(initial)).toThrow();
+});

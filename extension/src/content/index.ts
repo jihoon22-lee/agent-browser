@@ -51,7 +51,7 @@ if (!window.__agentBrowserContent) {
         });
         sendResponse({ ok: true, signal });
       } catch {
-        sendResponse({ ok: true, signal: null });
+        sendResponse({ ok: false });
       }
       return;
     }

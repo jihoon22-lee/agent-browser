@@ -7,6 +7,7 @@
     "lint": "biome lint src test",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage --coverage.provider=v8 --coverage.reporter=text-summary --coverage.reporter=json-summary",
+    "test:automation": "vitest run --coverage --config vitest.automation.config.ts",
     "test:stress": "vitest run --config vitest.stress.config.ts"
   },
   "dependencies": {

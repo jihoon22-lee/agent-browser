@@ -7,10 +7,11 @@ export function NotificationsPermission() {
   const [message, setMessage] = useState("");
 
   useEffect(() => {
-    if (!chrome.permissions) return;
+    const permissions = chrome.permissions;
+    if (!permissions) return;
     let live = true;
     const refresh = () => {
-      void chrome.permissions
+      void permissions
         .contains({ permissions: ["notifications"] })
         .then(value => {
           if (live) setGranted(value);
@@ -18,12 +19,12 @@ export function NotificationsPermission() {
         .catch(() => {});
     };
     refresh();
-    chrome.permissions.onAdded.addListener(refresh);
-    chrome.permissions.onRemoved.addListener(refresh);
+    permissions.onAdded.addListener(refresh);
+    permissions.onRemoved.addListener(refresh);
     return () => {
       live = false;
-      chrome.permissions.onAdded.removeListener(refresh);
-      chrome.permissions.onRemoved.removeListener(refresh);
+      permissions.onAdded.removeListener(refresh);
+      permissions.onRemoved.removeListener(refresh);
     };
   }, []);
 

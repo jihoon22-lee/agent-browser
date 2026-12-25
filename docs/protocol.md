@@ -91,6 +91,18 @@ MCP 연결은 동일한 토큰으로 인증했더라도 프로필과 런타임 �
 
 `browser.use {clientId}`의 성공 결과는 `{selected, persisted}`다. 선택은 바로 적용되며, 설정 파일에 저장하지 못하면 `persisted:false`와 사유 `persistError`를 함께 돌려준다. 이 경우 선택은 Bridge를 다시 시작하면 사라진다.
 
+## 확장 전용 자동화 관리 요청 (0.12.2)
+
+확장 내부 페이지의 관리 요청에 적용한다. 브라우저 MCP 도구 목록은 유지한다. 요약이나 페이지 인수를 생략하면 기존 전체 응답을 돌려준다.
+
+- `batch.list`·`batch.create`·`batch.control`의 `summary: true`는 행과 원본 열을 제외하고 `total`, `succeeded`, `failed`, `paused`, `needsReview`, `currentRow`, `revision` 등을 반환한다. `batch.get`의 0부터 시작하는 `offset`과 1~100 사이의 `limit`은 해당 구간의 행과 열 이름을 포함한다. 행의 `index`는 전체 배치 기준이다.
+- `batch.runNext`의 `delta: true`는 배치 요약, `done`, 진행된 행이 있으면 `rowIndex`와 `row`의 상태·시도 횟수·오류·감사 ID를 반환한다. 행의 `values`는 다시 보내지 않는다. 화면은 현재 표시 중인 배치 ID와 `revision`을 비교해 늦게 도착한 변경분을 버린다.
+- 실행 직전에 행의 `running`을 진행 파일에 기록하고 동기화한다. 브라우저가 입력 중단·복구 필요·대화상자 대기를 보고하면 플레이북과 감사에는 `execution_unknown`, 행에는 `needs_review`를 기록한다. 중단된 실행을 복구할 때 `needs_review`로 전환한다. `batch.control`의 `reviewSkip`·`reviewRetry`는 `rowIndex`에 지정한 행 하나에만 적용한다. `retryFailed`는 `failed`만 대상으로 한다. `cancelled`는 종료 상태다.
+- `handoff.resume`은 저장된 인계 `id`로 요청한다. 실행 전에 재개 상태를 저장하고 확인한 브라우저·탭·플레이북 버전 및 승인 문서를 점검한다. 배치 인계는 해당 행에서 대기 중인 인계 ID도 확인한다. `handoff.resolve`의 `review: true`는 추가 브라우저 동작 없이 인계를 닫는다. 아직 실행 중인 인계는 닫을 수 없다.
+- `schedule.list`의 `includePlaybooks: true`는 플레이북 선택용 `choices`에 ID와 이름만 추가한다. 예약 상태 `dispatched`는 지시 전달, `partial_failure`는 후속 단계 실패, `execution_unknown`은 확인이 필요한 실행이다. 감시의 `watch.reportChange`는 기준 화면에서 파생한 `eventId`로 같은 변경 보고의 중복 실행을 막는다.
+- `inbox.list`의 `summary: true`는 미열람 항목 수 `unread`와 미해결 인계 수 `pending`을 반환한다. `audit.list`의 `summary: true`는 실행별 메타데이터와 `stepCount`만 반환한다. 단계와 썸네일은 `audit.get`에서 읽는다.
+- 페이지가 응답하지 않으면 확장은 오류 세부 정보에 `reason`과 `waitedMs`를 기록한다. 읽기와 이미 전달된 쓰기의 결과가 불확실한 경우를 구분하며, 후자는 자동 재시도하지 않는다.
+
 ## MCP 요청 취소
 
 MCP `notifications/cancelled`의 요청별 토큰은 mutex 대기·연결·전송·응답 대기를 중단한다.

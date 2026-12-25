@@ -1117,7 +1117,8 @@ describe('a page that stops answering', () => {
     stuck(w, 'snapshot');
     const outcome = await settle(h(request('browser.snapshot', {})));
     await vi.advanceTimersByTimeAsync(12_000);
-    expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive' } });
+    expect(outcome().error).toMatchObject({ code: 'TIMEOUT', retry: 'safe', details: { reason: 'page-unresponsive', waitedMs: 10000 } });
+    expect(outcome().error.message).toContain("rendering");
   });
   it('does not cut a request short of its own wait budget', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());

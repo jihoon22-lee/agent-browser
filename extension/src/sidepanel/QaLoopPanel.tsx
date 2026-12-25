@@ -13,6 +13,7 @@ export type DebugSummary = {
   url?: string;
   attached: boolean;
   recordingSince: string | null;
+  complete?: boolean;
   errors: Array<{ level: string; text: string; at: string; url?: string; line?: number }>;
   failedRequests: Array<{ method: string; url: string; status: number | "failed" | "pending"; type: string }>;
   totalConsole: number;
@@ -141,7 +142,12 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
 
   const runQaLoop = async () => {
     if (running) return;
+    setQaResult(null);
     const selectedPb = playbookId ? playbooks.find(p => p.id === playbookId) : undefined;
+    if (playbookId && !selectedPb) {
+      setError("선택한 플레이북이 변경됐습니다. 다시 선택하세요.");
+      return;
+    }
     if (selectedPb && missingRequiredVariables(selectedPb).length > 0) {
       setError(`선택한 플레이북 '${selectedPb.name}'에 필수/민감 변수가 있어 플레이북 탭에서 직접 실행해야 합니다.`);
       return;
@@ -153,6 +159,7 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
       const cap = await chrome.runtime.sendMessage({ kind: "qa-before-reload" });
       if (!cap?.ok) throw new Error(cap?.error?.message ?? "QA 새로고침·캡처에 실패했습니다.");
       const data = cap.result as DebugSummary & { beforeImg: string; sinceMs?: number };
+      if (!data?.tabId) throw new Error("QA 대상 탭을 확인할 수 없습니다.");
       let playbookSummary: string | undefined;
       let pbOk = true;
       // Step 2: Run verification playbook (if selected) BEFORE taking after-image.
@@ -160,7 +167,7 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
         const replay = await callAutomationBridge<ReplayOutcome>("playbook.run", {
           playbookId,
           unattended: false,
-          ...(data.tabId ? { tabId: data.tabId } : {}),
+          tabId: data.tabId,
           variables: {},
         });
         playbookSummary = replay.summary;
@@ -170,11 +177,16 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
       const afterRes = await chrome.runtime
         .sendMessage({ kind: "qa-after-capture", tabId: data.tabId, sinceMs: data.sinceMs })
         .catch(() => null);
-      const finalSum = (afterRes?.ok ? afterRes.result : data) as DebugSummary & { afterImg?: string };
+      if (!afterRes?.ok) throw new Error(afterRes?.error?.message ?? "QA 후속 수집에 실패했습니다.");
+      const finalSum = afterRes.result as DebugSummary & { afterImg?: string };
+      if (!finalSum || finalSum.tabId !== data.tabId || !Array.isArray(finalSum.errors) || !Array.isArray(finalSum.failedRequests)) {
+        throw new Error("같은 탭의 QA 결과를 확인할 수 없습니다.");
+      }
+      if (finalSum.complete === false) throw new Error("기록이 일부 누락되어 QA 결과를 확인할 수 없습니다. 다시 검증하세요.");
       setSummary(finalSum);
       const errors = finalSum.errors ?? [];
       const failedRequests = finalSum.failedRequests ?? [];
-      const attached = finalSum.attached === true;
+      const attached = data.attached === true && finalSum.attached === true;
       setQaResult({
         title: finalSum.title || data.title || "현재 탭",
         url: finalSum.url || data.url || "",
@@ -220,7 +232,7 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
       <div className="auto-form-stack">
         <label>
           새로고침 후 재실행할 검증 플레이북 (선택)
-          <select value={playbookId} onChange={e => setPlaybookId(e.target.value)}>
+          <select disabled={running} value={playbookId} onChange={e => setPlaybookId(e.target.value)}>
             <option value="">플레이북 없이 새로고침 + 에러 0건 확인만</option>
             {playbooks.map(pb => (
               <option key={pb.id} value={pb.id}>{pb.name}</option>

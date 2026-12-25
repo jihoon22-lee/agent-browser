@@ -63,6 +63,7 @@ jobs:
       - name: Build extension and check E2E types
         run: |
           pnpm --filter agent-browser-extension build
+          node scripts/check-extension-size.mjs
           pnpm --filter agent-browser-e2e check
       - name: Upload Linux build artifacts for E2E shards
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -116,6 +117,7 @@ jobs:
         run: |
           pnpm --filter agent-browser-extension lint
           pnpm --filter agent-browser-extension test
+          pnpm --filter agent-browser-extension test:automation
           pnpm --filter agent-browser-extension test:stress
       - name: Load the real OpenCode integration test adapters without Vite
         run: |
