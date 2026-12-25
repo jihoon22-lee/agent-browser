@@ -286,7 +286,7 @@ test("A122 live recording preserves first steps and reports overflow, QA runs on
   await page.bringToFront();
   const tabId = await world.tabId(page);
   const send = (kind: string, extras: Record<string, unknown> = {}) => world.adminPage.evaluate(
-    msg => chrome.runtime.sendMessage(msg), { kind, tabId, ...extras });
+    msg => (globalThis as any).chrome.runtime.sendMessage(msg), { kind, tabId, ...extras });
   expect((await send("recorder-start")).ok).toBe(true);
   await page.evaluate(() => {
     const button = document.createElement("button");
