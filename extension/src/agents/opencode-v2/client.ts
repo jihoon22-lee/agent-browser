@@ -267,9 +267,6 @@ export class OpenCodeV2Adapter implements AgentClient {
     return {
       automation: has("/api/experimental/automation"),
       fsWrite: has("/api/experimental/fs/write"),
-      contextUsage:
-        has("/api/experimental/session/{sessionID}/context/usage") ||
-        has("/api/session/{sessionID}/context/usage"),
     };
   }
 

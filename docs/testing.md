@@ -5,6 +5,12 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.13.0 연속 버전 호환성 프로브 및 문서 드리프트 검사
+
+- `scripts/compat-probe.mjs`는 임의 로컬 실행 파일(`--executable`) 또는 공식 GitHub Release 바이너리(`--download <tag>` / `--latest`, SHA-256 검증)를 격리된 임시 `HOME`/`XDG_*`에서 LLM 호출 없이 실행해 OpenAPI·Pi RPC·OMP ACP 필수 계약과 선택 기능을 실측하고 `protocol/compatibility.json` 대비 차이를 출력한다.
+- `node scripts/generate-compatibility-doc.mjs --check`와 `node scripts/ci-checks.mjs`는 `protocol/compatibility.json`의 스키마 일관성과 자동 생성된 `docs/compatibility.md`의 동기화 상태를 검사한다.
+- `.github/workflows/upstream-compat.yml`은 주 1회(또는 수동 `workflow_dispatch`) `ubuntu-24.04`와 `windows-2022`에서 OpenCode·Pi·OMP 최신 릴리스 비모델 프로브를 실행하고, 변경·신규 마이너 라인·계약 깨짐이 감지되면 `scripts/upstream-compat-report.mjs`로 하네스별 단일 추적 GitHub Issue를 갱신한다.
+
 ## v0.12.2 자동화와 장시간 검사
 
 - `pnpm --filter agent-browser-extension test:automation`은 자동화 패널·녹화·감시·알림·배치·감사 등 12개 모듈을 대상으로 V8 라인 90%, 분기 80%, 함수 90% 기준을 검사한다. 전체 확장 커버리지는 별도다. 확장 빌드 뒤 `node scripts/check-extension-size.mjs`로 초기 패널의 정적 JavaScript 의존성 750,000바이트와 카드 라이브러리 지연 로딩을 확인한다.

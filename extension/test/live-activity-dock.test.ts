@@ -182,7 +182,7 @@ describe("LiveActivityDock", () => {
           messages,
           sessionStatus: { type: "busy" },
           operation: null,
-          todos: [{ content: "v1 전용 할 일", status: "pending" }],
+          todos: [],
           inbox,
           jobs,
           onBackground,
@@ -197,7 +197,7 @@ describe("LiveActivityDock", () => {
     expect(host.textContent).toContain("60%");
     expect(host.textContent).toContain("3/5 단계 진행 중");
     expect(host.textContent).toContain("첫 토큰 250ms");
-    expect(host.textContent).not.toContain("v1 전용 할 일");
+    expect(host.querySelector(".live-todos")).toBeNull();
     expect(host.textContent).toContain("대기 중인 지시 1건");
     expect(host.textContent).toContain("백그라운드 작업 2건");
 

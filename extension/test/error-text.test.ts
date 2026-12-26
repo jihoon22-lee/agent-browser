@@ -5,7 +5,8 @@ import { bridgeUnavailable, friendlyError } from "../src/sidepanel/error-text";
 // Each sample is the exact text the Bridge or the extension produces; if a source string changes, the mapping must follow.
 const samples: Array<[string, string, string]> = [
   ["../bridge/src/runtime/agent/mod.rs", "Harness version check failed. Check the executable and working directory.", "실행 파일과 작업 폴더"],
-  ["../bridge/src/runtime/agent/mod.rs", "Unsupported harness version. Use Pi 1.10.0 or OMP 19.8.0.", "하네스 버전"],
+  ["../bridge/src/runtime/agent/run.rs", "OMP must support ACP v1 and session/load", "하네스 버전"],
+  ["../bridge/src/runtime/http.rs", "OpenCode v1 is no longer supported. Upgrade to OpenCode v2.2 or newer.", "OpenCode v1은 지원이 종료되었습니다"],
   ["../bridge/src/runtime/agent/run.rs", "No configured models available in this harness", "모델과 인증"],
   ["../bridge/src/runtime/agent/run.rs", "Stale harness connection. Reconnect before continuing.", "다시 연결"],
   ["../bridge/src/runtime/agent/run.rs", "The session's browser MCP connection has closed. Reconnect.", "브라우저 도구"],
@@ -85,8 +86,8 @@ it("explains a start failure by its last check when that cause is known", () => 
   const mcp = base + " Last check: OpenCode HTTP is available but browser MCP is not connected; inspect WSL interop and the Bridge executable.";
   expect(friendlyError(mcp).text).toContain("브라우저 MCP가 연결되지 않았습니다");
   expect(friendlyError(mcp).original).toBe(mcp);
-  expect(friendlyError(base + " Last check: Only OpenCode v1 is supported.").text).toContain("OpenCode v1 API를 찾지 못했습니다");
-  expect(friendlyError(base + " Last check: Only OpenCode v1 and v2 are supported.").text).toContain("OpenCode API(v1/v2)");
+  expect(friendlyError(base + " Last check: OpenCode v1 is no longer supported. Upgrade to OpenCode v2.2 or newer.").text).toContain("OpenCode v1은 지원이 종료되었습니다");
+  expect(friendlyError(base + " Last check: Only OpenCode v2 or newer is supported.").text).toContain("OpenCode v2+ API를 찾지 못했습니다");
   const other = base + " Last check: OpenCode reported a state this version does not know.";
   expect(friendlyError(other).text).toContain("60초 안에 준비되지 않았습니다");
   expect(friendlyError(other).original).toBe(other);

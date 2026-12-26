@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
+하네스 버전 지원을 특정 스냅샷 고정에서 **런타임 프로토콜 계약 프로브 기반 연속 지원**으로 전환하고, 현재 하네스·버전별 사용 가능한 기능과 버전 변경 이력을 제품 UI·진단·문서에서 한눈에 확인할 수 있도록 통합했습니다. 이번 릴리스부터 **OpenCode v1 지원은 종료**됩니다. 확장 권한과 기본 설치 경로는 그대로입니다.
+
+- **Breaking — OpenCode v1 지원 종료**:
+  - OpenCode v1(`1.18~1.19`) 어댑터·런타임 분기·문서를 제거하고, OpenCode `1.x` 실행 파일이나 외부 서버 감지 시 v2.2 이상으로 업그레이드하도록 명확히 차단합니다.
+  - 기존 `runtime.json`의 v1 기록 역직렬화와 설치 관리자의 기존 `mcp.browser` → `mcp.servers.browser` 설정 자동 이전 경로는 기존 사용자 업데이트 보호를 위해 유지합니다.
+- **공식 기준선 및 런타임 계약 프로브 기반 연속 버전 지원**:
+  - 공식 지원 기준선을 **OpenCode v2.2+**, **Pi 1.8+**, **OMP 19.8+**로 정의하고, 대표 릴리스 16개 바이너리(OpenCode `2.2.7`·`2.3.0`·`2.3.1`·`2.3.2`·`2.4.0`·`2.4.6`·`2.5.1`·`2.6.7`, Pi `1.8.0`~`1.12.0`, OMP `19.8.0`·`19.8.11`·`19.8.14`)를 LLM 호출 없이 격리 실측했습니다.
+  - 필수 계약(OpenAPI · Pi RPC · OMP ACP)을 런타임에 프로브해 4상태 판정 — **검증됨(`verified`)**, **호환 · 미검증(`compatible`)**, **지원 종료 구버전(`legacy`)**, **미지원(`incompatible`)** — 으로 분류합니다. 기준선 이후 신규 마이너·메이저 버전도 필수 계약을 충족하면 즉시 호환 동작합니다.
+  - Bridge가 OpenCode v2 선택 기능(`automation`, `fsWrite`, `contextUsage`, `codeMode`, `mcpElicitation` 포함)과 Pi(`registerMcpServer`·RPC)·OMP(ACP `initialize`/`loadSession`/`configOptions`)를 단일 통합 프로브해 `runtime.ensure`, `runtime.status`, `doctor.run` (`doctor --json`)에 동일한 `compatibility` 리포트를 반환합니다.
+- **사이드 패널·확장 설정·진단 호환성 가시화**:
+  - 사이드 패널 기본 작업 화면은 지원 기능만 깔끔하게 유지하면서, 상단 연결 상태 옆에 4상태 호환성 배지(`검증됨`/`호환`/`구버전`/`미지원`)를 추가했습니다. 배지를 누르면 19개 전체 기능의 지원 상태·미지원 사유·버전 변경 이력과 접기식 API/RPC/ACP 세부 계약 드로어가 열립니다.
+  - 확장 설정(프로필별 확인 결과 및 하네스 간 비교표)과 연결 진단(`DoctorChecks`의 `버전 호환성` 항목)에서도 동일한 기능표·사유·세부 계약을 확인할 수 있습니다.
+- **단일 원천(SSOT)·자동 생성 문서·로컬 프로브 CLI·주간 업스트림 CI 추적**:
+  - `protocol/compatibility.json`을 Bridge(Rust)·Extension(TypeScript)·문서 생성기가 공유하는 단일 원천으로 구축했습니다.
+  - `scripts/generate-compatibility-doc.mjs`가 자동 생성하는 [하네스 호환성 매트릭스](docs/compatibility.md)를 Windows 배포 ZIP에 포함하고, `scripts/ci-checks.mjs`에서 문서 드리프트를 자동 검사합니다.
+  - 로컬 격리 실측 CLI(`scripts/compat-probe.mjs`)와 주 1회 Linux/Windows 양쪽 최신 릴리스 자동 프로브 워크플로(`.github/workflows/upstream-compat.yml`)를 추가했습니다.
+
 ## [0.12.2] - 2026-12-25
 
 자동화가 같은 동작을 반복하거나 잘못된 대상을 선택하는 문제를 고치고, 대형 페이지·배치·카드 갱신에서 반복하던 처리를 줄였습니다. 확장 권한과 기본 설치 경로는 그대로입니다.

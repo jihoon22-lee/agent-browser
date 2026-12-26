@@ -17,6 +17,7 @@ Windows Chrome에서 **OpenCode, Pi, OMP**에 작업을 맡기고 사이드 패�
 |---|---|
 | 설치 위치, Chrome 연결, 업데이트·제거 | [설치 안내](README-install.md) |
 | 첫 작업, 세션·모델, 첨부·질문·권한·중단·내보내기 | [사용 안내](docs/user-guide.md) |
+| 하네스별 공식 기준선·지원 기능·버전 변경 이력 | [호환성 매트릭스](docs/compatibility.md) |
 | 연결/실행/모델 오류와 진단 | [문제 해결](docs/troubleshooting.md) |
 | 버전별 변경과 제한 | [CHANGELOG](CHANGELOG.md) |
 | 저장·전송되는 데이터와 보안 신고 | [보안 안내](SECURITY.md) |
@@ -24,7 +25,7 @@ Windows Chrome에서 **OpenCode, Pi, OMP**에 작업을 맡기고 사이드 패�
 
 ## 지원 범위
 
-- Windows x64 Bridge와 Chrome MV3 확장. OpenCode v2(2.4+), Pi 1.10.0(RPC), OMP 19.8.0(ACP)을 주력으로 지원합니다. OpenCode v1(1.18~1.19)과 기존 프로필은 유지합니다. 외부 서버와 CLI 연결은 OpenCode 전용입니다.
+- Windows x64 Bridge와 Chrome MV3 확장. 공식 기준선 **OpenCode v2.2+**, **Pi 1.8+**, **OMP 19.8+** 및 런타임 프로토콜 계약 프로브 기반 연속 버전 지원을 제공합니다(OpenCode v1은 v0.13.0에서 지원 종료). 외부 서버와 CLI 연결은 OpenCode v2 전용입니다.
 - 탭·페이지 읽기/조작, 작업 탭 고정, 중단과 타임라인, Windows/WSL 자동 실행.
 - ARIA 선택 항목 조작, 가린 창의 닫기 후보 안내, 새 문구·요소·필드 상태로 완료 확인 및 중단된 작업의 수동 재개.
 - 선택 요소로 커맨드·스킬 초안 작성, 여러 탭의 표를 CSV·Markdown으로 저장, 집계한 진단 정보 내보내기.
@@ -34,7 +35,7 @@ Windows Chrome에서 **OpenCode, Pi, OMP**에 작업을 맡기고 사이드 패�
 
 현재는 시험 배포입니다. 결정적 브라우저·API·설치 검증과 실제 모델 판단은 구분합니다.
 실제 모델 작업 수행과 배포 대상 환경은 사용자 검증 대상으로 남아 있습니다. 닫힌 Shadow DOM·canvas 내부의 DOM 탐색, OS 대화상자, 대화형 터미널은 지원하지 않습니다. 이미지와 실제 도구 호출을 확인한 OpenCode·Pi에서는 조건부로 좌표 입력이 가능합니다.
-세부 호환성은 [Pi·OMP 지원표](docs/harness-compatibility.md)와 [OpenCode v2 지원표](docs/opencode-v2-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
+세부 호환성은 [하네스 호환성 매트릭스](docs/compatibility.md)(자동 생성 전체표), [OpenCode v2 심층 노트](docs/opencode-v2-compatibility.md), [Pi·OMP 심층 노트](docs/harness-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
 
 ## 개발·검증·배포
 

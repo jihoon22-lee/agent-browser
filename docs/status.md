@@ -2,6 +2,29 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.13.0 — 연속 버전 지원·호환성 가시화·OpenCode v1 제거 (진행 중, 2026-12-26)
+
+기준선은 `main` `943b7a9`와 v0.12.2 게시본이다. [계획 원장](plans/0130.md), [하네스 호환성 매트릭스](compatibility.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
+
+### 로컬 검증 (2026-12-26)
+
+- **대표 업스트림 바이너리 16종 격리 실측 (`scripts/compat-probe.mjs`, LLM 호출 0회, SHA-256 검증):**
+  - OpenCode `2.2.7`, `2.3.0`, `2.3.1`, `2.3.2`, `2.4.0`, `2.4.6`, `2.5.1`, `2.6.7`(로컬) — `/api/experimental/automation`은 `2.3.1`부터, `/api/experimental/session/{sessionID}/context/usage`는 `2.4.6`부터 도입됨을 실측 확인.
+  - Pi `1.8.0`, `1.9.1`, `1.10.0`, `1.11.0`(로컬), `1.12.0` — 전 버전 `pi.registerMcpServer` 및 필수 RPC 통과(확장 API 34→36개).
+  - OMP `19.8.0`, `19.8.11`(로컬), `19.8.14` — 전 버전 ACP v1(`protocolVersion=1`, `loadSession=true`, `configOptions`) 통과.
+  - 16개 실측 결과 모두 `protocol/compatibility.json` 대비 차이 0건.
+- **Linux 단위·빌드·계약·린트:**
+  - Rust: `cargo test --offline --locked -p agent-browser-bridge` (단위 365건 + 통합 전체 통과), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build` 통과.
+  - Extension: `tsc --noEmit` + Vite + content 빌드, `check-extension-size.mjs` (초기 JS 697,114B ≤ 750,000B), `pnpm --filter agent-browser-e2e check`, Biome 린트 318파일, Vitest 138파일 1,766건, `test:automation`, `test:stress`, Vite 없는 직접 TS 로드 3건 통과.
+  - Node·Python·문서·워크플로: `ci-checks.test.mjs`·`compat-probe.test.mjs`·`upstream-compat-report.test.mjs` 및 합성 회귀 합계 195건, `package_release_test.py` 4건, `ci-checks.mjs`(문서 링크 39파일, 패키지 문서 7건/22목록, `docs/compatibility.md` 드리프트 0건), `actionlint` 1.7.12(2개 워크플로 오류 0건), `git diff --check` 통과.
+- **Linux Chromium Playwright E2E:** 전체 실행 392건 중 382건 통과·9건 선택 권한 스킵·1건(W11) 첫 실행 포커스 타임아웃 후 W11 단독 3회 반복 통과(활성 383건 확인). T04(320px/440px 헤더 핏), T10(호환성 배지·드로어 320px/440px 핏), W07(12테마 WCAG AA 대비), W15(짧은 패널), W17(설정 진단) 포함.
+- **실제 Windows x64 검증 (`cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc`):**
+  - `scripts/build-release.ps1 -SkipBuild`로 `agent-browser-0.13.0-windows-x64.zip`(`docs/compatibility.md` 포함) 생성 및 `browser-bridge.exe --version`(`browser-bridge 0.13.0`) 확인.
+  - Windows PowerShell 5.1 회귀 통과: `jsonc.tests.ps1`(소유 v1→v2 이전 포함), `diagnostics.tests.ps1`, `harness-profiles.tests.ps1`, `package.tests.ps1`(패키지 허용 목록·문서 링크·재현 ZIP·`-File` 설치/재설치/진단/제거).
+  - Windows 네이티브 C# 설치기·GUI 회귀 통과: `NativeCoreTests`, `ManagedPathTests`(관리 경로·권한 변경 거부 폴더), `SetupDisplayTests`(10·12.5·15·20pt `PrintWindow` PNG 육안 확인 — 설치 위치·실행 환경·고급 설정 한글 표시·잘림·겹침 없음), `SetupFlowTests`(36/36).
+  - WSL→Windows `interop-check.mjs`: 호스트 WSL2 `UtilAcceptVsock:273: accept4 failed 110` 간헐 타임아웃으로 두 차례 분할 실행해 `standard-path`와 `korean-space-path` 각각 `windows-breakaway` 통과.
+  - 미검증(로컬): Windows Chrome E2E(`windows-run.ts`는 GitHub Actions `windows-2022` PR/main CI에서 실행), 실제 LLM 호출, 운영 Chrome 프로필 조작.
+
 ## v0.12.2 — 게시 및 이 PC 운영 배포 완료 (2026-12-25)
 
 [PR #108](https://github.com/jihoon22-lee/agent-browser/pull/108)을 [main be213fa](https://github.com/jihoon22-lee/agent-browser/commit/be213fa099c6afe4580962917800aec95024af96)에 병합했다. [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51695339613)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51697634052)가 모두 13개 작업을 통과했다. PR 검증 트리와 병합 트리가 일치했다. 두 Windows 빌드의 매니페스트 대상 50개 중 두 실행 파일만 해시가 달랐고 배포에는 main 산출물을 사용했다. 이 커밋에 주석 태그 `v0.12.2`를 붙여 한국 시각 2026-12-25 10:12:26에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.12.2)로 게시했다.

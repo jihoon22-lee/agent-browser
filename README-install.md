@@ -1,6 +1,6 @@
 # AgentBrowser 설치와 첫 연결
 
-Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. **OpenCode v2(2.4+), Pi(1.10.0), OMP(19.8.0)** 중 하나를 준비하고 해당 CLI에서 모델과 인증을 확인하세요. 기존 OpenCode v1(1.18~1.19)도 계속 사용할 수 있습니다. 설치 관리자는 하네스나 모델, WSL을 내려받지 않습니다. AgentBrowser 자체 설치에는 관리자 권한이나 개발 도구가 필요하지 않습니다.
+Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. **OpenCode v2(2.2+), Pi(1.8+), OMP(19.8+)** 중 하나를 준비하고 해당 CLI에서 모델과 인증을 확인하세요. **OpenCode v1(1.18~1.19)은 v0.13.0부터 지원이 종료**되었으므로 OpenCode v2.2 이상으로 업그레이드해야 합니다. 하네스·버전별 지원 기능은 [호환성 매트릭스](docs/compatibility.md)에서 확인할 수 있습니다. 설치 관리자는 하네스나 모델, WSL을 내려받지 않습니다. AgentBrowser 자체 설치에는 관리자 권한이나 개발 도구가 필요하지 않습니다.
 
 처음 설치할 때는 **ZIP 검증 → 설치 → Chrome 확장 로드 → 페어링 → 실행 환경 선택 → 첫 작업** 순서로 진행합니다. 이미 설치했다면 [업데이트](#4-업데이트)부터 확인하세요. 실제 작업은 [사용 안내](docs/user-guide.md), 오류 코드는 [문제 해결](docs/troubleshooting.md)에 있습니다.
 
@@ -9,7 +9,7 @@ Windows x64용 Chrome 확장과 Browser Bridge를 설치합니다. **OpenCode v2
 [공식 Releases](https://github.com/jihoon22-lee/agent-browser/releases)에서 같은 버전의 ZIP과 `SHA256SUMS`를 각각 받습니다. **압축을 풀거나 실행하기 전에** ZIP의 SHA256을 별도로 받은 체크섬의 해당 ZIP 행 또는 GitHub 자산의 SHA256 digest와 비교합니다.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-0.12.2-windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-0.13.0-windows-x64.zip
 ```
 
 다르면 공식 릴리스에서 다시 받습니다. 현재 exe에는 Authenticode 서명이 없습니다. ZIP 안의 `package-manifest.json`은 파일 누락·변경 확인용이며 다운로드 출처를 증명하지 않습니다.
@@ -48,7 +48,7 @@ ZIP 전체를 **설치 대상과 다른 임시 폴더**에 풀고 `AgentBrowser-
 |---|---|---|
 | Windows | 선택한 하네스의 exe·cmd·bat와 Windows 작업 폴더 | Bridge가 관리 |
 | WSL | 배포판 이름, 해당 Linux 실행 파일·작업 폴더 | Bridge가 해당 프로필만 관리 |
-| 외부 서버 | OpenCode v1·v2 주소·인증정보·작업 폴더(확장 옵션에서만) | 기존 서버 관리자 |
+| 외부 서버 | OpenCode v2 주소·인증정보·작업 폴더(확장 옵션에서만) | 기존 서버 관리자 |
 
 WSL 경로는 해당 배포판 기준으로 입력합니다. Windows에 설치된 하네스를 사용할 때는 Windows를 선택합니다. Windows 사용자에게 WSL 설치를 요구하지 않습니다. 다른 WSL 작업을 멈추거나 배포판 전체를 재시작할 필요도 없습니다.
 
@@ -64,13 +64,13 @@ WSL 경로는 해당 배포판 기준으로 입력합니다. Windows에 설치�
 
 또는 대상 URL을 지정해 새 탭에서 시작할 수 있습니다. Chrome 새 탭 화면에 있어도 새 HTTP(S) 탭 생성은 가능합니다. 모델이 도구를 쓰는지, 선택한 페이지가 맞는지 결과를 확인합니다. API 연결·진단 성공은 실제 모델의 작업 성공을 보장하지 않습니다.
 
-일반 OpenCode CLI에서도 같은 브라우저 도구를 쓰려면 GUI의 **고급 설정 → 일반 CLI에도 browser MCP 등록**에서 실제 Windows/WSL 설정 파일을 추가합니다. v1은 `mcp.browser`, v2는 `mcp.servers.browser`에 등록합니다. PowerShell에서 기존 소유 항목을 v2로 옮기거나 v2 설정을 새로 만들 때는 `-OpenCodeConfig`와 `-V2`를 함께 지정하세요. 기존 설정의 백업은 설치 폴더의 `data/settings-backups`에 저장됩니다. 다른 설치가 소유한 항목은 덮어쓰지 않습니다. 등록 후 직접 고치거나 지운 항목은 업데이트·제거가 그대로 두고 결과에 "건너뜀"으로 표시합니다. 모델·provider·다른 MCP·JSONC 주석을 보존하며 변경 전 백업을 만듭니다. 여러 설정 파일을 등록한 설치는 GUI로 유지·제거합니다.
+일반 OpenCode CLI에서도 같은 브라우저 도구를 쓰려면 GUI의 **고급 설정 → 일반 CLI에도 browser MCP 등록**에서 실제 Windows/WSL 설정 파일을 추가합니다. OpenCode v2의 `mcp.servers.browser`에 등록하며, 이전 설치의 `mcp.browser` 항목이 남아 있으면 업데이트 시 자동으로 `mcp.servers.browser`로 이전합니다. PowerShell에서 기존 소유 항목을 v2로 옮기거나 v2 설정을 새로 만들 때는 `-OpenCodeConfig`와 `-V2`를 함께 지정하세요. 기존 설정의 백업은 설치 폴더의 `data/settings-backups`에 저장됩니다. 다른 설치가 소유한 항목은 덮어쓰지 않습니다. 등록 후 직접 고치거나 지운 항목은 업데이트·제거가 그대로 두고 결과에 "건너뜀"으로 표시합니다. 모델·provider·다른 MCP·JSONC 주석을 보존하며 변경 전 백업을 만듭니다. 여러 설정 파일을 등록한 설치는 GUI로 유지·제거합니다.
 
 ## 4. 업데이트
 
 자동 업데이트는 없습니다. 새 릴리스의 변경 기록과 체크섬을 확인한 뒤 다음 순서로 진행합니다.
 
-**0.12.2로 업데이트할 때** 실행 중인 배치를 일시정지하고 현재 행의 처리 결과를 확인하세요. 업데이트 후에는 Bridge와 확장의 버전이 모두 0.12.2인지 확인합니다. 이전 인계의 문서나 플레이북 버전을 확인할 수 없으면 **실행 없이 인계 종료**로 마치고, 배치 화면에서 해당 행을 검토하세요. 배치 폴더의 원본과 진행 파일은 함께 보존하세요.
+**0.13.0으로 업데이트할 때** OpenCode v1(1.x)은 더 이상 지원하지 않으므로 먼저 OpenCode를 v2.2 이상으로 업그레이드하세요(기존 일반 CLI의 `mcp.browser` 항목은 설치 관리자가 `mcp.servers.browser`로 안전하게 이전합니다). 업데이트 후 Bridge와 확장의 버전이 모두 0.13.0인지 확인하고, 사이드 패널 상단의 호환성 배지 또는 `diagnose.cmd`에서 현재 하네스 버전과 지원 기능을 확인하세요.
 
 1. 진행 중인 대화와 브라우저 작업을 마치거나 중단합니다. 웹페이지의 미저장 입력을 저장하고 패널의 미전송 초안도 보관합니다.
 2. 새 ZIP을 검증하고 **기존 설치와 다른 폴더**에 전체 압축 해제합니다. 실행 중인 exe나 `extension` 위에 직접 덮어쓰지 않습니다.
