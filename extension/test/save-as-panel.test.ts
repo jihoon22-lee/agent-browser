@@ -170,7 +170,7 @@ describe("save as command or skill", () => {
   });
 
   it("drops a preview still loading when the project switches, so the old folder's path is never shown under the new one", async () => {
-    for (const apiVersion of ["v1", "v2"] as const) {
+    for (const apiVersion of ["native", "v2"] as const) {
       const { api } = fakeApi();
       let release!: () => void;
       const gate = new Promise<void>(resolve => { release = resolve; });
@@ -228,16 +228,15 @@ describe("save as command or skill", () => {
     }
   });
 
-  it("v1 has no file-write API: path and content to copy, and the note that v1 lists new files only after a restart", async () => {
+  it("native harnesses have no file-write API and show path and content to copy", async () => {
     const { api } = fakeApi();
-    const v1 = { getCommands: api.getCommands, getSkills: api.getSkills } as unknown as AgentClient;
-    render(props(v1, { apiVersion: "v1" }));
+    const native = { getCommands: api.getCommands, getSkills: api.getSkills } as unknown as AgentClient;
+    render(props(native, { apiVersion: "native" }));
     open();
     type("이름", "weekly-report");
     await press("미리 보기");
     expect(preview()!.querySelector("pre")!.textContent).toBe("---\ndescription: \"\"\n---\n이번 주 변경을 정리해줘\n");
-    expect(preview()!.textContent).toContain("OpenCode v1에는 파일을 쓰는 API가 없어");
-    expect(preview()!.textContent).toContain("OpenCode를 다시 시작한 뒤에야 목록에 나타납니다");
+    expect(preview()!.textContent).toContain("Pi·OMP 환경에서는 아래 내용을 복사해");
     expect(button("이 내용으로 저장")).toBeUndefined();
   });
 

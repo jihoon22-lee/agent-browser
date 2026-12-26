@@ -6,19 +6,6 @@ import { McpServers, mcpRows } from "../src/sidepanel/McpServers";
 const json = (body: unknown, status = 200) => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 describe("MCP reconnect requests", () => {
-  it("v1 posts /mcp/{name}/connect in the panel's directory", async () => {
-    const seen: Array<{ method: string; url: URL }> = [];
-    const client = createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/work/한글", apiVersion: "v1" }, async (input, init) => {
-      seen.push({ method: init?.method ?? "GET", url: new URL(String(input)) });
-      return json(true);
-    });
-    await client.connectMcp("my server/x");
-    expect(seen).toHaveLength(1);
-    expect(seen[0]!.method).toBe("POST");
-    expect(seen[0]!.url.pathname).toBe("/mcp/my%20server%2Fx/connect");
-    expect(seen[0]!.url.searchParams.get("directory")).toBe("/work/한글");
-  });
-
   it("v2 posts /api/experimental/mcp/{name}/connect with location[directory] and accepts 204", async () => {
     const seen: Array<{ method: string; url: URL }> = [];
     const client = createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/work/v2", apiVersion: "v2", capabilities: { vcs: true } }, async (input, init) => {

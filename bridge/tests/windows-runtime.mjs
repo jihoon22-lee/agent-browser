@@ -91,25 +91,25 @@ const profile = {
 // which verifies argv and authenticates the same real backend without opening a TUI.
 const attachFixture = join(home, 'attach-fixture.mjs');
 writeFileSync(attachFixture, `import assert from 'node:assert/strict';
-const [action,url,flag,directory] = process.argv.slice(2);
-assert(action === 'attach' && flag === '--dir' && directory === process.env.ATTACH_EXPECTED_DIRECTORY, 'Structured attach arguments changed');
+const [flag,url,directory] = process.argv.slice(2);
+assert(flag === '--server' && directory === process.env.ATTACH_EXPECTED_DIRECTORY, 'Structured attach arguments changed');
 assert(process.env.OPENCODE_SERVER_PASSWORD, 'Attach credentials must be passed through the environment');
 const auth = 'Basic '+Buffer.from(process.env.OPENCODE_SERVER_USERNAME+':'+process.env.OPENCODE_SERVER_PASSWORD).toString('base64');
-const response = await fetch(url+'/global/health',{headers:{Authorization:auth}});
+const response = await fetch(url+'/api/info',{headers:{Authorization:auth}});
 assert(response.ok, 'Attach must authenticate the same managed backend');
-assert((await response.json()).version.startsWith('1.'), 'Attach backend must be v1');
+assert(Number(String((await response.json()).version).split('.')[0]) >= 2, 'Attach backend must be v2+');
 console.log('attach-fixture-authenticated');
 `);
 if (kind === 'cmd') {
   const launcher = join(home, '실행 도구.cmd');
   profile.env.ATTACH_FIXTURE_FILE = attachFixture; profile.env.ATTACH_FIXTURE_NODE = process.execPath;
-  writeFileSync(launcher, `@echo off\r\nif "%~1"=="attach" (\r\n"%ATTACH_FIXTURE_NODE%" "%ATTACH_FIXTURE_FILE%" %*\r\nexit /b\r\n)\r\n"${openCode}" %*\r\n`);
+  writeFileSync(launcher, `@echo off\r\nif "%~1"=="--server" (\r\n"%ATTACH_FIXTURE_NODE%" "%ATTACH_FIXTURE_FILE%" %*\r\nexit /b\r\n)\r\n"${openCode}" %*\r\n`);
   profile.executable = launcher;
 } else if (kind === 'wsl') {
   assert(process.env.AGENT_BROWSER_TEST_WSL_EXE && process.env.AGENT_BROWSER_TEST_WSL_NODE, 'Explicit WSL fixture paths are required');
   const launcher = join(home, 'wsl-launcher.sh');
   const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
-  writeFileSync(launcher, `#!/bin/sh\nif [ "$1" = attach ]; then exec ${quote(process.env.AGENT_BROWSER_TEST_WSL_NODE)} ${quote(windowsToWsl(attachFixture))} "$@"; fi\nexec ${quote(process.env.AGENT_BROWSER_TEST_WSL_EXE)} "$@"\n`);
+  writeFileSync(launcher, `#!/bin/sh\nif [ "$1" = --server ]; then exec ${quote(process.env.AGENT_BROWSER_TEST_WSL_NODE)} ${quote(windowsToWsl(attachFixture))} "$@"; fi\nexec ${quote(process.env.AGENT_BROWSER_TEST_WSL_EXE)} "$@"\n`);
   profile.kind = 'wsl'; profile.distribution = process.env.AGENT_BROWSER_TEST_WSL_DISTRO || 'Ubuntu';
   profile.executable = windowsToWsl(launcher); profile.directory = windowsToWsl(directory);
   const isolated = join(home,'linux'); mkdirSync(isolated);
@@ -139,7 +139,7 @@ if [ "$1" = "--version" ]; then
       printf pending > "$0.observed"
     fi
   done
-  echo 1.18.29
+  echo opencode v2.6.7
   exit 0
 fi
 exit 42
@@ -327,7 +327,7 @@ exit 42
     if(scenario==='previous-boot') assert.notEqual(JSON.parse(readFileSync(join(home,'runtime.json'))).runtimes[profile.id].instance,'previous-boot');
     if(scenario==='orphan-leader') {
       await interopCheck('kill-server-leader'); await sleep(300);
-      assert.equal((await fetch(ready.baseUrl+'/global/health')).status,401,'Fixture child must still be listening after its parent exits');
+      assert.equal((await fetch(ready.baseUrl+'/api/info')).status,401,'Fixture child must still be listening after its parent exits');
       const state=await call('runtime.status',{profileId:profile.id}); assert.notEqual(state.state,'stopped'); assert.equal(state.owned,true);
       await call('runtime.stop',{profileId:profile.id}); assert.equal(await fetch(ready.baseUrl+'/').then(()=>true,()=>false),false);
       await call('profile.delete',{profileId:profile.id}); outcome.checks.push('orphan-child-remains-owned-and-is-stopped'); return;
@@ -448,11 +448,11 @@ if (process.argv[2] !== 'leaf') {
     if(kind === 'wsl') {
       profile.env.AB_DOCTOR_HOME = profile.env.HOME;
       const file = join(home,'version-env.sh');
-      writeFileSync(file, `#!/bin/sh\n[ "$AB_DOCTOR_FIXTURE" = fixture-env-present ] && [ "$PWD" = "$AB_DOCTOR_DIRECTORY" ] && [ "$HOME" = "$AB_DOCTOR_HOME" ] || exit 1\nprintf '1.18.29\\n'\n`);
+      writeFileSync(file, `#!/bin/sh\n[ "$AB_DOCTOR_FIXTURE" = fixture-env-present ] && [ "$PWD" = "$AB_DOCTOR_DIRECTORY" ] && [ "$HOME" = "$AB_DOCTOR_HOME" ] || exit 1\nprintf 'opencode v2.6.7\\n'\n`);
       profile.executable = windowsToWsl(file); profile.directory = '/tmp';
     } else {
       const file = join(home,'version-env.cmd');
-      writeFileSync(file, '@echo off\r\nif not "%AB_DOCTOR_FIXTURE%"=="fixture-env-present" exit /b 1\r\nif not "%CD%"=="%AB_DOCTOR_DIRECTORY%" exit /b 1\r\necho 1.18.29\r\n');
+      writeFileSync(file, '@echo off\r\nif not "%AB_DOCTOR_FIXTURE%"=="fixture-env-present" exit /b 1\r\nif not "%CD%"=="%AB_DOCTOR_DIRECTORY%" exit /b 1\r\necho opencode v2.6.7\r\n');
       profile.executable = file;
     }
     profile.env.AB_DOCTOR_DIRECTORY = profile.directory;

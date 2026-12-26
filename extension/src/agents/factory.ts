@@ -1,5 +1,4 @@
 import { StdioClient } from "./stdio";
-import { OpenCodeV1Adapter } from "./opencode-v1/adapter";
 import { OpenCodeV2Adapter } from "./opencode-v2/client";
 import type { AgentClient, AgentConnection } from "./types";
 
@@ -11,8 +10,8 @@ export function createAgentClient(
   options?: { retryDelayMs?: number; connectTimeoutMs?: number },
 ): AgentClient {
   if (connection.harness === "pi" || connection.harness === "omp") return new StdioClient(connection);
-  if (connection.apiVersion === "v2") {
-    return new OpenCodeV2Adapter(connection, fetcher, options);
+  if ((connection.apiVersion as string | undefined) === "v1") {
+    throw new Error("OpenCode v1은 지원이 종료되었습니다. OpenCode v2.2 이상으로 업데이트하세요.");
   }
-  return new OpenCodeV1Adapter(connection, fetcher, options);
+  return new OpenCodeV2Adapter(connection, fetcher, options);
 }

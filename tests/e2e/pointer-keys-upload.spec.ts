@@ -1,9 +1,9 @@
 import { test, expect } from "@playwright/test";
 import { startWorld, type World } from "./harness";
-import { startOpenCodeFixture } from "../fixtures/opencode.mjs";
+import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 import { distribution } from './metrics-report.mjs';
 
-let world: World, api: Awaited<ReturnType<typeof startOpenCodeFixture>>, lease: string | undefined;
+let world: World, api: Awaited<ReturnType<typeof startOpenCodeV2Fixture>>, lease: string | undefined;
 const all = (snapshot: any): Array<{ ref: string; name: string }> => snapshot.frames.flatMap((frame: any) => frame.elements);
 const setTrusted = (on: boolean) => world.adminPage.evaluate(async on => { await (globalThis as any).chrome.storage.local.set({ trustedInput: on }); }, on);
 const panel = async (message: any) => { const response = await world.adminPage.evaluate(m => (globalThis as any).chrome.runtime.sendMessage(m), message); expect(response?.ok, JSON.stringify(response)).toBe(true); return response.result; };
@@ -11,7 +11,7 @@ const refIn = (snapshot: any, name: string) => { const found = all(snapshot).fil
 const fresh = async (operationId: string) => (await world.ok("browser_snapshot", { operationId })).data;
 
 test.beforeAll(async () => {
-  world = await startWorld(); api = await startOpenCodeFixture();
+  world = await startWorld(); api = await startOpenCodeV2Fixture();
   await world.admin("profile.save", { profile: { id: "uploads", name: "Synthetic uploads", kind: "external", baseUrl: api.origin, username: api.username, password: api.password, directory: api.directory } });
 });
 test.afterEach(async () => {

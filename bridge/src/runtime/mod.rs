@@ -1,4 +1,5 @@
 pub(crate) mod agent;
+pub mod compat;
 use crate::MutexExt;
 mod diagnostics;
 pub(crate) mod discovery;
@@ -420,12 +421,18 @@ impl Manager {
                 profile.username.as_deref(),
                 profile.password.as_deref(),
                 false,
-                None,
                 &self.verified_docs,
             )
             .await?;
+            let caps_json = json!(found.capabilities);
+            let report = compat::evaluate(
+                profile::Harness::OpenCode,
+                &found.version,
+                Some(&caps_json),
+                &[],
+            );
             return Ok(
-                json!({"profileId":profile.id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"username":profile.username,"password":profile.password,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false,"attachCommand":attach(&profile.id,&self.home)}),
+                json!({"profileId":profile.id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"username":profile.username,"password":profile.password,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"compatibility":report,"owned":false,"attachCommand":attach(&profile.id,&self.home)}),
             );
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(&profile.id).cloned() {
@@ -441,7 +448,6 @@ impl Manager {
                     Some(&record.username),
                     Some(&record.password),
                     true,
-                    record.api_version,
                     &self.verified_docs,
                 )
                 .await?;
@@ -476,8 +482,7 @@ impl Manager {
             })?;
             self.remove_wsl_markers(&record);
         }
-        // The version query and WSL preflight are independent. Start the keeper
-        // only after preflight succeeds and the API options have been selected.
+        // The version query and WSL preflight are independent. Reject OpenCode v1 before starting.
         let prepare = || async {
             if profile.kind != Kind::Wsl {
                 return Ok(None);
@@ -486,49 +491,24 @@ impl Manager {
             self.prepare_keeper(profile, &instance).await.map(Some)
         };
         let version = async {
-            // An unanswered query is not a v1 answer. Retry before using the last known API.
             match probe_cli_version(profile).await {
                 Some(found) => Some(found),
                 None => probe_cli_version(profile).await,
             }
-            .map(|(_, api)| api)
         };
         let (keeper, probed) = tokio::join!(prepare(), version);
+        if matches!(probed, Some(CliVersion::UnsupportedV1(_))) {
+            return Err(invalid(OPENCODE_V1_UNSUPPORTED));
+        }
         let keeper = keeper?;
-        let choice = choose_api(
-            probed,
-            self.store.read()?.api_versions.get(&profile.id).copied(),
-        );
-        if choice.guessed() {
-            tracing::warn!(profile_id = %profile.id, choice = ?choice, "OpenCode version check did not answer; start options are guessed");
-        }
-        match self.launch(profile, origin, choice, None, keeper).await? {
-            Started::Ready(value) => Ok(value),
-            Started::Restart(restart) => {
-                match self
-                    .launch(profile, origin, choice, Some(restart), prepare().await?)
-                    .await?
-                {
-                    Started::Ready(value) => Ok(value),
-                    Started::Restart(_) => Err(failure(
-                        "OpenCode did not start with either API version's options",
-                    )),
-                }
-            }
-        }
+        self.launch(profile, origin, keeper).await
     }
-    /// One start with the options of `choice`, or of `restart` on the single retry. Only a guessed first
-    /// start may ask for that retry: when its server reports the other API version, or exits before answering.
     async fn launch(
         &self,
         profile: &Profile,
         origin: &str,
-        choice: ApiChoice,
-        restart: Option<Restart>,
         keeper: Option<interop::PendingOwner>,
-    ) -> Result<Started, RpcError> {
-        let api = restart.map_or(choice.api(), Restart::api);
-        let may_restart = choice.guessed() && restart.is_none();
+    ) -> Result<Value, RpcError> {
         let mut reservation = self.reserve_port(&profile.id, profile.port)?;
         let port = reservation.port;
         let instance = keeper
@@ -544,9 +524,6 @@ impl Manager {
             .executable
             .as_deref()
             .ok_or_else(|| invalid("Missing OpenCode executable"))?;
-        // Without a version answer the health check detects the version instead of assuming the guess.
-        let known_api = (!choice.guessed()).then_some(api);
-        let api_guess = api_warning(choice, restart);
         let mut env = profile.env.clone().unwrap_or_default();
         env.insert("OPENCODE_SERVER_USERNAME".into(), "opencode".into());
         env.insert("OPENCODE_SERVER_PASSWORD".into(), password.clone());
@@ -555,10 +532,9 @@ impl Manager {
         let server_key = self.overlay_for(
             profile,
             &mut env,
-            api,
             self.store.read()?.code_mode.unwrap_or(CODE_MODE_DEFAULT),
         )?;
-        let mut serve_args = vec![
+        let serve_args = vec![
             "serve".into(),
             "--hostname".into(),
             "127.0.0.1".into(),
@@ -567,9 +543,6 @@ impl Manager {
             "--cors".into(),
             origin.into(),
         ];
-        if api == ApiVersion::V1 {
-            serve_args.push("--pure".into());
-        }
         let mut record = if profile.kind == Kind::Wsl {
             let keeper = keeper.ok_or_else(|| failure("Missing WSL keeper preflight"))?;
             let mut command = vec![executable.into()];
@@ -577,8 +550,8 @@ impl Manager {
             let mut launched = self
                 .launch_wsl(profile, port, keeper, password, env, command)
                 .await?;
-            launched.api_version = known_api;
-            launched.api_guess = api_guess;
+            launched.api_version = Some(ApiVersion::V2);
+            launched.api_guess = None;
             launched
         } else {
             let (program, args) = native_command(executable, serve_args);
@@ -593,8 +566,8 @@ impl Manager {
                 server: None,
                 wsl_owner_file: None,
                 version: None,
-                api_version: known_api,
-                api_guess,
+                api_version: Some(ApiVersion::V2),
+                api_guess: None,
                 capabilities: None,
                 bridge_port: Some(self.port),
                 bridge_executable: std::env::current_exe()
@@ -609,9 +582,9 @@ impl Manager {
         // Atomically persist the runtime record and drop its port reservation in one lock+write cycle.
         if let Err(error) = self.store.update(|config| {
             config.reservations.remove(&profile.id);
-            if let Some(api) = record.api_version {
-                config.api_versions.insert(record.profile_id.clone(), api);
-            }
+            config
+                .api_versions
+                .insert(record.profile_id.clone(), ApiVersion::V2);
             config
                 .runtimes
                 .insert(record.profile_id.clone(), record.clone());
@@ -641,16 +614,10 @@ impl Manager {
                     Some(&record.username),
                     Some(&record.password),
                     true,
-                    record.api_version,
                     &self.verified_docs,
                 )
                 .await
                 {
-                    Ok(found) if may_restart && found.api_version != api => {
-                        tracing::warn!(profile_id = %profile.id, started = ?api, reported = ?found.api_version, "OpenCode reported another API version than its guessed start options; restarting once");
-                        self.stop_inner(profile).await?;
-                        return Ok(Started::Restart(Restart::Reported(found.api_version)));
-                    }
                     Ok(found) => {
                         last_check.passed(Check::Http);
                         record.version = Some(found.version);
@@ -676,9 +643,7 @@ impl Manager {
                             Ok(Ok(())) => {
                                 self.persist(&record)?;
                                 tracing::info!(profile_id = %profile.id, api_version = ?record.api_version, "OpenCode HTTP and browser MCP ready");
-                                return Ok(Started::Ready(info(
-                                    profile, &record, "ready", true, &self.home,
-                                )));
+                                return Ok(info(profile, &record, "ready", true, &self.home));
                             }
                             Ok(Err(error)) => last_check.failed(Check::Mcp, error.message),
                             Err(_) => last_check.failed(Check::Mcp, MCP_UNFINISHED.into()),
@@ -707,17 +672,7 @@ impl Manager {
                 tokio::time::sleep(Duration::from_millis(400)).await;
             }
         };
-        let cleaned = self.stop_inner(profile).await.inspect_err(|err| tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed")).is_ok();
-        // v2 refuses v1's `--pure` and exits at once, so a wrong guess may never answer the health check.
-        if may_restart && ended_early && cleaned {
-            let other = if api == ApiVersion::V1 {
-                ApiVersion::V2
-            } else {
-                ApiVersion::V1
-            };
-            tracing::warn!(profile_id = %profile.id, started = ?api, "OpenCode exited with guessed start options; restarting once with the other API version's options");
-            return Ok(Started::Restart(Restart::Exited(other)));
-        }
+        let _ = self.stop_inner(profile).await.inspect_err(|err| tracing::warn!(profile_id = %profile.id, error = %err.message, "cleanup after failed ensure failed"));
         if ended_early {
             return Err(failure(with_last_check(
                 "OpenCode exited before its server became ready. Check the executable/version, port, directory, and environment.",
@@ -731,10 +686,9 @@ impl Manager {
     }
     fn persist(&self, record: &RuntimeRecord) -> Result<(), RpcError> {
         self.store.update(|config| {
-            // Only a version the CLI or the server answered: a guessed start has none until its health check.
-            if let Some(api) = record.api_version {
-                config.api_versions.insert(record.profile_id.clone(), api);
-            }
+            config
+                .api_versions
+                .insert(record.profile_id.clone(), ApiVersion::V2);
             config
                 .runtimes
                 .insert(record.profile_id.clone(), record.clone());
@@ -763,19 +717,16 @@ impl Manager {
         profile: &Profile,
         env: &mut BTreeMap<String, String>,
     ) -> Result<(), RpcError> {
-        self.overlay_for(profile, env, ApiVersion::V1, false)
-            .map(|_| ())
+        self.overlay_for(profile, env, false).map(|_| ())
     }
     /// Writes the browser MCP server into the runtime's config overlay and returns the key it used:
-    /// `agentbrowser` with Code Mode for v2 when `code_mode` is on, `browser` with native tools otherwise.
+    /// `agentbrowser` with Code Mode when `code_mode` is on, `browser` with native tools otherwise.
     fn overlay_for(
         &self,
         profile: &Profile,
         env: &mut BTreeMap<String, String>,
-        api: ApiVersion,
         code_mode: bool,
     ) -> Result<&'static str, RpcError> {
-        let code_mode = code_mode && api == ApiVersion::V2;
         let existing = env
             .get("OPENCODE_CONFIG_CONTENT")
             .cloned()
@@ -825,34 +776,26 @@ impl Manager {
             profile.kind == Kind::Wsl,
             code_mode,
         );
-        let key = if api == ApiVersion::V2 {
-            let servers = mcp
-                .entry("servers")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT.mcp.servers must be an object"))?;
-            if code_mode {
-                // Code Mode under its own name: OpenCode describes a server named `browser` as its own
-                // desktop-app browser (2.4.5 and 2.5.1). The `browser` entry the installer wrote into the
-                // user's own settings, or an inherited overlay's, would be a second copy of the same tools
-                // next to it. Only a whole entry with `disabled: true` turns it off; a partial one is
-                // ignored (2.5.1, measured 2026-12-11).
-                servers.insert(
-                    NATIVE_SERVER.into(),
-                    json!({"type":"local","command":[&exe,"mcp"],"disabled":true}),
-                );
-                servers.insert(crate::mcp::CODE_MODE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":true}));
-                crate::mcp::CODE_MODE_SERVER
-            } else {
-                // Native tools: in Code Mode OpenCode hides the tool schemas and describes `browser` as its own browser.
-                servers.insert(NATIVE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":false}));
-                NATIVE_SERVER
-            }
-        } else {
-            mcp.insert(
+        let servers = mcp
+            .entry("servers")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| invalid("OPENCODE_CONFIG_CONTENT.mcp.servers must be an object"))?;
+        let key = if code_mode {
+            // Code Mode under its own name: OpenCode describes a server named `browser` as its own
+            // desktop-app browser (2.4.5 and 2.5.1). The `browser` entry the installer wrote into the
+            // user's own settings, or an inherited overlay's, would be a second copy of the same tools
+            // next to it. Only a whole entry with `disabled: true` turns it off; a partial one is
+            // ignored (2.5.1, measured 2026-12-11).
+            servers.insert(
                 NATIVE_SERVER.into(),
-                json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"enabled":true}),
+                json!({"type":"local","command":[&exe,"mcp"],"disabled":true}),
             );
+            servers.insert(crate::mcp::CODE_MODE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":true}));
+            crate::mcp::CODE_MODE_SERVER
+        } else {
+            // Native tools: in Code Mode OpenCode hides the tool schemas and describes `browser` as its own browser.
+            servers.insert(NATIVE_SERVER.into(), json!({"type":"local","command":[exe,"mcp"],"environment":mcp_env,"disabled":false,"codemode":false}));
             NATIVE_SERVER
         };
         env.insert("OPENCODE_CONFIG_CONTENT".into(), overlay.to_string());
@@ -1098,7 +1041,7 @@ impl Manager {
         instance: &str,
         base_url: &str,
     ) -> Result<(), RpcError> {
-        self.record_for_tests(profile, instance, base_url, None)
+        self.record_for_tests(profile, instance, base_url, Some(ApiVersion::V2))
     }
     #[doc(hidden)]
     pub fn record_v2_runtime_for_tests(
@@ -1167,27 +1110,18 @@ impl Manager {
         })
     }
 
-    /// Sessions of one directory that are not idle, read from the runtime itself.
+    /// Sessions that are not idle on the runtime, read from `/api/session/active`.
     pub async fn busy_in(
         &self,
         runtime: &RuntimeRef,
-        directory: &str,
+        _directory: &str,
     ) -> Result<Vec<String>, RpcError> {
         let record = &runtime.record;
-        let is_v2 = record.api_version == Some(ApiVersion::V2);
-        let mut url = reqwest::Url::parse(&format!(
-            "{}/{}",
+        let url = reqwest::Url::parse(&format!(
+            "{}/api/session/active",
             record.base_url.trim_end_matches('/'),
-            if is_v2 {
-                "api/session/active"
-            } else {
-                "session/status"
-            }
         ))
         .map_err(|_| failure("Invalid managed runtime URL"))?;
-        if !is_v2 {
-            url.query_pairs_mut().append_pair("directory", directory);
-        }
         let response = http_client(&record.base_url)?
             .get(url)
             .basic_auth(&record.username, Some(&record.password))
@@ -1198,15 +1132,11 @@ impl Manager {
             return Err(failure("The runtime refused the session status request"));
         }
         let json = limited_json(response, 1 << 20).await?;
-        if is_v2 {
-            busy_from_v2(&json)
-        } else {
-            busy_from(&json)
-        }
+        busy_from_v2(&json)
     }
 
-    /// The parent of a session on a profile's OpenCode v2: `None` for a root session, and for a
-    /// session that server does not have. v1 never names the calling session, so it is not asked.
+    /// The parent of a session on a profile's OpenCode v2+: `None` for a root session, and for a
+    /// session that server does not have.
     pub async fn session_parent(
         &self,
         profile_id: &str,
@@ -1215,12 +1145,11 @@ impl Manager {
         let (base, username, password) = {
             let config = self.store.read()?;
             match config.runtimes.get(profile_id) {
-                Some(record) if record.api_version == Some(ApiVersion::V2) => (
+                Some(record) => (
                     record.base_url.clone(),
                     Some(record.username.clone()),
                     Some(record.password.clone()),
                 ),
-                Some(_) => return Err(failure("This runtime does not report session parents")),
                 None => {
                     let profile = config
                         .profiles
@@ -1272,12 +1201,9 @@ impl Manager {
             .map(String::from))
     }
 
-    /// Sessions that are not idle on the v2 runtime launched as `instance`, in any directory.
+    /// Sessions that are not idle on the OpenCode runtime launched as `instance`, in any directory.
     pub async fn active_sessions(&self, instance: &str) -> Result<(String, Vec<String>), RpcError> {
         let runtime = self.runtime_of(instance)?;
-        if runtime.record.api_version != Some(ApiVersion::V2) {
-            return Err(failure("This runtime does not list active sessions"));
-        }
         let busy = self.busy_in(&runtime, "").await?;
         Ok((runtime.profile_id, busy))
     }
@@ -1326,15 +1252,23 @@ impl Manager {
                     profile.username.as_deref(),
                     profile.password.as_deref(),
                     false,
-                    None,
                     &self.verified_docs,
                 )
                 .await
                 {
-                    Ok(found) => (
-                        json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
-                        Some((url, profile.username.clone(), profile.password.clone())),
-                    ),
+                    Ok(found) => {
+                        let caps_json = json!(found.capabilities);
+                        let report = compat::evaluate(
+                            profile::Harness::OpenCode,
+                            &found.version,
+                            Some(&caps_json),
+                            &[],
+                        );
+                        (
+                            json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"compatibility":report,"owned":false}),
+                            Some((url, profile.username.clone(), profile.password.clone())),
+                        )
+                    }
                     Err(error) => (
                         json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
                         None,
@@ -1377,7 +1311,6 @@ impl Manager {
                     Some(&record.username),
                     Some(&record.password),
                     true,
-                    record.api_version,
                     &self.verified_docs,
                 )
                 .await
@@ -1534,15 +1467,27 @@ impl Manager {
                 }
             };
             if !profile.harness.opencode() {
+                let mut compat_report = None;
                 let check = match agent::version(&profile).await {
                     Ok(version) => {
-                        json!({"id":"harness","profileId":id,"harness":profile.harness,"status":"ok","version":version,"message":format!("{:?} {version}",profile.harness)})
+                        let report = if let Some(a) = self.agents.get(&id) {
+                            a.compatibility()
+                        } else {
+                            compat::evaluate(profile.harness, &version, None, &[])
+                        };
+                        let status = report.verdict.doctor_status();
+                        let check = json!({"id":"harness","profileId":id,"harness":profile.harness,"status":status,"version":version,"message":format!("{} {version}",report.harness_label)});
+                        compat_report = Some(report);
+                        check
                     }
                     Err(e) => {
                         json!({"id":"harness","profileId":id,"harness":profile.harness,"status":"error","message":e.message})
                     }
                 };
                 checks.push(check);
+                if let Some(report) = compat_report {
+                    checks.push(json!({"id":"compatibility","profileId":id,"harness":profile.harness,"status":report.verdict.doctor_status(),"verdict":report.verdict,"version":report.version,"message":report.reason,"compatibility":report}));
+                }
                 if let Some(a) = self.agents.get(&id) {
                     checks.extend(a.checks());
                 } else {
@@ -1589,8 +1534,25 @@ impl Manager {
             if let Some(warning) = status["warning"].as_object() {
                 checks.push(json!({"id":"apiVersion","profileId":id,"status":"warning","reason":warning["reason"],"message":warning["message"]}));
             }
+            if let Some(report) = status.get("compatibility").filter(|v| v.is_object()) {
+                let verdict = report["verdict"].as_str().unwrap_or("compatible");
+                let compat_status = match verdict {
+                    "verified" | "compatible" => "ok",
+                    "legacy" => "warning",
+                    _ => "error",
+                };
+                checks.push(json!({"id":"compatibility","profileId":id,"harness":"opencode","status":compat_status,"verdict":verdict,"version":report["version"],"message":report["reason"],"compatibility":report}));
+            } else if let Some(cli_ver) = checks
+                .iter()
+                .rev()
+                .find(|c| c["id"] == "executable" && c["profileId"] == id)
+                .and_then(|c| c["version"].as_str())
+                .map(str::to_owned)
+            {
+                let report = compat::evaluate(profile::Harness::OpenCode, &cli_ver, None, &[]);
+                checks.push(json!({"id":"compatibility","profileId":id,"harness":"opencode","status":report.verdict.doctor_status(),"verdict":report.verdict,"version":report.version,"message":report.reason,"compatibility":report}));
+            }
             if status["state"] == "ready" || status["httpReady"] == true {
-                let is_v2 = status["apiVersion"] == "v2";
                 // Reuse the single verified runtime target from status_with_target instead of re-running
                 // inspect() / wsl.exe three more times, and query diagnostic endpoints concurrently.
                 let target = match verified_target {
@@ -1613,96 +1575,47 @@ impl Manager {
                 let (mcp, providers_ok, provider_count, model_count) = match target {
                     Err(error) => (Err(error), false, 0, 0),
                     Ok((ref base, ref username, ref password)) => {
-                        if is_v2 {
-                            let (mcp, providers, models) = tokio::join!(
-                                diagnostic_http(
-                                    base,
-                                    username.as_deref(),
-                                    password.as_deref(),
-                                    &profile.directory,
-                                    "api/mcp",
-                                    true
-                                ),
-                                diagnostic_http(
-                                    base,
-                                    username.as_deref(),
-                                    password.as_deref(),
-                                    &profile.directory,
-                                    "api/provider",
-                                    true
-                                ),
-                                diagnostic_http(
-                                    base,
-                                    username.as_deref(),
-                                    password.as_deref(),
-                                    &profile.directory,
-                                    "api/model",
-                                    true
-                                ),
-                            );
-                            let p_count = providers
-                                .as_ref()
-                                .ok()
-                                .and_then(|v| v["data"].as_array())
-                                .map_or(0, Vec::len);
-                            let m_count = models
-                                .as_ref()
-                                .ok()
-                                .and_then(|v| v["data"].as_array())
-                                .map_or(0, |items| {
-                                    items
-                                        .iter()
-                                        .filter(|m| {
-                                            m["enabled"] != false && m["status"] != "deprecated"
-                                        })
-                                        .count()
-                                });
-                            (mcp, providers.is_ok() || models.is_ok(), p_count, m_count)
-                        } else {
-                            let (mcp, providers) = tokio::join!(
-                                diagnostic_http(
-                                    base,
-                                    username.as_deref(),
-                                    password.as_deref(),
-                                    &profile.directory,
-                                    "mcp",
-                                    false
-                                ),
-                                diagnostic_http(
-                                    base,
-                                    username.as_deref(),
-                                    password.as_deref(),
-                                    &profile.directory,
-                                    "provider",
-                                    false
-                                ),
-                            );
-                            let (p_count, m_count) = providers
-                                .as_ref()
-                                .map(|value| {
-                                    let connected =
-                                        value["connected"].as_array().cloned().unwrap_or_default();
-                                    let count = value["all"]
-                                        .as_array()
-                                        .map(|providers| {
-                                            providers
-                                                .iter()
-                                                .filter(|provider| {
-                                                    connected.contains(&provider["id"])
-                                                })
-                                                .map(|provider| {
-                                                    provider["models"]
-                                                        .as_object()
-                                                        .map_or(0, |models| models.len())
-                                                })
-                                                .sum::<usize>()
-                                        })
-                                        .unwrap_or(0);
-                                    (connected.len(), count)
-                                })
-                                .unwrap_or((0, 0));
-                            (mcp, providers.is_ok(), p_count, m_count)
-                        }
+                        let (mcp, providers, models) = tokio::join!(
+                            diagnostic_http(
+                                base,
+                                username.as_deref(),
+                                password.as_deref(),
+                                &profile.directory,
+                                "api/mcp",
+                            ),
+                            diagnostic_http(
+                                base,
+                                username.as_deref(),
+                                password.as_deref(),
+                                &profile.directory,
+                                "api/provider",
+                            ),
+                            diagnostic_http(
+                                base,
+                                username.as_deref(),
+                                password.as_deref(),
+                                &profile.directory,
+                                "api/model",
+                            ),
+                        );
+                        let p_count = providers
+                            .as_ref()
+                            .ok()
+                            .and_then(|v| v["data"].as_array())
+                            .map_or(0, Vec::len);
+                        let m_count = models
+                            .as_ref()
+                            .ok()
+                            .and_then(|v| v["data"].as_array())
+                            .map_or(0, |items| {
+                                items
+                                    .iter()
+                                    .filter(|m| {
+                                        m["enabled"] != false && m["status"] != "deprecated"
+                                    })
+                                    .count()
+                            });
+                        (mcp, providers.is_ok() || models.is_ok(), p_count, m_count)
                     }
                 };
                 checks.push(diagnostics::mcp_check(
@@ -1758,12 +1671,7 @@ impl Manager {
     }
 
     #[cfg(all(test, unix))]
-    async fn diagnostic_api(
-        &self,
-        profile: &Profile,
-        path: &str,
-        v2: bool,
-    ) -> Result<Value, RpcError> {
+    async fn diagnostic_api(&self, profile: &Profile, path: &str) -> Result<Value, RpcError> {
         let (base, username, password) = self.diagnostic_target(profile).await?;
         diagnostic_http(
             &base,
@@ -1771,7 +1679,6 @@ impl Manager {
             password.as_deref(),
             &profile.directory,
             path,
-            v2,
         )
         .await
     }
@@ -1788,7 +1695,6 @@ impl Manager {
                 ready["error"].as_str().unwrap_or("Runtime is not ready"),
             ));
         }
-        let is_v2 = ready["apiVersion"] == "v2";
         let profile = self.profile(id)?;
         let mut env = profile.env.clone().unwrap_or_default();
         if let Some(username) = ready["username"].as_str() {
@@ -1803,11 +1709,7 @@ impl Manager {
         let executable = profile.executable.as_deref().unwrap_or("opencode");
         let mut command;
         if profile.kind == Kind::Wsl {
-            let script = if is_v2 {
-                "cd -- \"$1\" && exec \"$2\" --server \"$3\" \"$1\""
-            } else {
-                "cd -- \"$1\" && exec \"$2\" attach \"$3\" --dir \"$1\""
-            };
+            let script = "cd -- \"$1\" && exec \"$2\" --server \"$3\" \"$1\"";
             let mut args = wsl_args(&profile);
             args.extend([
                 "--exec".into(),
@@ -1823,15 +1725,9 @@ impl Manager {
             command.args(args);
         } else {
             command = std::process::Command::new(executable);
-            if is_v2 {
-                command
-                    .args(["--server", url, &profile.directory])
-                    .current_dir(&profile.directory);
-            } else {
-                command
-                    .args(["attach", url, "--dir", &profile.directory])
-                    .current_dir(&profile.directory);
-            }
+            command
+                .args(["--server", url, &profile.directory])
+                .current_dir(&profile.directory);
             #[cfg(windows)]
             if is_batch_launcher(executable) {
                 use std::os::windows::process::CommandExt;
@@ -1845,11 +1741,7 @@ impl Manager {
                     "{}\\System32\\cmd.exe",
                     std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
                 ));
-                let raw = if is_v2 {
-                    "\"\"%AGENT_BROWSER_ATTACH_EXEC%\" --server \"%AGENT_BROWSER_ATTACH_URL%\" \"%AGENT_BROWSER_ATTACH_DIRECTORY%\"\""
-                } else {
-                    "\"\"%AGENT_BROWSER_ATTACH_EXEC%\" attach \"%AGENT_BROWSER_ATTACH_URL%\" --dir \"%AGENT_BROWSER_ATTACH_DIRECTORY%\"\""
-                };
+                let raw = "\"\"%AGENT_BROWSER_ATTACH_EXEC%\" --server \"%AGENT_BROWSER_ATTACH_URL%\" \"%AGENT_BROWSER_ATTACH_DIRECTORY%\"\"";
                 command
                     .args(["/d", "/v:off", "/s", "/c"])
                     .raw_arg(raw)
@@ -1919,12 +1811,18 @@ fn info(
     secrets: bool,
     home: &std::path::Path,
 ) -> Value {
-    let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"apiVersion":record.api_version.unwrap_or(ApiVersion::V1),"owned":true,"attachCommand":attach(&profile.id,home)});
-    if let Some(capabilities) = &record.capabilities {
-        value["capabilities"] = json!(capabilities);
+    let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"apiVersion":ApiVersion::V2,"owned":true,"attachCommand":attach(&profile.id,home)});
+    let caps_json = record.capabilities.as_ref().map(|c| json!(c));
+    if let Some(ref capabilities) = caps_json {
+        value["capabilities"] = capabilities.clone();
     }
-    if let Some(message) = &record.api_guess {
-        value["warning"] = json!({"reason":API_GUESSED,"message":message});
+    if let Some(version) = record.version.as_deref() {
+        value["compatibility"] = json!(compat::evaluate(
+            profile::Harness::OpenCode,
+            version,
+            caps_json.as_ref(),
+            &[]
+        ));
     }
     if secrets {
         value["username"] = json!(record.username);
@@ -2007,85 +1905,18 @@ fn native_command(executable: &str, args: Vec<String>) -> (String, Vec<String>) 
     }
     (executable.into(), args)
 }
-/// Where a start's API version came from. Only `Probed` is an answer; the others are guesses.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum ApiChoice {
-    Probed(ApiVersion),
-    LastRecorded(ApiVersion),
-    Default,
-}
-impl ApiChoice {
-    fn api(self) -> ApiVersion {
-        match self {
-            Self::Probed(api) | Self::LastRecorded(api) => api,
-            Self::Default => ApiVersion::V1,
-        }
-    }
-    fn guessed(self) -> bool {
-        !matches!(self, Self::Probed(_))
-    }
-}
-fn choose_api(probed: Option<ApiVersion>, recorded: Option<ApiVersion>) -> ApiChoice {
-    match (probed, recorded) {
-        (Some(api), _) => ApiChoice::Probed(api),
-        (None, Some(api)) => ApiChoice::LastRecorded(api),
-        (None, None) => ApiChoice::Default,
-    }
-}
-/// Why a guessed start was started once more, with the options of the carried version.
-#[derive(Clone, Copy, Debug)]
-enum Restart {
-    Reported(ApiVersion),
-    Exited(ApiVersion),
-}
-impl Restart {
-    fn api(self) -> ApiVersion {
-        match self {
-            Self::Reported(api) | Self::Exited(api) => api,
-        }
-    }
-}
-enum Started {
-    Ready(Value),
-    Restart(Restart),
-}
-const API_GUESSED: &str = "API_VERSION_UNVERIFIED";
-/// The warning a guessed start carries in status and doctor. Fixed texts only.
-fn api_warning(choice: ApiChoice, restart: Option<Restart>) -> Option<String> {
-    let started = match choice {
-        ApiChoice::Probed(_) => return None,
-        ApiChoice::LastRecorded(api) => format!("The OpenCode version check did not answer, so the runtime was started with the {} options last recorded for this profile.", api.label()),
-        ApiChoice::Default => "The OpenCode version check did not answer and this profile has no recorded version, so the runtime was started with the v1 options.".to_string(),
-    };
-    Some(match restart {
-        None => format!("{started} The server confirmed that version."),
-        Some(Restart::Reported(api)) => format!(
-            "{started} The server reported OpenCode {0}, so it was restarted once with the {0} options.",
-            api.label()
-        ),
-        Some(Restart::Exited(api)) => format!(
-            "{started} OpenCode exited with those options, so it was restarted once with the {} options.",
-            api.label()
-        ),
-    })
-}
 async fn diagnostic_http(
     base: &str,
     username: Option<&str>,
     password: Option<&str>,
     directory: &str,
     path: &str,
-    v2: bool,
 ) -> Result<Value, RpcError> {
     let client = http_client(base)?;
     let mut url = reqwest::Url::parse(&format!("{}/{}", base.trim_end_matches('/'), path))
         .map_err(|_| invalid("Invalid runtime API URL"))?;
-    if v2 {
-        url.query_pairs_mut()
-            .append_pair("location[directory]", directory);
-    } else {
-        url.query_pairs_mut().append_pair("directory", directory);
-    }
+    url.query_pairs_mut()
+        .append_pair("location[directory]", directory);
     let mut request = client.get(url).timeout(Duration::from_secs(12));
     if let Some(password) = password.filter(|value| !value.is_empty()) {
         request = request.basic_auth(username.unwrap_or("opencode"), Some(password));
@@ -2101,7 +1932,7 @@ async fn diagnostic_http(
     limited_json(response, 8 * 1024 * 1024).await
 }
 
-async fn probe_cli_version(profile: &Profile) -> Option<(String, ApiVersion)> {
+async fn probe_cli_version(profile: &Profile) -> Option<CliVersion> {
     parse_cli_version(&cli_version_output(profile).await?)
 }
 
@@ -2180,13 +2011,16 @@ async fn installation_check(profile: &Profile) -> Value {
     }
     version_check(profile, probe_cli_version(profile).await)
 }
-fn version_check(profile: &Profile, version: Option<(String, ApiVersion)>) -> Value {
+fn version_check(profile: &Profile, version: Option<CliVersion>) -> Value {
     match version {
-        Some((version, api)) => {
-            json!({"id":"executable","profileId":profile.id,"status":"ok","version":version,"apiVersion":api,"message":format!("Configured OpenCode {} executable and working directory are available", api.label())})
+        Some(CliVersion::Supported(version)) => {
+            json!({"id":"executable","profileId":profile.id,"status":"ok","version":version,"apiVersion":ApiVersion::V2,"message":format!("Configured OpenCode {version} executable and working directory are available")})
+        }
+        Some(CliVersion::UnsupportedV1(version)) => {
+            json!({"id":"executable","profileId":profile.id,"status":"error","version":version,"reason":"OPENCODE_V1_UNSUPPORTED","message":OPENCODE_V1_UNSUPPORTED})
         }
         None => {
-            json!({"id":"executable","profileId":profile.id,"status":"error","message":"Cannot verify OpenCode v1/v2; check the executable, working directory, WSL distribution/user, and interop availability"})
+            json!({"id":"executable","profileId":profile.id,"status":"error","message":"Cannot verify OpenCode v2+; check the executable, working directory, WSL distribution/user, and interop availability"})
         }
     }
 }

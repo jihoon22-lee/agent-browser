@@ -243,3 +243,84 @@ fn many_history_turns_drop_oldest_whole_turns_while_retaining_the_latest() {
     assert!(rows.len() < 200 && rows.len().is_multiple_of(2));
     assert!(serde_json::to_vec(&rows).unwrap().len() < 16 * 1024 * 1024);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn continuous_pi_and_omp_versions_pass_version_check_and_doctor_verdicts() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let make_exe = |name: &str, out: &str| {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, format!("#!/bin/sh\necho '{out}'\n")).unwrap();
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&p, perms).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let manager = Manager::new(tmp.path().join("home"), 54378);
+    let cases = [
+        (
+            "pi-old",
+            "pi",
+            make_exe("pi-17", "1.7.0"),
+            "legacy",
+            "warning",
+        ),
+        (
+            "pi-base",
+            "pi",
+            make_exe("pi-18", "1.8.0"),
+            "verified",
+            "ok",
+        ),
+        (
+            "pi-next",
+            "pi",
+            make_exe("pi-20", "2.0.0"),
+            "compatible",
+            "ok",
+        ),
+        (
+            "omp-old",
+            "omp",
+            make_exe("omp-197", "omp/19.7.1"),
+            "legacy",
+            "warning",
+        ),
+        (
+            "omp-cur",
+            "omp",
+            make_exe("omp-198", "omp/19.8.14"),
+            "verified",
+            "ok",
+        ),
+        (
+            "omp-next",
+            "omp",
+            make_exe("omp-200", "omp/20.0.0"),
+            "compatible",
+            "ok",
+        ),
+    ];
+    for (id, harness, exe, expected_verdict, expected_status) in cases {
+        let profile: Profile = serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "kind": "windows",
+            "harness": harness,
+            "executable": exe,
+            "directory": tmp.path().to_string_lossy()
+        }))
+        .unwrap();
+        manager.save(profile, false).unwrap();
+        let report = manager.doctor(Some(id)).await.unwrap();
+        let compat = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "compatibility" && c["profileId"] == id)
+            .unwrap_or_else(|| panic!("missing compatibility check for {id}: {report}"));
+        assert_eq!(compat["verdict"], expected_verdict, "{id}");
+        assert_eq!(compat["status"], expected_status, "{id}");
+    }
+}

@@ -2,6 +2,29 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.13.0 — 연속 버전 지원·호환성 가시화·OpenCode v1 제거 (진행 중, 2026-12-26)
+
+기준선은 `main` `943b7a9`와 v0.12.2 게시본이다. [계획 원장](plans/0130.md), [하네스 호환성 매트릭스](compatibility.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
+
+### 로컬 검증 (2026-12-26)
+
+- **대표 업스트림 바이너리 16종 격리 실측 (`scripts/compat-probe.mjs`, LLM 호출 0회, SHA-256 검증):**
+  - OpenCode `2.2.7`, `2.3.0`, `2.3.1`, `2.3.2`, `2.4.0`, `2.4.6`, `2.5.1`, `2.6.7`(로컬) — `/api/experimental/automation`은 `2.3.1`부터, `/api/experimental/session/{sessionID}/context/usage`는 `2.4.6`부터 도입됨을 실측 확인.
+  - Pi `1.8.0`, `1.9.1`, `1.10.0`, `1.11.0`(로컬), `1.12.0` — 전 버전 `pi.registerMcpServer` 및 필수 RPC 통과(확장 API 34→36개).
+  - OMP `19.8.0`, `19.8.11`(로컬), `19.8.14` — 전 버전 ACP v1(`protocolVersion=1`, `loadSession=true`, `configOptions`) 통과.
+  - 16개 실측 결과 모두 `protocol/compatibility.json` 대비 차이 0건.
+- **Linux 단위·빌드·계약·린트:**
+  - Rust: `cargo test --offline --locked -p agent-browser-bridge` (단위 365건 + 통합 전체 통과), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build` 통과.
+  - Extension: `tsc --noEmit` + Vite + content 빌드, `check-extension-size.mjs` (초기 JS 697,114B ≤ 750,000B), `pnpm --filter agent-browser-e2e check`, Biome 린트 318파일, Vitest 138파일 1,766건, `test:automation`, `test:stress`, Vite 없는 직접 TS 로드 3건 통과.
+  - Node·Python·문서·워크플로: `ci-checks.test.mjs`·`compat-probe.test.mjs`·`upstream-compat-report.test.mjs` 및 합성 회귀 합계 195건, `package_release_test.py` 4건, `ci-checks.mjs`(문서 링크 39파일, 패키지 문서 7건/22목록, `docs/compatibility.md` 드리프트 0건), `actionlint` 1.7.12(2개 워크플로 오류 0건), `git diff --check` 통과.
+- **Linux Chromium Playwright E2E:** 전체 실행 392건 중 382건 통과·9건 선택 권한 스킵·1건(W11) 첫 실행 포커스 타임아웃 후 W11 단독 3회 반복 통과(활성 383건 확인). T04(320px/440px 헤더 핏), T10(호환성 배지·드로어 320px/440px 핏), W07(12테마 WCAG AA 대비), W15(짧은 패널), W17(설정 진단) 포함.
+- **실제 Windows x64 검증 (`cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc`):**
+  - `scripts/build-release.ps1 -SkipBuild`로 `agent-browser-0.13.0-windows-x64.zip`(`docs/compatibility.md` 포함) 생성 및 `browser-bridge.exe --version`(`browser-bridge 0.13.0`) 확인.
+  - Windows PowerShell 5.1 회귀 통과: `jsonc.tests.ps1`(소유 v1→v2 이전 포함), `diagnostics.tests.ps1`, `harness-profiles.tests.ps1`, `package.tests.ps1`(패키지 허용 목록·문서 링크·재현 ZIP·`-File` 설치/재설치/진단/제거).
+  - Windows 네이티브 C# 설치기·GUI 회귀 통과: `NativeCoreTests`, `ManagedPathTests`(관리 경로·권한 변경 거부 폴더), `SetupDisplayTests`(10·12.5·15·20pt `PrintWindow` PNG 육안 확인 — 설치 위치·실행 환경·고급 설정 한글 표시·잘림·겹침 없음), `SetupFlowTests`(36/36).
+  - WSL→Windows `interop-check.mjs`: 호스트 WSL2 `UtilAcceptVsock:273: accept4 failed 110` 간헐 타임아웃으로 두 차례 분할 실행해 `standard-path`와 `korean-space-path` 각각 `windows-breakaway` 통과.
+  - 미검증(로컬): Windows Chrome E2E(`windows-run.ts`는 GitHub Actions `windows-2022` PR/main CI에서 실행), 실제 LLM 호출, 운영 Chrome 프로필 조작.
+
 ## v0.12.2 — 게시 및 이 PC 운영 배포 완료 (2026-12-25)
 
 [PR #108](https://github.com/jihoon22-lee/agent-browser/pull/108)을 [main be213fa](https://github.com/jihoon22-lee/agent-browser/commit/be213fa099c6afe4580962917800aec95024af96)에 병합했다. [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51695339613)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51697634052)가 모두 13개 작업을 통과했다. PR 검증 트리와 병합 트리가 일치했다. 두 Windows 빌드의 매니페스트 대상 50개 중 두 실행 파일만 해시가 달랐고 배포에는 main 산출물을 사용했다. 이 커밋에 주석 태그 `v0.12.2`를 붙여 한국 시각 2026-12-25 10:12:26에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.12.2)로 게시했다.
@@ -256,7 +279,7 @@ v0.9.5 게시본과 v0.10.0 로컬 패키지(`2eb1d73`)를 Windows x64의 동일
 ### 설치본 API 호환성
 
 - Windows Node 24.18.1과 WSL Node 24.18.0에서 OpenCode 1.18.29·2.5.1·2.6.3을 각각 격리해 실제 API와 SSE를 검사했다. 여섯 조합에서 인증·세션·스트림 12건이 통과했다. [v2 명세 비교](opencode-v2-compatibility.md)에서 각 버전의 Windows와 WSL 문서가 일치했다. Windows의 v1 명세는 기존 162개 경로와 188개 연산 모두 일치했다.
-- [v1 이미지 전달 검사](../tests/integration/opencode-v1-image.mjs)에서 Node가 확장자 없는 모듈을 찾지 못했다. 두 운영 체제에서 재현한 뒤 `43e499a`에서 가져오기 경로를 고쳤다. 두 환경에서 실행 중인 도구와 MCP 이미지 전달을 확인했다. 위 15개 검사에서 외부 모델 호출은 없었다. CI에는 v1 클라이언트와 이미지 검사 모듈을 Vite 없이 불러오는 동작을 추가했다.
+- v1 이미지 전달 검사(`tests/integration/opencode-v1-image.mjs`, v0.13.0에서 제거)에서 Node가 확장자 없는 모듈을 찾지 못했다. 두 운영 체제에서 재현한 뒤 `43e499a`에서 가져오기 경로를 고쳤다. 두 환경에서 실행 중인 도구와 MCP 이미지 전달을 확인했다. 위 15개 검사에서 외부 모델 호출은 없었다. CI에는 v1 클라이언트와 이미지 검사 모듈을 Vite 없이 불러오는 동작을 추가했다.
 - 관련 확장 테스트 7건, TypeScript와 lint를 통과했다. 확장을 다시 빌드해 18개 파일 모두 성능 측정본 `f360c65`와 바이트 단위로 일치하는 것을 확인했다.
 
 ### 빌드 도구와 카드 입력 한도
@@ -1055,7 +1078,7 @@ MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 �
 
 격리한 임시 환경에서 실제 OpenCode **1.19.6 / 2.4.5 / 2.5.1**과 Playwright Chromium, Windows Chrome으로 쟀다. 모델 요청은 가짜 공급자가 받았고, 실제 모델은 사용자 허용 모델의 도구 호출 스모크 1회만 썼다. 사용자 전역 OpenCode 설정·실제 설치·Chrome 프로필은 바꾸지 않았다. 원시 기록은 임시 폴더에만 두었고 커밋하지 않는다.
 
-- **OpenCode:** 결과는 [v2 호환성 문서](./opencode-v2-compatibility.md#251-비교와-추가-실측-2026-12-10)와 [v1 호환성 문서](./opencode-v1-compatibility.md#1196-비교와-추가-실측-2026-12-10)에 있다. 설계를 정한 사실은 다음과 같다.
+- **OpenCode:** 결과는 [v2 호환성 문서](./opencode-v2-compatibility.md#251-비교와-추가-실측-2026-12-10)와 당시 v1 호환성 기록(`docs/opencode-v1-compatibility.md`, v0.13.0에서 제거)에 있다. 설계를 정한 사실은 다음과 같다.
   - v2는 모든 도구 호출에 세션 ID를 보내고 v1은 보내지 않는다 → 세션 귀속은 v2에서만, v1은 기존 방식.
   - v2는 우리 서버와 2026-07-28 세대로 말하고, 서버별 Code Mode가 기본으로 켜져 있다.
   - 도구의 `title`·annotations는 모델에 가지 않는다. `structuredContent`는 Code Mode에서만 쓰인다. v1 1.19.6은 `outputSchema`가 있으면 결과를 대조해 거절한다.
@@ -1387,7 +1410,7 @@ PR CI가 만든 후보 ZIP(`3d7d163`)을 이 PC의 실제 Windows(WSL interop, 1
 - **확인만 하고 바꾸지 않은 것:** 작업 탭이 팝업형 창에 있을 때 링크 새 탭, `new`의 팝업 `windowId`, 작업 탭 창을 이어받는 `new`는 Chrome이 모두 일반 창에 만들고 작업에 편입된다(E2E C04c로 고정).
 - **실행한 검증(Linux):** 확장 단위 **899개**, Bridge **278개**, Linux E2E **260 통과/5 제외**(새 C04b·C04c·W19 포함). 기존 `workbench.test.ts`의 "입력창에 label 블록 없음" 검사가 처음 구현에서 실패해 마크업을 고쳤다(테스트는 그대로). 320·440px 패널 화면을 확인했다: 자동 상태는 440px에서 기존처럼 한 행, 320px에서는 대상·보내기가 다음 행으로 내려간다.
 - **성능:** main과 이 브랜치를 50표본씩 비교한 첫 측정은 큰 페이지 읽기가 25~238% 느리게 나왔다. 이 PC의 다른 작업 부하(부하 평균 5~25)가 컸다. 큰 페이지를 읽는 `content.js`는 기준과 바이트 단위로 같고 Bridge 소스 변경도 없다. 같은 작업 폴더·Bridge에서 확장 빌드만 A-B-B-A로 8회(각 20표본) 번갈아 재자 모든 항목의 p50 차이가 ±5% 안이었다(5,000행 snapshot +0.5%, query −1.9%, fill −0.6%; 1,000행 snapshot −9.4%). 같은 빌드도 회차별로 최대 3배 흔들렸다. 정확도 13/13, 오대상·거짓 성공·중복·중단 뒤 입력 0.
-- **0단계 확인(별도):** 중단 뒤 늦은 호출이 다음 요청에 묶이는 경로는 재현되지 않았다. OpenCode 1.19.5는 세션 중단 때 진행 중인 MCP 호출에 취소를 보내고, 프록시는 이를 받아 보내지 않은 호출을 실행하지 않는다. MCP 호출에는 세션 정보가 없지만 플러그인으로 붙일 수 있다([호환성 기록](./opencode-v1-compatibility.md)). 유료 모델 사용은 사용자 승인(GPT-6 Luna, 총 2달러 이내) 아래 약 0.01달러.
+- **0단계 확인(별도):** 중단 뒤 늦은 호출이 다음 요청에 묶이는 경로는 재현되지 않았다. OpenCode 1.19.5는 세션 중단 때 진행 중인 MCP 호출에 취소를 보내고, 프록시는 이를 받아 보내지 않은 호출을 실행하지 않는다. MCP 호출에는 세션 정보가 없지만 플러그인으로 붙일 수 있다(당시 v1 호환성 기록, v0.13.0에서 제거). 유료 모델 사용은 사용자 승인(GPT-6 Luna, 총 2달러 이내) 아래 약 0.01달러.
 
 ## v0.4.4 Windows preview — 게시 완료 (2026-11-19)
 

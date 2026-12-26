@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { startWorld, type World } from './harness';
-import { startOpenCodeFixture } from '../fixtures/opencode.mjs';
+import { startOpenCodeV2Fixture } from '../fixtures/opencode-v2.mjs';
 import type { McpDriver } from './mcp-driver';
 
 // The Bridge asks the user before two actions the browser refuses for their sake: closing a tab with edited
 // input, and leaving a page through the leave-page warning the agent's own action raised. The client is
 // OpenCode v2's generation (2026-07-28, form elicitation, the conversation named on every call; measured on
 // 2.4.5 and 2.5.1): the call returns input_required, and the same call is made again with the user's answer.
-let world: World, api: Awaited<ReturnType<typeof startOpenCodeFixture>>, modern: McpDriver;
+let world: World, api: Awaited<ReturnType<typeof startOpenCodeV2Fixture>>, modern: McpDriver;
 const set = (data: any) => world.adminPage.evaluate(d => (globalThis as any).chrome.storage.local.set(d), data);
 const ref = (s: any, name: string) => s.frames.flatMap((f: any) => f.elements).find((e: any) => e.name === name)!.ref;
 const meta = (session: string) => ({
@@ -16,7 +16,7 @@ const meta = (session: string) => ({
 });
 const outcome = (result: any) => JSON.parse(result.content.find((part: any) => part.type === 'text').text);
 const answer = (confirm: boolean) => ({ confirm: { action: 'accept', content: { confirm } } });
-test.beforeEach(async () => { world = await startWorld(); api = await startOpenCodeFixture(); modern = await world.newMcp({ initialize: false }); });
+test.beforeEach(async () => { world = await startWorld(); api = await startOpenCodeV2Fixture(); modern = await world.newMcp({ initialize: false }); });
 test.afterEach(async () => { await world?.stop(); await api?.close(); });
 
 /** A panel request in a conversation, its operation attached to the page's tab. */

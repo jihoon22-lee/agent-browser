@@ -26,8 +26,8 @@
 | 항목 | 내용 |
 |---|---|
 | 제품 플랫폼 | Windows x64, 기존 Google Chrome |
-| OpenCode 실행 방식 | 기존 Windows 네이티브 또는 WSL2 설치, 기존 외부 v1/v2 서버 |
-| API 계약 | 설치본 OpenCode v1(1.18.29) 및 v2(2.4.5) 실측 OpenAPI 명세(자동 감지 듀얼 어댑터, 2026-12-06 사용자 결정) |
+| OpenCode 실행 방식 | 기존 Windows 네이티브 또는 WSL2 설치, 기존 외부 v2 서버 |
+| API 계약 | 공식 기준선 OpenCode v2.2+·Pi 1.8+·OMP 19.8+ 및 `protocol/compatibility.json` 단일 원천 기반 런타임 계약 프로브(2026-12-26 사용자 결정, OpenCode v1은 v0.13.0에서 지원 종료) |
 | 개발용 모델 | OpenCode Zen 무료 모델, 그리고 사용자가 명시적으로 허용한 기존 구성 모델(2026-12-10) |
 | 배포 환경의 모델 | 해당 하네스에 이미 구성된 provider·모델·인증을 그대로 사용 |
 | 배포 | 이 저장소의 GitHub Releases에 동일 Windows Bridge·Extension 제공 |
@@ -59,9 +59,9 @@ GUI와 스크립트는 조직 정책으로 관리되는 사용자 지정 로컬 
 - 플러그인 마켓, 외부 클라우드 백엔드, 자체 자동 업데이트 플랫폼.
 - 전체 터미널 에뮬레이터와 TUI 화면의 완전 복제.
 
-하네스 지원 원칙(2026-12-21 사용자 결정).
+하네스 지원 원칙(2026-12-21 사용자 결정, 2026-12-26 v0.13.0 갱신).
 - 브라우저 도구는 표준 MCP로 노출한다.
-- OpenCode v1은 유지보수하고 v2, Pi, OMP를 주력으로 지원한다. 기존 OpenCode 전용 요구는 해당 하네스에 계속 적용한다.
+- v0.13.0부터 OpenCode v1 지원을 종료하고, 공식 기준선 **OpenCode v2.2+**, **Pi 1.8+**, **OMP 19.8+**를 런타임 계약 프로브 기반 4상태 판정(`verified`/`compatible`/`legacy`/`incompatible`)으로 연속 지원한다. OpenCode v1 실행 파일·외부 서버는 v2.2+ 업그레이드 안내로 차단한다. [v0.13.0 계획](plans/0130.md)을 따른다.
 - Windows 네이티브와 WSL2에 설치된 Pi(RPC)와 OMP(ACP)를 Bridge가 직접 실행한다. ACP 허용은 OMP에 한정하며 별도 게이트웨이는 만들지 않는다. 외부 서버는 OpenCode만 지원한다.
 - 신규 하네스는 기존 모델·인증 설정을 사용하고 AgentBrowser에서 생성한 대화만 관리한다. 하네스별 고유 기능은 지원할 때만 표시한다. 세션별 MCP 연결로 동일 Chrome 제어·승인·동시 작업 규칙을 적용한다. [v0.10.0 계획](plans/0100.md)을 따른다.
 

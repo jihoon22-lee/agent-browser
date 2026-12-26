@@ -127,10 +127,17 @@ impl Agent {
         let current = &info["model"];
         let levels = w
             .request("get_available_thinking_levels", json!({}))
-            .await?;
-        for m in models.as_array_mut().into_iter().flatten() {
-            if m["providerID"] == current["provider"] && m["modelID"] == current["id"] {
-                m["variants"] = levels["levels"].clone();
+            .await
+            .ok();
+        let has_thinking = levels
+            .as_ref()
+            .and_then(|v| v["levels"].as_array())
+            .is_some();
+        if let Some(levels) = &levels {
+            for m in models.as_array_mut().into_iter().flatten() {
+                if m["providerID"] == current["provider"] && m["modelID"] == current["id"] {
+                    m["variants"] = levels["levels"].clone();
+                }
             }
         }
         let mut live = Session::new(w.clone(), id, launch.into(), native.into());
@@ -138,7 +145,17 @@ impl Agent {
             live.history
                 .pi_history(&w.request("get_messages", json!({})).await?["messages"]);
         }
-        self.state.lock_or_recover().live.insert(id.into(), live);
+        let mut state = self.state.lock_or_recover();
+        state.capabilities = Some(json!({
+            "registerMcpServer": true,
+            "pointerEvidence": true,
+            "models": true,
+            "thinkingLevels": has_thinking,
+            "forms": true,
+            "permissions": true,
+            "modes": false
+        }));
+        state.live.insert(id.into(), live);
         Ok(
             json!({"models":models,"current":format!("{}/{}",current["provider"].as_str().unwrap_or_default(),current["id"].as_str().unwrap_or_default()),"modes":[]}),
         )
@@ -175,7 +192,36 @@ impl Agent {
             );
             info
         };
-        Ok(catalog::omp(&info))
+        let parsed = catalog::omp(&info);
+        let options = info["configOptions"].as_array();
+        let has_modes = parsed["modes"]
+            .as_array()
+            .is_some_and(|modes| !modes.is_empty());
+        let has_thinking = options.is_some_and(|opts| {
+            opts.iter().any(|opt| {
+                let tag = opt["category"]
+                    .as_str()
+                    .or_else(|| opt["id"].as_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                tag.contains("thought") || tag.contains("think") || tag.contains("reason")
+            })
+        });
+        let has_models = parsed["models"]
+            .as_array()
+            .is_some_and(|models| !models.is_empty())
+            || options.is_some();
+        self.state.lock_or_recover().capabilities = Some(json!({
+            "acpV1": true,
+            "loadSession": true,
+            "pointerEvidence": false,
+            "models": has_models,
+            "modes": has_modes,
+            "thinkingLevels": has_thinking,
+            "forms": true,
+            "permissions": true
+        }));
+        Ok(parsed)
     }
     pub(super) async fn connect(self: &Arc<Self>, id: &str, entry: Option<&Entry>) -> Result<()> {
         let start = async {

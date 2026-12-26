@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { access, readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderCompatibilityDoc, validateCompatibilityManifest } from './generate-compatibility-doc.mjs';
 
 function stripCodeSpans(text) {
   let out = '', i = 0;
@@ -106,6 +107,31 @@ export async function checkPackagedLinks(root, packaged) {
   return failures;
 }
 
+export async function checkCompatibilityDrift(root) {
+  const failures = [];
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(resolve(root, 'protocol/compatibility.json'), 'utf8'));
+  } catch (error) {
+    return [`protocol/compatibility.json: ${error.message}`];
+  }
+  for (const err of validateCompatibilityManifest(manifest)) {
+    failures.push(`protocol/compatibility.json: ${err}`);
+  }
+  if (failures.length) return failures;
+  const expected = renderCompatibilityDoc(manifest);
+  let actual;
+  try {
+    actual = (await readFile(resolve(root, 'docs/compatibility.md'), 'utf8')).replace(/\r\n/g, '\n');
+  } catch (error) {
+    return [`docs/compatibility.md: ${error.code === 'ENOENT' ? 'file does not exist (run node scripts/generate-compatibility-doc.mjs)' : error.message}`];
+  }
+  if (actual !== expected) {
+    failures.push('docs/compatibility.md: out of sync with protocol/compatibility.json (run node scripts/generate-compatibility-doc.mjs)');
+  }
+  return failures;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const files = execFileSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
@@ -116,4 +142,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const outside = await checkPackagedLinks(root, packaged);
   if (outside.length) { console.error(outside.join('\n')); process.exitCode = 1; }
   else console.log(`PASS packaged documents link only to packaged files (${packaged.filter(name => name.endsWith('.md')).length} documents, ${packaged.length} listed files)`);
+  const compatDrift = await checkCompatibilityDrift(root);
+  if (compatDrift.length) { console.error(compatDrift.join('\n')); process.exitCode = 1; }
+  else console.log('PASS protocol/compatibility.json valid and docs/compatibility.md in sync');
 }

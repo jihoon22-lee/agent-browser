@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {advancedAvailable} from '../agents/opencode-v1/capabilities';
+import {advancedAvailable} from '../agents/capabilities';
 export function AdvancedSetting(){
  const [enabled,setEnabled]=useState(false),[allowed,setAllowed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const supported=advancedAvailable();

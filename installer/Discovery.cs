@@ -137,17 +137,22 @@ namespace AgentBrowser.Installer {
             } else version=NativeIO.RunChecked(candidate.Executable,new [] {"--version"});
             if(candidate.Harness!="opencode"){
                 var raw=version.Trim();
-                if(candidate.Harness=="omp"&&raw.StartsWith("omp/"))raw=raw.Substring(4);
-                System.Version parsed;
-                if(!System.Version.TryParse(raw,out parsed)||parsed.Build<0||parsed.Revision>=0||
-                   !(candidate.Harness=="pi"&&parsed.Major==1&&parsed.Minor>=10 ||
-                     candidate.Harness=="omp"&&parsed.Major==19&&parsed.Minor>=8&&version.Trim().StartsWith("omp/")))
-                    throw new IOException(candidate.Label+" 실행 파일과 버전을 확인하세요. Pi 1.10.0 또는 OMP 19.8.0으로 검증했습니다.");
-                candidate.Version=raw;return raw;
+                if(candidate.Harness=="omp") {
+                    if(!raw.StartsWith("omp/"))
+                        throw new IOException("OMP 실행 파일과 버전을 확인하세요. 공식 기준선은 OMP 19.8+입니다.");
+                    raw=raw.Substring(4);
+                }
+                var semver=System.Text.RegularExpressions.Regex.Match(raw,@"^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$");
+                if(!semver.Success)
+                    throw new IOException(candidate.Label+" 실행 파일과 버전을 확인하세요. 공식 기준선은 "+(candidate.Harness=="pi"?"Pi 1.8+":"OMP 19.8+")+"입니다.");
+                candidate.Version=semver.Groups[1].Value;return candidate.Version;
             }
-            var match=System.Text.RegularExpressions.Regex.Match(version.Trim(),@"^(?:opencode\s+)?v?([12]\.[0-9A-Za-z.+-]+)$");
-            if(!match.Success) throw new IOException("OpenCode v1/v2 실행파일인지 확인하지 못했습니다. nvm·npm으로 설치한 OpenCode라면 로그인 셸 없이 실행할 수 없을 수 있습니다. ~/.opencode/bin/opencode 같은 독립 실행 파일 경로를 사용하세요.");
+            var match=System.Text.RegularExpressions.Regex.Match(version.Trim(),@"^(?:opencode\s+)?v?((\d+)\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$");
+            if(!match.Success) throw new IOException("OpenCode v2+ 실행파일인지 확인하지 못했습니다. nvm·npm으로 설치한 OpenCode라면 로그인 셸 없이 실행할 수 없을 수 있습니다. ~/.opencode/bin/opencode 같은 독립 실행 파일 경로를 사용하세요.");
             version=match.Groups[1].Value;
+            int major;
+            if(!Int32.TryParse(match.Groups[2].Value,out major)||major<2)
+                throw new IOException("OpenCode v1("+version+")은 더 이상 지원하지 않습니다. OpenCode v2.2 이상으로 업그레이드하세요.");
             candidate.Version=version;return version;
         }
         // Runs in the selected distribution without a login shell, so also check common user-level

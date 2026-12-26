@@ -87,58 +87,39 @@ fn v2(status: &str, error: &str) -> Value {
 
 #[tokio::test]
 async fn only_a_fresh_wsl_launch_reconnects_its_failed_proxy_once_and_waits_for_confirmation() {
-    for (api, key, path) in [
-        (
-            ApiVersion::V1,
-            "browser",
-            "/mcp/browser/connect?directory=%2Fwork+space",
-        ),
-        (
-            ApiVersion::V2,
-            "agentbrowser",
-            "/api/experimental/mcp/agentbrowser/connect?location%5Bdirectory%5D=%2Fwork+space",
-        ),
-    ] {
-        let f = fixture(api, key).await;
-        let mut startup = McpStartup::default();
-        *f.replies.lock_or_recover() = if api == ApiVersion::V2 {
-            v2("failed", VSOCK)
-        } else {
-            json!({"browser":{"status":"failed","error":VSOCK}})
-        };
-        // Reuse, status and diagnostics must remain read-only, even for this specific transport error.
-        assert!(browser_mcp(&f.profile, &f.record).await.is_err());
-        assert!(
-            browser_mcp_with_timeout(&f.profile, &f.record, Duration::from_secs(3))
-                .await
-                .is_err()
-        );
-        assert!(startup.poll(&f.profile, &f.record, None).await.is_err());
-        assert!(
-            f.requests
-                .lock_or_recover()
-                .iter()
-                .all(|r| r.starts_with("GET "))
-        );
-        for _ in 0..4 {
-            let err = startup.poll(&f.profile, &f.record, None).await.unwrap_err();
-            assert!(!err.message.contains(VSOCK));
-        }
-        let posts: Vec<_> = f
-            .requests
+    let key = "agentbrowser";
+    let path = "/api/experimental/mcp/agentbrowser/connect?location%5Bdirectory%5D=%2Fwork+space";
+    let f = fixture(ApiVersion::V2, key).await;
+    let mut startup = McpStartup::default();
+    *f.replies.lock_or_recover() = v2("failed", VSOCK);
+    // Reuse, status and diagnostics must remain read-only, even for this specific transport error.
+    assert!(browser_mcp(&f.profile, &f.record).await.is_err());
+    assert!(
+        browser_mcp_with_timeout(&f.profile, &f.record, Duration::from_secs(3))
+            .await
+            .is_err()
+    );
+    assert!(startup.poll(&f.profile, &f.record, None).await.is_err());
+    assert!(
+        f.requests
             .lock_or_recover()
             .iter()
-            .filter(|r| r.starts_with("POST "))
-            .cloned()
-            .collect();
-        assert_eq!(posts, [format!("POST {path} HTTP/1.1")]);
-        *f.replies.lock_or_recover() = if api == ApiVersion::V2 {
-            v2("connected", "")
-        } else {
-            json!({"browser":{"status":"connected"}})
-        };
-        startup.poll(&f.profile, &f.record, None).await.unwrap();
+            .all(|r| r.starts_with("GET "))
+    );
+    for _ in 0..4 {
+        let err = startup.poll(&f.profile, &f.record, None).await.unwrap_err();
+        assert!(!err.message.contains(VSOCK));
     }
+    let posts: Vec<_> = f
+        .requests
+        .lock_or_recover()
+        .iter()
+        .filter(|r| r.starts_with("POST "))
+        .cloned()
+        .collect();
+    assert_eq!(posts, [format!("POST {path} HTTP/1.1")]);
+    *f.replies.lock_or_recover() = v2("connected", "");
+    startup.poll(&f.profile, &f.record, None).await.unwrap();
 }
 
 #[tokio::test]

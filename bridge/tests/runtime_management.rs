@@ -205,14 +205,16 @@ async fn doctor_separates_api_mcp_and_model_metadata_without_leaking_provider_fi
                 let text = String::from_utf8_lossy(&request[..length]);
                 let line = text.lines().next().unwrap().to_string();
                 seen.lock().unwrap().push(line.clone());
-                let value = if line.contains("/global/health") {
-                    json!({"healthy":true,"version":"1.18.29"})
-                } else if line.contains("/doc") {
-                    json!({"paths":{"/session":{},"/provider":{},"/event":{},"/mcp":{}}})
-                } else if line.contains("/mcp") {
-                    json!({"browser":{"status":"connected","error":"private-mcp-detail"}})
-                } else if line.contains("/provider") {
-                    json!({"connected":["fixture"],"all":[{"id":"fixture","options":{"apiKey":"private-api-key"},"models":{"model":{"headers":{"Authorization":"private-header"}}}},{"id":"unavailable","models":{"hidden":{}}}]})
+                let value = if line.contains("/api/info") {
+                    json!({"version":"2.6.7"})
+                } else if line.contains("/openapi.json") {
+                    json!({"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}})
+                } else if line.contains("/api/mcp") {
+                    json!({"data":[{"name":"browser","status":{"status":"connected","error":"private-mcp-detail"}}]})
+                } else if line.contains("/api/provider") {
+                    json!({"data":[{"id":"fixture","options":{"apiKey":"private-api-key"}}]})
+                } else if line.contains("/api/model") {
+                    json!({"data":[{"id":"model","providerID":"fixture","enabled":true,"status":"active","headers":{"Authorization":"private-header"}},{"id":"hidden","providerID":"unavailable","enabled":false,"status":"active"}]})
                 } else {
                     json!({})
                 };
@@ -262,13 +264,9 @@ async fn doctor_separates_api_mcp_and_model_metadata_without_leaking_provider_fi
         && check["status"] == "warning"
         && check["modelCount"] == 1
         && check["inferenceTested"] == false));
-    assert!(
-        requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|request| request.contains("/provider?directory=%2Fsynthetic+space"))
-    );
+    assert!(requests.lock().unwrap().iter().any(|request| {
+        request.contains("/api/provider?location%5Bdirectory%5D=%2Fsynthetic+space")
+    }));
     server.abort();
 }
 
@@ -287,10 +285,10 @@ async fn slow_runtime_management_keeps_extension_heartbeats_responsive() {
                 let len = stream.read(&mut bytes).await.unwrap();
                 let request = String::from_utf8_lossy(&bytes[..len]);
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                let body = if request.contains("/global/health") {
-                    json!({"healthy":true,"version":"1.18.29"})
+                let body = if request.contains("/api/info") {
+                    json!({"version":"2.6.7"})
                 } else {
-                    json!({"paths":{"/session":{},"/provider":{},"/event":{},"/mcp":{}}})
+                    json!({"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}})
                 }
                 .to_string();
                 let response = format!(
@@ -732,9 +730,9 @@ async fn a_failed_start_says_which_readiness_check_failed_last() {
     let exited = "OpenCode exited before its server became ready. Check the executable/version, port, directory, and environment.";
     for (id, env, reason) in [
         (
-            "notv1",
-            json!({"AGENT_BROWSER_FIXTURE_DOC":"not-v1","AGENT_BROWSER_FIXTURE_EXIT_MS":"3000"}),
-            "The server does not expose the required OpenCode v1 APIs",
+            "notv2",
+            json!({"AGENT_BROWSER_FIXTURE_DOC":"not-v2","AGENT_BROWSER_FIXTURE_EXIT_MS":"3000"}),
+            "The server does not expose the required OpenCode v2 APIs (missing: /api/provider, /api/event, /api/mcp)",
         ),
         (
             "refused",
@@ -938,145 +936,69 @@ async fn a_version_check_that_fails_once_is_asked_again() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unanswered_version_check_starts_v1_and_restarts_once_for_v2_with_a_warning() {
+async fn legacy_opencode_v1_executable_is_rejected_before_launching() {
     let home = tempfile::tempdir().unwrap();
     let manager = Manager::new(home.path().into(), 54371);
     manager
         .save(
             fixture_profile(
                 home.path(),
-                "guess",
-                json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION":"fail"}),
+                "legacy",
+                json!({"AGENT_BROWSER_FIXTURE_API":"v1"}),
             ),
             false,
         )
         .unwrap();
-    let result = ensure_within(&manager, "guess").await;
-    assert_eq!(
-        (result["state"].as_str(), result["apiVersion"].as_str()),
-        (Some("ready"), Some("v2")),
-        "{result}"
-    );
-    assert_eq!(
-        pure_flags(home.path(), "guess"),
-        [true, false],
-        "v2 refuses --pure, so the one restart uses the v2 options"
-    );
-    assert_eq!(
-        result["warning"]["reason"], "API_VERSION_UNVERIFIED",
-        "{result}"
-    );
+    let result = ensure_within(&manager, "legacy").await;
+    assert_eq!(result["state"], "error", "{result}");
     assert!(
-        result["warning"]["message"]
+        result["error"]
             .as_str()
-            .unwrap()
-            .contains("restarted once with the v2 options"),
+            .unwrap_or_default()
+            .contains("OpenCode v1 is no longer supported"),
         "{result}"
     );
-    let status = manager.status("guess").await.unwrap();
     assert_eq!(
-        status["warning"], result["warning"],
-        "the warning stays with the runtime: {status}"
+        pure_flags(home.path(), "legacy"),
+        Vec::<bool>::new(),
+        "v1 executable must never be launched"
     );
-    let doctor = manager.doctor(Some("guess")).await.unwrap();
+    let doctor = manager.doctor(Some("legacy")).await.unwrap();
     assert!(
         doctor["checks"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|check| check["id"] == "apiVersion"
-                && check["status"] == "warning"
-                && check["reason"] == "API_VERSION_UNVERIFIED"),
+            .any(|check| check["id"] == "executable"
+                && check["status"] == "error"
+                && check["reason"] == "OPENCODE_V1_UNSUPPORTED"),
         "{doctor}"
     );
-    assert_eq!(manager.stop_all().await.unwrap()["errors"], json!([]));
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unanswered_version_check_uses_the_version_last_recorded_for_the_profile() {
+async fn an_unanswered_version_check_starts_directly_with_v2_options() {
     let home = tempfile::tempdir().unwrap();
     let manager = Manager::new(home.path().into(), 54381);
-    let profile = |env| fixture_profile(home.path(), "recorded", env);
-    manager
-        .save(profile(json!({"AGENT_BROWSER_FIXTURE_API":"v2"})), false)
-        .unwrap();
-    assert_eq!(
-        ensure_within(&manager, "recorded").await["apiVersion"],
-        "v2"
-    );
-    manager.stop("recorded").await.unwrap();
-    // The same executable stops answering its version check: the v2 options recorded last are used.
     manager
         .save(
-            profile(
-                json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION":"fail"}),
+            fixture_profile(
+                home.path(),
+                "unanswered",
+                json!({"AGENT_BROWSER_FIXTURE_VERSION":"fail"}),
             ),
             false,
         )
         .unwrap();
-    let result = ensure_within(&manager, "recorded").await;
+    let result = ensure_within(&manager, "unanswered").await;
     assert_eq!(
         (result["state"].as_str(), result["apiVersion"].as_str()),
         (Some("ready"), Some("v2")),
         "{result}"
     );
-    assert_eq!(
-        pure_flags(home.path(), "recorded"),
-        [false, false],
-        "no restart when the server confirms the recorded version"
-    );
-    assert!(
-        result["warning"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("last recorded"),
-        "{result}"
-    );
-    manager.stop("recorded").await.unwrap();
-    // The server reports another version than the recorded one: one restart with its options.
-    manager
-        .save(
-            profile(json!({"AGENT_BROWSER_FIXTURE_VERSION":"fail"})),
-            false,
-        )
-        .unwrap();
-    let result = ensure_within(&manager, "recorded").await;
-    assert_eq!(
-        (result["state"].as_str(), result["apiVersion"].as_str()),
-        (Some("ready"), Some("v1")),
-        "{result}"
-    );
-    assert_eq!(
-        pure_flags(home.path(), "recorded"),
-        [false, false, false, true]
-    );
-    assert!(
-        result["warning"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("reported OpenCode v1"),
-        "{result}"
-    );
+    assert_eq!(pure_flags(home.path(), "unanswered"), [false]);
     assert_eq!(manager.stop_all().await.unwrap()["errors"], json!([]));
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_guessed_start_is_restarted_at_most_once() {
-    let home = tempfile::tempdir().unwrap();
-    let manager = Manager::new(home.path().into(), 54391);
-    manager.save(fixture_profile(home.path(),"twice",json!({"AGENT_BROWSER_FIXTURE_API":"v2","AGENT_BROWSER_FIXTURE_VERSION":"fail","AGENT_BROWSER_FIXTURE_EXIT_MS":"100"})),false).unwrap();
-    let result = ensure_within(&manager, "twice").await;
-    assert_eq!(result["state"], "error", "{result}");
-    assert_eq!(
-        pure_flags(home.path(), "twice"),
-        [true, false],
-        "one restart, never a loop"
-    );
-    manager
-        .save(fixture_profile(home.path(), "twice", json!({})), false)
-        .expect("no ownership record may remain");
 }
 
 #[cfg(unix)]

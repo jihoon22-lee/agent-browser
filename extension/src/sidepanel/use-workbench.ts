@@ -1,6 +1,7 @@
 import { SessionNotFound } from "../agents/stdio";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { OpenCodeApiError } from "../agents/opencode-v1/client";
+import { resolveCompatibility, type CompatibilityReport } from "../agents/compatibility";
+import { OpenCodeApiError } from "../agents/errors";
 import { createAgentClient } from "../agents/factory";
 import type { AgentClient, ApiVersion, RuntimeCapabilities, VcsInfo } from "../agents/types";
 import { DELTA_EVENT_TYPES, MAX_SESSION_PAGES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, loadSessionPages, operationBindings, publishedBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
@@ -19,7 +20,8 @@ export function useWorkbench() {
   const [state, dispatch] = useReducer(workbenchReducer, initialWorkbench);
   const [profiles, setProfiles] = useState<Data[]>([]), [profilesLoaded, setProfilesLoaded] = useState(false), [profileId, setProfileId] = useState("");
   const [runtime, setRuntime] = useState<Data>(), [directory, setDirectory] = useState("");
-  const [apiVersion, setApiVersion] = useState<ApiVersion | undefined>("v1"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
+  const [apiVersion, setApiVersion] = useState<ApiVersion | undefined>("v2"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
+  const [compatibility, setCompatibility] = useState<CompatibilityReport | null>(null);
   const [sessions, setSessions] = useState<Data[]>([]), [sessionId, setSessionId] = useState("");
   const [knownSessions, setKnownSessions] = useState<Record<string, Data>>({}), [sessionsLoading, setSessionsLoading] = useState(false), [hasMoreSessions, setHasMoreSessions] = useState(false);
   const sessionQuery = useRef({ search: "", limit: 50, cursor: null as string | null, pages: 1 }), sessionListRevision = useRef(0), knownRef = useRef(knownSessions);
@@ -390,8 +392,6 @@ export function useWorkbench() {
     const restore = () => {
       if (document.visibilityState === "hidden" || !client.current) return;
       if (selected.current) void resync(false);
-      // v1 sends no branch event, so its badge is read again whenever the panel comes back.
-      if (client.current.apiVersion === "v1") void readVcs();
     };
     document.addEventListener("visibilitychange", restore); window.addEventListener("focus", restore);
     return () => { document.removeEventListener("visibilitychange", restore); window.removeEventListener("focus", restore); };
@@ -406,13 +406,16 @@ export function useWorkbench() {
     sessionQuery.current = { search: "", limit: 50, cursor: null, pages: 1 }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
     lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
-    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setMcpToolsChanged({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
+    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setMcpToolsChanged({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setCapabilities({}); setCompatibility(null); client.current = undefined;
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
       const stdio = info.harness === "pi" || info.harness === "omp";
       if (info.state !== "ready" || (!stdio && !info.baseUrl)) throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다.");
-      const versionTag: ApiVersion = info.apiVersion === "v2" || (typeof info.version === "string" && info.version.startsWith("2.")) ? "v2" : "v1";
+      if (!stdio && (info.apiVersion === "v1" || (typeof info.version === "string" && info.version.startsWith("1.")))) {
+        throw new Error("OpenCode v1은 지원이 종료되었습니다. OpenCode v2.2 이상으로 업데이트하세요.");
+      }
+      const versionTag: ApiVersion | undefined = stdio ? undefined : "v2";
       let actualDirectory = stdio ? info.directory : workdir || info.directory;
       const makeClient = () => createAgentClient({
         baseUrl: info.baseUrl ?? "",
@@ -438,11 +441,12 @@ export function useWorkbench() {
       setCapabilities(api.capabilities);
       capabilitiesRef.current = api.capabilities;
       setDirectory(actualDirectory);
-      setRuntime({ profileId: id, instance: info.instance, harness: info.harness ?? "opencode", state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
-      if (api.apiVersion === "v1") void readVcs();
+      setRuntime({ profileId: id, instance: info.instance, harness: info.harness ?? "opencode", state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand, compatibility: info.compatibility });
+      setCompatibility(resolveCompatibility(info.harness, info, api.capabilities));
       void api.detectCapabilities().then(caps => {
         if (revision !== epoch.current) return;
         setCapabilities(caps);
+        if (!info.compatibility) setCompatibility(resolveCompatibility(info.harness, info, caps));
         if (api.apiVersion === "v2") {
           if (caps.vcs) void readVcs(true);
           if (caps.usageLimits && api.getUsageLimits) void api.getUsageLimits().then(next => { if (revision === epoch.current) setUsageLimits(next); }).catch(() => {});
@@ -453,8 +457,8 @@ export function useWorkbench() {
           if (sid && api.capabilities.artifacts && api.listArtifacts) void api.listArtifacts(sid).then(list => { if (revision === epoch.current && sid === selected.current) setArtifacts(list); }).catch(() => {});
         }
       }).catch(() => {});
-      // Keys the Bridge does not report (automation) come from the server's spec later; the reads above never wait.
-      if (api.detectPanelCapabilities) void api.detectPanelCapabilities().then(() => { if (revision === epoch.current) setCapabilities(api.capabilities); }).catch(() => {});
+      // Keys the Bridge did not report (e.g., synthetic fixtures) come from the server's spec later; the reads above never wait.
+      if (api.detectPanelCapabilities) void api.detectPanelCapabilities().then(() => { if (revision === epoch.current) { setCapabilities(api.capabilities); if (!info.compatibility) setCompatibility(resolveCompatibility(info.harness, info, api.capabilities)); } }).catch(() => {});
       const controller = new AbortController(); stream.current = controller;
       const recover = (reason: unknown) => {
         if (revision !== epoch.current || controller.signal.aborted) return;
@@ -654,8 +658,6 @@ export function useWorkbench() {
     const rev = ++selectionRevision.current, ep = epoch.current;
     if (session.directory && session.directory !== client.current?.directory) { await connect(currentProfile.current, session.directory, session.id); return; }
     mergeSessions([session]); selected.current = session.id; setSessionId(session.id); setTodos([]); setChildren([]); setDiff([]); setArtifacts([]); setError("");
-    // v1 sends no branch event, so its badge is read again with each session switch.
-    if (client.current?.apiVersion === "v1") void readVcs();
     if (rev !== selectionRevision.current || ep !== epoch.current) return;
     await chrome.storage.local.set({ [`recentSession:${currentProfile.current}`]: session.id });
     if (rev !== selectionRevision.current || ep !== epoch.current) return;
@@ -679,7 +681,7 @@ export function useWorkbench() {
         const id = list.some((p: Data) => p.id === saved.lastProfileId) ? saved.lastProfileId : result.defaultProfileId;
         if (client.current && !list.some((profile: Data) => profile.id === currentProfile.current)) {
           epoch.current++; stream.current?.abort(); clearDeltas(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); client.current = undefined; selected.current = ""; currentProfile.current = "";
-          setConnected(false); setRuntime(undefined); setProfileId(""); setSessionId(""); setSessions([]); setCatalog({ all: [], connected: [], default: {} }); dispatch({ type: "reset" });
+          setConnected(false); setRuntime(undefined); setCompatibility(null); setProfileId(""); setSessionId(""); setSessions([]); setCatalog({ all: [], connected: [], default: {} }); dispatch({ type: "reset" });
         }
         if (changedId && changedId === currentProfile.current && client.current) { await connect(changedId); return; }
         if (!client.current && id && active && rev === loadRevision) { const recent = await chrome.storage.local.get(`recentSession:${id}`); if (active && rev === loadRevision) await connect(id, undefined, typeof recent[`recentSession:${id}`] === "string" ? recent[`recentSession:${id}`] as string : undefined); }
@@ -843,5 +845,5 @@ export function useWorkbench() {
     }
   }, []);
   const clearSessionError = useCallback(() => { dispatch({ type: "clear-error", sessionID: selected.current }); }, []);
-  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, notePublished, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, refreshJobs, abortKnown, operationOwner };
+  return { olderLoad: olderLoad.sessionID === sessionId ? olderLoad : { sessionID: sessionId, loading: false, error: "" }, loadOlderMessages, notePublished, state, dispatch, profiles, profilesLoaded, profileId, runtime, apiVersion, capabilities, compatibility, directory, sessions, sessionId, session: knownSessions[sessionId], knownSessions, sessionsLoading, hasMoreSessions, loadMoreSessions, loadChildren, childIndex, ensureChildren, updateSession, removeSession, connectionRevision: epoch.current, catalog, agents, commands, skills, todos, children, diff, mcp, mcpToolsChanged, reconnectMcp, vcs, usageLimits, savedPermissions, artifacts, durableSynced, refreshSavedPermissions, refreshUsageLimits, refreshCommands, connected, loading, error, errorCode, setError, clearSessionError, fail, client, captureScope, watchResponse, connect, selectSession, resync, refreshSessions, refreshJobs, abortKnown, operationOwner };
 }

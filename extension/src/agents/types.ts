@@ -8,7 +8,7 @@ export type ProviderCatalog = {
 
 export type Data = Record<string, any>;
 export type UiMessage = { info: Data; parts: Data[] };
-export type ApiVersion = "v1" | "v2";
+export type ApiVersion = "v2";
 
 export type RuntimeCapabilities = {
   pointerEvidence?: boolean;
@@ -24,9 +24,18 @@ export type RuntimeCapabilities = {
   vcs?: boolean;
   revertStage?: boolean;
   persistentPty?: boolean;
-  /** Not reported by the Bridge: the v2 adapter reads these from the server's OpenAPI document itself. */
+  /** Reported by the Bridge; the v2 adapter falls back to OpenAPI if omitted. */
   automation?: boolean;
   fsWrite?: boolean;
+  contextUsage?: boolean;
+  codeMode?: boolean;
+  mcpElicitation?: boolean;
+  models?: boolean;
+  agents?: boolean;
+  permissions?: boolean;
+  background?: boolean;
+  modes?: boolean;
+  thinkingLevels?: boolean;
 };
 
 export type AgentConnection = {

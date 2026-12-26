@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {advancedAvailable} from '../agents/opencode-v1/capabilities';
+import {advancedAvailable} from '../agents/capabilities';
 type Item={id:number;filename:string;state:string;bound:boolean;complete:boolean};
 export type AdvancedNotice={recovery:boolean;dialog?:{message:string;type:string}};
 export function useAdvancedNotice(operationId:string|undefined,active:boolean):AdvancedNotice {

@@ -68,8 +68,23 @@ namespace AgentBrowser.Installer {
             Directory.CreateDirectory(root);
             try {
                 var shim=Path.Combine(root,"한글 & space.cmd");
-                File.WriteAllText(shim,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 8\r\necho 1.18.29\r\n",NativeIO.Utf8);
-                Assert(Discovery.Version(new OpenCodeCandidate{Kind="windows",Executable=shim})=="1.18.29","cmd version probe failed");
+                File.WriteAllText(shim,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 8\r\necho opencode v2.6.7\r\n",NativeIO.Utf8);
+                Assert(Discovery.Version(new OpenCodeCandidate{Kind="windows",Executable=shim})=="2.6.7","cmd version probe failed");
+                var shimV1=Path.Combine(root,"opencode-v1.cmd");
+                File.WriteAllText(shimV1,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 8\r\necho 1.18.29\r\n",NativeIO.Utf8);
+                bool rejectedV1=false;
+                try { Discovery.Version(new OpenCodeCandidate{Kind="windows",Executable=shimV1}); }
+                catch(IOException ex) { rejectedV1=ex.Message.Contains("v2.2"); }
+                Assert(rejectedV1,"OpenCode v1 must be rejected with v2.2+ upgrade guidance");
+                var shimV3=Path.Combine(root,"opencode-v3.cmd");
+                File.WriteAllText(shimV3,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 8\r\necho opencode v3.0.0\r\n",NativeIO.Utf8);
+                Assert(Discovery.Version(new OpenCodeCandidate{Kind="windows",Executable=shimV3})=="3.0.0","cmd v3 version probe failed");
+                var shimPi=Path.Combine(root,"pi.cmd");
+                File.WriteAllText(shimPi,"@echo off\r\necho 1.8.0\r\n",NativeIO.Utf8);
+                Assert(Discovery.Version(new OpenCodeCandidate{Harness="pi",Kind="windows",Executable=shimPi})=="1.8.0","Pi 1.8.0 baseline probe failed");
+                var shimOmp=Path.Combine(root,"omp.cmd");
+                File.WriteAllText(shimOmp,"@echo off\r\necho omp/20.1.0\r\n",NativeIO.Utf8);
+                Assert(Discovery.Version(new OpenCodeCandidate{Harness="omp",Kind="windows",Executable=shimOmp})=="20.1.0","OMP 20.x continuous version probe failed");
                 var shimV2=Path.Combine(root,"opencode-v2.cmd");
                 File.WriteAllText(shimV2,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 8\r\necho opencode v2.4.5\r\n",NativeIO.Utf8);
                 Assert(Discovery.Version(new OpenCodeCandidate{Kind="windows",Executable=shimV2})=="2.4.5","cmd v2 version probe failed");
@@ -105,7 +120,7 @@ namespace AgentBrowser.Installer {
                         "Usage: distribution [opencode-version [pi-version omp-version]]");
                     string[] names={"opencode","pi","omp"};
                     for (int i=0; i<Math.Max(args.Length-1,1); i++) {
-                        string name=names[i], expected=args.Length==1?"1.18.29":args[i+1];
+                        string name=names[i], expected=args.Length==1?"2.6.7":args[i+1];
                         var results=i==0?found:Discovery.Find(name);
                         var selected=results.OpenCode.FirstOrDefault(c=>c.Kind=="wsl" && c.Distribution==args[0] && c.Harness==name);
                         Assert(selected!=null && selected.Version==null && selected.Error==null,

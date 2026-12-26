@@ -20,7 +20,7 @@ test("the WSL probe finds OpenCode installed through nvm or bun without a login 
   try {
     for (const dir of [".nvm/versions/node/v22.0.0/bin", ".bun/bin"]) {
       mkdirSync(join(home, dir), { recursive: true });
-      const exe = join(home, dir, "opencode"); writeFileSync(exe, "#!/bin/sh\necho 1.18.29\n"); chmodSync(exe, 0o755);
+      const exe = join(home, dir, "opencode"); writeFileSync(exe, "#!/bin/sh\necho opencode v2.6.7\n"); chmodSync(exe, 0o755);
     }
     const output = execFileSync("/bin/sh", ["-c", probe], { env: { HOME: home, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
     assert.match(output, new RegExp(`EXE\\t${literalHome}/\\.nvm/versions/node/v22\\.0\\.0/bin/opencode`));

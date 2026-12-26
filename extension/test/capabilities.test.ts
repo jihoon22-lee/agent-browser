@@ -1,4 +1,4 @@
-import { advancedAvailable, imageSupport, requestModelCapability } from '../src/agents/opencode-v1/capabilities';
+import { advancedAvailable, imageSupport, requestModelCapability } from '../src/agents/capabilities';
 it.each([['Chrome/116.0',false],['Chrome/124.9',false],['Chrome/125.0',true],['Chrome/155.0',true],['unknown',false]])('gates advanced features on %s', (ua, expected)=>expect(advancedAvailable(ua)).toBe(expected));
 it('does not confuse image generation or audio with image input',()=>{
   expect(imageSupport({capabilities:{input:{audio:true},output:{image:true}}})).toBe('unknown');

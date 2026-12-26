@@ -18,7 +18,7 @@ async fn busy_sessions_reads_only_the_current_launch_and_directory() {
             let authorized = request
                 .to_ascii_lowercase()
                 .contains("authorization: basic");
-            let body = r#"{"ses_a":{"type":"busy"},"ses_b":{"type":"idle"},"ses_c":{"type":"retry","attempt":1,"message":"x","next":1}}"#;
+            let body = r#"{"data":{"ses_a":{"type":"running"},"ses_b":{"type":"idle"},"ses_c":{"type":"retry","attempt":1,"message":"x","next":1}}}"#;
             let response = if authorized {
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -67,7 +67,7 @@ async fn busy_sessions_reads_only_the_current_launch_and_directory() {
     busy.sort();
     assert_eq!(busy, vec!["ses_a", "ses_c"]);
     assert!(
-        seen.lock().unwrap()[0].starts_with("GET /session/status?directory=C%3A%5Cw "),
+        seen.lock().unwrap()[0].starts_with("GET /api/session/active "),
         "{:?}",
         seen.lock().unwrap()
     );
@@ -80,12 +80,14 @@ async fn busy_sessions_reads_only_the_current_launch_and_directory() {
 #[test]
 fn unknown_session_states_count_as_busy() {
     assert_eq!(
-        busy_from(&json!({"a":{"type":"compacting"},"b":{"type":"idle"},"c":{"type":"busy"}}))
-            .unwrap(),
+        busy_from_v2(
+            &json!({"data":{"a":{"type":"compacting"},"b":{"type":"idle"},"c":{"type":"running"}}})
+        )
+        .unwrap(),
         vec!["a", "c"]
     );
     assert!(
-        busy_from(&json!(["a"])).is_err(),
+        busy_from_v2(&json!({"data":["a"]})).is_err(),
         "a reply that is not a map never reads as idle"
     );
 }
@@ -208,11 +210,11 @@ async fn health_verifies_the_api_document_once_per_server_version() {
             let mut buffer = vec![0; 4096];
             let read = stream.read(&mut buffer).await.unwrap();
             let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-            let body = if request.starts_with("GET /doc") {
+            let body = if request.starts_with("GET /openapi.json") {
                 counter.fetch_add(1, Ordering::SeqCst);
-                r#"{"paths":{"/session":{},"/provider":{},"/event":{},"/mcp":{}}}"#
+                r#"{"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}}"#
             } else {
-                r#"{"healthy":true,"version":"1.18.29"}"#
+                r#"{"version":"2.4.5"}"#
             };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -224,41 +226,44 @@ async fn health_verifies_the_api_document_once_per_server_version() {
     });
     let cache = DocCache::default();
     assert_eq!(
-        health(&base, None, None, false, None, &cache)
+        health(&base, None, None, false, &cache)
             .await
             .unwrap()
             .version,
-        "1.18.29"
+        "2.4.5"
     );
     assert_eq!(
-        health(&base, None, None, false, None, &cache)
+        health(&base, None, None, false, &cache)
             .await
             .unwrap()
             .version,
-        "1.18.29"
+        "2.4.5"
     );
     assert_eq!(docs.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn cli_version_parser_recognizes_v1_and_v2_formats() {
+fn cli_version_parser_recognizes_v1_rejection_and_v2_plus_formats() {
     assert_eq!(
         parse_cli_version("1.18.29\n"),
-        Some(("1.18.29".into(), ApiVersion::V1))
+        Some(CliVersion::UnsupportedV1("1.18.29".into()))
     );
     assert_eq!(
         parse_cli_version("opencode v2.4.5\n"),
-        Some(("2.4.5".into(), ApiVersion::V2))
+        Some(CliVersion::Supported("2.4.5".into()))
     );
     assert_eq!(
         parse_cli_version("v2.0.0-rc.1"),
-        Some(("2.0.0-rc.1".into(), ApiVersion::V2))
+        Some(CliVersion::Supported("2.0.0-rc.1".into()))
     );
     assert_eq!(
         parse_cli_version("2.4.5"),
-        Some(("2.4.5".into(), ApiVersion::V2))
+        Some(CliVersion::Supported("2.4.5".into()))
     );
-    assert_eq!(parse_cli_version("3.0.0"), None);
+    assert_eq!(
+        parse_cli_version("3.0.0"),
+        Some(CliVersion::Supported("3.0.0".into()))
+    );
     assert_eq!(parse_cli_version("not-a-version"), None);
 }
 
@@ -326,15 +331,13 @@ async fn health_detects_v2_server_extracts_capabilities_and_reports_401_over_spa
         }
     });
     let cache = DocCache::default();
-    let unauth_err = health(&base, None, None, false, None, &cache)
-        .await
-        .unwrap_err();
+    let unauth_err = health(&base, None, None, false, &cache).await.unwrap_err();
     assert!(
         unauth_err.message.contains("401"),
         "expected 401 not invalid JSON: {}",
         unauth_err.message
     );
-    let found = health(&base, Some("opencode"), Some("pw"), true, None, &cache)
+    let found = health(&base, Some("opencode"), Some("pw"), true, &cache)
         .await
         .unwrap();
     assert_eq!(found.version, "2.4.5");
@@ -347,16 +350,9 @@ async fn health_detects_v2_server_extracts_capabilities_and_reports_401_over_spa
             && found.capabilities.persistent_pty
             && found.capabilities.vcs
     );
-    let cached = health(
-        &base,
-        Some("opencode"),
-        Some("pw"),
-        true,
-        Some(ApiVersion::V2),
-        &cache,
-    )
-    .await
-    .unwrap();
+    let cached = health(&base, Some("opencode"), Some("pw"), true, &cache)
+        .await
+        .unwrap();
     assert_eq!(cached, found);
     assert_eq!(docs.load(Ordering::SeqCst), 1);
     server.abort();
@@ -444,44 +440,6 @@ async fn v2_busy_sessions_and_doctor_use_v2_endpoints_and_location_query() {
     server.abort();
 }
 
-#[test]
-fn an_unanswered_version_check_is_a_guess_never_a_detected_v1() {
-    use ApiVersion::*;
-    assert_eq!(
-        choose_api(Some(V2), Some(V1)),
-        ApiChoice::Probed(V2),
-        "an answer wins over the record"
-    );
-    assert_eq!(choose_api(Some(V1), None), ApiChoice::Probed(V1));
-    assert_eq!(choose_api(None, Some(V2)), ApiChoice::LastRecorded(V2));
-    assert_eq!(choose_api(None, None), ApiChoice::Default);
-    assert_eq!(
-        (
-            ApiChoice::Default.api(),
-            ApiChoice::Default.guessed(),
-            ApiChoice::Probed(V1).guessed()
-        ),
-        (V1, true, false)
-    );
-    assert_eq!(api_warning(ApiChoice::Probed(V1), None), None);
-    let recorded = api_warning(ApiChoice::LastRecorded(V2), None).unwrap();
-    assert!(
-        recorded.contains("v2 options last recorded") && recorded.contains("confirmed"),
-        "{recorded}"
-    );
-    let reported = api_warning(ApiChoice::Default, Some(Restart::Reported(V2))).unwrap();
-    assert!(
-        reported.contains("v1 options")
-            && reported
-                .contains("reported OpenCode v2, so it was restarted once with the v2 options"),
-        "{reported}"
-    );
-    let exited = api_warning(ApiChoice::Default, Some(Restart::Exited(V2))).unwrap();
-    assert!(
-        exited.contains("exited with those options, so it was restarted once with the v2 options"),
-        "{exited}"
-    );
-}
 #[test]
 fn a_recorded_api_version_outlives_the_runtime_but_not_a_changed_executable() {
     let home = tempfile::tempdir().unwrap();
@@ -576,9 +534,7 @@ fn v2_overlay_writes_mcp_servers_browser_with_disabled_false() {
         "OPENCODE_CONFIG_CONTENT".into(),
         json!({"mcp":{"servers":{"other":{"type":"local","command":["x"]}}}}).to_string(),
     )]);
-    manager
-        .overlay_for(&profile, &mut env, ApiVersion::V2, false)
-        .unwrap();
+    manager.overlay_for(&profile, &mut env, false).unwrap();
     let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert_eq!(value["mcp"]["servers"]["other"]["type"], "local");
     assert_eq!(value["mcp"]["servers"]["browser"]["disabled"], false);
@@ -596,20 +552,9 @@ fn v2_overlay_offers_the_browser_tools_natively_rather_than_through_code_mode() 
     let manager = Manager::new(home.path().into(), 54321);
     let profile: Profile = serde_json::from_value(json!({"id":"fixture","name":"Fixture","kind":"windows","directory":"/fixture","executable":"/fixture/opencode"})).unwrap();
     let mut env = BTreeMap::new();
-    manager
-        .overlay_for(&profile, &mut env, ApiVersion::V2, false)
-        .unwrap();
+    manager.overlay_for(&profile, &mut env, false).unwrap();
     let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert_eq!(value["mcp"]["servers"]["browser"]["codemode"], false);
-    let mut v1 = BTreeMap::new();
-    manager
-        .overlay_for(&profile, &mut v1, ApiVersion::V1, false)
-        .unwrap();
-    let value: Value = serde_json::from_str(&v1["OPENCODE_CONFIG_CONTENT"]).unwrap();
-    assert!(
-        value["mcp"]["browser"].get("codemode").is_none(),
-        "v1 has no Code Mode option"
-    );
 }
 
 fn fixture_profile() -> Profile {
@@ -617,7 +562,7 @@ fn fixture_profile() -> Profile {
 }
 
 #[test]
-fn with_code_mode_off_or_on_v1_the_overlay_is_what_it_was() {
+fn with_code_mode_off_the_overlay_is_what_it_was() {
     let home = tempfile::tempdir().unwrap();
     let manager = Manager::new(home.path().into(), 54321);
     let exe = std::env::current_exe()
@@ -625,22 +570,14 @@ fn with_code_mode_off_or_on_v1_the_overlay_is_what_it_was() {
         .to_string_lossy()
         .into_owned();
     let environment = json!({"AGENT_BROWSER_HOME":home.path().to_string_lossy(),"AGENT_BROWSER_PORT":"54321","AGENT_BROWSER_RUNTIME_ID":"rid-1"});
-    let run = |api, code_mode| {
-        let mut env =
-            BTreeMap::from([("AGENT_BROWSER_RUNTIME_ID".to_string(), "rid-1".to_string())]);
-        let key = manager
-            .overlay_for(&fixture_profile(), &mut env, api, code_mode)
-            .unwrap();
-        (key, env["OPENCODE_CONFIG_CONTENT"].clone())
-    };
+    let mut env = BTreeMap::from([("AGENT_BROWSER_RUNTIME_ID".to_string(), "rid-1".to_string())]);
+    let key = manager
+        .overlay_for(&fixture_profile(), &mut env, false)
+        .unwrap();
     let v2 = json!({"mcp":{"servers":{"browser":{"type":"local","command":[exe,"mcp"],"environment":environment,"disabled":false,"codemode":false}}}}).to_string();
-    let v1 = json!({"mcp":{"browser":{"type":"local","command":[exe,"mcp"],"environment":environment,"enabled":true}}}).to_string();
-    assert_eq!(run(ApiVersion::V2, false), ("browser", v2));
-    assert_eq!(run(ApiVersion::V1, false), ("browser", v1.clone()));
     assert_eq!(
-        run(ApiVersion::V1, true),
-        ("browser", v1),
-        "v1 has no Code Mode"
+        (key, env["OPENCODE_CONFIG_CONTENT"].clone()),
+        ("browser", v2)
     );
 }
 
@@ -657,7 +594,7 @@ fn code_mode_registers_one_agentbrowser_server_with_code_mode_on() {
         ("AGENT_BROWSER_RUNTIME_ID".to_string(), "rid-1".to_string()),
     ]);
     let key = manager
-        .overlay_for(&fixture_profile(), &mut env, ApiVersion::V2, true)
+        .overlay_for(&fixture_profile(), &mut env, true)
         .unwrap();
     assert_eq!(key, crate::mcp::CODE_MODE_SERVER);
     let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
@@ -944,7 +881,7 @@ fn overlay_preserves_settings_and_uses_actual_bridge_port() {
     assert_eq!(value["plugin"], json!(["fixture"]));
     assert_eq!(value["mcp"]["existing"]["enabled"], false);
     assert_eq!(
-        value["mcp"]["browser"]["environment"]["AGENT_BROWSER_PORT"],
+        value["mcp"]["servers"]["browser"]["environment"]["AGENT_BROWSER_PORT"],
         "54321"
     );
 }
@@ -955,7 +892,7 @@ fn overlay_hands_the_mcp_proxy_an_absolute_home() {
     let mut env = BTreeMap::new();
     manager.overlay(&profile, &mut env).unwrap();
     let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
-    let home = value["mcp"]["browser"]["environment"]["AGENT_BROWSER_HOME"]
+    let home = value["mcp"]["servers"]["browser"]["environment"]["AGENT_BROWSER_HOME"]
         .as_str()
         .unwrap();
     assert!(
@@ -983,7 +920,7 @@ fn overlay_names_the_profile_variables_the_proxy_must_not_pass_on() {
         env.insert("AGENT_BROWSER_RUNTIME_ID".into(), "rid-1".into());
         manager.overlay(&profile, &mut env).unwrap();
         let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
-        let environment = &value["mcp"]["browser"]["environment"];
+        let environment = &value["mcp"]["servers"]["browser"]["environment"];
         assert_eq!(
             environment["AGENT_BROWSER_PROFILE_ENV_KEYS"],
             "AB_FIXTURE_ADDED_ONE,AB_FIXTURE_ADDED_TWO",
@@ -1004,7 +941,7 @@ fn overlay_names_the_profile_variables_the_proxy_must_not_pass_on() {
     manager.overlay(&plain, &mut env).unwrap();
     let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert!(
-        value["mcp"]["browser"]["environment"]
+        value["mcp"]["servers"]["browser"]["environment"]
             .get("AGENT_BROWSER_PROFILE_ENV_KEYS")
             .is_none()
     );
@@ -1025,11 +962,11 @@ fn overlay_hands_the_runtime_id_to_the_browser_mcp() {
         manager.overlay(&profile, &mut env).unwrap();
         let value: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         assert_eq!(
-            value["mcp"]["browser"]["environment"]["AGENT_BROWSER_RUNTIME_ID"],
+            value["mcp"]["servers"]["browser"]["environment"]["AGENT_BROWSER_RUNTIME_ID"],
             "rid-1"
         );
         assert_eq!(
-            value["mcp"]["browser"]["environment"]["WSLENV"]
+            value["mcp"]["servers"]["browser"]["environment"]["WSLENV"]
                 .as_str()
                 .is_some_and(|v| v.split(':').any(|e| e == "AGENT_BROWSER_RUNTIME_ID/w")),
             *wsl
@@ -1182,4 +1119,184 @@ async fn wsl_waits_for_a_forwarding_hint_only_while_the_listener_is_missing() {
         (3..=16).contains(&hints),
         "missing forwarder still triggers a bounded owner recheck"
     );
+}
+
+#[tokio::test]
+async fn opencode_v1_rejected_with_upgrade_guidance_while_v3_contract_passes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // 1. Legacy v1 server on /global/health is rejected with clear v2.2+ upgrade guidance.
+    let v1_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v1_base = format!("http://{}", v1_listener.local_addr().unwrap());
+    let v1_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = v1_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 4096];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buffer[..read]);
+                let (status, body) = if req.starts_with("GET /global/health ") {
+                    ("200 OK", r#"{"healthy":true,"version":"1.19.6"}"#)
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let err = health(&v1_base, None, None, false, &DocCache::default())
+        .await
+        .unwrap_err();
+    v1_server.abort();
+    assert!(
+        err.message.contains("OpenCode v1 is no longer supported"),
+        "expected v1 upgrade guidance: {}",
+        err.message
+    );
+
+    // 2. Future major OpenCode (3.0.0) exposing the required /api/* OpenAPI contract is accepted.
+    let v3_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v3_base = format!("http://{}", v3_listener.local_addr().unwrap());
+    let v3_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = v3_listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 4096];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buffer[..read]);
+                let body = if req.starts_with("GET /api/info ") {
+                    r#"{"version":"3.0.0","pid":1,"urls":[],"paths":{"tmp":"/tmp"}}"#
+                } else if req.starts_with("GET /openapi.json ") {
+                    r#"{"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}}"#
+                } else {
+                    "{}"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let found = health(&v3_base, None, None, false, &DocCache::default())
+        .await
+        .expect("OpenCode 3.0.0 with valid /api/* contract must succeed");
+    v3_server.abort();
+    assert_eq!(found.version, "3.0.0");
+    assert_eq!(found.api_version, ApiVersion::V2);
+
+    // 3. Pre-v0.13 runtime.json carrying legacy "apiVersion": "v1" still deserializes cleanly.
+    let legacy_json = json!({
+        "version": 1,
+        "profiles": {},
+        "apiVersions": { "old": "v1", "cur": "v2" }
+    });
+    let parsed: storage::RuntimeConfig = serde_json::from_value(legacy_json).unwrap();
+    assert!(parsed.profiles.is_empty());
+}
+
+#[tokio::test]
+async fn unified_v2_probe_and_doctor_emit_compatibility_report() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 4096];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buffer[..read]);
+                let body = if req.starts_with("GET /api/info ") {
+                    r#"{"version":"2.7.0","capabilities":{"persistentPty":true}}"#.to_string()
+                } else if req.starts_with("GET /openapi.json ") {
+                    json!({
+                        "paths": {
+                            "/api/session": {},
+                            "/api/provider": {},
+                            "/api/model": {},
+                            "/api/agent": {},
+                            "/api/event": {},
+                            "/api/mcp": {},
+                            "/api/form": {},
+                            "/api/session/{id}/form/{fid}/reply": {},
+                            "/api/session/{id}/message": {},
+                            "/api/experimental/automation": {},
+                            "/api/experimental/fs/write": {},
+                            "/api/experimental/session/{id}/context/usage": {}
+                        },
+                        "components": {
+                            "schemas": {
+                                "Mcp.LocalConfigEncoded": {
+                                    "properties": {
+                                        "command": {},
+                                        "codemode": {},
+                                        "protocol": {}
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .to_string()
+                } else if req.starts_with("GET /api/mcp") {
+                    r#"{"data":[{"name":"browser","status":{"status":"connected"}}]}"#.to_string()
+                } else if req.starts_with("GET /api/provider") || req.starts_with("GET /api/model")
+                {
+                    r#"{"data":[]}"#.to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::new(home.path().into(), 54377);
+    let profile: Profile = serde_json::from_value(json!({
+        "id": "ext-v27",
+        "name": "External 2.7",
+        "kind": "external",
+        "baseUrl": base,
+        "directory": "/synthetic/work"
+    }))
+    .unwrap();
+    manager.save(profile, true).unwrap();
+
+    let ensured = manager
+        .ensure("ext-v27", "chrome-extension://test")
+        .await
+        .unwrap();
+    assert_eq!(ensured["state"], "ready");
+    assert_eq!(ensured["capabilities"]["automation"], true);
+    assert_eq!(ensured["capabilities"]["fsWrite"], true);
+    assert_eq!(ensured["capabilities"]["contextUsage"], true);
+    assert_eq!(ensured["capabilities"]["codeMode"], true);
+    assert_eq!(ensured["capabilities"]["mcpElicitation"], true);
+    assert_eq!(ensured["compatibility"]["verdict"], "compatible");
+    assert_eq!(ensured["compatibility"]["version"], "2.7.0");
+    assert_eq!(ensured["compatibility"]["verifiedLine"], false);
+
+    let report = manager.doctor(Some("ext-v27")).await.unwrap();
+    let compat_check = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "compatibility" && c["profileId"] == "ext-v27")
+        .expect("doctor emits compatibility check");
+    assert_eq!(compat_check["status"], "ok");
+    assert_eq!(compat_check["verdict"], "compatible");
+    assert!(
+        compat_check["compatibility"]["features"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 15
+    );
+    server.abort();
 }

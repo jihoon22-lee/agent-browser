@@ -1,20 +1,19 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
-import { startOpenCodeFixture } from "../fixtures/opencode.mjs";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
-// Save as command or skill against synthetic v1 and v2 fixtures: preview first, a confirmed v2 write, v1 copy only.
+// Save as command or skill against synthetic v2 fixtures: preview first, confirmed write, copy-only fallback when fsWrite is absent.
 let world: World, panel: Page;
-let v1: Awaited<ReturnType<typeof startOpenCodeFixture>>;
+let v2NoWrite: Awaited<ReturnType<typeof startOpenCodeV2Fixture>>;
 let v2: Awaited<ReturnType<typeof startOpenCodeV2Fixture>>;
-const PROFILES = { v1: "save-v1", v2: "save-v2" } as const;
+const PROFILES = { noWrite: "save-v2-nowrite", v2: "save-v2" } as const;
 
 async function openPanel(version: keyof typeof PROFILES, width = 440) {
   await world.adminPage.evaluate(id => (globalThis as any).chrome.storage.local.set({ lastProfileId: id }), PROFILES[version]);
   panel = await world.context.newPage();
   await panel.setViewportSize({ width, height: 900 });
   await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
-  await expect(panel.getByText(version === "v1" ? /OpenCode 1\.18\.29 연결됨/ : /OpenCode 2\.4\.5 연결됨/)).toBeVisible();
+  await expect(panel.getByText(/OpenCode 2\.4\.5 연결됨/)).toBeVisible();
 }
 async function newSessionAndSend(text: string, reply: string) {
   await panel.getByRole("tab", { name: "세션", exact: true }).click();
@@ -55,11 +54,11 @@ async function fit(width: number, selector: string) {
 }
 
 test.beforeAll(async () => {
-  v1 = await startOpenCodeFixture();
+  v2NoWrite = await startOpenCodeV2Fixture({ omitPaths: ["/api/experimental/fs/write"] });
   v2 = await startOpenCodeV2Fixture();
   world = await startWorld();
-  await world.admin("profile.save", { profile: { id: PROFILES.v1, name: "합성 v1 저장", kind: "external", baseUrl: v1.origin, username: v1.username, password: v1.password, directory: v1.directory }, makeDefault: true });
-  await world.admin("profile.save", { profile: { id: PROFILES.v2, name: "합성 v2 저장", kind: "external", baseUrl: v2.origin, username: v2.username, password: v2.password, directory: v2.directory }, makeDefault: false });
+  await world.admin("profile.save", { profile: { id: PROFILES.noWrite, name: "합성 v2 복사 전용", kind: "external", baseUrl: v2NoWrite.origin, username: v2NoWrite.username, password: v2NoWrite.password, directory: v2NoWrite.directory }, makeDefault: false });
+  await world.admin("profile.save", { profile: { id: PROFILES.v2, name: "합성 v2 저장", kind: "external", baseUrl: v2.origin, username: v2.username, password: v2.password, directory: v2.directory }, makeDefault: true });
 });
 test.afterEach(async ({}, info) => {
   if (panel && !panel.isClosed()) {
@@ -69,7 +68,7 @@ test.afterEach(async ({}, info) => {
     await panel.close();
   }
 });
-test.afterAll(async () => { await world?.stop(); await v1?.close(); await v2?.close(); });
+test.afterAll(async () => { await world?.stop(); await v2NoWrite?.close(); await v2?.close(); });
 
 test("S01 v2 previews the exact file, writes it only when confirmed, and the new command and skill show up in the lists", async ({}, info) => {
   await openPanel("v2");
@@ -179,8 +178,8 @@ test("S02 v2 drops the preview when the project changes, and writes the confirme
   expect(v2.state.files.get("/synthetic/other-v2/.opencode/command/other-note.md")).toBe(bytes);
 });
 
-test("S03 v1 has no file-write API: the panel shows the path and content to copy and says v1 lists new files after a restart", async ({}, info) => {
-  await openPanel("v1");
+test("S03 a v2 server without fs/write falls back to copy-only preview with path and content", async ({}, info) => {
+  await openPanel("noWrite");
   // The copy goes to a recorder, not the machine's clipboard; the button must hand over exactly the previewed file.
   await panel.evaluate(() => {
     const copied: string[] = (window as unknown as { copied: string[] }).copied = [];
@@ -189,23 +188,21 @@ test("S03 v1 has no file-write API: the panel shows the path and content to copy
   await openSave();
   await fill("커맨드", "weekly-report", "주간 보고 정리", "이번 주 변경을 정리해줘");
   await section().getByRole("button", { name: "미리 보기", exact: true }).click();
-  await expect(preview()).toContainText(`전체 경로: ${v1.directory}/.opencode/command/weekly-report.md`);
-  await expect(preview()).toContainText("OpenCode v1에는 파일을 쓰는 API가 없어 패널이 저장하지 않습니다.");
-  await expect(preview()).toContainText("OpenCode를 다시 시작한 뒤에야 목록에 나타납니다.");
+  await expect(preview()).toContainText(`전체 경로: ${v2NoWrite.directory}/.opencode/command/weekly-report.md`);
+  await expect(preview()).toContainText("이 OpenCode 서버에서 파일 쓰기 API를 확인하지 못해 패널이 저장하지 않습니다.");
   await expect(preview().getByRole("button", { name: "이 내용으로 저장", exact: true })).toHaveCount(0);
   await preview().getByRole("button", { name: "내용 복사", exact: true }).click();
   await expect(preview().getByRole("button", { name: "복사됨", exact: true })).toBeVisible();
   await preview().getByRole("button", { name: "경로 복사", exact: true }).click();
-  expect(await panel.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual(["---\ndescription: \"주간 보고 정리\"\n---\n이번 주 변경을 정리해줘\n", `${v1.directory}/.opencode/command/weekly-report.md`]);
+  expect(await panel.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual(["---\ndescription: \"주간 보고 정리\"\n---\n이번 주 변경을 정리해줘\n", `${v2NoWrite.directory}/.opencode/command/weekly-report.md`]);
   const check = await fit(320, ".save-section, .save-section :is(summary, p, label, input, textarea, pre, code, button, div)");
   expect(check.overflow, "320px page overflow").toBeLessThanOrEqual(0);
   expect(check.bad, "320px save section").toEqual([]);
   await preview().evaluate(element => element.scrollIntoView({ block: "end" }));
-  const shot = info.outputPath("save-v1-320.png");
+  const shot = info.outputPath("save-nowrite-320.png");
   await panel.screenshot({ path: shot });
-  await info.attach("save-v1-320", { path: shot, contentType: "image/png" });
-  // Nothing is written and OpenCode is never asked to reload its instance.
-  expect(v1.state.requests.filter(request => /dispose|write/.test(request.path))).toEqual([]);
+  await info.attach("save-nowrite-320", { path: shot, contentType: "image/png" });
+  expect(v2NoWrite.state.requests.filter(request => /dispose|write/.test(request.path))).toEqual([]);
 });
 
 test("S04 completion checks invalidate a preview on edit and are included in the confirmed file", async()=>{

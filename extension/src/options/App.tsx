@@ -1,4 +1,5 @@
 import { harnessName, stdioHarness } from "../agents/harness";
+import { resolveCompatibility, type CompatibilityReport } from "../agents/compatibility";
 import type { Harness } from "../agents/types";
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_BRIDGE_URL, type ConnStatus } from "../background/bridge-connection";
@@ -6,6 +7,7 @@ import { bridgeRequest, codeOf, type Data } from "../sidepanel/workbench-state";
 import { validatePairing, profilePayload, type ProfileForm, passwordDropped, formFromProfile, withProfileId } from "./profile-form";
 import { HarnessSearch } from "./HarnessSearch";
 import { DoctorChecks } from "./DoctorChecks";
+import { CompatibilityReportView, ManifestOverviewView, VerdictBadge } from "../sidepanel/CompatibilityView";
 import { ErrorNotice } from "../sidepanel/ErrorNotice";
 import "./style.css";
 import { BookmarksPermission } from "./BookmarksPermission";
@@ -29,6 +31,7 @@ export function App() {
   const [profiles, setProfiles] = useState<Data[]>([]), [defaultId, setDefaultId] = useState("");
   const [form, setForm] = useState<ProfileForm>(blank), [editing, setEditing] = useState(false), [makeDefault, setMakeDefault] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [profileCompat, setProfileCompat] = useState<Record<string, CompatibilityReport>>({});
   const [notice, setNotice] = useState(""), [error, setErrorText] = useState(""), [errorCode, setErrorCode] = useState<string>(), [busy, setBusy] = useState(false), [doctor, setDoctor] = useState<Data>();
   const setError = (message: string, code?: string) => { setErrorText(message); setErrorCode(message ? code : undefined); };
   // An open side panel hears this directly: it stops waiting on a stopped server or reconnects to a started one.
@@ -90,19 +93,21 @@ export function App() {
       <ul className="profiles">{profiles.map(profile => {
         const envCount = Array.isArray(profile.envKeys) ? profile.envKeys.length : 0;
         const meta = [harnessName(profile.harness), profile.kind, profile.id === defaultId ? "기본" : "", profile.hasPassword ? "비밀번호 저장됨" : "", envCount ? `환경변수 ${envCount}개` : ""].filter(Boolean).join(" · ");
-        return <li key={profile.id}><div><strong>{profile.name}</strong> <span>{meta}</span><small>{profile.directory}</small></div><div className="row profile-actions">
+        const compat = profileCompat[profile.id];
+        return <li key={profile.id}><div><strong>{profile.name}</strong> <span>{meta}</span>{compat && <>{" "}<VerdictBadge verdict={compat.verdict} short /></>}<small>{profile.directory}</small></div><div className="row profile-actions">
         <button type="button" disabled={busy || !connected} onClick={() => { setForm(formFromProfile(blank, profile as unknown as Record<string, unknown>)); setEditing(true); setMakeDefault(profile.id === defaultId); focusProfileForm(); }}>편집</button>
-        <button type="button" disabled={busy || !connected} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.ensure", { profileId: profile.id }); if (info.state !== "ready") throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다."); await runtimeChanged(profile.id, "started"); setNotice(`${profile.name}: 준비됨 · ${harnessName(profile.harness)} ${info.version ?? "버전 정보 없음"}`); })}>시작·연결 확인</button>
+        <button type="button" disabled={busy || !connected} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.ensure", { profileId: profile.id }); if (info.state !== "ready") throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다."); const nextCompat = resolveCompatibility(profile.harness, info, info.capabilities); if (nextCompat) setProfileCompat(previous => ({ ...previous, [profile.id]: nextCompat })); await runtimeChanged(profile.id, "started"); setNotice(`${profile.name}: 준비됨 · ${harnessName(profile.harness)} ${info.version ?? "버전 정보 없음"}`); })}>시작·연결 확인</button>
         <button type="button" disabled={busy || !connected} onClick={() => void run(async () => { const info = await bridgeRequest("runtime.stop", { profileId: profile.id }); if (info.stopped) await runtimeChanged(profile.id, "stopped"); setNotice(stdioHarness(profile.harness) ? (info.stopped ? "하네스를 중지했습니다. 대화 기록은 유지됩니다." : "실행 중인 하네스가 없습니다.") : info.stopped ? "Bridge가 시작한 서버를 종료했습니다." : "종료할 소유 서버가 없습니다. 기존 외부 서버는 유지됩니다."); })}>{stdioHarness(profile.harness) ? "하네스 중지" : "서버 중지"}</button>
         <button type="button" disabled={busy || !connected} onClick={() => setDeletingId(profile.id)}>삭제</button>
       </div>
+      {compat && <details className="profile-compat-details"><summary>버전 호환성 · 지원 기능 ({compat.harnessLabel} {compat.version})</summary><CompatibilityReportView report={compat} showTimeline /></details>}
       {deletingId === profile.id && <div className="inline-confirm" role="group" aria-label="프로필 삭제 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDeletingId(null); } }}><p>프로필 '{profile.name}'을 삭제할까요? 기존 하네스 설정·대화는 유지됩니다.</p><div className="row profile-actions"><button type="button" className="stop" disabled={busy} onClick={() => { setDeletingId(null); void run(async () => { await bridgeRequest("profile.delete", { profileId: profile.id }); if (editing && form.id === profile.id) { setForm(blank); setEditing(false); } await chrome.runtime.sendMessage({ kind: "profiles-changed", profileId: profile.id }).catch(() => {}); await refresh(); setNotice("프로필을 삭제했습니다."); }); }}>삭제 확인</button><button type="button" autoFocus onClick={() => setDeletingId(null)}>취소</button></div></div>}
       </li>;
       })}</ul>
       <form onSubmit={event => { event.preventDefault(); void run(async () => { const payload = profilePayload(editing ? form : withProfileId(form)); const original = editing ? profiles.find(item => item.id === form.id) as { kind: string; baseUrl?: string; username?: string; hasPassword?: boolean } | undefined : undefined; await bridgeRequest("profile.save", { profile: payload, makeDefault }); await chrome.runtime.sendMessage({ kind: "profiles-changed", profileId: payload.id }).catch(() => {}); setForm(blank); setEditing(false); await refresh(); setNotice(passwordDropped(original, payload) ? "실행 방식·서버 주소·인증 사용자 중 하나가 바뀌어 이전 비밀번호는 지웠습니다. 인증이 필요한 서버라면 새 비밀번호를 입력해 다시 저장하세요." : "실행 프로필을 저장했습니다."); }); }}>
         <h3>{editing ? "프로필 편집" : "새 프로필"}</h3><div className="grid"><label>ID(선택)<input value={form.id} disabled={editing} onChange={e => field("id", e.target.value)} placeholder="비워 두면 자동으로 만듭니다" /></label><label>이름<input ref={nameInput} value={form.name} onChange={e => field("name", e.target.value)} placeholder="업무 환경" /></label></div>
         <label>하네스<select aria-label="하네스" value={form.harness ?? "opencode"} onChange={e => selectHarness(e.target.value as Harness)}>
-          <option value="opencode">OpenCode (v1·v2 자동 감지)</option><option value="pi">Pi (RPC)</option><option value="omp">OMP (ACP)</option>
+          <option value="opencode">OpenCode (v2.2+)</option><option value="pi">Pi (RPC)</option><option value="omp">OMP (ACP)</option>
         </select></label>
         {native && <p>기존 {harnessName(form.harness)}의 모델과 인증을 사용합니다. 이 프로필에서 만든 대화만 표시합니다. 실행하면 해당 폴더의 하네스 설정과 플러그인이 로드될 수 있습니다.</p>}
         <label>실행 방식<select value={form.kind} onChange={e => field("kind", e.target.value)}><option value="windows">Windows 네이티브</option><option value="wsl">WSL</option>{!native && <option value="external">이미 실행 중인 서버</option>}</select></label>
@@ -133,6 +138,6 @@ export function App() {
     <CodeModeSetting connected={connected} />
     <TabGroupsPermission />
     <NotificationsPermission />
-    <section><h2>연결 진단</h2><p>Extension·Bridge·실행 환경·하네스·MCP 상태를 확인합니다. 모델 요청은 보내지 않습니다.</p><button disabled={busy || !connected} onClick={() => void run(async () => { setDoctor(await bridgeRequest("doctor.run")); })}>진단 실행</button>{doctor && <DoctorChecks result={doctor} profiles={profiles} />}</section>
+    <section><h2>연결 진단</h2><p>Extension·Bridge·실행 환경·하네스·MCP 상태를 확인합니다. 모델 요청은 보내지 않습니다.</p><button disabled={busy || !connected} onClick={() => void run(async () => { setDoctor(await bridgeRequest("doctor.run")); })}>진단 실행</button>{doctor && <DoctorChecks result={doctor} profiles={profiles} />}<details className="compat-overview-details"><summary>하네스별 공식 기준선 및 지원 기능 비교 (OpenCode · Pi · OMP)</summary><ManifestOverviewView /></details></section>
   </main>;
 }

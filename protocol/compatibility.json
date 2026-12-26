@@ -1,0 +1,367 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-26",
+  "harnesses": {
+    "opencode": {
+      "label": "OpenCode",
+      "protocol": "OpenCode v2 HTTP/SSE + MCP",
+      "repo": "anomalyco/opencode",
+      "baseline": "2.2.0",
+      "hardRejectMajors": [1],
+      "hardRejectReason": "OpenCode v1은 v0.13.0부터 지원이 종료되었습니다. OpenCode v2.2 이상으로 업그레이드하세요.",
+      "verifiedMinorLines": ["2.2", "2.3", "2.4", "2.5", "2.6"],
+      "testedSnapshots": [
+        { "version": "2.2.7", "minorLine": "2.2", "date": "2026-12-26", "platforms": ["linux"], "notes": "기준선 2.2.x 실측 (139 경로·511 스키마, automation·context/usage 미포함)" },
+        { "version": "2.3.0", "minorLine": "2.3", "date": "2026-12-26", "platforms": ["linux"], "notes": "2.3.0 실측 (139 경로, automation 미포함)" },
+        { "version": "2.3.1", "minorLine": "2.3", "date": "2026-12-26", "platforms": ["linux"], "notes": "2.3.1 실측 (142 경로, /api/experimental/automation 최초 도입 확인)" },
+        { "version": "2.3.2", "minorLine": "2.3", "date": "2026-12-26", "platforms": ["linux"], "notes": "2.3.x 최신 실측 (142 경로·532 스키마)" },
+        { "version": "2.4.0", "minorLine": "2.4", "date": "2026-12-26", "platforms": ["linux"], "notes": "2.4.0 실측 (146 경로)" },
+        { "version": "2.4.5", "minorLine": "2.4", "date": "2026-12-06", "platforms": ["linux", "windows"], "notes": "v2 기준 명세 실측 (166 경로·593 스키마)" },
+        { "version": "2.4.6", "minorLine": "2.4", "date": "2026-12-26", "platforms": ["linux"], "notes": "2.4.x 최신 실측 (168 경로·612 스키마, context/usage 최초 도입 확인)" },
+        { "version": "2.5.1", "minorLine": "2.5", "date": "2026-12-26", "platforms": ["linux", "windows"], "notes": "2.5.x 최신 실측 (171 경로·626 스키마, Automation.Info.running 포함)" },
+        { "version": "2.6.3", "minorLine": "2.6", "date": "2026-12-19", "platforms": ["linux", "windows"], "notes": "2.6.3 Windows·WSL 명세 일치 및 스트림 실측" },
+        { "version": "2.6.7", "minorLine": "2.6", "date": "2026-12-26", "platforms": ["linux"], "notes": "2.6.x 최신 실측 (174 경로·642 스키마, 세션 자산 포함)" }
+      ],
+      "requiredContracts": [
+        { "id": "api-info", "kind": "openapi", "target": "GET /api/info", "summary": "서버 버전 및 기본 정보 확인" },
+        { "id": "session-crud", "kind": "openapi", "target": "GET/POST /api/session", "summary": "세션 목록·생성" },
+        { "id": "session-prompt", "kind": "openapi", "target": "POST /api/session/{sessionID}/prompt", "summary": "프롬프트 전송" },
+        { "id": "session-messages", "kind": "openapi", "target": "GET /api/session/{sessionID}/message", "summary": "대화 이력 조회" },
+        { "id": "session-active", "kind": "openapi", "target": "GET /api/session/active", "summary": "활성 실행 상태 조회" },
+        { "id": "session-interrupt", "kind": "openapi", "target": "POST /api/session/{sessionID}/interrupt", "summary": "실행 중단" },
+        { "id": "event-stream", "kind": "openapi", "target": "GET /api/event", "summary": "실시간 SSE 이벤트 스트림" },
+        { "id": "model-catalog", "kind": "openapi", "target": "GET /api/provider, GET /api/model", "summary": "공급자·모델 카탈로그 조회" },
+        { "id": "mcp-status", "kind": "openapi", "target": "GET /api/mcp", "summary": "브라우저 MCP 서버 연결 확인" }
+      ]
+    },
+    "pi": {
+      "label": "Pi",
+      "protocol": "Pi RPC (stdio) + Extension API + MCP",
+      "repo": "earendil-works/pi",
+      "baseline": "1.8.0",
+      "hardRejectMajors": [],
+      "verifiedMinorLines": ["1.8", "1.9", "1.10", "1.11", "1.12"],
+      "testedSnapshots": [
+        { "version": "1.8.0", "minorLine": "1.8", "date": "2026-12-26", "platforms": ["linux"], "notes": "기준선 1.8.0 실측 (확장 API 34개, registerMcpServer·thinking_levels 확인)" },
+        { "version": "1.9.1", "minorLine": "1.9", "date": "2026-12-26", "platforms": ["linux"], "notes": "1.9.x 최신 실측 (확장 API 34개)" },
+        { "version": "1.10.0", "minorLine": "1.10", "date": "2026-12-26", "platforms": ["linux", "windows"], "notes": "1.10.0 실측 (확장 API 36개, Windows·WSL E2E 검증)" },
+        { "version": "1.11.0", "minorLine": "1.11", "date": "2026-12-26", "platforms": ["linux"], "notes": "1.11.0 실측 (확장 API 36개)" },
+        { "version": "1.12.0", "minorLine": "1.12", "date": "2026-12-26", "platforms": ["linux"], "notes": "1.12.0 최신 실측 (확장 API 36개)" }
+      ],
+      "requiredContracts": [
+        { "id": "ext-register-mcp", "kind": "pi-ext", "target": "pi.registerMcpServer", "summary": "워커 확장 API로 브라우저 MCP 서버 등록" },
+        { "id": "rpc-get-state", "kind": "pi-rpc", "target": "get_state", "summary": "세션 ID 및 현재 모델 상태 조회" },
+        { "id": "rpc-models", "kind": "pi-rpc", "target": "get_available_models", "summary": "사용 가능한 모델 목록 조회" },
+        { "id": "rpc-messages", "kind": "pi-rpc", "target": "get_messages", "summary": "세션 대화 이력 조회" },
+        { "id": "rpc-prompt-abort", "kind": "pi-rpc", "target": "prompt, abort", "summary": "프롬프트 전송 및 중단" }
+      ]
+    },
+    "omp": {
+      "label": "OMP",
+      "protocol": "OMP ACP v1 (stdio) + MCP",
+      "repo": "can1357/oh-my-pi",
+      "baseline": "19.8.0",
+      "hardRejectMajors": [],
+      "verifiedMinorLines": ["19.8"],
+      "testedSnapshots": [
+        { "version": "19.8.0", "minorLine": "19.8", "date": "2026-12-26", "platforms": ["linux", "windows"], "notes": "기준선 19.8.0 실측 (ACP v1, loadSession, configOptions mode/thought_level)" },
+        { "version": "19.8.11", "minorLine": "19.8", "date": "2026-12-26", "platforms": ["linux"], "notes": "19.8.11 로컬 설치본 실측" },
+        { "version": "19.8.14", "minorLine": "19.8", "date": "2026-12-26", "platforms": ["linux"], "notes": "19.8.14 최신 실측" }
+      ],
+      "requiredContracts": [
+        { "id": "acp-init-v1", "kind": "omp-acp", "target": "initialize (protocolVersion=1, agentInfo.name=omp)", "summary": "ACP v1 핸드셰이크" },
+        { "id": "acp-load-session", "kind": "omp-acp", "target": "agentCapabilities.loadSession === true", "summary": "대화 이력 복원(session/load)" },
+        { "id": "acp-session-new", "kind": "omp-acp", "target": "session/new (mcpServers)", "summary": "세션 생성 및 브라우저 MCP 연결" },
+        { "id": "acp-prompt-cancel", "kind": "omp-acp", "target": "session/prompt, session/cancel", "summary": "프롬프트 전송 및 취소" }
+      ]
+    }
+  },
+  "features": [
+    {
+      "id": "browserControl",
+      "category": "browser",
+      "label": "브라우저 읽기·조작·일괄 실행",
+      "summary": "탭 연결, 스냅샷, 클릭·입력·드래그·업로드, 표 추출, 일괄 실행, 플레이북·감시(Bridge 내장)",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": null, "contract": "MCP tools/* (browser / agentbrowser)" },
+        "pi": { "status": "supported", "since": "1.8.0", "capabilityKey": null, "contract": "pi.registerMcpServer(agentbrowser) + MCP tools/*" },
+        "omp": { "status": "supported", "since": "19.8.0", "capabilityKey": null, "contract": "ACP session/new|load mcpServers + MCP tools/*" }
+      }
+    },
+    {
+      "id": "pointerEvidence",
+      "category": "browser",
+      "label": "시각 좌표 조작 (Pointer)",
+      "summary": "이미지 입력 가능 모델과 실행 중인 호출을 대조해 캔버스·좌표 입력을 허용",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "pointerEvidence", "contract": "GET /api/model capabilities.input + GET /api/session/{id}/message + GET /api/session/active" },
+        "pi": { "status": "supported", "since": "1.8.0", "capabilityKey": "pointerEvidence", "contract": "Pi RPC get_state/get_available_models + 실행 중 tool_execution 이벤트 대조" },
+        "omp": { "status": "unsupported", "capabilityKey": "pointerEvidence", "reason": "OMP ACP 프로토콜은 도구 호출별 실제 실행 모델 정보를 제공하지 않아 시각 좌표 입력을 허용하지 않습니다.", "contract": "ACP session/update에 호출별 모델 메타데이터 없음" }
+      }
+    },
+    {
+      "id": "browserConfirm",
+      "category": "browser",
+      "label": "고위험·미저장 브라우저 확인 폼",
+      "summary": "미저장 탭 닫기, 페이지 이탈 경고, 고위험 클릭 전 사용자 확인 요청",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "mcpElicitation", "contract": "MCP 2026-07-28 input_required + GET /api/form (sessionID=global)" },
+        "pi": { "status": "supported", "since": "1.8.0", "capabilityKey": "forms", "contract": "Bridge 확인 폼 + Pi RPC extension_ui_request" },
+        "omp": { "status": "supported", "since": "19.8.0", "capabilityKey": "forms", "contract": "Bridge 확인 폼 + ACP elicitation/create" }
+      }
+    },
+    {
+      "id": "codeMode",
+      "category": "browser",
+      "label": "Code Mode 도구 실행 (선택)",
+      "summary": "여러 브라우저 도구를 단일 execute 스크립트로 조합 실행(기본 꺼짐)",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "codeMode", "contract": "mcp.servers.agentbrowser.codemode=true + AGENT_BROWSER_CODEMODE=1" },
+        "pi": { "status": "unsupported", "capabilityKey": "codeMode", "reason": "Pi는 확장 API로 브라우저 도구를 직접 노출하며 OpenCode 전용 Code Mode를 사용하지 않습니다.", "contract": "OpenCode v2 전용 설정" },
+        "omp": { "status": "unsupported", "capabilityKey": "codeMode", "reason": "OMP는 ACP 세션의 직접 MCP 도구를 사용하며 OpenCode 전용 Code Mode를 사용하지 않습니다.", "contract": "OpenCode v2 전용 설정" }
+      }
+    },
+    {
+      "id": "modelsAndVariants",
+      "category": "conversation",
+      "label": "모델·추론 강도(Variant) 선택",
+      "summary": "하네스에 연결된 모델 목록과 추론 강도/Variant를 패널에서 전환",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "models", "contract": "GET /api/provider, GET /api/model, POST /api/session/{id}/model" },
+        "pi": { "status": "supported", "since": "1.8.0", "capabilityKey": "thinkingLevels", "contract": "Pi RPC get_available_models, set_model, get_available_thinking_levels, set_thinking_level" },
+        "omp": { "status": "supported", "since": "19.8.0", "capabilityKey": "models", "contract": "ACP session/new configOptions(model/thought_level) + session/set_config_option" }
+      }
+    },
+    {
+      "id": "agentsOrModes",
+      "category": "conversation",
+      "label": "에이전트·실행 모드 전환",
+      "summary": "세션에서 사용할 에이전트 또는 실행 모드를 선택·전환",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "agents", "contract": "GET /api/agent, POST /api/session/{id}/agent" },
+        "pi": { "status": "unsupported", "capabilityKey": "modes", "reason": "Pi RPC는 별도의 에이전트·실행 모드 전환 API를 제공하지 않습니다.", "contract": "Pi RPC 미제공" },
+        "omp": { "status": "supported", "since": "19.8.0", "capabilityKey": "modes", "contract": "ACP configOptions(category=mode) + session/set_config_option" }
+      }
+    },
+    {
+      "id": "inbox",
+      "category": "conversation",
+      "label": "실행 중 추가 지시 (Steer / Queue)",
+      "summary": "응답 진행 중 추가 지시를 즉시 끼워 넣거나 대기열에서 관리·취소",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "inbox", "contract": "GET/PATCH/DELETE /api/session/{id}/inbox, POST /prompt delivery=steer|queue" },
+        "pi": { "status": "unsupported", "capabilityKey": "inbox", "reason": "Pi RPC는 실행 중 인박스 대기열(steer/queue) 관리 UI를 제공하지 않습니다.", "contract": "OpenCode v2 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": "inbox", "reason": "OMP ACP는 실행 중 인박스 대기열(steer/queue) 관리 UI를 제공하지 않습니다.", "contract": "OpenCode v2 전용" }
+      }
+    },
+    {
+      "id": "durableLog",
+      "category": "conversation",
+      "label": "무손실 세션 로그 재생",
+      "summary": "네트워크·패널 재연결 시 durable.seq 기준으로 누락된 스트림 이벤트를 재생",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "durableLog", "contract": "GET /api/experimental/session/{id}/log?after=<seq>&follow=true", "fallback": "미지원 시 /api/event + 메시지 재조회로 폴백" },
+        "pi": { "status": "unsupported", "capabilityKey": "durableLog", "reason": "Pi는 재연결 시 RPC get_messages로 전체 대화 이력을 복원합니다.", "contract": "Pi RPC get_messages 스냅샷 복원" },
+        "omp": { "status": "unsupported", "capabilityKey": "durableLog", "reason": "OMP는 재연결 시 ACP session/load 재생으로 대화 이력을 복원합니다.", "contract": "ACP session/load 이력 재생" }
+      }
+    },
+    {
+      "id": "forms",
+      "category": "interaction",
+      "label": "에이전트 질문·입력 폼",
+      "summary": "에이전트가 요청한 선택·입력·확인 질문에 패널에서 응답",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "forms", "contract": "GET /api/form, POST /api/session/{id}/form/{fid}/reply, DELETE /api/session/{id}/form/{fid}" },
+        "pi": { "status": "supported", "since": "1.8.0", "capabilityKey": "forms", "contract": "Pi RPC extension_ui_request (input/select/confirm/editor)" },
+        "omp": { "status": "supported", "since": "19.8.0", "capabilityKey": "forms", "contract": "ACP elicitation/create" }
+      }
+    },
+    {
+      "id": "permissions",
+      "category": "interaction",
+      "label": "도구 실행 권한 승인",
+      "summary": "셸·파일 등 도구 실행 전 일회성/항상 허용 또는 거절 응답",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "permissions", "contract": "GET /api/permission/request, POST /api/session/{id}/permission/{rid}/reply" },
+        "pi": { "status": "supported", "since": "1.8.0", "capabilityKey": "permissions", "contract": "Pi RPC extension_ui_request (confirm)" },
+        "omp": { "status": "supported", "since": "19.8.0", "capabilityKey": "permissions", "contract": "ACP session/request_permission (일회성 허용·거절)" }
+      }
+    },
+    {
+      "id": "savedPermissions",
+      "category": "interaction",
+      "label": "저장된 권한 규칙 조회·삭제",
+      "summary": "세션·워크스페이스에 영구 저장된 권한 규칙 목록을 확인하고 삭제",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "savedPermissions", "contract": "GET/DELETE /api/permission/saved" },
+        "pi": { "status": "unsupported", "capabilityKey": "savedPermissions", "reason": "Pi RPC는 영구 저장된 권한 규칙 목록 API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": "savedPermissions", "reason": "OMP ACP는 영구 저장된 권한 규칙 목록 API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" }
+      }
+    },
+    {
+      "id": "instructions",
+      "category": "workspace",
+      "label": "세션 지시문·A2UI 가이드 주입",
+      "summary": "브라우저 대상 탭 정보와 A2UI 생성형 카드 가이드를 키 단위로 주입·갱신",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "instructions", "contract": "PUT/DELETE /api/experimental/session/{id}/instructions/entries/{key}", "fallback": "미지원 시 POST /api/session/{id}/synthetic (resume=false) 폴백" },
+        "pi": { "status": "partial", "since": "1.8.0", "capabilityKey": null, "reason": "별도 키별 지시문 API 대신 프롬프트 전송 시 브라우저·A2UI 컨텍스트를 함께 전달합니다.", "contract": "Pi RPC prompt 컨텍스트 병합" },
+        "omp": { "status": "partial", "since": "19.8.0", "capabilityKey": null, "reason": "별도 키별 지시문 API 대신 프롬프트 전송 시 브라우저·A2UI 컨텍스트를 함께 전달합니다.", "contract": "ACP session/prompt 컨텍스트 병합" }
+      }
+    },
+    {
+      "id": "commandsSkillsShell",
+      "category": "workspace",
+      "label": "커맨드·스킬 활성화·셸 실행",
+      "summary": "슬래시 커맨드 실행, 스킬 1급 활성화, 모델 호출 없는 단독 셸 실행",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "skills", "contract": "GET /api/command, POST /api/session/{id}/command, GET /api/skill, POST /api/experimental/session/{id}/skill, POST /api/session/{id}/shell" },
+        "pi": { "status": "unsupported", "capabilityKey": "skills", "reason": "Pi RPC는 OpenCode의 /command·스킬 활성화·단독 /shell API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": "skills", "reason": "OMP ACP는 OpenCode의 /command·스킬 활성화·단독 /shell API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" }
+      }
+    },
+    {
+      "id": "fsWrite",
+      "category": "workspace",
+      "label": "커맨드·스킬 파일 직접 저장",
+      "summary": "패널에서 프롬프트·워크플로를 .opencode 커맨드/스킬 파일로 미리보기 후 직접 저장",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "fsWrite", "contract": "POST /api/experimental/fs/write (application/octet-stream)", "fallback": "미지원 시 미리보기와 복사 전용 모드로 전환" },
+        "pi": { "status": "partial", "since": "1.8.0", "capabilityKey": "fsWrite", "reason": "원격 파일 쓰기 API가 없어 미리보기와 클립보드 복사로 저장을 안내합니다.", "contract": "미리보기 + 복사 전용" },
+        "omp": { "status": "partial", "since": "19.8.0", "capabilityKey": "fsWrite", "reason": "원격 파일 쓰기 API가 없어 미리보기와 클립보드 복사로 저장을 안내합니다.", "contract": "미리보기 + 복사 전용" }
+      }
+    },
+    {
+      "id": "diffRevertVcs",
+      "category": "workspace",
+      "label": "변경 Diff·되돌리기·Git 브랜치·프로젝트 전환",
+      "summary": "세션 파일 Diff 확인, 3단계 되돌리기, Git 브랜치 배지, 프로젝트 폴더 전환",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "vcs", "contract": "GET /api/session/{id}/diff, POST /api/session/{id}/revert/stage|commit, GET /api/vcs, GET /api/project" },
+        "pi": { "status": "unsupported", "capabilityKey": "vcs", "reason": "Pi RPC는 세션 Diff·되돌리기·VCS 상태·프로젝트 전환 API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": "vcs", "reason": "OMP ACP는 세션 Diff·되돌리기·VCS 상태·프로젝트 전환 API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" }
+      }
+    },
+    {
+      "id": "jobsAndArtifacts",
+      "category": "workspace",
+      "label": "백그라운드 작업·아티팩트 관리",
+      "summary": "진행 중인 도구 백그라운드 전환, 백그라운드 작업 취소, 세션 아티팩트 조회",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "jobs", "contract": "GET /api/experimental/job, POST /api/session/{id}/background, GET /api/experimental/artifacts" },
+        "pi": { "status": "unsupported", "capabilityKey": "jobs", "reason": "Pi RPC는 백그라운드 작업·아티팩트 목록 API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": "jobs", "reason": "OMP ACP는 백그라운드 작업·아티팩트 목록 API를 제공하지 않습니다.", "contract": "OpenCode v2 전용" }
+      }
+    },
+    {
+      "id": "usageAndContext",
+      "category": "workspace",
+      "label": "사용량 한도·컨텍스트 상세 조회",
+      "summary": "토큰·비용 집계, 워크스페이스 예산 한도, 세션 컨텍스트 점유율 상세 조회",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": "usageLimits", "contract": "GET /api/experimental/usage/limits (2.2+), GET /api/experimental/session/{id}/context/usage (2.4.6+)" },
+        "pi": { "status": "partial", "since": "1.8.0", "capabilityKey": null, "reason": "메시지별 토큰·비용은 표시하지만 서버별 예산 한도·컨텍스트 상세 API는 제공하지 않습니다.", "contract": "Pi RPC 메시지 토큰 메타데이터" },
+        "omp": { "status": "partial", "since": "19.8.0", "capabilityKey": null, "reason": "서버별 예산 한도·컨텍스트 상세 API는 제공하지 않습니다.", "contract": "ACP 기본 이력 요약" }
+      },
+      "history": [
+        { "harness": "opencode", "version": "2.4.6", "change": "added", "detail": "GET /api/experimental/session/{id}/context/usage 및 context/raw 추가" }
+      ]
+    },
+    {
+      "id": "serverAutomation",
+      "category": "workspace",
+      "label": "OpenCode 서버 예약 자동화",
+      "summary": "주기·cron·지정 시각 서버 예약 자동화 생성·일시정지·즉시실행·삭제 (내장 플레이북·감시는 전 하네스 공통)",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.3.1", "capabilityKey": "automation", "contract": "GET/POST/DELETE /api/experimental/automation (+ pause/resume/run)", "reason": "OpenCode 2.3.1 미만(2.2.x·2.3.0)에서는 서버 예약 자동화 API가 없어 내장 플레이북·감시만 표시됩니다." },
+        "pi": { "status": "unsupported", "capabilityKey": "automation", "reason": "OpenCode 서버 예약 자동화 API는 OpenCode v2.3.1+ 전용입니다. AgentBrowser 내장 플레이북·감시는 Pi에서도 사용할 수 있습니다.", "contract": "OpenCode v2.3.1+ 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": "automation", "reason": "OpenCode 서버 예약 자동화 API는 OpenCode v2.3.1+ 전용입니다. AgentBrowser 내장 플레이북·감시는 OMP에서도 사용할 수 있습니다.", "contract": "OpenCode v2.3.1+ 전용" }
+      },
+      "history": [
+        { "harness": "opencode", "version": "2.3.1", "change": "added", "detail": "/api/experimental/automation 경로 최초 도입 (2.2.7·2.3.0 미포함, 2.3.1부터 확인)" },
+        { "harness": "opencode", "version": "2.5.1", "change": "changed", "detail": "Automation.Info.running 필드 및 subagent 대상 model 지정 추가" }
+      ]
+    },
+    {
+      "id": "externalServer",
+      "category": "runtime",
+      "label": "외부 실행 서버 연결 (원격·수동)",
+      "summary": "이미 실행 중인 HTTP/Basic Auth 서버에 URL·인증 정보로 직접 연결",
+      "harnesses": {
+        "opencode": { "status": "supported", "since": "2.2.0", "capabilityKey": null, "contract": "profile kind=external + HTTP Basic Auth (/api/*)" },
+        "pi": { "status": "unsupported", "capabilityKey": null, "reason": "Pi는 Bridge가 관리하는 로컬/WSL stdio RPC 프로세스로만 실행합니다.", "contract": "로컬/WSL stdio 전용" },
+        "omp": { "status": "unsupported", "capabilityKey": null, "reason": "OMP는 Bridge가 관리하는 로컬/WSL stdio ACP 프로세스로만 실행합니다.", "contract": "로컬/WSL stdio 전용" }
+      }
+    }
+  ],
+  "timeline": [
+    {
+      "harness": "opencode",
+      "version": "1.x",
+      "change": "removed",
+      "title": "OpenCode v1 지원 종료 (AgentBrowser v0.13.0)",
+      "detail": "non-/api 경로(v1.18~1.19) 어댑터를 제거하고 v2.2+ 업그레이드 안내로 차단합니다. 기존 설치의 mcp.browser 설정 이전 경로는 유지합니다."
+    },
+    {
+      "harness": "opencode",
+      "version": "2.2.0",
+      "change": "baseline",
+      "title": "OpenCode v2 공식 기준선",
+      "detail": "/api/* v2 HTTP/SSE 계약, 키별 세션 지시문(instructions/entries), Code Mode, MCP 2026-07-28 확인 폼, 파일 직접 저장(fs/write), 무손실 로그, 인박스·작업·아티팩트·권한·VCS 지원 (2.2.7 실측 139 경로)",
+      "features": ["browserControl", "pointerEvidence", "browserConfirm", "codeMode", "modelsAndVariants", "agentsOrModes", "inbox", "durableLog", "forms", "permissions", "savedPermissions", "instructions", "commandsSkillsShell", "fsWrite", "diffRevertVcs", "jobsAndArtifacts", "usageAndContext", "externalServer"]
+    },
+    {
+      "harness": "opencode",
+      "version": "2.3.1",
+      "change": "added",
+      "title": "서버 예약 자동화(/api/experimental/automation) 도입",
+      "detail": "2.3.0(139 경로)까지 없던 /api/experimental/automation 생성·조회·일시정지·재개·즉시실행·삭제 경로가 2.3.1(142 경로)부터 추가됨",
+      "features": ["serverAutomation"]
+    },
+    {
+      "harness": "opencode",
+      "version": "2.4.6",
+      "change": "added",
+      "title": "컨텍스트 사용량 상세 API 도입",
+      "detail": "2.4.5(166 경로)까지 없던 GET /api/experimental/session/{id}/context/usage·context/raw 경로가 2.4.6(168 경로)부터 추가됨",
+      "features": ["usageAndContext"]
+    },
+    {
+      "harness": "opencode",
+      "version": "2.5.1",
+      "change": "changed",
+      "title": "예약 자동화 실행 상태 및 시크릿·MCP App 리소스 확장",
+      "detail": "Automation.Info.running 필드, /api/experimental/secret 및 /api/experimental/mcp/{server}/app/* 경로 추가 (171 경로)"
+    },
+    {
+      "harness": "opencode",
+      "version": "2.6.0",
+      "change": "added",
+      "title": "세션 자산·음성·임시 작업 위치 연산 추가",
+      "detail": "기존 v2 계약을 유지하며 세션 자산(session.asset.*), 예약 작업 변경, 음성 연산이 추가됨 (2.6.7 실측 174 경로)"
+    },
+    {
+      "harness": "pi",
+      "version": "1.8.0",
+      "change": "baseline",
+      "title": "Pi 공식 기준선",
+      "detail": "Pi RPC(--mode rpc), 확장 API registerMcpServer, get_available_thinking_levels, get_messages, agent_settled 계약 (1.8.0~1.9.1 확장 API 34개 실측)",
+      "features": ["browserControl", "pointerEvidence", "browserConfirm", "modelsAndVariants", "forms", "permissions"]
+    },
+    {
+      "harness": "pi",
+      "version": "1.10.0",
+      "change": "changed",
+      "title": "Pi 확장 API 확장 (34 → 36개)",
+      "detail": "기존 RPC·registerMcpServer 계약을 유지하며 1.10.0~1.12.0에서 확장 API가 36개로 확장됨 (Windows·WSL 실측)"
+    },
+    {
+      "harness": "omp",
+      "version": "19.8.0",
+      "change": "baseline",
+      "title": "OMP 공식 기준선",
+      "detail": "OMP ACP v1(omp acp), initialize + loadSession, configOptions(모델·추론·모드), elicitation/create 및 session/request_permission (19.8.0·19.8.11·19.8.14 동일 계약 실측)",
+      "features": ["browserControl", "browserConfirm", "modelsAndVariants", "agentsOrModes", "forms", "permissions"]
+    }
+  ]
+}

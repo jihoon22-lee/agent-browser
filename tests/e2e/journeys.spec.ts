@@ -1,8 +1,8 @@
 import {test,expect,type Page} from '@playwright/test';
 import {startWorld,type World} from './harness';
-import {startOpenCodeFixture} from '../fixtures/opencode.mjs';
+import {startOpenCodeV2Fixture} from '../fixtures/opencode-v2.mjs';
 declare const chrome:any;
-let world:World,lease:string|undefined,scope:any,api:Awaited<ReturnType<typeof startOpenCodeFixture>>;
+let world:World,lease:string|undefined,scope:any,api:Awaited<ReturnType<typeof startOpenCodeV2Fixture>>;
 const panel=async(message:any)=>{const response=await world.adminPage.evaluate(m=>chrome.runtime.sendMessage(m),message);expect(response?.ok,JSON.stringify(response)).toBe(true);return response.result;};
 const call=(name:string,args:Record<string,unknown>)=>world.mcp.call(name,args);
 const ok=(name:string,args:Record<string,unknown>)=>world.ok(name,args);
@@ -33,7 +33,7 @@ async function finish(){
  if(lease){await panel({kind:'request-discard',requestId:lease});lease=undefined;}
  const status=await world.admin('status.get');if(status.operation)await call('browser_tabs',{action:'release',operationId:status.operation.id});
 }
-test.beforeAll(async({},info)=>{world=await startWorld();api=await startOpenCodeFixture();await world.admin('profile.save',{profile:{id:'journeys',name:'Synthetic journeys',kind:'external',baseUrl:api.origin,username:api.username,password:api.password,directory:api.directory}});await info.attach('runtime',{body:JSON.stringify(world.runtime),contentType:'application/json'});console.log('JOURNEYS runtime '+JSON.stringify(world.runtime));});
+test.beforeAll(async({},info)=>{world=await startWorld();api=await startOpenCodeV2Fixture();await world.admin('profile.save',{profile:{id:'journeys',name:'Synthetic journeys',kind:'external',baseUrl:api.origin,username:api.username,password:api.password,directory:api.directory}});await info.attach('runtime',{body:JSON.stringify(world.runtime),contentType:'application/json'});console.log('JOURNEYS runtime '+JSON.stringify(world.runtime));});
 test.afterEach(async()=>{world.relay.clearHolds();await finish();for(const page of world.context.pages())if(page!==world.adminPage)await page.close();});
 test.afterAll(async()=>{await world?.stop();await api?.close();});
 

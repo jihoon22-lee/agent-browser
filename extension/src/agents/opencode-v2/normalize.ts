@@ -1,4 +1,4 @@
-import type { ProviderCatalog } from "../opencode-v1/types";
+import type { ProviderCatalog } from "../model-types";
 import type { Data, NormalizedEvent, UiMessage } from "../types";
 import type {
   V2AssistantContent,

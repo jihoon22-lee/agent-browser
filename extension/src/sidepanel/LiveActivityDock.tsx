@@ -213,7 +213,7 @@ const JOB_STATUS_LABEL: Record<string, string> = {
 
 export function LiveActivityDock({
   sessionId,
-  apiVersion = "v1",
+  apiVersion = "v2",
   messages,
   sessionStatus,
   operation,
@@ -292,7 +292,7 @@ export function LiveActivityDock({
     () => jobs.filter(j => j && typeof j.id === "string" && j.status !== "cancelled"),
     [jobs],
   );
-  const showTodos = apiVersion === "v1" && todoStats.total > 0;
+  const showTodos = todoStats.total > 0;
   const showInbox = apiVersion === "v2" && inbox.length > 0;
   const showJobs = apiVersion === "v2" && visibleJobs.length > 0;
 

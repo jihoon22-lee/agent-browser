@@ -1,6 +1,6 @@
 # 아키텍처
 
-요구사항 원장은 [handoff.md](./handoff.md)이고, API 계약은 저장소의 [OpenCode v1 호환성 문서](./opencode-v1-compatibility.md)·[1.18.29 OpenAPI 명세](./reference/opencode-1.18.29-openapi.json)와 [OpenCode v2 호환성 문서](./opencode-v2-compatibility.md)·[2.4.5 OpenAPI 명세](./reference/opencode-2.4.5-openapi.json)를 따른다. 구현과 검증 결과는 [status.md](./status.md)에서 구분한다.
+요구사항 원장은 [handoff.md](./handoff.md)이고, API 계약은 저장소의 [OpenCode v2 호환성 문서](./opencode-v2-compatibility.md)·[2.4.5 OpenAPI 명세](./reference/opencode-2.4.5-openapi.json)와 [Pi·OMP 호환성 문서](./harness-compatibility.md)를 따른다. 구현과 검증 결과는 [status.md](./status.md)에서 구분한다.
 
 ```text
 Windows Chrome
@@ -54,7 +54,7 @@ Bridge가 종료되어도 관리 OpenCode는 유지되므로 Bridge 재시작·�
 
 ## 작업 UI와 재연결
 
-`extension/src/agents/opencode-v1/`은 저장된 명세의 타입, HTTP/SSE 클라이언트, 사용량 계산을 담당한다. Side Panel은 서버가 반환한 연결된 provider의 모델, agent, command, skill 목록을 사용한다. 모델 ID나 외부 모델 카탈로그를 제품에 고정하지 않는다.
+`extension/src/agents/opencode-v2/`와 공용 모듈(`extension/src/agents/{errors,capabilities,usage,model-types}.ts`)은 저장된 명세의 타입, HTTP/SSE 클라이언트, 사용량 계산을 담당한다. Side Panel은 서버가 반환한 연결된 provider의 모델, agent, command, skill 목록을 사용한다. 모델 ID나 외부 모델 카탈로그를 제품에 고정하지 않는다.
 
 패널은 세션 생성·검색·이름 변경·삭제·분기·revert, 텍스트와 파일 입력, 도구 결과·todo·diff·자식 세션, 질문·권한 응답, 수동 압축 및 JSON/Markdown 내보내기를 제공한다. 대화와 실행 상태의 원본은 OpenCode다. 대화 삭제·revert는 이미 완료된 웹사이트 작업을 되돌리지 않는다.
 

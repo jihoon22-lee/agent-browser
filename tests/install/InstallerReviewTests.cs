@@ -33,7 +33,7 @@ internal static class InstallerReviewTests {
   if(extra!=null){string added=NativeIO.SafePath(target,extra);Directory.CreateDirectory(Path.GetDirectoryName(added));File.WriteAllText(added,"// synthetic asset "+version,NativeIO.Utf8);manifest.Files=manifest.Files.Concat(new[]{new OwnedFile{Path=extra,Sha256=NativeIO.FileHash(added)}}).ToArray();}
   NativeIO.WriteText(Path.Combine(target,"package-manifest.json"),NativeIO.Json.Serialize(manifest));return target;
  }
- public static int? SyntheticBridge(string[] args){string probe=Environment.GetEnvironmentVariable("AGENT_BROWSER_REVIEW_PROBE");if(args.Length==1&&args[0]=="--version"&&probe!=null){File.WriteAllText(probe,"ran");Console.WriteLine("1.18.29");return 0;}string data=Environment.GetEnvironmentVariable("AGENT_BROWSER_HOME");if(data==null)return null;var update=UpdateSynthetic(args,data);if(update.HasValue)return update.Value;if(args.Length>0&&args[0]=="start"&&File.Exists(Path.Combine(data,".review-unowned-fixture"))){File.WriteAllText(Path.Combine(data,"unowned-ran.txt"),"ran");return 0;}string slowReady=Path.Combine(data,".review-runtime-slow-ready");if(args.Length>1&&args[0]=="runtime"&&args[1]=="start"&&File.Exists(slowReady)){Thread.Sleep(Int32.Parse(File.ReadAllText(slowReady)));Console.WriteLine("{\"state\":\"ready\",\"version\":\"1.18.29\"}");return 0;}if(args.Length>1&&args[0]=="runtime"&&File.Exists(Path.Combine(data,".review-runtime-slow"))){if(args[1]=="stop-all"){Console.WriteLine("{\"stoppedProfiles\":[\"slow\"],\"errors\":[\"synthetic failure\"]}");return 1;}if(args[1]=="start"){Thread.Sleep(70000);File.AppendAllText(Path.Combine(data,"restart-attempts.txt"),args.Last()+"\n");return 0;}}if(args.Length>1&&args[0]=="runtime"&&File.Exists(Path.Combine(data,".review-runtime-fixture"))){if(args[1]=="stop-all"){Console.WriteLine("{\"stoppedProfiles\":[\"broken\",\"healthy\"],\"errors\":[\"synthetic failure\"]}");return 1;}if(args[1]=="start"){string id=args.Last();File.AppendAllText(Path.Combine(data,"restart-attempts.txt"),id+"\n");return id=="broken"?1:0;}}return null;}
+ public static int? SyntheticBridge(string[] args){string probe=Environment.GetEnvironmentVariable("AGENT_BROWSER_REVIEW_PROBE");if(args.Length==1&&args[0]=="--version"&&probe!=null){File.WriteAllText(probe,"ran");Console.WriteLine("opencode v2.6.7");return 0;}string data=Environment.GetEnvironmentVariable("AGENT_BROWSER_HOME");if(data==null)return null;var update=UpdateSynthetic(args,data);if(update.HasValue)return update.Value;if(args.Length>0&&args[0]=="start"&&File.Exists(Path.Combine(data,".review-unowned-fixture"))){File.WriteAllText(Path.Combine(data,"unowned-ran.txt"),"ran");return 0;}string slowReady=Path.Combine(data,".review-runtime-slow-ready");if(args.Length>1&&args[0]=="runtime"&&args[1]=="start"&&File.Exists(slowReady)){Thread.Sleep(Int32.Parse(File.ReadAllText(slowReady)));Console.WriteLine("{\"state\":\"ready\",\"version\":\"2.6.7\"}");return 0;}if(args.Length>1&&args[0]=="runtime"&&File.Exists(Path.Combine(data,".review-runtime-slow"))){if(args[1]=="stop-all"){Console.WriteLine("{\"stoppedProfiles\":[\"slow\"],\"errors\":[\"synthetic failure\"]}");return 1;}if(args[1]=="start"){Thread.Sleep(70000);File.AppendAllText(Path.Combine(data,"restart-attempts.txt"),args.Last()+"\n");return 0;}}if(args.Length>1&&args[0]=="runtime"&&File.Exists(Path.Combine(data,".review-runtime-fixture"))){if(args[1]=="stop-all"){Console.WriteLine("{\"stoppedProfiles\":[\"broken\",\"healthy\"],\"errors\":[\"synthetic failure\"]}");return 1;}if(args[1]=="start"){string id=args.Last();File.AppendAllText(Path.Combine(data,"restart-attempts.txt"),id+"\n");return id=="broken"?1:0;}}return null;}
 
  static int? UpdateSynthetic(string[] args,string data) {
   string marker=Path.Combine(data,".update-runtime-fixture");
@@ -249,7 +249,7 @@ internal static class InstallerReviewTests {
    string oldPath=Environment.GetEnvironmentVariable("PATH"),marker=Path.Combine(o.InstallDir,"candidate-ran.txt");
    string cmd=Path.Combine(o.InstallDir,"opencode.cmd"),bat=Path.Combine(o.InstallDir,"opencode.bat");
    foreach(string launcher in new[]{cmd,bat})
-    File.WriteAllText(launcher,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 9\r\necho selected>\"%~dp0candidate-ran.txt\"\r\necho "+(launcher==cmd?"1.18.29":"opencode v2.6.3")+"\r\n",NativeIO.Utf8);
+    File.WriteAllText(launcher,"@echo off\r\nif not \"%~1\"==\"--version\" exit /b 9\r\necho selected>\"%~dp0candidate-ran.txt\"\r\necho "+(launcher==cmd?"opencode v2.4.5":"opencode v2.6.3")+"\r\n",NativeIO.Utf8);
    try{
     Environment.SetEnvironmentVariable("PATH",o.InstallDir);
     var found=Discovery.Find();
@@ -257,7 +257,7 @@ internal static class InstallerReviewTests {
     foreach(string launcher in new[]{cmd,bat}){
      var candidate=found.OpenCode.SingleOrDefault(x=>x.Executable==launcher);
      Assert(candidate!=null,"candidate not enumerated: "+Path.GetExtension(launcher));
-     Assert(Discovery.Version(candidate)==(launcher==cmd?"1.18.29":"2.6.3")&&File.Exists(marker),"explicit candidate probe did not run");
+     Assert(Discovery.Version(candidate)==(launcher==cmd?"2.4.5":"2.6.3")&&File.Exists(marker),"explicit candidate probe did not run");
      File.Delete(marker);
     }
    }finally{Environment.SetEnvironmentVariable("PATH",oldPath);}

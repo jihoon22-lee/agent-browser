@@ -1,5 +1,5 @@
-import { OpenCodeApiError } from "../opencode-v1/client.ts";
-import type { ProviderCatalog } from "../opencode-v1/types";
+import { OpenCodeApiError } from "../errors.ts";
+import type { ProviderCatalog } from "../model-types";
 import type {
   AgentClient,
   AgentConnection,
@@ -262,18 +262,22 @@ export class OpenCodeV2Adapter implements AgentClient {
     return value as T;
   }
 
-  /** Capabilities the Bridge does not report; see detectPanelCapabilities. */
+  /** Capabilities the Bridge may omit in older fixtures; see detectPanelCapabilities. */
   private static panelCapabilities(has: (path: string) => boolean): RuntimeCapabilities {
-    return { automation: has("/api/experimental/automation"), fsWrite: has("/api/experimental/fs/write") };
+    return {
+      automation: has("/api/experimental/automation"),
+      fsWrite: has("/api/experimental/fs/write"),
+    };
   }
 
   /**
-   * Adds the keys the Bridge does not report (`automation`, `fsWrite`), read from the server's spec once. With the
-   * Bridge's keys known, detectCapabilities still resolves at once, so the reads that depend on them never wait for this probe.
+   * Adds panel-specific keys (`automation`, `fsWrite`) from the server's spec once when the Bridge did not report them.
+   * When the Bridge already reported `automation` and `fsWrite`, resolves immediately without another `/openapi.json` request.
    */
   async detectPanelCapabilities(): Promise<RuntimeCapabilities> {
-    const panelKeys = Object.keys(OpenCodeV2Adapter.panelCapabilities(() => false)) as (keyof RuntimeCapabilities)[];
-    if (panelKeys.every(key => this._capabilities[key] !== undefined)) return this._capabilities;
+    if (this._capabilities.automation !== undefined && this._capabilities.fsWrite !== undefined) {
+      return this._capabilities;
+    }
     if (!this.capabilitiesProbed) return this.detectCapabilities();
     this.panelProbe ??= (async () => {
       try {
@@ -397,10 +401,24 @@ export class OpenCodeV2Adapter implements AgentClient {
   }
 
   async listChildren(id: string): Promise<Data[]> {
-    const res = await this.request<{ data: V2SessionInfo[] }>("GET", "/api/session", {
-      query: { parentID: id, limit: 100 },
-    });
-    return (res?.data ?? []).map(normalizeSession);
+    const items: Data[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const res = await this.request<{ data: V2SessionInfo[]; cursor?: { next?: string | null } }>("GET", "/api/session", {
+        query: { parentID: id, limit: 100, ...(cursor ? { cursor } : {}) },
+      });
+      for (const raw of res?.data ?? []) {
+        const normalized = normalizeSession(raw);
+        if (typeof normalized.id === "string" && seen.has(normalized.id)) continue;
+        if (typeof normalized.id === "string") seen.add(normalized.id);
+        items.push(normalized);
+      }
+      const next = typeof res?.cursor?.next === "string" && res.cursor.next ? res.cursor.next : undefined;
+      if (!next || next === cursor) break;
+      cursor = next;
+    }
+    return items;
   }
 
   async createSession(input?: { title?: string; agent?: string; model?: ModelSelection }): Promise<Data> {

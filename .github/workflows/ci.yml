@@ -103,7 +103,7 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
       - name: Documentation links and helper regression tests
         run: |
-          node --test scripts/ci-checks.test.mjs
+          node --test scripts/ci-checks.test.mjs scripts/compat-probe.test.mjs scripts/upstream-compat-report.test.mjs
           python3 tests/install/package_release_test.py
           node scripts/ci-checks.mjs
           git diff --check
@@ -122,14 +122,13 @@ jobs:
       - name: Load the real OpenCode integration test adapters without Vite
         run: |
           node --experimental-transform-types --input-type=module -e "
-            await import('./extension/src/agents/opencode-v1/client.ts')
             await import('./extension/src/background/vision-evidence.ts')
             await import('./extension/src/agents/opencode-v2/client.ts')
             await import('./extension/src/sidepanel/workbench-state.ts')
           "
       - name: Synthetic Node regressions (no real OpenCode or model requests)
         run: |
-          node --test tests/fixtures/server.test.mjs tests/fixtures/bench-data.test.mjs tests/fixtures/opencode.test.mjs tests/fixtures/opencode-v2.test.mjs \
+          node --test tests/fixtures/server.test.mjs tests/fixtures/bench-data.test.mjs tests/fixtures/opencode-v2.test.mjs \
             tests/agent/runner.test.mjs tests/agent/runner-process.test.mjs \
             tests/agent/metrics.test.mjs tests/agent/native-report.test.mjs tests/agent/tasks.test.mjs tests/agent/suite.test.mjs tests/e2e/metrics-report.test.mjs \
             tests/agent/live/tasks.test.mjs tests/agent/live/judge.test.mjs tests/agent/live/live-lib.test.mjs tests/agent/live/probe-lib.test.mjs tests/agent/live/failed-calls.test.mjs tests/agent/live/paired.test.mjs tests/agent/live/checkpoints.test.mjs \

@@ -1,10 +1,10 @@
 import { LocalPromptError } from "../agents/stdio";
 import { harnessName, stdioHarness } from "../agents/harness";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/opencode-v1/capabilities";
+import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/capabilities";
 import { selectAttachments } from "../background/uploads";
-import { computeUsage, sessionTokenTotals } from "../agents/opencode-v1/usage";
-import type { MessageRecord, ModelInfo } from "../agents/opencode-v1/types";
+import { computeUsage, sessionTokenTotals } from "../agents/usage";
+import type { MessageRecord, ModelInfo } from "../agents/model-types";
 import { useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, codeOf, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { RunningSessions } from "./RunningSessions";
@@ -23,13 +23,15 @@ import { sessionActivity } from "./browser-activity";
 import { tableReport } from "./table-export";
 import { reviewedTarget, type Resume } from "./recovery";
 import { TargetPicker } from './TargetPicker';
-import { OpenCodeApiError } from '../agents/opencode-v1/client';
+import { OpenCodeApiError } from '../agents/errors';
 import type { ConnStatus } from "../background/bridge-connection";
 import { ErrorNotice } from "./ErrorNotice";
 import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
 import { McpServers } from "./McpServers";
 import { VcsBadge } from "./VcsBadge";
+import { CompatibilityReportView, VerdictBadge } from "./CompatibilityView";
+import { VERDICT_META, resolveCompatibility } from "../agents/compatibility";
 import { AutomationPanel } from "./AutomationPanel";
 import { ProjectList } from "./ProjectList";
 import { ElementPicker, PickedChip } from "./ElementPicker";
@@ -166,12 +168,19 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   };
   const [favorites, setFavorites] = useState<string[]>([]);
   const { theme, chooseTheme } = useTheme();
-  const [drawer, setDrawer] = useState<"environment" | "tools" | "theme" | null>(null);
+  const [drawer, setDrawer] = useState<"environment" | "tools" | "theme" | "compatibility" | null>(null);
   const savePick = useRef<((text: string) => void) | null>(null);
   const savePanelRef = useRef<SaveAsPanelHandle | null>(null);
   const drawerTrigger = useRef<HTMLButtonElement | null>(null), drawerClose = useRef<HTMLButtonElement | null>(null);
-  const drawerTitle = drawer === "tools" ? "작업 도구" : drawer === "theme" ? "화면 테마" : "실행 설정";
-  const openDrawer = (next: "environment" | "tools" | "theme", trigger?: HTMLButtonElement) => { drawerTrigger.current = trigger ?? null; setDrawer(next); onViewChange("chat"); };
+  const drawerTitle =
+    drawer === "tools"
+      ? "작업 도구"
+      : drawer === "theme"
+        ? "화면 테마"
+        : drawer === "compatibility"
+          ? "버전 호환성 · 지원 기능"
+          : "실행 설정";
+  const openDrawer = (next: "environment" | "tools" | "theme" | "compatibility", trigger?: HTMLButtonElement) => { drawerTrigger.current = trigger ?? null; setDrawer(next); onViewChange("chat"); };
   useEffect(() => {
     if (drawer) drawerClose.current?.focus();
     else if (view === "chat") drawerTrigger.current?.focus();
@@ -236,6 +245,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const submission=useRef<{key:string;cancelled:boolean;requestId?:string;submitted:boolean}|undefined>(undefined);
   const harness = wb.runtime?.harness ?? wb.profiles.find(p => p.id === wb.profileId)?.harness;
   const native = stdioHarness(harness), harnessLabel = harnessName(harness);
+  const compat = useMemo(
+    () => wb.compatibility ?? resolveCompatibility(harness, wb.runtime, wb.capabilities),
+    [wb.compatibility, harness, wb.runtime, wb.capabilities],
+  );
   const models = useMemo(() => availableModels(wb.catalog), [wb.catalog]);
   const model = models.find(item => `${item.providerID}/${item.id}` === modelKey);
   const messages = wb.state.messages[wb.sessionId] ?? [];
@@ -1052,6 +1065,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {!native && wb.profileId && <ProjectList api={wb.runtime ? wb.client.current : undefined} revision={wb.connectionRevision} currentDirectory={wb.directory} busy={wb.loading} onSwitch={folder => void wb.connect(wb.profileId, folder)} />}
       {native && wb.runtime && <p className="muted">작업 폴더 · {wb.directory}<br/>프로필의 실행 파일과 폴더는 확장 설정에서 변경할 수 있습니다.</p>}
       {!native && wb.runtime && <details><summary>프로젝트·실행 정보</summary><label>작업 디렉터리<input value={directory} onChange={event => setDirectory(event.target.value)} /></label><button disabled={wb.loading || !directory.trim()} onClick={() => void wb.connect(wb.profileId, directory)}>디렉터리 적용</button><p>{wb.runtime.owned ? "Bridge가 관리하는 실행 서버" : "기존 서버에 연결"} · {wb.runtime.baseUrl}</p>{wb.runtime.attachCommand && <p>대화형 터미널·외부 편집기: <code>{wb.runtime.attachCommand}</code></p>}</details>}
+      {compat && <div className="env-compat-link"><VerdictBadge verdict={compat.verdict} /><button type="button" className="quiet" onClick={event => openDrawer("compatibility", event.currentTarget)}>지원 기능·버전 이력 보기</button></div>}
     </section>;
   const sessionsPanel = <section className="sessions-panel"><div className="view-heading"><div><span className="eyebrow">CONVERSATIONS</span><h2>세션</h2></div><span className="muted">{wb.sessions.length}개</span></div><form className="toolbar" onSubmit={event => { event.preventDefault(); if (wb.connected) void perform(() => wb.refreshSessions(sessionSearch)); }}><input aria-label="세션 검색" value={sessionSearch} onChange={event => setSessionSearch(event.target.value)} placeholder="세션 검색" /><button type="submit" disabled={!wb.connected}>검색</button><button type="button" disabled={!wb.connected} onClick={() => void perform(async () => { await createSession(); })}>새 세션</button></form>
       {requests.length > 0 && <RunningSessions leases={requests} current={scopeNow} profiles={wb.profiles}
@@ -1437,7 +1451,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         const diffText = file.patch ?? (file.before !== undefined ? `--- 이전\n${file.before}\n+++ 이후\n${file.after ?? ""}` : JSON.stringify(file, null, 2));
         return <details key={index}><summary>{file.file ?? file.path ?? "변경 파일"} · +{file.additions ?? "?"} −{file.deletions ?? "?"}</summary><pre className="diff-view">{typeof diffText === "string" && (file.patch || file.before !== undefined) ? renderDiffLines(diffText) : diffText}</pre><button onClick={() => download("diff.json", JSON.stringify(file, null, 2), "application/json")}>변경 내보내기</button></details>;
       })}
-      <details><summary>셸 명령</summary><p>선택한 실행 환경의 작업 디렉터리에서 실행합니다. 대화형 터미널·외부 편집기는 기존 CLI를 사용하세요.</p><textarea aria-label="셸 명령" value={shell} onChange={event => setShell(event.target.value)} /><button disabled={!wb.sessionId || (wb.apiVersion === "v1" && !agent) || !shell.trim() || running} onClick={() => void perform(async () => { const current = wb.captureScope(); await api().sendShell(requireSessionId(), { agent, command: shell, ...(model ? { model: { providerID: model.providerID, modelID: model.id } } : {}) }); if (!current()) return; setShell(""); await wb.resync(); })}>셸 실행</button></details>
+      <details><summary>셸 명령</summary><p>선택한 실행 환경의 작업 디렉터리에서 실행합니다. 대화형 터미널·외부 편집기는 기존 CLI를 사용하세요.</p><textarea aria-label="셸 명령" value={shell} onChange={event => setShell(event.target.value)} /><button disabled={!wb.sessionId || !shell.trim() || running} onClick={() => void perform(async () => { const current = wb.captureScope(); await api().sendShell(requireSessionId(), { agent, command: shell, ...(model ? { model: { providerID: model.providerID, modelID: model.id } } : {}) }); if (!current()) return; setShell(""); await wb.resync(); })}>셸 실행</button></details>
       {wb.apiVersion === "v2" && wb.artifacts.length > 0 && (
         <details open>
           <summary>아티팩트 ({wb.artifacts.length})</summary>
@@ -1471,14 +1485,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`);
     setDrawer(null);
     composer.current?.focus();
-  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. OpenCode v2에서는 네이티브 스킬 활성화를, v1에서는 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><McpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} revision={wb.connectionRevision} /></details>;
+  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. 서버가 스킬 활성화를 지원하면 네이티브 활성화, 아니면 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><McpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} revision={wb.connectionRevision} /></details>;
   // v2 only, and only when the server's spec has /api/experimental/automation. The current session leads the targets.
   const automationPanel = wb.apiVersion === "v2" && wb.capabilities.automation
     ? <AutomationPanel api={wb.client.current} revision={wb.connectionRevision} currentSessionId={wb.sessionId} sessions={wb.session && !wb.sessions.some(item => item.id === wb.session!.id) ? [wb.session, ...wb.sessions] : wb.sessions} />
     : null;
   // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
   // mounted across a reconnect (another project folder), which drops only its preview.
-  const saveAsPanel = wb.profileId && (wb.apiVersion || native) ? <SaveAsPanel pickRef={savePick} panelRef={savePanelRef} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion ?? "native"} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} onRefineWithAi={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /> : null;
+  const saveAsPanel = wb.profileId ? <SaveAsPanel pickRef={savePick} panelRef={savePanelRef} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion ?? "native"} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} onRefineWithAi={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => chooseA2uiMode(event.target.checked ? "auto" : "off")} /><span>에이전트가 비교 카드·대시보드·차트·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <label>리치 카드 강도
@@ -1496,7 +1510,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     </div>
   </details>;
   return <div className="workbench" aria-label={harnessLabel+" 작업 공간"} hidden={view === "browser" || view === "automation"}>
-    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}</span></div></div>
+    <div className="workspace-summary"><div className="workspace-identity"><div className="workspace-name-row"><button className="control-chip" aria-label="실행 설정" title={`${profileName ?? "실행 환경 선택"} · ${wb.directory || "작업 디렉터리 정보 없음"}`} onClick={event => openDrawer("environment", event.currentTarget)}><strong>{profileName ?? "실행 환경 선택"}</strong><span aria-hidden="true">▾</span></button><VcsBadge vcs={wb.vcs} /></div><div className="workspace-meta-row"><span className="connection-line" role="status" title={wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}>{wb.loading ? "실행 환경 준비 중…" : wb.connected ? `${harnessLabel} ${wb.runtime?.version ?? ""} 연결됨` : harnessLabel + " 연결 대기"}</span>{wb.connected && compat && <VerdictBadge verdict={compat.verdict} short asButton title={`${VERDICT_META[compat.verdict].label} · ${compat.reason} (클릭해 지원 기능 보기)`} ariaLabel={`하네스 호환성 ${VERDICT_META[compat.verdict].label} — 지원 기능 보기`} onClick={event => openDrawer("compatibility", event.currentTarget)} />}</div></div>
       <div className="workspace-actions"><button className="quiet" onClick={event => openDrawer("tools", event.currentTarget)}>작업 도구</button><button className="quiet" onClick={event => openDrawer("theme", event.currentTarget)} aria-label="화면 테마 선택">테마</button></div></div>
     {(workspaceError || notice) && <div className="workspace-notices">{workspaceError && <ErrorNotice message={workspaceError} code={wb.errorCode} />}{notice && <p role="status" className="notice">{notice}<button className="quiet" aria-label="알림 닫기" onClick={() => setNotice("")}>×</button></p>}</div>}
     <div id="view-chat" className="chat-view" role="tabpanel" aria-labelledby="tab-chat" hidden={view !== "chat"}>
@@ -1513,6 +1527,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
         <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<PageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /><ConfirmHighRiskSetting panel />{a2uiPanel}{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
+        <div hidden={drawer !== "compatibility"}>{compat ? <CompatibilityReportView report={compat} showTimeline /> : <p className="muted">실행 환경에 연결되면 하네스 호환성과 지원 기능 목록을 표시합니다.</p>}</div>
       </aside>
     </div>
     <div id="view-sessions" className="sessions-view view-scroll" role="tabpanel" aria-labelledby="tab-sessions" hidden={view !== "sessions"}>{sessionsPanel}</div>

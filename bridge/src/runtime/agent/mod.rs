@@ -308,6 +308,7 @@ impl Session {
 #[derive(Default)]
 struct State {
     catalog: Value,
+    capabilities: Option<Value>,
     entries: BTreeMap<String, Entry>,
     index_revision: u64,
     live: BTreeMap<String, Session>,
@@ -401,18 +402,17 @@ pub(super) async fn version(p: &Profile) -> Result<String> {
         failure("Harness version check failed. Check the executable and working directory.")
     })?;
     let value = raw.trim();
-    let (value, major, minor) = match p.harness {
-        Harness::Pi => (value, 1, 10),
-        Harness::Omp => (value.strip_prefix("omp/").unwrap_or(""), 19, 8),
+    let candidate = match p.harness {
+        Harness::Pi => value,
+        Harness::Omp => value.strip_prefix("omp/").ok_or_else(|| {
+            invalid("Unrecognized OMP executable version output. Expected omp/<semver>.")
+        })?,
         _ => return Err(invalid("Expected a stdio harness")),
     };
-    let fields: Vec<_> = value.split('.').map(str::parse::<u32>).collect();
-    if !matches!(&fields[..],[Ok(a),Ok(b),Ok(_)] if *a==major&&*b>=minor) {
-        return Err(invalid(
-            "Unsupported harness version. Use Pi 1.10.0 or OMP 19.8.0.",
-        ));
-    }
-    Ok(value.to_owned())
+    let parsed = super::compat::parse_semver(candidate).ok_or_else(|| {
+        invalid("Unrecognized harness version format. Check the selected executable.")
+    })?;
+    Ok(parsed.raw)
 }
 fn local_path(p: &Profile, path: &Path) -> Result<String> {
     let path = path
@@ -472,10 +472,44 @@ impl Agent {
                     .as_ref()
                     .is_some_and(|w| w.alive()))
     }
+    pub fn capabilities(&self) -> Value {
+        if let Some(probed) = self.state.lock_or_recover().capabilities.clone() {
+            return probed;
+        }
+        if self.pi() {
+            json!({
+                "registerMcpServer": true,
+                "pointerEvidence": true,
+                "models": true,
+                "thinkingLevels": true,
+                "forms": true,
+                "permissions": true,
+                "modes": false
+            })
+        } else {
+            json!({
+                "acpV1": true,
+                "loadSession": true,
+                "pointerEvidence": false,
+                "models": true,
+                "modes": true,
+                "thinkingLevels": true,
+                "forms": true,
+                "permissions": true
+            })
+        }
+    }
+    pub fn compatibility(&self) -> super::compat::CompatibilityReport {
+        let caps = self.capabilities();
+        super::compat::evaluate(self.profile.harness, &self.version, Some(&caps), &[])
+    }
     pub fn info(&self) -> Value {
+        let caps = self.capabilities();
+        let compat = super::compat::evaluate(self.profile.harness, &self.version, Some(&caps), &[]);
         let mut v = json!({"profileId":self.profile.id,"harness":self.profile.harness,"instance":self.instance,
             "directory":self.profile.directory,"version":self.version,"owned":true,
-            "capabilities":{"pointerEvidence":self.pi()},
+            "capabilities":caps,
+            "compatibility":compat,
             "state":if self.healthy(){"ready"}else{"error"}});
         if !self.healthy() {
             v["error"] = json!("Harness exited. Reconnect to restore the session.");

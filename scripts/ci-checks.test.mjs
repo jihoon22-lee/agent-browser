@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkMarkdownLinks, checkPackagedLinks, packagedFiles } from './ci-checks.mjs';
+import { checkCompatibilityDrift, checkMarkdownLinks, checkPackagedLinks, packagedFiles } from './ci-checks.mjs';
+import { renderCompatibilityDoc, validateCompatibilityManifest } from './generate-compatibility-doc.mjs';
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'agent-browser-doc-links-'));
@@ -86,4 +87,29 @@ test('the Windows installer job receives the same inputs as build-release -SkipB
   for (const path of ['target/x86_64-pc-windows-msvc/release/browser-bridge.exe', 'extension/dist/', 'release/notices/']) {
     assert.ok(inputs.split('\n').some(line => line.trim() === path), 'missing installer input ' + path);
   }
+});
+
+test('compatibility doc generator validates manifest and detects docs/compatibility.md drift', async t => {
+  const root = await fixture(t);
+  const realManifest = JSON.parse(await readFile(new URL('../protocol/compatibility.json', import.meta.url), 'utf8'));
+  assert.deepEqual(validateCompatibilityManifest(realManifest), []);
+
+  const rendered = renderCompatibilityDoc(realManifest);
+  assert.match(rendered, /AUTO-GENERATED from protocol\/compatibility\.json/);
+  assert.match(rendered, /OpenCode/);
+  assert.match(rendered, /2\.2\.0\+/);
+  assert.match(rendered, /1\.8\.0\+/);
+  assert.match(rendered, /19\.8\.0\+/);
+  assert.match(rendered, /2\.3\.1/);
+  assert.match(rendered, /2\.4\.6/);
+
+  await mkdir(join(root, 'protocol'));
+  await writeFile(join(root, 'protocol', 'compatibility.json'), JSON.stringify(realManifest, null, 2));
+  await writeFile(join(root, 'docs', 'compatibility.md'), rendered);
+  assert.deepEqual(await checkCompatibilityDrift(root), []);
+
+  await writeFile(join(root, 'docs', 'compatibility.md'), rendered + '\nmanual drift\n');
+  const drift = await checkCompatibilityDrift(root);
+  assert.equal(drift.length, 1);
+  assert.match(drift[0], /docs\/compatibility\.md.*out of sync/i);
 });

@@ -3,7 +3,7 @@ type V2FixtureSession = { id: string; title: string; revert?: { messageID: strin
 type V2FixtureMessage = { id: string; type: string; [key: string]: unknown };
 /** `body` is the parsed JSON body; for /api/experimental/fs/write it is the raw text, with its `contentType`. */
 type V2FixtureRequest = { method: string; path: string; query: Record<string, string>; body: Record<string, any>; contentType?: string };
-export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number }): Promise<{
+export function startOpenCodeV2Fixture(options?: { responseDelayMs?: number; omitPaths?: string[] }): Promise<{
   origin: string;
   username: string;
   password: string;

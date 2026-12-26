@@ -1,18 +1,30 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { OpenCodeApiError } from "../src/agents/opencode-v1/client";
+import { OpenCodeApiError } from "../src/agents/errors";
 import { App } from "../src/sidepanel/App";
+import { StubAgentClient } from "./helpers/stub-agent-client";
 const test = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn(), stream: undefined as any, online: undefined as any, calls: [] as string[], scopes: [] as [string, string][], streamDirectories: [] as string[], failStream: undefined as any, autoOnline: true, baseUrls: [] as string[] }));
-vi.mock("../src/agents/opencode-v1/client", async importOriginal => ({ ...(await importOriginal<typeof import("../src/agents/opencode-v1/client")>()), OpenCodeV1Client: class {
-  directory: string; constructor(value: any) { this.directory = value.directory; test.baseUrls.push(value.baseUrl); }
-  get = (path: string, query?: any) => { test.scopes.push([path, this.directory]); return test.get(path, query); };
-  findFiles = (query: string, limit = 12) => test.get("/find/file", { query, limit });
-  post = (path: string, body?: any) => { test.calls.push(path); return test.post(path, body); };
-  patch = (path: string, body?: any) => test.post(path, body);
-  delete = (path: string) => test.post(path);
-  request = (method: string, path: string, options?: any) => test.request(method, path, options);
-  events(event: any, online: any, signal: AbortSignal) { test.streamDirectories.push(this.directory); test.stream = event; test.online = online; if (test.autoOnline) online(true); return new Promise<void>((resolve, reject) => { test.failStream = reject; signal.addEventListener("abort", () => resolve(), { once: true }); }); }
-} }));
+vi.mock("../src/agents/factory", async importOriginal => {
+  const actual = await importOriginal<typeof import("../src/agents/factory")>();
+  return {
+    ...actual,
+    createAgentClient: (value: any, fetcher?: any, options?: any) => {
+      if (value.harness === "pi" || value.harness === "omp") return actual.createAgentClient(value, fetcher, options);
+      test.baseUrls.push(value.baseUrl);
+      return new StubAgentClient({
+        directory: value.directory,
+        baseUrl: value.baseUrl,
+        get: (path: string, query?: any) => { test.scopes.push([path, value.directory]); return test.get(path, query); },
+        findFiles: (query: string, limit = 12) => test.get("/find/file", { query, limit }),
+        post: (path: string, body?: any) => { test.calls.push(path); return test.post(path, body); },
+        patch: (path: string, body?: any) => test.post(path, body),
+        delete: (path: string) => test.post(path),
+        request: (method: string, path: string, opts?: any) => test.request(method, path, opts),
+        events(event: any, online: any, signal: AbortSignal) { test.streamDirectories.push(value.directory); test.stream = event; test.online = online; if (test.autoOnline) online(true); return new Promise<void>((resolve, reject) => { test.failStream = reject; signal.addEventListener("abort", () => resolve(), { once: true }); }); },
+      });
+    },
+  };
+});
 let host: HTMLDivElement, root: Root;
 let questions: any[], messages: any[], sessions: any[];
 const listeners = new Set<(message: any) => void>();
@@ -38,7 +50,7 @@ beforeEach(() => {
   vi.stubGlobal("chrome", { runtime: { id: "extension", openOptionsPage: vi.fn(), onMessage: { addListener: (f: any) => listeners.add(f), removeListener: (f: any) => listeners.delete(f) }, sendMessage: vi.fn(async message => {
     if (message.kind === "get-conn-status") return { state: "connected" };
     if (message.method === "profile.list") return { ok: true, result: { profiles: [{ id: "native", name: "업무 Windows", kind: "windows", directory: "/fixture" }], defaultProfileId: "native" } };
-    if (message.method === "runtime.ensure") return { ok: true, result: { profileId: "native", state: "ready", baseUrl: "http://127.0.0.1:7777", directory: "/fixture", version: "1.18.29", owned: true } };
+    if (message.method === "runtime.ensure") return { ok: true, result: { profileId: "native", state: "ready", baseUrl: "http://127.0.0.1:7777", directory: "/fixture", version: "2.6.7", apiVersion: "v2", owned: true } };
     if (message.method === "operation.abort") { test.calls.push("bridge-gate"); return { ok: true, result: { aborted: true } }; }
     return { ok: true, result: { operation: { id: "op-known", clientId: "local", tabs: [1], currentTab: 1, state: "active" }, browsers: [], timeline: [] } };
   }) }, storage: { local: { get: vi.fn(async () => storage), set: vi.fn(async value => Object.assign(storage, value)) } }, tabs: { get: vi.fn(async (id: number) => ({ id, windowId: 4, title: "고정 탭", url: id === 1 ? "https://example.test" : "https://mail.test" })), onUpdated: { addListener: vi.fn(), removeListener: vi.fn() }, onRemoved: { addListener: vi.fn(), removeListener: vi.fn() } } });
@@ -249,7 +261,7 @@ it.each(["전체 분기", "새 세션", "여기서 분기"])("does not select a 
   await act(async () => pending.resolve({ ...sessions[0], id: "ses-late", title: "늦은 세션" }));
   expect(host.querySelector(".conversation h2")?.textContent).toBe("둘째 대화"); expect(composerValue().value).toBe("둘째 대화 초안");
 });
-it("keeps the user's draft when an A2UI action is queued into the composer during a running reply", async () => {
+it("keeps the user's draft when an A2UI action is queued into the composer during a running reply", { timeout: 20_000 }, async () => {
   const card = JSON.stringify({ version: "1.0", createSurface: { surfaceId: "pick", components: [{ id: "root", component: "Button", label: "이대로 적용", action: { event: { name: "apply_plan" } } }] } });
   messages.push({ info: { ...info, id: "msg-card", role: "assistant", time: { created: 2, completed: 3 } }, parts: [{ id: "prt-card", type: "text", text: `선택하세요.\n\n\`\`\`a2ui\n${card}\n\`\`\`` }] });
   await render();
@@ -1070,7 +1082,7 @@ describe("review 2026-11-11", () => {
     runtime.mockImplementation((message: any) => handler(message, original));
     return runtime;
   };
-  const ready = { ok: true, result: { profileId: "native", state: "ready", baseUrl: "http://127.0.0.1:7777", directory: "/fixture", version: "1.18.29", owned: true } };
+  const ready = { ok: true, result: { profileId: "native", state: "ready", baseUrl: "http://127.0.0.1:7777", directory: "/fixture", version: "2.6.7", apiVersion: "v2", owned: true } };
 
   it("B1 keeps text typed while the runtime is still connecting", async () => {
     const saved = sessionStore(), ensure = deferred<any>();

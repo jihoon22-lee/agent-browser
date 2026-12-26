@@ -1,5 +1,5 @@
 import type { Data } from "../agents/types";
-import type { computeUsage } from "../agents/opencode-v1/usage";
+import type { computeUsage } from "../agents/usage";
 import { THEMES, themeNames, themeTokens } from "../theme/themes";
 import { GaugeWidget } from "./a2ui/widgets/Charts";
 

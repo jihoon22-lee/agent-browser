@@ -183,7 +183,7 @@ Bridge의 세션 색인에는 대화 식별자와 표시 정보, 최근 100개 �
 
 ## OpenCode HTTP/SSE와의 구분
 
-대화 API는 이 WebSocket 봉투에 싣지 않는다. Side Panel이 선택한 OpenCode origin에 직접 HTTP/SSE로 연결하고 작업 폴더(v1 `directory` query, v2 `location[directory]`)와 필요한 Basic 인증을 전달한다. 권한·질문 응답, 세션·메시지·모델 데이터의 계약은 서버 버전에 맞는 저장된 OpenAPI 명세([v1 1.18.29](./reference/opencode-1.18.29-openapi.json), [v2 2.4.5](./reference/opencode-2.4.5-openapi.json))를 따른다.
+대화 API는 이 WebSocket 봉투에 싣지 않는다. Side Panel이 선택한 OpenCode origin에 직접 HTTP/SSE로 연결하고 작업 폴더(`location[directory]`)와 필요한 Basic 인증을 전달한다. 권한·폼 응답, 세션·메시지·모델 데이터의 계약은 저장된 OpenCode v2 OpenAPI 명세([2.4.5](./reference/opencode-2.4.5-openapi.json), [2.5.1](./reference/opencode-2.5.1-openapi.json))를 따른다.
 
 SSE가 끊기면 재연결 후 메시지·세션 상태·미응답 질문과 권한을 다시 조회한다. 이벤트 replay는 가정하지 않고, 제공된 이벤트 ID는 제한된 캐시로 중복을 제거한다. 변경 HTTP 요청은 자동 재전송하지 않는다. 프로필·세션 전환은 기존 스트림을 중단하고 이전 연결의 늦은 결과가 새 상태를 덮어쓰지 않도록 분리한다.
 

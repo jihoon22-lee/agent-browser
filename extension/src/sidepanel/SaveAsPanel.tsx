@@ -16,7 +16,7 @@ type Props = {
   pickRef?: Ref<(text: string) => void>;
   panelRef?: Ref<SaveAsPanelHandle>;
   api?: AgentClient;
-  apiVersion: "v1" | "v2" | "native";
+  apiVersion: "v2" | "native";
   /** The connection's revision: a reconnect (another profile or project folder) drops the preview. */
   revision: number;
   directory?: string;
@@ -30,7 +30,6 @@ type Props = {
 type Preview = { plan: SavePlan; mode: "write" | "copy"; api: AgentClient; revision: number };
 type Saved = { name: string; kind: SavePlan["kind"]; path: string; listed?: boolean };
 
-const V1_NOTE = "OpenCode v1에는 파일을 쓰는 API가 없어 패널이 저장하지 않습니다. 위 경로에 이 내용으로 파일을 직접 만드세요. v1에서는 새 커맨드·스킬 파일이 OpenCode를 다시 시작한 뒤에야 목록에 나타납니다.";
 const V2_NOTE = "이 OpenCode 서버에서 파일 쓰기 API를 확인하지 못해 패널이 저장하지 않습니다. 위 경로에 이 내용으로 파일을 직접 만들면 약 1초 안에 목록에 나타납니다.";
 const NATIVE_NOTE = "Pi·OMP 환경에서는 아래 내용을 복사해 프로젝트의 스킬/프롬프트 파일로 저장해 재사용할 수 있습니다.";
 
@@ -177,7 +176,7 @@ export function SaveAsPanel({ pickRef, panelRef, api, apiVersion, revision, dire
       <pre>{plan.content}</pre>
       {preview.mode === "write"
         ? <div className="save-actions"><button type="button" disabled={busy} onClick={() => setPreview(undefined)}>취소</button><button type="button" className="primary" disabled={busy} onClick={() => void write(preview)}>이 내용으로 저장</button></div>
-        : <><p className="save-note">{apiVersion === "native" ? NATIVE_NOTE : apiVersion === "v1" ? V1_NOTE : V2_NOTE}</p><div className="save-actions"><CopyButton text={plan.absolute ?? plan.relative} label="경로 복사" /><CopyButton text={plan.content} label="내용 복사" /></div></>}
+        : <><p className="save-note">{apiVersion === "native" ? NATIVE_NOTE : V2_NOTE}</p><div className="save-actions"><CopyButton text={plan.absolute ?? plan.relative} label="경로 복사" /><CopyButton text={plan.content} label="내용 복사" /></div></>}
     </div>}
     {saved && <p className="save-status" role="status">{saved.listed === false
       ? <>저장했지만 아직 목록에 없습니다: <code>{saved.path}</code> 잠시 뒤 커맨드·스킬 목록을 다시 확인하세요.</>
