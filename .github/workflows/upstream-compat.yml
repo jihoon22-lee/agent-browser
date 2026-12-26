@@ -1,0 +1,130 @@
+name: Upstream Harness Compatibility
+
+on:
+  schedule:
+    # Weekly Monday 01:00 UTC (10:00 KST)
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+    inputs:
+      harness:
+        description: 'Harness to probe (all, opencode, pi, omp)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - opencode
+          - pi
+          - omp
+      version:
+        description: 'Optional release tag when probing a single harness (blank = latest)'
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: upstream-compat-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Select harnesses to probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      harnesses: ${{ steps.select.outputs.harnesses }}
+    steps:
+      - id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_HARNESS: ${{ inputs.harness }}
+        shell: bash
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$INPUT_HARNESS" in
+              opencode|pi|omp)
+                printf 'harnesses=["%s"]\n' "$INPUT_HARNESS" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+          fi
+          printf 'harnesses=["opencode","pi","omp"]\n' >> "$GITHUB_OUTPUT"
+
+  probe:
+    name: Probe ${{ matrix.harness }} (${{ matrix.os }})
+    needs: [plan]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        harness: ${{ fromJSON(needs.plan.outputs.harnesses) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.18.0
+          package-manager-cache: false
+      - name: Run zero-LLM contract probe against upstream release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_HARNESS: ${{ matrix.harness }}
+          TARGET_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.harness != 'all' && inputs.version || '' }}
+        shell: bash
+        run: |
+          mkdir -p compat-reports
+          node scripts/upstream-compat-report.mjs \
+            --run-probe \
+            --harness "$MATRIX_HARNESS" \
+            --os "$MATRIX_OS" \
+            --version "$TARGET_VERSION" \
+            --out "compat-reports/report-${MATRIX_OS}-${MATRIX_HARNESS}.json"
+      - name: Upload probe report artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-compat-probe-${{ matrix.os }}-${{ matrix.harness }}
+          path: compat-reports/report-${{ matrix.os }}-${{ matrix.harness }}.json
+          if-no-files-found: error
+          retention-days: 14
+
+  report:
+    name: Aggregate reports and update tracking issues
+    needs: [probe]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.18.0
+          package-manager-cache: false
+      - name: Download all probe reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: upstream-compat-probe-*
+          path: compat-reports
+          merge-multiple: true
+      - name: Summarize and sync deduplicated GitHub Issues
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: node scripts/upstream-compat-report.mjs --reports-dir compat-reports

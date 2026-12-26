@@ -103,7 +103,7 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
       - name: Documentation links and helper regression tests
         run: |
-          node --test scripts/ci-checks.test.mjs
+          node --test scripts/ci-checks.test.mjs scripts/compat-probe.test.mjs scripts/upstream-compat-report.test.mjs
           python3 tests/install/package_release_test.py
           node scripts/ci-checks.mjs
           git diff --check
