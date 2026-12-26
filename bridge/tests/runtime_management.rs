@@ -732,7 +732,7 @@ async fn a_failed_start_says_which_readiness_check_failed_last() {
         (
             "notv2",
             json!({"AGENT_BROWSER_FIXTURE_DOC":"not-v2","AGENT_BROWSER_FIXTURE_EXIT_MS":"3000"}),
-            "The server does not expose the required OpenCode v2 APIs",
+            "The server does not expose the required OpenCode v2 APIs (missing: /api/provider, /api/event, /api/mcp)",
         ),
         (
             "refused",

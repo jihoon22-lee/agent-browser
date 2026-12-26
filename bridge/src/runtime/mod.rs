@@ -1,4 +1,5 @@
 pub(crate) mod agent;
+pub mod compat;
 use crate::MutexExt;
 mod diagnostics;
 pub(crate) mod discovery;
@@ -423,8 +424,15 @@ impl Manager {
                 &self.verified_docs,
             )
             .await?;
+            let caps_json = json!(found.capabilities);
+            let report = compat::evaluate(
+                profile::Harness::OpenCode,
+                &found.version,
+                Some(&caps_json),
+                &[],
+            );
             return Ok(
-                json!({"profileId":profile.id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"username":profile.username,"password":profile.password,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false,"attachCommand":attach(&profile.id,&self.home)}),
+                json!({"profileId":profile.id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"username":profile.username,"password":profile.password,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"compatibility":report,"owned":false,"attachCommand":attach(&profile.id,&self.home)}),
             );
         }
         if let Some(mut record) = self.store.read()?.runtimes.get(&profile.id).cloned() {
@@ -1248,10 +1256,19 @@ impl Manager {
                 )
                 .await
                 {
-                    Ok(found) => (
-                        json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"owned":false}),
-                        Some((url, profile.username.clone(), profile.password.clone())),
-                    ),
+                    Ok(found) => {
+                        let caps_json = json!(found.capabilities);
+                        let report = compat::evaluate(
+                            profile::Harness::OpenCode,
+                            &found.version,
+                            Some(&caps_json),
+                            &[],
+                        );
+                        (
+                            json!({"profileId":id,"state":"ready","baseUrl":url.trim_end_matches('/'),"directory":profile.directory,"version":found.version,"apiVersion":found.api_version,"capabilities":found.capabilities,"compatibility":report,"owned":false}),
+                            Some((url, profile.username.clone(), profile.password.clone())),
+                        )
+                    }
                     Err(error) => (
                         json!({"profileId":id,"state":"error","directory":profile.directory,"owned":false,"error":error.message}),
                         None,
@@ -1450,15 +1467,27 @@ impl Manager {
                 }
             };
             if !profile.harness.opencode() {
+                let mut compat_report = None;
                 let check = match agent::version(&profile).await {
                     Ok(version) => {
-                        json!({"id":"harness","profileId":id,"harness":profile.harness,"status":"ok","version":version,"message":format!("{:?} {version}",profile.harness)})
+                        let report = if let Some(a) = self.agents.get(&id) {
+                            a.compatibility()
+                        } else {
+                            compat::evaluate(profile.harness, &version, None, &[])
+                        };
+                        let status = report.verdict.doctor_status();
+                        let check = json!({"id":"harness","profileId":id,"harness":profile.harness,"status":status,"version":version,"message":format!("{} {version}",report.harness_label)});
+                        compat_report = Some(report);
+                        check
                     }
                     Err(e) => {
                         json!({"id":"harness","profileId":id,"harness":profile.harness,"status":"error","message":e.message})
                     }
                 };
                 checks.push(check);
+                if let Some(report) = compat_report {
+                    checks.push(json!({"id":"compatibility","profileId":id,"harness":profile.harness,"status":report.verdict.doctor_status(),"verdict":report.verdict,"version":report.version,"message":report.reason,"compatibility":report}));
+                }
                 if let Some(a) = self.agents.get(&id) {
                     checks.extend(a.checks());
                 } else {
@@ -1504,6 +1533,24 @@ impl Manager {
             checks.push(check);
             if let Some(warning) = status["warning"].as_object() {
                 checks.push(json!({"id":"apiVersion","profileId":id,"status":"warning","reason":warning["reason"],"message":warning["message"]}));
+            }
+            if let Some(report) = status.get("compatibility").filter(|v| v.is_object()) {
+                let verdict = report["verdict"].as_str().unwrap_or("compatible");
+                let compat_status = match verdict {
+                    "verified" | "compatible" => "ok",
+                    "legacy" => "warning",
+                    _ => "error",
+                };
+                checks.push(json!({"id":"compatibility","profileId":id,"harness":"opencode","status":compat_status,"verdict":verdict,"version":report["version"],"message":report["reason"],"compatibility":report}));
+            } else if let Some(cli_ver) = checks
+                .iter()
+                .rev()
+                .find(|c| c["id"] == "executable" && c["profileId"] == id)
+                .and_then(|c| c["version"].as_str())
+                .map(str::to_owned)
+            {
+                let report = compat::evaluate(profile::Harness::OpenCode, &cli_ver, None, &[]);
+                checks.push(json!({"id":"compatibility","profileId":id,"harness":"opencode","status":report.verdict.doctor_status(),"verdict":report.verdict,"version":report.version,"message":report.reason,"compatibility":report}));
             }
             if status["state"] == "ready" || status["httpReady"] == true {
                 // Reuse the single verified runtime target from status_with_target instead of re-running
@@ -1765,8 +1812,17 @@ fn info(
     home: &std::path::Path,
 ) -> Value {
     let mut value = json!({"profileId":profile.id,"state":state,"baseUrl":record.base_url,"directory":profile.directory,"version":record.version,"apiVersion":ApiVersion::V2,"owned":true,"attachCommand":attach(&profile.id,home)});
-    if let Some(capabilities) = &record.capabilities {
-        value["capabilities"] = json!(capabilities);
+    let caps_json = record.capabilities.as_ref().map(|c| json!(c));
+    if let Some(ref capabilities) = caps_json {
+        value["capabilities"] = capabilities.clone();
+    }
+    if let Some(version) = record.version.as_deref() {
+        value["compatibility"] = json!(compat::evaluate(
+            profile::Harness::OpenCode,
+            version,
+            caps_json.as_ref(),
+            &[]
+        ));
     }
     if secrets {
         value["username"] = json!(record.username);

@@ -1196,3 +1196,107 @@ async fn opencode_v1_rejected_with_upgrade_guidance_while_v3_contract_passes() {
     let parsed: storage::RuntimeConfig = serde_json::from_value(legacy_json).unwrap();
     assert!(parsed.profiles.is_empty());
 }
+
+#[tokio::test]
+async fn unified_v2_probe_and_doctor_emit_compatibility_report() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 4096];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buffer[..read]);
+                let body = if req.starts_with("GET /api/info ") {
+                    r#"{"version":"2.7.0","capabilities":{"persistentPty":true}}"#.to_string()
+                } else if req.starts_with("GET /openapi.json ") {
+                    json!({
+                        "paths": {
+                            "/api/session": {},
+                            "/api/provider": {},
+                            "/api/model": {},
+                            "/api/agent": {},
+                            "/api/event": {},
+                            "/api/mcp": {},
+                            "/api/form": {},
+                            "/api/session/{id}/form/{fid}/reply": {},
+                            "/api/session/{id}/message": {},
+                            "/api/experimental/automation": {},
+                            "/api/experimental/fs/write": {},
+                            "/api/experimental/session/{id}/context/usage": {}
+                        },
+                        "components": {
+                            "schemas": {
+                                "Mcp.LocalConfigEncoded": {
+                                    "properties": {
+                                        "command": {},
+                                        "codemode": {},
+                                        "protocol": {}
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .to_string()
+                } else if req.starts_with("GET /api/mcp") {
+                    r#"{"data":[{"name":"browser","status":{"status":"connected"}}]}"#.to_string()
+                } else if req.starts_with("GET /api/provider") || req.starts_with("GET /api/model")
+                {
+                    r#"{"data":[]}"#.to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::new(home.path().into(), 54377);
+    let profile: Profile = serde_json::from_value(json!({
+        "id": "ext-v27",
+        "name": "External 2.7",
+        "kind": "external",
+        "baseUrl": base,
+        "directory": "/synthetic/work"
+    }))
+    .unwrap();
+    manager.save(profile, true).unwrap();
+
+    let ensured = manager
+        .ensure("ext-v27", "chrome-extension://test")
+        .await
+        .unwrap();
+    assert_eq!(ensured["state"], "ready");
+    assert_eq!(ensured["capabilities"]["automation"], true);
+    assert_eq!(ensured["capabilities"]["fsWrite"], true);
+    assert_eq!(ensured["capabilities"]["contextUsage"], true);
+    assert_eq!(ensured["capabilities"]["codeMode"], true);
+    assert_eq!(ensured["capabilities"]["mcpElicitation"], true);
+    assert_eq!(ensured["compatibility"]["verdict"], "compatible");
+    assert_eq!(ensured["compatibility"]["version"], "2.7.0");
+    assert_eq!(ensured["compatibility"]["verifiedLine"], false);
+
+    let report = manager.doctor(Some("ext-v27")).await.unwrap();
+    let compat_check = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "compatibility" && c["profileId"] == "ext-v27")
+        .expect("doctor emits compatibility check");
+    assert_eq!(compat_check["status"], "ok");
+    assert_eq!(compat_check["verdict"], "compatible");
+    assert!(
+        compat_check["compatibility"]["features"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 15
+    );
+    server.abort();
+}

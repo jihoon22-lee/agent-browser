@@ -64,6 +64,26 @@ pub struct RuntimeCapabilities {
     pub revert_stage: bool,
     #[serde(default)]
     pub persistent_pty: bool,
+    #[serde(default)]
+    pub automation: bool,
+    #[serde(default)]
+    pub fs_write: bool,
+    #[serde(default)]
+    pub context_usage: bool,
+    #[serde(default)]
+    pub code_mode: bool,
+    #[serde(default)]
+    pub mcp_elicitation: bool,
+    #[serde(default)]
+    pub pointer_evidence: bool,
+    #[serde(default)]
+    pub models: bool,
+    #[serde(default)]
+    pub agents: bool,
+    #[serde(default)]
+    pub permissions: bool,
+    #[serde(default)]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,13 +149,70 @@ pub(super) const MCP_UNFINISHED: &str =
     "OpenCode HTTP is available but browser MCP initialization did not finish";
 pub(super) const MCP_UNLINKED: &str = "OpenCode reports browser MCP connected, but that process has not reached this Bridge. Check the Bridge port and home in this profile's environment";
 
+fn has_openapi_path(paths: &serde_json::Map<String, Value>, pattern: &str) -> bool {
+    if paths.contains_key(pattern) {
+        return true;
+    }
+    if !pattern.contains('{') {
+        return false;
+    }
+    let expected: Vec<&str> = pattern.split('/').collect();
+    paths.keys().any(|candidate| {
+        let actual: Vec<&str> = candidate.split('/').collect();
+        actual.len() == expected.len()
+            && expected.iter().zip(actual.iter()).all(|(e, a)| {
+                (e.starts_with('{') && e.ends_with('}') && a.starts_with('{') && a.ends_with('}'))
+                    || e == a
+            })
+    })
+}
+
+fn schema_has_prop(schema: &Value, prop: &str) -> bool {
+    if schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|props| props.contains_key(prop))
+    {
+        return true;
+    }
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if schema
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|sub| schema_has_prop(sub, prop)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_mcp_local_prop(doc: &Value, prop: &str) -> bool {
+    let Some(schemas) = doc["components"]["schemas"].as_object() else {
+        return false;
+    };
+    if let Some(local) = schemas
+        .get("Mcp.LocalConfigEncoded")
+        .or_else(|| schemas.get("McpLocalConfig"))
+        && schema_has_prop(local, prop)
+    {
+        return true;
+    }
+    schemas
+        .values()
+        .any(|schema| schema_has_prop(schema, "command") && schema_has_prop(schema, prop))
+}
+
 fn capabilities_from_v2(info: &Value, doc: &Value) -> RuntimeCapabilities {
-    let has = |path: &str| doc["paths"].get(path).is_some();
+    let paths = doc["paths"].as_object();
+    let has = |pattern: &str| paths.is_some_and(|map| has_openapi_path(map, pattern));
+    let forms = has("/api/form") && has("/api/session/{sessionID}/form/{formID}/reply");
+    let models = has("/api/provider") && has("/api/model");
     RuntimeCapabilities {
         durable_log: has("/api/experimental/session/{sessionID}/log"),
         instructions: has("/api/experimental/session/{sessionID}/instructions/entries/{key}"),
         jobs: has("/api/experimental/job"),
-        forms: has("/api/form") && has("/api/session/{sessionID}/form/{formID}/reply"),
+        forms,
         inbox: has("/api/session/{sessionID}/inbox"),
         skills: has("/api/experimental/session/{sessionID}/skill"),
         usage_limits: has("/api/experimental/usage/limits"),
@@ -146,6 +223,17 @@ fn capabilities_from_v2(info: &Value, doc: &Value) -> RuntimeCapabilities {
         persistent_pty: info["capabilities"]["persistentPty"]
             .as_bool()
             .unwrap_or(false),
+        automation: has("/api/experimental/automation"),
+        fs_write: has("/api/experimental/fs/write"),
+        context_usage: has("/api/experimental/session/{sessionID}/context/usage")
+            || has("/api/session/{sessionID}/context/usage"),
+        code_mode: has_mcp_local_prop(doc, "codemode"),
+        mcp_elicitation: forms && has_mcp_local_prop(doc, "protocol"),
+        pointer_evidence: has("/api/model") && has("/api/session/{sessionID}/message"),
+        models,
+        agents: has("/api/agent"),
+        permissions: has("/api/permission/request"),
+        background: has("/api/session/{sessionID}/background"),
     }
 }
 
@@ -252,13 +340,15 @@ async fn finish_v2(
         )));
     }
     let doc = limited_json(doc_response, 4 * 1024 * 1024).await?;
-    if !["/api/session", "/api/provider", "/api/event", "/api/mcp"]
-        .iter()
-        .all(|path| doc["paths"].get(*path).is_some())
-    {
-        return Err(failure(
-            "The server does not expose the required OpenCode v2 APIs",
-        ));
+    let missing: Vec<&str> = ["/api/session", "/api/provider", "/api/event", "/api/mcp"]
+        .into_iter()
+        .filter(|path| doc["paths"].get(*path).is_none())
+        .collect();
+    if !missing.is_empty() {
+        return Err(failure(format!(
+            "The server does not expose the required OpenCode v2 APIs (missing: {})",
+            missing.join(", ")
+        )));
     }
     let result = HealthInfo {
         version: version.into(),
