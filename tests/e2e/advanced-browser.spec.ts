@@ -3,12 +3,12 @@ import {readFile} from 'node:fs/promises';
 import {basename} from 'node:path';
 import {test,expect,type Page} from '@playwright/test';
 import {startWorld,type World} from './harness';
-import {startOpenCodeFixture} from '../fixtures/opencode.mjs';
-let world:World,api:Awaited<ReturnType<typeof startOpenCodeFixture>>;
+import {startOpenCodeV2Fixture} from '../fixtures/opencode-v2.mjs';
+let world:World,api:Awaited<ReturnType<typeof startOpenCodeV2Fixture>>;
 const set=(data:any)=>world.adminPage.evaluate(d=>(globalThis as any).chrome.storage.local.set(d),data);
 const refs=(s:any)=>s.frames.flatMap((f:any)=>f.elements);
 const ref=(s:any,name:string)=>refs(s).find((e:any)=>e.name===name)!.ref;
-test.beforeEach(async()=>{world=await startWorld();api=await startOpenCodeFixture();});
+test.beforeEach(async()=>{world=await startWorld();api=await startOpenCodeV2Fixture();});
 test.afterEach(async()=>{await world?.stop();await api?.close();});
 async function start(vision='supported'){
  await set({advancedBrowser:true,trustedInput:true});
@@ -21,7 +21,7 @@ async function start(vision='supported'){
 async function shot(operationId:string,scope='viewport',region?:any){const raw=await world.mcp.callRaw('browser_screenshot',{operationId,scope,...(region?{region}:{})});expect(raw.isError,raw.isError?JSON.stringify(raw):undefined).not.toBe(true);return JSON.parse(raw.content.find((p:any)=>p.type==='text')!.text!).data;}
 async function visual(args:Record<string,unknown>,driver=world.mcp,modelID='fixture') {
  const lease=await world.adminPage.evaluate(async()=>(await (globalThis as any).chrome.storage.local.get('panelBrowserRequest')).panelBrowserRequest);
- if(lease){api.state.statuses[lease.sessionId]={type:'busy'};api.saveMessage({info:{id:'visual-assistant',role:'assistant',time:{created:Date.now()},sessionID:lease.sessionId,parentID:lease.messageId,providerID:'fixture',modelID},parts:[{id:'visual-part',type:'tool',tool:'browser_browser_pointer',state:{status:'running',input:args}}]});}
+ if(lease){const now=Date.now();api.state.active.add(lease.sessionId);api.saveMessage(lease.sessionId,{id:lease.messageId,type:'user',text:'visual',time:{created:now}});api.saveMessage(lease.sessionId,{id:'visual-assistant',type:'assistant',agent:'build',model:{providerID:'fixture',id:modelID},time:{created:now},content:[{type:'tool',id:'visual-part',name:'browser_browser_pointer',time:{created:now,ran:now},state:{status:'running',input:args,metadata:{}}}]});}
  return driver.call('browser_pointer',args);
 }
 async function visualOk(args:Record<string,unknown>){const result=await visual(args);expect(result.ok,JSON.stringify(result)).toBe(true);return result;}

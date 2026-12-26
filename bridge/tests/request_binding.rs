@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const EXT: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const DIR: &str = "C:\\w";
 
-/// Fake OpenCode answering `/session/status` with the shared value; returns its base URL.
+/// Fake OpenCode answering `/api/session/active` with the shared value wrapped in `{"data": ...}`; returns its base URL.
 /// Per fixture: tests run in parallel, so a shared counter would count other tests' requests.
 async fn fake_opencode(statuses: Arc<Mutex<Value>>, requests: Arc<AtomicUsize>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -24,7 +24,7 @@ async fn fake_opencode(statuses: Arc<Mutex<Value>>, requests: Arc<AtomicUsize>) 
             let mut buffer = vec![0; 4096];
             let _ = stream.read(&mut buffer).await.unwrap();
             requests.fetch_add(1, Ordering::SeqCst);
-            let body = statuses.lock().unwrap().to_string();
+            let body = json!({"data": *statuses.lock().unwrap()}).to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),

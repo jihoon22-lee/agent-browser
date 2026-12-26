@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createAgentClient } from "../src/agents/factory";
-import { computeUsage } from "../src/agents/opencode-v1/usage";
+import { computeUsage } from "../src/agents/usage";
 import { OpenCodeV2Adapter } from "../src/agents/opencode-v2/client";
 import { normalizeMessages, normalizeProviderCatalog, parsePartialToolInput } from "../src/agents/opencode-v2/normalize";
 import { initialWorkbench, workbenchReducer } from "../src/sidepanel/workbench-state";

@@ -15,7 +15,7 @@ const UNCODED: ReadonlyArray<readonly [RegExp, string]> = [
 // have no code at all: only their text tells them apart.
 const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Harness version check failed|^Could not start the configured harness/, "설정에서 하네스 실행 파일과 작업 폴더가 올바른지 확인하세요."],
-  [/^Unsupported harness version|^OMP must support ACP/, "지원하지 않는 하네스 버전입니다. Pi 1.10.0 또는 OMP 19.8.0에서 연결을 확인했습니다."],
+  [/^Unsupported harness version|^OMP must support ACP/, "하네스 버전 또는 필수 프로토콜 계약을 확인하세요. 공식 기준선은 Pi 1.8+, OMP 19.8+입니다."],
   [/^No configured models|^The harness rejected the request/, "하네스의 모델과 인증 설정을 확인한 뒤 다시 연결하세요."],
   [/^Stale harness connection|^Harness exited|^This harness was stopped|^The harness (stopped|session is offline)|^The harness profile is offline|^OMP stopped/, "하네스 연결이 종료되었습니다. 실행 환경을 다시 연결하고 이전 작업 결과를 확인하세요."],
   [/^Harness (reply|startup) timed out/, "하네스가 제한 시간 안에 응답하지 않았습니다. 작업이 끝났는지 확인한 뒤 다시 연결하세요."],
@@ -35,8 +35,8 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^OpenCode is not reachable/, "OpenCode 서버에 연결할 수 없습니다. 서버 주소와 실행 상태를 확인하세요."],
   [/^OpenCode connection failed/, "OpenCode에 연결하지 못했습니다. 서버 주소·시스템 프록시·인증서를 확인하세요."],
   [/^OpenCode health returned HTTP 40[13]\b/, "OpenCode 인증에 실패했습니다. 설정에서 인증 사용자와 비밀번호를 확인하세요."],
-  [/^Only OpenCode v1 is supported|required OpenCode v1 APIs|v1 API discovery failed/, "이 서버에서 OpenCode v1 API를 찾지 못했습니다. OpenCode 1.x 서버인지 확인하세요."],
-  [/^Only OpenCode v1 and v2 are supported|required OpenCode v2 APIs|v2 API discovery failed/, "이 서버에서 지원하는 OpenCode API(v1/v2)를 찾지 못했습니다. OpenCode 1.x 또는 2.x 서버인지 확인하세요."],
+  [/^OpenCode v1 is no longer supported/, "OpenCode v1은 지원이 종료되었습니다. OpenCode v2.2 이상으로 업데이트하세요."],
+  [/^Only OpenCode v2 or newer is supported|required OpenCode v2 APIs|v2 API discovery failed|^Only OpenCode v1/, "이 서버에서 지원하는 OpenCode v2+ API를 찾지 못했습니다. OpenCode v2.2 이상 서버인지 확인하세요."],
   [/^(\d+) browser requests are already running/, "브라우저 작업이 이미 최대 개수만큼 진행 중입니다. 다른 대화의 작업이 끝나거나 중단한 뒤 다시 보내세요."],
   [/^Another user request owns the browser/, "다른 요청이 브라우저 작업을 진행 중입니다. 끝나거나 중단한 뒤 다시 보내세요. 설정에서 동시 작업을 켜면 다른 대화의 요청과 함께 진행할 수 있습니다."],
   [/^Another operation is already managing this profile/, "다른 작업이 이 실행 환경을 처리하는 중입니다. 끝난 뒤 다시 시도하세요."],

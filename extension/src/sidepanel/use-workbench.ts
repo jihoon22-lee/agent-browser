@@ -1,6 +1,6 @@
 import { SessionNotFound } from "../agents/stdio";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { OpenCodeApiError } from "../agents/opencode-v1/client";
+import { OpenCodeApiError } from "../agents/errors";
 import { createAgentClient } from "../agents/factory";
 import type { AgentClient, ApiVersion, RuntimeCapabilities, VcsInfo } from "../agents/types";
 import { DELTA_EVENT_TYPES, MAX_SESSION_PAGES, initialWorkbench, workbenchReducer, bridgeRequest, codeOf, loadSessionPages, operationBindings, publishedBindings, readPendingAndStatuses, sameMessage, toolOutcome, type Data, type UiMessage } from "./workbench-state";
@@ -19,7 +19,7 @@ export function useWorkbench() {
   const [state, dispatch] = useReducer(workbenchReducer, initialWorkbench);
   const [profiles, setProfiles] = useState<Data[]>([]), [profilesLoaded, setProfilesLoaded] = useState(false), [profileId, setProfileId] = useState("");
   const [runtime, setRuntime] = useState<Data>(), [directory, setDirectory] = useState("");
-  const [apiVersion, setApiVersion] = useState<ApiVersion | undefined>("v1"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
+  const [apiVersion, setApiVersion] = useState<ApiVersion | undefined>("v2"), [capabilities, setCapabilities] = useState<RuntimeCapabilities>({});
   const [sessions, setSessions] = useState<Data[]>([]), [sessionId, setSessionId] = useState("");
   const [knownSessions, setKnownSessions] = useState<Record<string, Data>>({}), [sessionsLoading, setSessionsLoading] = useState(false), [hasMoreSessions, setHasMoreSessions] = useState(false);
   const sessionQuery = useRef({ search: "", limit: 50, cursor: null as string | null, pages: 1 }), sessionListRevision = useRef(0), knownRef = useRef(knownSessions);
@@ -390,8 +390,6 @@ export function useWorkbench() {
     const restore = () => {
       if (document.visibilityState === "hidden" || !client.current) return;
       if (selected.current) void resync(false);
-      // v1 sends no branch event, so its badge is read again whenever the panel comes back.
-      if (client.current.apiVersion === "v1") void readVcs();
     };
     document.addEventListener("visibilitychange", restore); window.addEventListener("focus", restore);
     return () => { document.removeEventListener("visibilitychange", restore); window.removeEventListener("focus", restore); };
@@ -406,13 +404,16 @@ export function useWorkbench() {
     sessionQuery.current = { search: "", limit: 50, cursor: null, pages: 1 }; sessionListRevision.current++; setKnownSessions({}); setHasMoreSessions(false); setSessionsLoading(false);
     invalidateChildren(); deletedSessions.current.clear(); lastMessageEvent.current.clear();
     lastSeqBySession.current.clear(); seenEventIds.current.clear(); durableSyncedRef.current = false; setDurableSynced(false);
-    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setMcpToolsChanged({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setApiVersion("v1"); setCapabilities({}); client.current = undefined;
+    selected.current = restored; setSessionId(restored); dispatch({ type: "reset" }); setSessions([]); setTodos([]); setChildren([]); setDiff([]); setCatalog({ all: [], connected: [], default: {} }); setAgents([]); setCommands([]); setSkills([]); setMcp({}); setMcpToolsChanged({}); setVcs(null); setUsageLimits(null); setSavedPermissions([]); setArtifacts([]); setRuntime(undefined); setCapabilities({}); client.current = undefined;
     try {
       const info = await bridgeRequest("runtime.ensure", { profileId: id });
       if (revision !== epoch.current) return;
       const stdio = info.harness === "pi" || info.harness === "omp";
       if (info.state !== "ready" || (!stdio && !info.baseUrl)) throw new Error(info.error ?? "실행 환경을 준비하지 못했습니다.");
-      const versionTag: ApiVersion = info.apiVersion === "v2" || (typeof info.version === "string" && info.version.startsWith("2.")) ? "v2" : "v1";
+      if (!stdio && (info.apiVersion === "v1" || (typeof info.version === "string" && info.version.startsWith("1.")))) {
+        throw new Error("OpenCode v1은 지원이 종료되었습니다. OpenCode v2.2 이상으로 업데이트하세요.");
+      }
+      const versionTag: ApiVersion | undefined = stdio ? undefined : "v2";
       let actualDirectory = stdio ? info.directory : workdir || info.directory;
       const makeClient = () => createAgentClient({
         baseUrl: info.baseUrl ?? "",
@@ -439,7 +440,6 @@ export function useWorkbench() {
       capabilitiesRef.current = api.capabilities;
       setDirectory(actualDirectory);
       setRuntime({ profileId: id, instance: info.instance, harness: info.harness ?? "opencode", state: info.state, baseUrl: info.baseUrl, version: info.version, apiVersion: api.apiVersion, owned: info.owned, attachCommand: info.attachCommand });
-      if (api.apiVersion === "v1") void readVcs();
       void api.detectCapabilities().then(caps => {
         if (revision !== epoch.current) return;
         setCapabilities(caps);
@@ -654,8 +654,6 @@ export function useWorkbench() {
     const rev = ++selectionRevision.current, ep = epoch.current;
     if (session.directory && session.directory !== client.current?.directory) { await connect(currentProfile.current, session.directory, session.id); return; }
     mergeSessions([session]); selected.current = session.id; setSessionId(session.id); setTodos([]); setChildren([]); setDiff([]); setArtifacts([]); setError("");
-    // v1 sends no branch event, so its badge is read again with each session switch.
-    if (client.current?.apiVersion === "v1") void readVcs();
     if (rev !== selectionRevision.current || ep !== epoch.current) return;
     await chrome.storage.local.set({ [`recentSession:${currentProfile.current}`]: session.id });
     if (rev !== selectionRevision.current || ep !== epoch.current) return;

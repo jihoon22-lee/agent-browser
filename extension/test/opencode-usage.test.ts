@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { computeUsage } from "../src/agents/opencode-v1/usage";
-import * as usageModule from "../src/agents/opencode-v1/usage";
-import { sessionTokenTotals } from "../src/agents/opencode-v1/usage";
+import { computeUsage } from "../src/agents/usage";
+import * as usageModule from "../src/agents/usage";
+import { sessionTokenTotals } from "../src/agents/usage";
 import { availableModels } from "../src/sidepanel/workbench-state";
 import { normalizeMessages } from "../src/agents/opencode-v2/normalize";
-import type { AssistantMessage, MessageRecord, Model, Part, ProviderCatalog, StepFinishPart, UserMessage } from "../src/agents/opencode-v1/types";
+import type { AssistantMessage, MessageRecord, Model, Part, ProviderCatalog, StepFinishPart, UserMessage } from "../src/agents/model-types";
 const tokens = (input: number, output = 2) => ({ input, output, reasoning: 3, cache: { read: 4, write: 5 } });
 const user = (id: string, time: number): MessageRecord => ({ info: { id, sessionID: "ses_1", role: "user", time: { created: time }, agent: "build", model: { providerID: "test", modelID: "model" } } satisfies UserMessage, parts: [] });
 const assistant = (id: string, parentID: string, time: number, parts: Part[] = []): MessageRecord => ({ info: { id, parentID, sessionID: "ses_1", role: "assistant", time: { created: time, completed: time + 1 }, agent: "build", mode: "build", modelID: "model", providerID: "test", path: { cwd: "/fixture", root: "/fixture" }, cost: 0.9, tokens: tokens(900) } satisfies AssistantMessage, parts });

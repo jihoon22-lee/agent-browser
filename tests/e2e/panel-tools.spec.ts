@@ -1,20 +1,18 @@
 import { test, expect, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
-import { startOpenCodeFixture } from "../fixtures/opencode.mjs";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
-// Tools drawer connection features against the synthetic v1 and v2 fixtures in one browser: MCP status rows.
+// Tools drawer connection features against the synthetic v2 fixture: MCP status rows, VCS badge, automations, resume & exports.
 let world: World, panel: Page;
-let v1: Awaited<ReturnType<typeof startOpenCodeFixture>>;
 let v2: Awaited<ReturnType<typeof startOpenCodeV2Fixture>>;
-const PROFILES = { v1: "tools-v1", v2: "tools-v2" } as const;
+const PROFILE = "tools-v2";
 
-async function openPanel(version: keyof typeof PROFILES, width = 440) {
-  await world.adminPage.evaluate(id => (globalThis as any).chrome.storage.local.set({ lastProfileId: id }), PROFILES[version]);
+async function openPanel(_version = "v2", width = 440) {
+  await world.adminPage.evaluate(id => (globalThis as any).chrome.storage.local.set({ lastProfileId: id }), PROFILE);
   panel = await world.context.newPage();
   await panel.setViewportSize({ width, height: 900 });
   await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
-  await expect(panel.getByText(version === "v1" ? /OpenCode 1\.18\.29 연결됨/ : /OpenCode 2\.4\.5 연결됨/)).toBeVisible();
+  await expect(panel.getByText(/OpenCode 2\.4\.5 연결됨/)).toBeVisible();
 }
 async function openTools(section: string) {
   await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
@@ -47,11 +45,9 @@ async function headerWhole(width: number) {
 }
 
 test.beforeAll(async () => {
-  v1 = await startOpenCodeFixture();
   v2 = await startOpenCodeV2Fixture();
   world = await startWorld();
-  await world.admin("profile.save", { profile: { id: PROFILES.v1, name: "합성 v1 도구", kind: "external", baseUrl: v1.origin, username: v1.username, password: v1.password, directory: v1.directory }, makeDefault: true });
-  await world.admin("profile.save", { profile: { id: PROFILES.v2, name: "합성 v2 도구", kind: "external", baseUrl: v2.origin, username: v2.username, password: v2.password, directory: v2.directory }, makeDefault: false });
+  await world.admin("profile.save", { profile: { id: PROFILE, name: "합성 v2 도구", kind: "external", baseUrl: v2.origin, username: v2.username, password: v2.password, directory: v2.directory }, makeDefault: true });
 });
 test.afterEach(async ({}, info) => {
   if (panel && !panel.isClosed()) {
@@ -61,56 +57,18 @@ test.afterEach(async ({}, info) => {
     await panel.close();
   }
 });
-test.afterAll(async () => { await world?.stop(); await v1?.close(); await v2?.close(); });
+test.afterAll(async () => { await world?.stop(); await v2?.close(); });
 
-test("T01 v1 MCP rows reconnect a failed server, ask before restarting a connected one and show the tool-change event", async ({}, info) => {
-  v1.state.mcp.notes = { status: "failed", error: "MCP error -32000: Connection closed" };
-  v1.state.mcp["synthetic-긴-이름의-MCP-서버-레이아웃-확인용-0123456789"] = { status: "needs_auth" };
-  await openPanel("v1");
-  await openTools("커맨드·스킬·MCP");
-  await expect(mcpRow("browser").locator(".mcp-status")).toHaveText("연결됨");
-  await expect(mcpRow("notes").locator(".mcp-status")).toHaveText("실패");
-  await expect(mcpRow("notes")).toContainText("Connection closed");
-  await expect(mcpRow("synthetic-긴-이름").locator(".mcp-status")).toHaveText("인증 필요");
-  await expect(panel.locator(".workspace-section pre")).toHaveCount(0);
-
-  await mcpRow("notes").getByRole("button", { name: "notes 다시 연결", exact: true }).click();
-  await expect(mcpRow("notes").locator(".mcp-status")).toHaveText("연결됨");
-  expect(v1.state.mcpConnects).toEqual(["notes"]);
-  expect(v1.state.requests.findLast(request => request.path === "/mcp/notes/connect")?.query.directory).toBe(v1.directory);
-
-  // A connected server is restarted by connect (measured), so the row asks first.
-  await mcpRow("browser").getByRole("button", { name: "browser 다시 연결", exact: true }).click();
-  const confirm = mcpRow("browser").getByRole("group", { name: "browser 다시 연결 확인" });
-  await expect(confirm).toContainText("서버 프로세스를 다시 시작합니다");
-  expect(v1.state.mcpConnects).toEqual(["notes"]);
-  await confirm.getByRole("button", { name: "다시 시작", exact: true }).click();
-  await expect.poll(() => v1.state.mcpConnects).toEqual(["notes", "browser"]);
-  await expect(mcpRow("browser").locator(".mcp-status")).toHaveText("연결됨");
-
-  // v1 announces only tool changes; the panel re-reads the status and says when.
-  v1.state.mcp.notes = { status: "failed", error: "process exited" };
-  v1.emit("mcp.tools.changed", { server: "notes" });
-  await expect(mcpRow("notes").locator(".mcp-status")).toHaveText("실패");
-  await expect(mcpRow("notes")).toContainText("도구 목록 갱신");
-  await expect(mcpRow("browser")).not.toContainText("도구 목록 갱신");
-
-  for (const width of [440, 320]) {
-    const check = await fit(width, ".mcp-heading, .mcp-row, .mcp-row *");
-    expect(check.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
-    expect(check.bad, `${width}px MCP rows`).toEqual([]);
-    const shot = info.outputPath(`mcp-v1-${width}.png`);
-    await panel.screenshot({ path: shot });
-    await info.attach(`mcp-v1-${width}`, { path: shot, contentType: "image/png" });
-  }
-});
-
-test("T02 v2 MCP rows follow mcp.status.changed after a reconnect, and a server that cannot start stays failed", async () => {
-  v2.state.mcp.push({ name: "broken", status: { status: "failed", error: "exited" } });
+test("T02 v2 MCP rows follow mcp.status.changed after a reconnect, fit 320px/440px, and a server that cannot start stays failed", async ({}, info) => {
+  v2.state.mcp.push(
+    { name: "broken", status: { status: "failed", error: "exited" } },
+    { name: "synthetic-긴-이름의-MCP-서버-레이아웃-확인용-0123456789", status: { status: "needs_auth" } },
+  );
   v2.state.mcpBroken.add("broken");
   await openPanel("v2");
   await openTools("커맨드·스킬·MCP");
   await expect(mcpRow("broken").locator(".mcp-status")).toHaveText("실패");
+  await expect(mcpRow("synthetic-긴-이름").locator(".mcp-status")).toHaveText("인증 필요");
   await mcpRow("broken").getByRole("button", { name: "broken 다시 연결", exact: true }).click();
   await expect.poll(() => v2.state.mcpConnects).toEqual(["broken"]);
   await expect(mcpRow("broken")).toContainText("Connection closed");
@@ -130,37 +88,14 @@ test("T02 v2 MCP rows follow mcp.status.changed after a reconnect, and a server 
   v2.emit("mcp.status.changed", { server: "browser" });
   await expect(mcpRow("browser").locator(".mcp-status")).toHaveText("실패");
   await expect(mcpRow("browser")).toContainText("process exited");
-});
-
-test("T03 v1 branch badge reads GET /vcs on connect, on a session switch and when the panel regains focus", async () => {
-  const badge = () => panel.locator(".workspace-identity .vcs-pill");
-  v1.state.vcs = { branch: "main", default_branch: "main" };
-  const first = v1.session({ title: "브랜치 확인 첫 세션" }), second = v1.session({ title: "브랜치 확인 둘째 세션" });
-  await openPanel("v1");
-  await expect(badge()).toHaveText("main");
-  expect(v1.state.requests.findLast(request => request.path === "/vcs")?.query.directory).toBe(v1.directory);
-  // At 320px the profile chip and a short branch share the first line and the connection status keeps the second whole.
-  expect(await headerWhole(320)).toEqual({ profile: true, line: true, badge: true });
-  await panel.setViewportSize({ width: 440, height: 900 });
-
-  // v1 sends no branch event, so a session switch reads the branch again.
-  v1.state.vcs = { branch: "feature/synthetic-switch", default_branch: "main" };
-  await panel.getByRole("tab", { name: "세션", exact: true }).click();
-  await panel.locator(".session-open").filter({ hasText: second.title }).click();
-  await expect(badge()).toHaveText("feature/synthetic-switch");
-  await expect(badge()).toHaveAttribute("title", "Git 브랜치: feature/synthetic-switch (기본 브랜치: main)");
-
-  // So does the panel coming back into focus.
-  v1.state.vcs = { branch: "feature/synthetic-focus", default_branch: "main" };
-  await panel.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(badge()).toHaveText("feature/synthetic-focus");
-
-  // Outside a repository v1 answers {}: no badge.
-  v1.state.vcs = {} as typeof v1.state.vcs;
-  await panel.getByRole("tab", { name: "세션", exact: true }).click();
-  await panel.locator(".session-open").filter({ hasText: first.title }).click();
-  await expect(badge()).toHaveCount(0);
-  v1.state.vcs = { branch: "main", default_branch: "main" };
+  for (const width of [440, 320]) {
+    const check = await fit(width, ".mcp-heading, .mcp-row, .mcp-row *");
+    expect(check.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(check.bad, `${width}px MCP rows`).toEqual([]);
+    const shot = info.outputPath(`mcp-v2-${width}.png`);
+    await panel.screenshot({ path: shot });
+    await info.attach(`mcp-v2-${width}`, { path: shot, contentType: "image/png" });
+  }
 });
 
 test("T04 v2 branch badge reads an empty first GET /api/vcs again, follows vcs.branch.updated and fits 320px", async ({}, info) => {
@@ -202,58 +137,53 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   test.skip(!events.supported, `Chromium ${world.runtime.browserVersion} has no sidePanel.onClosed (Chrome 142+); the periodic cleanup covers it`);
   expect(events).toEqual({ supported: true, opened: true, closed: true });
 
-  // The Bridge knows the v1 runtime once a panel has connected to it.
-  await openPanel("v1");
+  // The Bridge knows the v2 runtime once a panel has connected to it.
+  await openPanel("v2");
   await panel.close();
-  const session = v1.session({ title: "패널 닫힘 정리 합성 세션" });
+  const session = v2.session({ title: "패널 닫힘 정리 합성 세션" });
   const page = await world.open("board.html");
   const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  const lease = { requestId: `panel-close-${run}`, messageId: `msg_panel_close_${run}`, sessionId: session.id, profileId: PROFILES.v1, directory: v1.directory };
+  const lease = { requestId: `panel-close-${run}`, messageId: `msg_panel_close_${run}`, sessionId: session.id, profileId: PROFILE, directory: v2.directory };
   // Stored as one lease, or a list when several conversations hold one.
   const held = () => world.adminPage.evaluate(async id => [(await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? []].flat().some((saved: any) => saved?.requestId === id), lease.requestId);
   // page.evaluate counts as a user gesture, which sidePanel.open() needs (measured on Chromium 151+).
   const sidePanel = (action: "open" | "close") => world.adminPage.evaluate(async action => { const chrome = (globalThis as any).chrome; const { id } = await chrome.windows.getCurrent(); await chrome.sidePanel[action]({ windowId: id }); }, action);
   const panels = () => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length);
-  const reads = (from: number) => v1.state.requests.slice(from).filter(request => request.path === `/session/${session.id}/message`).length;
-  v1.state.statuses[session.id] = { type: "busy" };
+  const reads = (from: number) => v2.state.requests.slice(from).filter(request => request.path === `/api/session/${session.id}/message`).length;
+  v2.state.active.add(session.id);
   const prepared = await world.adminPage.evaluate(message => (globalThis as any).chrome.runtime.sendMessage(message), { kind: "request-prepare", lease, target: { tabId: await world.tabId(page), windowId: 1 } });
   expect(prepared.ok, JSON.stringify(prepared)).toBe(true);
   expect(await held()).toBe(true);
 
-  // A reply still running keeps its reservation through open and close; nothing is aborted.
+  // A reply still running keeps its reservation through open and close; nothing is interrupted.
   await sidePanel("open");
   await expect.poll(panels).toBe(1);
-  let from = v1.state.requests.length;
+  let from = v2.state.requests.length;
   await sidePanel("close");
   await expect.poll(panels).toBe(0);
   await expect.poll(() => reads(from)).toBeGreaterThanOrEqual(1);
   // Give that pass time to decide (it reads the status after the messages) before checking that it kept the lease.
   await world.adminPage.waitForTimeout(500);
   expect(await held()).toBe(true);
-  expect(v1.state.requests.some(request => request.path.endsWith("/abort"))).toBe(false);
+  expect(v2.state.requests.some(request => request.path.endsWith("/interrupt"))).toBe(false);
 
   // Finished while the panel was open: closing it lets the reservation go right away, not at the next poll.
   await sidePanel("open");
   await expect.poll(panels).toBe(1);
-  v1.saveMessage({ info: { id: `msg_panel_close_reply_${run}`, role: "assistant", parentID: lease.messageId, sessionID: session.id, time: { created: Date.now(), completed: Date.now() }, finish: "stop" }, parts: [] } as never);
-  v1.state.statuses[session.id] = { type: "idle" };
-  from = v1.state.requests.length;
+  v2.saveMessage(session.id, { id: lease.messageId, type: "user", text: "요청", time: { created: Date.now() } });
+  v2.saveMessage(session.id, { id: `msg_panel_close_reply_${run}`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: Date.now(), completed: Date.now() }, finish: "stop", content: [{ type: "text", text: "완료" }] });
+  v2.state.active.delete(session.id);
+  from = v2.state.requests.length;
   const closedAt = Date.now();
   await sidePanel("close");
   await expect.poll(held, { timeout: 5_000 }).toBe(false);
   expect(Date.now() - closedAt).toBeLessThan(5_000);
   expect(reads(from)).toBeGreaterThanOrEqual(1);
-  expect(v1.state.requests.some(request => request.path.endsWith("/abort"))).toBe(false);
+  expect(v2.state.requests.some(request => request.path.endsWith("/interrupt"))).toBe(false);
   await page.close();
 });
 
-test("T06 v2 automations are made for a session and listed, paused, resumed, run and deleted; v1 has no automation section", async ({}, info) => {
-  await openPanel("v1");
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
-  await expect(panel.getByText("커맨드·스킬·MCP", { exact: true })).toBeVisible();
-  await expect(panel.locator(".automation-section")).toHaveCount(0);
-  await panel.close();
-
+test("T06 v2 automations are made for a session and listed, paused, resumed, run and deleted", async ({}, info) => {
   const target = v2.session({ title: "자동화 대상 합성 세션" });
   const automationRequests = () => v2.state.requests.filter(request => request.path.startsWith("/api/experimental/automation"));
   const posts = () => automationRequests().filter(request => request.method === "POST" && request.path === "/api/experimental/automation");

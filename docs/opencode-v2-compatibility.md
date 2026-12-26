@@ -2,7 +2,7 @@
 
 기준: WSL 설치본 **opencode v2.4.5**(`~/.opencode/bin/opencode`)를 격리된 임시 `XDG_*` 환경에서 `opencode serve`로 기동해 `GET /openapi.json`에서 받은 OpenAPI 3.1 명세([reference/opencode-2.4.5-openapi.json](./reference/opencode-2.4.5-openapi.json)), 2026-12-06 확인.
 
-기존 OpenCode v1(1.18.29~1.19.x) 호환성은 [opencode-v1-compatibility.md](./opencode-v1-compatibility.md)를 그대로 유지하며, AgentBrowser는 런타임 버전과 API 프로브 결과에 따라 v1/v2 어댑터를 자동 선택한다.
+OpenCode v1 지원은 v0.13.0에서 종료되었으며(v2.2+ 공식 지원), AgentBrowser는 OpenCode v2+(`/api/*`) 계약 프로브를 통해 기능을 자동 판정한다.
 
 ## 2.5.1과 2.6.3의 Windows·WSL 대조 (2026-12-19)
 

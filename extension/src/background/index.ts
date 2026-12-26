@@ -1,6 +1,6 @@
 import { waitForQaReload } from './qa-reload';
 import {inputRecovery} from './input-recovery';
-import { advancedAvailable } from '../agents/opencode-v1/capabilities';
+import { advancedAvailable } from '../agents/capabilities';
 import { advancedBrowser } from './advanced-browser';
 import { debugReads } from './debug-reads';
 import { frameInputTarget } from './frame-input';

@@ -87,7 +87,7 @@ pub(super) async fn preflight(
     owner: &str,
     instance: &str,
     diagnostic: bool,
-) -> (Option<i32>, Option<(String, ApiVersion)>) {
+) -> (Option<i32>, Option<CliVersion>) {
     // Unit-test harness executables do not implement the Bridge CLI. Native
     // persistence tests use the separately built real Bridge for this canary.
     #[cfg(test)]
@@ -490,24 +490,18 @@ read -r nonce ready_socket < "$owner.ready"
 export WSL_INTEROP=$socket
 exec "$bridge" mcp"#;
 
-/// Routes the managed browser MCP entry through the interop keeper. The entry is the one the overlay
-/// wrote for the detected OpenCode version: `mcp.servers.browser` for v2, `mcp.browser` for v1. OpenCode v2
-/// ignores a legacy `mcp.browser`, so writing there would leave its real entry without the guard.
+/// Routes the managed browser MCP entry through the interop keeper. OpenCode v2+ reads
+/// `mcp.servers.agentbrowser` (Code Mode) or `mcp.servers.browser` (native tools).
 fn guard_browser_mcp(overlay: &mut Value, socket: &str, command: Value) -> Result<(), RpcError> {
     let managed = |path: &str| {
         overlay
             .pointer(&format!("{path}/environment/AGENT_BROWSER_HOME"))
             .is_some()
     };
-    // Code Mode writes the managed entry as mcp.servers.agentbrowser.
-    let path = [
-        "/mcp/servers/agentbrowser",
-        "/mcp/servers/browser",
-        "/mcp/browser",
-    ]
-    .into_iter()
-    .find(|path| managed(path))
-    .ok_or_else(|| failure("Invalid managed MCP overlay"))?;
+    let path = ["/mcp/servers/agentbrowser", "/mcp/servers/browser"]
+        .into_iter()
+        .find(|path| managed(path))
+        .ok_or_else(|| failure("Invalid managed MCP overlay"))?;
     let entry = overlay
         .pointer_mut(path)
         .ok_or_else(|| failure("Invalid managed MCP overlay"))?;
@@ -641,26 +635,9 @@ mod tests {
             "no legacy entry is invented for v2"
         );
         assert_eq!(v2["mcp"]["servers"]["other"]["command"], json!(["x"]));
-        let mut v1 = json!({"mcp":{"browser":managed.clone()}});
-        guard_browser_mcp(&mut v1, "/run/WSL/9_interop", guard.clone()).unwrap();
-        assert_eq!(
-            v1["mcp"]["browser"]["environment"]["WSL_INTEROP"],
-            "/run/WSL/9_interop"
-        );
-        assert_eq!(v1["mcp"]["browser"]["command"], guard);
-        assert!(
-            v1["mcp"].get("servers").is_none(),
-            "no v2 entry is invented for v1"
-        );
-        // A v1 server that happens to be named "servers" is not the managed entry.
-        let mut named =
-            json!({"mcp":{"servers":{"type":"local","command":["y"]},"browser":managed}});
-        guard_browser_mcp(&mut named, "/run/WSL/9_interop", guard.clone()).unwrap();
-        assert_eq!(named["mcp"]["browser"]["command"], guard);
-        assert_eq!(
-            named["mcp"]["servers"],
-            json!({"type":"local","command":["y"]})
-        );
+        // Legacy v1 mcp.browser overlays are no longer accepted.
+        let mut legacy = json!({"mcp":{"browser":managed.clone()}});
+        assert!(guard_browser_mcp(&mut legacy, "/run/WSL/9_interop", guard.clone()).is_err());
         // Code Mode registers the managed entry as mcp.servers.agentbrowser; a user's browser entry stays untouched.
         let mut code = json!({"mcp":{"servers":{"agentbrowser":managed.clone(),"browser":{"type":"remote","url":"https://example.test/mcp"}}}});
         guard_browser_mcp(&mut code, "/run/WSL/9_interop", guard.clone()).unwrap();

@@ -1,7 +1,17 @@
 import {panelRequests} from '../src/background/panel-requests';
-import {OpenCodeApiError} from '../src/agents/opencode-v1/client';
+import {OpenCodeApiError} from '../src/agents/errors';
+import {StubAgentClient} from './helpers/stub-agent-client';
 const api=vi.hoisted(()=>({get:vi.fn(),post:vi.fn()}));
-vi.mock('../src/agents/opencode-v1/client',async original=>({...await original<typeof import('../src/agents/opencode-v1/client')>(),OpenCodeV1Client:class {get=api.get;post=api.post;}}));
+vi.mock('../src/agents/factory',async original=>{
+  const actual=await original<typeof import('../src/agents/factory')>();
+  return {
+    ...actual,
+    createAgentClient:(connection:any,fetcher?:any,options?:any)=>{
+      if(connection.harness==='pi'||connection.harness==='omp'||connection.apiVersion==='v2') return actual.createAgentClient(connection,fetcher,options);
+      return new StubAgentClient({directory:connection.directory,baseUrl:connection.baseUrl,get:api.get,post:api.post});
+    },
+  };
+});
 const lease=(id:string)=>({requestId:id,messageId:'msg-'+id,sessionId:'session-'+id,profileId:'native',directory:'/fixture'});
 let storage:Record<string,any>,call:ReturnType<typeof vi.fn<(method:string,params:Record<string,unknown>)=>Promise<any>>>;
 beforeEach(()=>{

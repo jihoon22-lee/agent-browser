@@ -8,7 +8,7 @@ export type ProviderCatalog = {
 
 export type Data = Record<string, any>;
 export type UiMessage = { info: Data; parts: Data[] };
-export type ApiVersion = "v1" | "v2";
+export type ApiVersion = "v2";
 
 export type RuntimeCapabilities = {
   pointerEvidence?: boolean;

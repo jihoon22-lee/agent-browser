@@ -1,4 +1,4 @@
-import { advancedAvailable } from '../agents/opencode-v1/capabilities';
+import { advancedAvailable } from '../agents/capabilities';
 
 /** The settings and optional permissions that decide whether a tool can run at all. */
 export type ToolSettings = { advanced: boolean; trustedInput: boolean; bookmarks: boolean; downloads: boolean; webmcp: boolean };

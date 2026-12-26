@@ -1,5 +1,5 @@
 import { OpenCodeV2Adapter } from "../src/agents/opencode-v2/client";
-import { OpenCodeApiError } from "../src/agents/opencode-v1/client";
+import { OpenCodeApiError } from "../src/agents/errors";
 import { createAgentClient } from "../src/agents/factory";
 
 const json = (body: unknown, status = 200) => new Response(body === undefined ? "" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -67,9 +67,9 @@ describe("v2 file writing for saved commands and skills", () => {
     await expect(api.projectFileExists(".opencode/command/a.md")).rejects.toMatchObject({ status: 500 });
   });
 
-  it("v1 offers no file writing", () => {
-    const v1 = createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v1" }, async () => json({}));
-    expect(v1.writeProjectFile).toBeUndefined();
-    expect(v1.projectFileExists).toBeUndefined();
+  it("rejects legacy v1 connections with upgrade guidance", () => {
+    expect(() =>
+      createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v1" as unknown as "v2" }, async () => json({})),
+    ).toThrow(/OpenCode v2\.2/);
   });
 });

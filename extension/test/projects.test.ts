@@ -9,24 +9,6 @@ const json = (body: unknown, status = 200) => new Response(body === undefined ? 
 const time = { created: 1, updated: 1_765_000_000_000 };
 
 describe("project lists", () => {
-  it("v1 reads GET /project in the panel's folder, maps worktree and leaves out the non-git global entry", async () => {
-    const seen: URL[] = [];
-    const client = createAgentClient({ baseUrl: "http://127.0.0.1:4096", directory: "/repo/a", apiVersion: "v1" }, async input => {
-      seen.push(new URL(String(input)));
-      return json([
-        { id: "p1", worktree: "/repo/a", vcs: "git", name: "앱", time, sandboxes: [] },
-        { id: "global", worktree: "/", time, sandboxes: ["/tmp/x"] },
-        { id: "p2", worktree: "C:\\work\\b", vcs: "git", time, sandboxes: [] },
-        { worktree: "/broken" },
-      ]);
-    });
-    expect(await client.listProjects!()).toEqual([
-      { id: "p1", directory: "/repo/a", name: "앱", vcs: "git", updated: time.updated },
-      { id: "p2", directory: "C:\\work\\b", vcs: "git", updated: time.updated },
-    ]);
-    expect(seen.map(url => `${url.pathname}?${url.searchParams}`)).toEqual(["/project?directory=%2Frepo%2Fa"]);
-  });
-
   it("v2 reads GET /api/project without a location and accepts the bare array the spec gives or a data wrapper", async () => {
     const seen: URL[] = [];
     let wrapped = false;

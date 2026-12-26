@@ -37,12 +37,12 @@ async fn f14_managed_http_ready_mcp_failure_reaches_doctor_details() {
                 let authorized = request
                     .to_ascii_lowercase()
                     .contains("authorization: basic ");
-                let value = if request.contains("/global/health") {
-                    json!({"healthy":true,"version":"1.18.29"})
-                } else if request.contains("/doc") {
-                    json!({"paths":{"/session":{},"/provider":{},"/event":{},"/mcp":{}}})
-                } else if request.contains("/mcp") {
-                    json!({"browser":{"status":"failed","error":"spawn missing.exe ENOENT private-fixture-detail"}})
+                let value = if request.contains("/api/info") {
+                    json!({"version":"2.6.7"})
+                } else if request.contains("/openapi.json") {
+                    json!({"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}})
+                } else if request.contains("/api/mcp") {
+                    json!({"data":[{"name":"browser","status":{"status":"failed","error":"spawn missing.exe ENOENT private-fixture-detail"}}]})
                 } else {
                     json!({})
                 };
@@ -121,11 +121,8 @@ async fn doc_non_2xx_reports_http_status_and_outdated_overlay_sets_reason() {
                 let mut bytes = [0; 4096];
                 let n = stream.read(&mut bytes).await.unwrap();
                 let req = String::from_utf8_lossy(&bytes[..n]);
-                let (status, body) = if req.contains("/global/health") {
-                    (
-                        "200 OK",
-                        json!({"healthy":true,"version":"1.18.29"}).to_string(),
-                    )
+                let (status, body) = if req.contains("/api/info") {
+                    ("200 OK", json!({"version":"2.6.7"}).to_string())
                 } else {
                     ("503 Service Unavailable", "unavailable".to_string())
                 };
@@ -142,7 +139,6 @@ async fn doc_non_2xx_reports_http_status_and_outdated_overlay_sets_reason() {
         None,
         None,
         false,
-        None,
         &DocCache::default(),
     )
     .await

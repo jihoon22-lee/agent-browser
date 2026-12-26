@@ -434,19 +434,19 @@ async fn interop_regression_http_health_without_browser_mcp_is_not_ready() {
             let request = String::from_utf8_lossy(&bytes[..n]);
             let (code, body) = if !request.to_ascii_lowercase().contains("authorization:") {
                 (401, "{}".to_owned())
-            } else if request.starts_with("GET /doc") {
+            } else if request.starts_with("GET /openapi.json") {
                 (
                     200,
-                    json!({"paths":{"/session":{},"/provider":{},"/event":{},"/mcp":{}}})
+                    json!({"paths":{"/api/session":{},"/api/provider":{},"/api/event":{},"/api/mcp":{}}})
                         .to_string(),
                 )
-            } else if request.starts_with("GET /mcp") {
+            } else if request.starts_with("GET /api/mcp") {
                 (
                     200,
-                    json!({"browser":{"status":"failed","error":"synthetic failure"}}).to_string(),
+                    json!({"data":[{"name":"browser","status":{"status":"failed","error":"synthetic failure"}}]}).to_string(),
                 )
             } else {
-                (200, json!({"healthy":true,"version":"1.18.29"}).to_string())
+                (200, json!({"version":"2.6.7"}).to_string())
             };
             let response = format!(
                 "HTTP/1.1 {code} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

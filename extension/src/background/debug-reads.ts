@@ -1,4 +1,4 @@
-import { advancedAvailable } from '../agents/opencode-v1/capabilities';
+import { advancedAvailable } from '../agents/capabilities';
 import { ProtocolError } from '../protocol/errors';
 import type { Req } from '../protocol/envelope';
 import type { DebuggerApi } from './trusted-input';

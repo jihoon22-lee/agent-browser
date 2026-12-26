@@ -34,7 +34,7 @@ Windows Chrome에서 **OpenCode, Pi, OMP**에 작업을 맡기고 사이드 패�
 
 현재는 시험 배포입니다. 결정적 브라우저·API·설치 검증과 실제 모델 판단은 구분합니다.
 실제 모델 작업 수행과 배포 대상 환경은 사용자 검증 대상으로 남아 있습니다. 닫힌 Shadow DOM·canvas 내부의 DOM 탐색, OS 대화상자, 대화형 터미널은 지원하지 않습니다. 이미지와 실제 도구 호출을 확인한 OpenCode·Pi에서는 조건부로 좌표 입력이 가능합니다.
-세부 호환성은 [Pi·OMP 지원표](docs/harness-compatibility.md), [OpenCode v1 지원표](docs/opencode-v1-compatibility.md)와 [OpenCode v2 지원표](docs/opencode-v2-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
+세부 호환성은 [Pi·OMP 지원표](docs/harness-compatibility.md)와 [OpenCode v2 지원표](docs/opencode-v2-compatibility.md), 실행 증거는 [상태](docs/status.md)를 확인하세요.
 
 ## 개발·검증·배포
 

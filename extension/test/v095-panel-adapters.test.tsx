@@ -1,7 +1,7 @@
 import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
 import { normalizeProviderCatalog } from "../src/agents/opencode-v2/normalize";
-import { OpenCodeV1Adapter } from "../src/agents/opencode-v1/adapter";
+import { OpenCodeV2Adapter } from "../src/agents/opencode-v2/client";
 import { workbenchReducer, initialWorkbench } from "../src/sidepanel/workbench-state";
 import { FormCard } from "../src/sidepanel/a2ui/FormCard";
 
@@ -67,14 +67,13 @@ describe("v0.9.5 panel and adapter regressions", () => {
     expect(s2.history.s2).toEqual({ cursor: null, paged: true, ended: true });
   });
 
-  it("OpenCodeV1Adapter.replyPermission forwards optional message", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify(true), { status: 200, headers: { "content-type": "application/json" } }));
-    vi.stubGlobal("fetch", fetchMock);
-    const adapter = new OpenCodeV1Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/work" });
-    await adapter.replyPermission({ id: "perm-1" }, "reject", "not allowed here");
+  it("OpenCodeV2Adapter.replyPermission forwards optional message", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    const adapter = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/work", apiVersion: "v2" }, fetchMock);
+    await adapter.replyPermission({ id: "perm-1", sessionID: "ses-1" }, "reject", "not allowed here");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).toEqual({ reply: "reject", message: "not allowed here" });
+    expect(JSON.parse(String(init.body))).toEqual({ decision: "reject", message: "not allowed here" });
   });
 
   it("FormCard ignores Enter while Korean IME is composing", async () => {

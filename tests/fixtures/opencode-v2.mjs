@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
+export async function startOpenCodeV2Fixture({ responseDelayMs = 30, omitPaths = [] } = {}) {
   const password = randomBytes(16).toString('hex');
   const username = 'opencode';
   const auth = 'Basic ' + Buffer.from(username + ':' + password).toString('base64');
@@ -122,6 +122,7 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30 } = {}) {
   ];
 
   const spec = JSON.parse(await readFile(new URL('../../docs/reference/opencode-2.4.5-openapi.json', import.meta.url), 'utf8'));
+  for (const omitted of omitPaths) delete spec.paths?.[omitted];
 
   const emit = (type, data, sessionID = data?.sessionID) => {
     let durable;

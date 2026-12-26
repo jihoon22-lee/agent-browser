@@ -1,5 +1,5 @@
-import { OpenCodeApiError } from "../opencode-v1/client.ts";
-import type { ProviderCatalog } from "../opencode-v1/types";
+import { OpenCodeApiError } from "../errors.ts";
+import type { ProviderCatalog } from "../model-types";
 import type {
   AgentClient,
   AgentConnection,

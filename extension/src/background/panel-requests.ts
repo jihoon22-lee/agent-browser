@@ -1,7 +1,7 @@
 import { visionEvidence } from './vision-evidence';
 import { isBrowserConfirmation } from '../sidepanel/confirmation-request';
-import { advancedAvailable } from '../agents/opencode-v1/capabilities';
-import { OpenCodeApiError } from '../agents/opencode-v1/client';
+import { advancedAvailable } from '../agents/capabilities';
+import { OpenCodeApiError } from '../agents/errors';
 import { createAgentClient } from '../agents/factory';
 import type { AgentClient, Data } from '../agents/types';
 import { completedRequest, leaseOf, leaseStorageValue, requestInstructions, sameLeaseScope, storedLeases, type RequestLease, type RequestTarget } from '../sidepanel/request-target';

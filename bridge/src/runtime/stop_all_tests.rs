@@ -79,14 +79,14 @@ async fn read_paths_do_not_rewrite_an_unchanged_runtime_record() {
         before,
         "a status poll must not republish runtime.json when nothing changed"
     );
-    record.version = Some("1.18.29".into());
+    record.version = Some("2.6.7".into());
     manager.persist_changed(&record).unwrap();
     assert_ne!(file(), before, "a changed record is still written");
     assert_eq!(
         manager.store.read().unwrap().runtimes["fixture"]
             .version
             .as_deref(),
-        Some("1.18.29")
+        Some("2.6.7")
     );
 }
 #[tokio::test]
@@ -117,7 +117,7 @@ async fn doctor_inspects_a_managed_runtime_only_under_the_profile_lock() {
         .unwrap();
     let held = manager.operation_lock("fixture").unwrap();
     let busy = manager
-        .diagnostic_api(&profile, "mcp", false)
+        .diagnostic_api(&profile, "api/mcp")
         .await
         .unwrap_err();
     assert!(
@@ -127,7 +127,7 @@ async fn doctor_inspects_a_managed_runtime_only_under_the_profile_lock() {
     );
     drop(held);
     let unreachable = manager
-        .diagnostic_api(&profile, "mcp", false)
+        .diagnostic_api(&profile, "api/mcp")
         .await
         .unwrap_err();
     assert!(

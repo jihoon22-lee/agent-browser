@@ -7,7 +7,7 @@ import type { ChromeApi } from "../src/background/chrome-api";
 import type { DebuggerApi, TrustedInput } from "../src/background/trusted-input";
 import type { Req } from "../src/protocol/envelope";
 
-vi.mock("../src/agents/opencode-v1/capabilities", () => ({
+vi.mock("../src/agents/capabilities", () => ({
   advancedAvailable: () => true,
 }));
 

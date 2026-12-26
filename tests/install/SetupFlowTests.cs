@@ -113,7 +113,7 @@ namespace AgentBrowser.Installer {
    });
    Case("saved runtime appears in the Bridge profile list and on the page",()=>{
     string root=Path.Combine(fixture,"inline-runtime"),fake=Path.Combine(fixture,"fake-opencode");Directory.CreateDirectory(fake);
-    string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho 1.18.29\r\n");
+    string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho opencode v2.6.7\r\n");
     try{using(var form=new SetupForm(new[]{"--no-discover","--no-startup","--no-runtime-start","--no-browser-launch","--install-dir",root,"--package-dir",package,"--port",FreePort()})){
      form.Show();SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());Click(form,"Preview");Invoke(form,"Prepare");Invoke(form,"Apply");
      Invoke(form,"PreparePairing");Click(form,"Preview");
@@ -179,7 +179,7 @@ namespace AgentBrowser.Installer {
    });
    Case("waiting for Chrome does not lock the wizard and starting unpaired explains the pairing step",()=>{
     string root=Path.Combine(fixture,"pair-wait"),fake=Path.Combine(fixture,"fake-opencode-2");Directory.CreateDirectory(fake);
-    string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho 1.18.29\r\n");
+    string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho opencode v2.6.7\r\n");
     try{using(var form=new SetupForm(new[]{"--no-discover","--no-startup","--no-browser-launch","--install-dir",root,"--package-dir",package,"--port",FreePort()})){
      form.Show();SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());Click(form,"Preview");Invoke(form,"Prepare");Invoke(form,"Apply");
      Invoke(form,"PreparePairing");
@@ -218,7 +218,7 @@ namespace AgentBrowser.Installer {
    });
    Case("reopening a finished setup opens the final checks and Back still reaches every step",()=>{
     string root=Path.Combine(fixture,"resume"),fake=Path.Combine(fixture,"fake-opencode-3");Directory.CreateDirectory(fake);
-    string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho 1.18.29\r\n");
+    string cmd=Path.Combine(fake,"opencode.cmd");File.WriteAllText(cmd,"@echo off\r\necho opencode v2.6.7\r\n");
     try{using(var form=new SetupForm(new[]{"--no-discover","--no-startup","--no-runtime-start","--no-browser-launch","--install-dir",root,"--package-dir",package,"--port",FreePort()})){
      form.Show();SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());Click(form,"Preview");Invoke(form,"Prepare");Invoke(form,"Apply");
      Assert(Field<Panel>(form,"ConnectionPanel").Visible,"a new installation must start at the Chrome extension step");

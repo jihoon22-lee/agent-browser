@@ -54,7 +54,7 @@ export function maskedDiagnosticBundle(
     exportedAt: opts.exportedAt ?? new Date().toISOString(),
     redacted: true,
     sessionRef: sid,
-    apiVersion: opts.apiVersion === "v1" || opts.apiVersion === "v2" ? opts.apiVersion : "unknown",
+    apiVersion: opts.apiVersion === "v2" ? "v2" : "unknown",
     summary: {
       calls: activity.calls,
       verified: activity.verified,
