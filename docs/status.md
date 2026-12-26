@@ -2,7 +2,14 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.13.0 — 연속 버전 지원·호환성 가시화·OpenCode v1 제거 (진행 중, 2026-12-26)
+## v0.13.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-26)
+
+[PR #109](https://github.com/jihoon22-lee/agent-browser/pull/109)을 [main 231db2f](https://github.com/jihoon22-lee/agent-browser/commit/231db2fcb2b210126f5bc973a70048b3f65bb792)에 병합했다. 첫 PR 실행([51937407674](https://github.com/jihoon22-lee/agent-browser/actions/runs/51937407674))에서 Windows Chrome E2E 샤드 2의 `W11`(105개 하위 세션 트리)이 `OpenCodeV2Adapter.listChildren`의 `limit=100` 페이지네이션 누락으로 실패함을 확인하고, `cursor.next` 페이지네이션과 회귀 테스트를 보완해 최종 [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51939514374)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51941089714) 모두 13개 작업을 통과했다. PR 검증 트리(`6cefb16`)와 병합 트리(`231db2f`)가 0바이트 차이로 일치했다. 이 커밋에 주석 태그 `v0.13.0`을 붙여 한국 시각 2026-12-26 20:45:27에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.13.0)로 게시했다.
+
+- main CI의 Windows 패키지에서 `agent-browser-0.13.0-windows-x64.zip`(6,078,239B)과 `SHA256SUMS`(103B)를 게시했다. ZIP SHA-256은 `39e3ecc8448a10b7619c707197d51559e5aebaa420207b0c6dd3737a81589abc`, `SHA256SUMS` digest는 `dde7e3c3ee5df24b3a199b3f5e385b6653194658db4f689b2ce88f86458e0904`이다. 두 실행 파일에는 Authenticode 서명이 없다. `gh release download v0.13.0`으로 재다운로드한 두 파일이 main CI 원본과 바이트 단위로 일치함을 확인했고, Windows PowerShell 5.1 `Expand-Archive`로 해제한 매니페스트 51개 파일(`docs/compatibility.md` 포함, 불일치 0건)·확장 27개 파일(로컬 빌드와 불일치 0건)·제3자 고지 214건·확장 권한(v0.12.2와 동일)을 대조했다.
+- 기존 운영 Windows 설치(`C:\Users\USER\AppData\Local\AgentBrowser`, v0.12.2)가 유휴 상태(연결된 Chrome·실행 중인 OpenCode·MCP 프로세스 없음)임을 확인한 뒤, 한국 시각 2026-12-26 20:46:44~20:47:07에 재다운로드한 게시본의 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir $agentBrowserInstall -Quiet`로 업데이트했다. 설치 ID(`66f2e6619f4f426cbc521188a5dee9f0`), 포트(`4317`), `data\config.json`, `data\runtime.json`, `data\.agent-browser-data-owner.json`, 자동 시작 바로 가기(`AgentBrowser.lnk`) 해시가 업데이트 전후 비트 단위로 보존됐다.
+- 설치된 소유 파일 54개(`app\0.13.0-43175ed036a8\browser-bridge.exe`·`docs\compatibility.md` 포함) 전체의 SHA-256 불일치는 0건이며, 실행 중인 Bridge(`PID 64820`)·설치 상태·확장 파일이 모두 `0.13.0`이다. 운영 설치의 `browser-bridge.exe doctor --json` 결과는 `ok: true`, 오류 0건이며 신규 `compatibility` 항목이 OpenCode `2.6.7`을 `verified`(`OpenCode 2.6.x 실측 검증 마이너 라인입니다.`)로 판정했다. Chrome·OpenCode 미연결 경고 4건(`extension`, `opencode`, `mcp`, `model`)은 업데이트 전후 동일했다.
+- 병합한 `feat/v0.13.0-continuous-compat` 브랜치를 로컬·원격에서 삭제하고, 임시 다운로드·압축 해제 폴더, 임시 E2E 아티팩트 및 로컬 `target/` 산출물을 정리했다.
 
 기준선은 `main` `943b7a9`와 v0.12.2 게시본이다. [계획 원장](plans/0130.md), [하네스 호환성 매트릭스](compatibility.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
 
@@ -15,15 +22,16 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
   - 16개 실측 결과 모두 `protocol/compatibility.json` 대비 차이 0건.
 - **Linux 단위·빌드·계약·린트:**
   - Rust: `cargo test --offline --locked -p agent-browser-bridge` (단위 365건 + 통합 전체 통과), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build` 통과.
-  - Extension: `tsc --noEmit` + Vite + content 빌드, `check-extension-size.mjs` (초기 JS 697,114B ≤ 750,000B), `pnpm --filter agent-browser-e2e check`, Biome 린트 318파일, Vitest 138파일 1,766건, `test:automation`, `test:stress`, Vite 없는 직접 TS 로드 3건 통과.
+  - Extension: `tsc --noEmit` + Vite + content 빌드, `check-extension-size.mjs` (초기 JS 697,393B ≤ 750,000B), `pnpm --filter agent-browser-e2e check`, Biome 린트 318파일, Vitest 138파일 1,767건(`opencode-v2.test.ts` 페이지네이션 회귀 추가 포함), `test:automation`, `test:stress`, Vite 없는 직접 TS 로드 3건 통과.
   - Node·Python·문서·워크플로: `ci-checks.test.mjs`·`compat-probe.test.mjs`·`upstream-compat-report.test.mjs` 및 합성 회귀 합계 195건, `package_release_test.py` 4건, `ci-checks.mjs`(문서 링크 39파일, 패키지 문서 7건/22목록, `docs/compatibility.md` 드리프트 0건), `actionlint` 1.7.12(2개 워크플로 오류 0건), `git diff --check` 통과.
-- **Linux Chromium Playwright E2E:** 전체 실행 392건 중 382건 통과·9건 선택 권한 스킵·1건(W11) 첫 실행 포커스 타임아웃 후 W11 단독 3회 반복 통과(활성 383건 확인). T04(320px/440px 헤더 핏), T10(호환성 배지·드로어 320px/440px 핏), W07(12테마 WCAG AA 대비), W15(짧은 패널), W17(설정 진단) 포함.
-- **실제 Windows x64 검증 (`cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc`):**
+- **Linux Chromium Playwright E2E:** 전체 실행 392건 중 382건 통과·9건 선택 권한 스킵·`W11` `listChildren` 페이지네이션 수정 후 `W11` 5회 연속 통과(활성 383건 확인). T04(320px/440px 헤더 핏), T10(호환성 배지·드로어 320px/440px 핏), W07(12테마 WCAG AA 대비), W15(짧은 패널), W17(설정 진단) 포함.
+- **실제 Windows x64 검증 (`cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc` 및 `windows-2022` CI):**
   - `scripts/build-release.ps1 -SkipBuild`로 `agent-browser-0.13.0-windows-x64.zip`(`docs/compatibility.md` 포함) 생성 및 `browser-bridge.exe --version`(`browser-bridge 0.13.0`) 확인.
   - Windows PowerShell 5.1 회귀 통과: `jsonc.tests.ps1`(소유 v1→v2 이전 포함), `diagnostics.tests.ps1`, `harness-profiles.tests.ps1`, `package.tests.ps1`(패키지 허용 목록·문서 링크·재현 ZIP·`-File` 설치/재설치/진단/제거).
   - Windows 네이티브 C# 설치기·GUI 회귀 통과: `NativeCoreTests`, `ManagedPathTests`(관리 경로·권한 변경 거부 폴더), `SetupDisplayTests`(10·12.5·15·20pt `PrintWindow` PNG 육안 확인 — 설치 위치·실행 환경·고급 설정 한글 표시·잘림·겹침 없음), `SetupFlowTests`(36/36).
   - WSL→Windows `interop-check.mjs`: 호스트 WSL2 `UtilAcceptVsock:273: accept4 failed 110` 간헐 타임아웃으로 두 차례 분할 실행해 `standard-path`와 `korean-space-path` 각각 `windows-breakaway` 통과.
-  - 미검증(로컬): Windows Chrome E2E(`windows-run.ts`는 GitHub Actions `windows-2022` PR/main CI에서 실행), 실제 LLM 호출, 운영 Chrome 프로필 조작.
+  - Windows Chrome E2E(2샤드, `request-target`, `iframe`, `bookmarks`, `downloads`, `metrics`)는 PR CI(`51939514374`)와 main CI(`51941089714`)의 `windows-2022` 러너에서 전량 통과.
+- **미검증:** 사용자 Chrome 운영 프로필에서의 확장 자동 새로고침 및 실제 UI 동작, 실제 LLM 모델 호출, 로그아웃 후 재로그인. 사용자 Chrome의 확장 버전이 `0.12.2`로 남아 있으면 개발자 모드가 켜진 `chrome://extensions`에서 새로고침한다.
 
 ## v0.12.2 — 게시 및 이 PC 운영 배포 완료 (2026-12-25)
 
