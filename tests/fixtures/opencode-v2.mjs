@@ -586,11 +586,14 @@ export async function startOpenCodeV2Fixture({ responseDelayMs = 30, omitPaths =
         const limit = Number(url.searchParams.get('limit') || 100);
         // ?directory= lists one folder's sessions, matched exactly (measured).
         const folder = url.searchParams.get('directory');
-        const list = state.sessions
+        const cursorParam = url.searchParams.get('cursor');
+        const offset = cursorParam && /^\d+$/.test(cursorParam) ? Number(cursorParam) : 0;
+        const filtered = state.sessions
           .filter((s) => s.title.includes(search) && (parentID === 'null' ? !s.parentID : parentID ? s.parentID === parentID : true) && (!folder || s.location.directory === folder))
-          .sort((a, b) => b.time.updated - a.time.updated)
-          .slice(0, limit);
-        return send({ data: list });
+          .sort((a, b) => b.time.updated - a.time.updated);
+        const list = filtered.slice(offset, offset + limit);
+        const nextCursor = offset + limit < filtered.length ? String(offset + limit) : null;
+        return send({ data: list, ...(nextCursor ? { cursor: { next: nextCursor } } : {}) });
       }
 
       const expInstr = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/([^/]+)$/.exec(path);

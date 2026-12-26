@@ -401,10 +401,24 @@ export class OpenCodeV2Adapter implements AgentClient {
   }
 
   async listChildren(id: string): Promise<Data[]> {
-    const res = await this.request<{ data: V2SessionInfo[] }>("GET", "/api/session", {
-      query: { parentID: id, limit: 100 },
-    });
-    return (res?.data ?? []).map(normalizeSession);
+    const items: Data[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const res = await this.request<{ data: V2SessionInfo[]; cursor?: { next?: string | null } }>("GET", "/api/session", {
+        query: { parentID: id, limit: 100, ...(cursor ? { cursor } : {}) },
+      });
+      for (const raw of res?.data ?? []) {
+        const normalized = normalizeSession(raw);
+        if (typeof normalized.id === "string" && seen.has(normalized.id)) continue;
+        if (typeof normalized.id === "string") seen.add(normalized.id);
+        items.push(normalized);
+      }
+      const next = typeof res?.cursor?.next === "string" && res.cursor.next ? res.cursor.next : undefined;
+      if (!next || next === cursor) break;
+      cursor = next;
+    }
+    return items;
   }
 
   async createSession(input?: { title?: string; agent?: string; model?: ModelSelection }): Promise<Data> {

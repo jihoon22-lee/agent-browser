@@ -374,6 +374,25 @@ describe("OpenCodeV2Adapter & normalization", () => {
     expect(seen[1]!.searchParams.get("parentID")).toBe("null");
   });
 
+  it("follows cursor pagination in listChildren so >100 subagent sessions are never truncated", async () => {
+    const seen: URL[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      seen.push(url);
+      if (!url.searchParams.get("cursor")) {
+        return jsonResponse({ data: [{ id: "ses_c1", parentID: "ses_p", title: "child 1", time: { created: 1, updated: 2 } }], cursor: { next: "100" } });
+      }
+      return jsonResponse({ data: [{ id: "ses_c105", parentID: "ses_p", title: "child 105", time: { created: 1, updated: 1 } }] });
+    });
+    const client = new OpenCodeV2Adapter({ baseUrl: "http://127.0.0.1:4096", directory: "/w", apiVersion: "v2" }, fetcher);
+    const children = await client.listChildren("ses_p");
+    expect(children.map(c => c.id)).toEqual(["ses_c1", "ses_c105"]);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.searchParams.get("parentID")).toBe("ses_p");
+    expect(seen[1]!.searchParams.get("parentID")).toBe("ses_p");
+    expect(seen[1]!.searchParams.get("cursor")).toBe("100");
+  });
+
   it("fetches newest message window in ascending order, handles v2 idle markers & v2Type, and fixes deliverInstructions fallback", async () => {
     // 1. listMessages requests order=desc so sessions >200 messages keep the latest turns, then reverses to ascending.
     const seenUrls: string[] = [];
