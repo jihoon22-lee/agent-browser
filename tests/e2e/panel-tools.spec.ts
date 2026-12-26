@@ -401,3 +401,29 @@ test("T09 table downloads keep both tab IDs and headers while local diagnostics 
     expect(await fit(320,".browser-activity, .browser-activity button")).toEqual({overflow:0,bad:[]});
   } finally { await first.close(); }
 });
+
+test("T10 compatibility badge opens feature matrix, contracts, and timeline drawer cleanly at 320px/440px", async () => {
+  await openPanel("v2", 320);
+  const badge = panel.locator(".workspace-meta-row button.compat-pill");
+  await expect(badge).toBeVisible();
+  await expect(badge).toHaveText("검증됨");
+  await badge.click();
+  const drawer = panel.locator(".control-panel");
+  await expect(drawer.getByRole("heading", { name: "버전 호환성 · 지원 기능" })).toBeVisible();
+  await expect(drawer).toContainText("OpenCode 2.4.5");
+  await expect(drawer).toContainText("공식 기준선");
+  await expect(drawer).toContainText("2.2.0+");
+  await expect(drawer).toContainText("OpenCode 서버 예약 자동화");
+  const contracts = drawer.locator("details.compat-contracts");
+  await expect(contracts).toBeVisible();
+  await contracts.locator("summary").click();
+  await expect(contracts).toContainText("/api/experimental/automation");
+  const timeline = drawer.locator("details.compat-timeline");
+  await timeline.locator("summary").click();
+  await expect(timeline).toContainText("OpenCode v1 지원 종료");
+  for (const width of [440, 320]) {
+    const check = await fit(width, ".compat-panel, .compat-summary, .compat-feature-item, .compat-contracts, .compat-timeline");
+    expect(check.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(check.bad, `${width}px compat drawer`).toEqual([]);
+  }
+});

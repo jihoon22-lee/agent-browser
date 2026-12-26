@@ -262,18 +262,25 @@ export class OpenCodeV2Adapter implements AgentClient {
     return value as T;
   }
 
-  /** Capabilities the Bridge does not report; see detectPanelCapabilities. */
+  /** Capabilities the Bridge may omit in older fixtures; see detectPanelCapabilities. */
   private static panelCapabilities(has: (path: string) => boolean): RuntimeCapabilities {
-    return { automation: has("/api/experimental/automation"), fsWrite: has("/api/experimental/fs/write") };
+    return {
+      automation: has("/api/experimental/automation"),
+      fsWrite: has("/api/experimental/fs/write"),
+      contextUsage:
+        has("/api/experimental/session/{sessionID}/context/usage") ||
+        has("/api/session/{sessionID}/context/usage"),
+    };
   }
 
   /**
-   * Adds the keys the Bridge does not report (`automation`, `fsWrite`), read from the server's spec once. With the
-   * Bridge's keys known, detectCapabilities still resolves at once, so the reads that depend on them never wait for this probe.
+   * Adds panel-specific keys (`automation`, `fsWrite`) from the server's spec once when the Bridge did not report them.
+   * When the Bridge already reported `automation` and `fsWrite`, resolves immediately without another `/openapi.json` request.
    */
   async detectPanelCapabilities(): Promise<RuntimeCapabilities> {
-    const panelKeys = Object.keys(OpenCodeV2Adapter.panelCapabilities(() => false)) as (keyof RuntimeCapabilities)[];
-    if (panelKeys.every(key => this._capabilities[key] !== undefined)) return this._capabilities;
+    if (this._capabilities.automation !== undefined && this._capabilities.fsWrite !== undefined) {
+      return this._capabilities;
+    }
     if (!this.capabilitiesProbed) return this.detectCapabilities();
     this.panelProbe ??= (async () => {
       try {
