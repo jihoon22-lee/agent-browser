@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-browser.local/schema/compatibility.schema.json",
+  "title": "AgentBrowser Continuous Compatibility Manifest",
+  "type": "object",
+  "required": ["schemaVersion", "updatedAt", "harnesses", "features", "timeline"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "updatedAt": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "harnesses": {
+      "type": "object",
+      "required": ["opencode", "pi", "omp"],
+      "additionalProperties": false,
+      "properties": {
+        "opencode": { "$ref": "#/$defs/harness" },
+        "pi": { "$ref": "#/$defs/harness" },
+        "omp": { "$ref": "#/$defs/harness" }
+      }
+    },
+    "features": {
+      "type": "array",
+      "minItems": 10,
+      "items": { "$ref": "#/$defs/feature" }
+    },
+    "timeline": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/timelineEntry" }
+    }
+  },
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$"
+    },
+    "minorLine": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+$"
+    },
+    "harnessId": {
+      "type": "string",
+      "enum": ["opencode", "pi", "omp"]
+    },
+    "harness": {
+      "type": "object",
+      "required": [
+        "label",
+        "protocol",
+        "repo",
+        "baseline",
+        "hardRejectMajors",
+        "verifiedMinorLines",
+        "testedSnapshots",
+        "requiredContracts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "protocol": { "type": "string", "minLength": 1 },
+        "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "baseline": { "$ref": "#/$defs/semver" },
+        "hardRejectMajors": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "hardRejectReason": { "type": "string" },
+        "verifiedMinorLines": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/minorLine" }
+        },
+        "testedSnapshots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["version", "minorLine", "date", "platforms"],
+            "additionalProperties": false,
+            "properties": {
+              "version": { "$ref": "#/$defs/semver" },
+              "minorLine": { "$ref": "#/$defs/minorLine" },
+              "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+              "platforms": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "enum": ["linux", "windows"] }
+              },
+              "notes": { "type": "string" }
+            }
+          }
+        },
+        "requiredContracts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "target", "summary"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "enum": ["openapi", "pi-ext", "pi-rpc", "omp-acp", "mcp"] },
+              "target": { "type": "string", "minLength": 1 },
+              "summary": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "supportRule": {
+      "type": "object",
+      "required": ["status", "contract"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "type": "string", "enum": ["supported", "partial", "unsupported"] },
+        "since": { "$ref": "#/$defs/semver" },
+        "until": { "$ref": "#/$defs/semver" },
+        "capabilityKey": { "type": ["string", "null"] },
+        "reason": { "type": "string" },
+        "contract": { "type": "string", "minLength": 1 },
+        "fallback": { "type": "string" }
+      }
+    },
+    "feature": {
+      "type": "object",
+      "required": ["id", "category", "label", "summary", "harnesses"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]+$" },
+        "category": { "type": "string", "enum": ["browser", "conversation", "interaction", "workspace", "runtime"] },
+        "label": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "harnesses": {
+          "type": "object",
+          "required": ["opencode", "pi", "omp"],
+          "additionalProperties": false,
+          "properties": {
+            "opencode": { "$ref": "#/$defs/supportRule" },
+            "pi": { "$ref": "#/$defs/supportRule" },
+            "omp": { "$ref": "#/$defs/supportRule" }
+          }
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["harness", "version", "change", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "harness": { "$ref": "#/$defs/harnessId" },
+              "version": { "type": "string", "minLength": 1 },
+              "change": { "type": "string", "enum": ["added", "changed", "removed"] },
+              "detail": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "timelineEntry": {
+      "type": "object",
+      "required": ["harness", "version", "change", "title", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "harness": { "$ref": "#/$defs/harnessId" },
+        "version": { "type": "string", "minLength": 1 },
+        "change": { "type": "string", "enum": ["baseline", "added", "changed", "removed"] },
+        "title": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string", "minLength": 1 },
+        "features": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}
