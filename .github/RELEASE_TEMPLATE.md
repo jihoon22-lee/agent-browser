@@ -1,25 +1,28 @@
-<!-- 기존 v0.1.7 형식. 아래 세 섹션의 제목·순서를 유지하고 자리표시자를 실제 값으로 바꾼다. -->
-{{변경 요약}}을 반영한 **v{{version}} Windows preview**입니다.
+<!-- 표준 릴리스 양식(v0.13.0 기준 통일). 제목은 `AgentBrowser v{{version}}`으로 고정하고 `Windows preview` 표기는 쓰지 않는다. -->
+# AgentBrowser v{{version}}
 
-## 다운로드와 실행
+{{한 문단 변경 요약. 확장 권한·기본 설치 경로 변경 여부를 함께 명시한다.}}
 
-1. **agent-browser-{{version}}-windows-x64.zip**과 **SHA256SUMS**를 받습니다.
-2. 해시를 확인하고 기존 설치와 다른 폴더에 전체 압축 해제합니다.
-3. **AgentBrowser-Setup.exe**를 실행합니다. 업데이트는 기존 설치를 선택합니다.
-4. 새 설치에서는 확장을 로드하고 페어링한 뒤 OpenCode, Pi 또는 OMP를 선택합니다. 업데이트 후에는 Chrome에서 확장 버전을 확인하고 이전 버전이면 새로고침합니다.
+## 주요 변경
 
-{{이번 버전의 설치·업데이트 주의사항 및 설치 안내 링크}}
+- **{{영역 1}}**: {{사용자에게 달라지는 동작과 핵심 수치}}
+- **{{영역 2}}**: {{사용자에게 달라지는 동작과 핵심 수치}}
 
-## 달라진 점
+## 검증 요약
 
-- {{사용자에게 달라지는 동작과 수정 사항}}
+- **CI · 자동 회귀**: {{PR·main CI 링크 및 Linux/Windows 검증 결과}}
+- **실측 · 평가**: {{실제 Windows·WSL·성능·모델 평가 결과(합성과 실제 모델을 구분)}}
+- **미검증 · 제한**: {{실행 파일 Authenticode 미서명 및 미검증 항목}}
 
-## 검증과 제한
+## 설치 및 업데이트 확인
 
-{{실제 Windows·WSL·설치·게시본 검증 결과. 합성 provider와 실제 모델 판단을 구분한다.}}
+1. `agent-browser-{{version}}-windows-x64.zip`과 `SHA256SUMS`를 함께 내려받고 압축을 풀기 전에 체크섬을 확인하세요.
+   ```powershell
+   Get-FileHash -Algorithm SHA256 -LiteralPath .\agent-browser-{{version}}-windows-x64.zip
+   ```
+   - SHA-256: `{{sha256}}`
+   - 참고: 실행 파일에는 Authenticode 서명이 없습니다.
+2. ZIP 전체를 기존 설치와 다른 임시 폴더에 풀어 `AgentBrowser-Setup.exe` 또는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir <설치경로>`로 설치·업데이트하세요.
+3. 업데이트 후 Chrome(`chrome://extensions`) 또는 Microsoft Edge(`edge://extensions`)에서 확장이 `{{version}}`으로 새로고침되었는지 확인하고, 사이드 패널 또는 `diagnose.cmd`로 연결을 점검하세요.
 
-{{미검증·알려진 제한·서명 여부}}
-
-{{CHANGELOG·상세 검토·PR·CI 링크}}
-
-ZIP SHA-256: `{{sha256}}`
+자세한 내용은 [변경 기록](https://github.com/jihoon22-lee/agent-browser/blob/v{{version}}/CHANGELOG.md), [검증 상태](https://github.com/jihoon22-lee/agent-browser/blob/v{{version}}/docs/status.md), [설치 안내](https://github.com/jihoon22-lee/agent-browser/blob/v{{version}}/README-install.md)를 참고하세요.
