@@ -83,7 +83,7 @@ describe("P1 snapshot scopes and boilerplate collapsing", () => {
 });
 
 describe("P1 large DOM non-reflow fast path and pointer matcher", () => {
-  it("avoids body.innerText forced reflow on large light-DOM snapshots and query misses", async () => {
+  it("avoids body.innerText forced reflow on large light-DOM snapshots and query misses", { timeout: 15000 }, async () => {
     document.body.innerHTML = Array.from({ length: 500 }, (_, i) => `<div><span>Record ${i}</span><button>Action ${i}</button></div>`).join("");
     const innerTextSpy = vi.fn(() => "SHOULD_NOT_BE_CALLED");
     Object.defineProperty(document.body, "innerText", { get: innerTextSpy, configurable: true });

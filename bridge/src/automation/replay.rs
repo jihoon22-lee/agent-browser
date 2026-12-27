@@ -586,10 +586,7 @@ pub(super) async fn run_protected(
         // Read-only steps can share a batch unless one needs runtime step-var substitution, optional skip,
         // saveAs capture, or repeatNext pagination. Recheck the live page at each write boundary.
         let is_control_step = |s: &PlaybookStep| {
-            s.optional
-                || s.save_as.is_some()
-                || s.repeat_next.is_some()
-                || step_uses_runtime_var(s)
+            s.optional || s.save_as.is_some() || s.repeat_next.is_some() || step_uses_runtime_var(s)
         };
         let reads = remaining
             .iter()
@@ -807,9 +804,12 @@ pub(super) async fn run_protected(
             }
             if ok {
                 if let Some(save_key) = pb_step.save_as.as_deref().filter(|s| !s.is_empty())
-                    && let Some(data) = step_res.and_then(|r| r.get("data")).filter(|d| !d.is_null())
+                    && let Some(data) = step_res
+                        .and_then(|r| r.get("data"))
+                        .filter(|d| !d.is_null())
                 {
-                    runtime_vars.insert(format!("steps.{save_key}"), extract_saved_step_value(data));
+                    runtime_vars
+                        .insert(format!("steps.{save_key}"), extract_saved_step_value(data));
                 }
                 if let Some(rn) = &pb_step.repeat_next
                     && rn.max_pages > 1
@@ -839,7 +839,8 @@ pub(super) async fn run_protected(
                             json!({"operationId": op_id, "steps": [repeat_payload.clone()]}),
                         )
                         .await;
-                        if let Some(page_step) = page_out.data["steps"].as_array().and_then(|a| a.first())
+                        if let Some(page_step) =
+                            page_out.data["steps"].as_array().and_then(|a| a.first())
                             && page_step["ok"] == true
                             && let Some(data) = page_step.get("data").filter(|d| !d.is_null())
                             && matches!(pb_step.tool.as_str(), "extract" | "snapshot")

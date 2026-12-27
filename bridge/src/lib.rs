@@ -493,7 +493,9 @@ mod log_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let raw = format!("boom token={token} Authorization: Bearer mySecretJwt123 password=topsecret {token}");
+        let raw = format!(
+            "boom token={token} Authorization: Bearer mySecretJwt123 password=topsecret {token}"
+        );
         let masked = mask_sensitive_log_text(&raw);
         assert!(!masked.contains(token));
         assert!(!masked.contains("mySecretJwt123"));

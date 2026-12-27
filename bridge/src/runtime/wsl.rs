@@ -154,12 +154,6 @@ where
     record_wsl_vsock_transient();
     tracing::debug!("Retrying a timed out WSL stop state inspection");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let second = read(Duration::from_secs(3)).await;
-    if second != Some(-2) {
-        return second;
-    }
-    record_wsl_vsock_transient();
-    tokio::time::sleep(Duration::from_millis(600)).await;
     read(Duration::from_secs(3)).await
 }
 /// While the server boots, wait for a cheap local hint before starting another
@@ -548,6 +542,6 @@ mod vsock_retry_tests {
         .await;
         assert_eq!(out, Some(0));
         assert_eq!(calls, 2);
-        assert!(wsl_vsock_transient_count() >= before + 1);
+        assert!(wsl_vsock_transient_count() > before);
     }
 }

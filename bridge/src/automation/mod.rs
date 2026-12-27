@@ -215,7 +215,9 @@ impl AutomationManager {
                 .cloned()
                 .ok_or_else(|| invalid("No previous playbook revision to restore"))?,
         };
-        let rev_path = self.playbook_revisions_dir(id).join(format!("{target_rev}.json"));
+        let rev_path = self
+            .playbook_revisions_dir(id)
+            .join(format!("{target_rev}.json"));
         let mut restored: Playbook =
             read_json(&rev_path)?.ok_or_else(|| invalid("Backup revision file is missing"))?;
         let current_updated = self.get_playbook(id)?.map_or(0, |p| p.updated_at);
@@ -683,7 +685,8 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("playbookId is required"))?;
             let step_index = params["stepIndex"]
                 .as_u64()
-                .ok_or_else(|| invalid("stepIndex is required"))? as usize;
+                .ok_or_else(|| invalid("stepIndex is required"))?
+                as usize;
             let step: playbook::PlaybookStep =
                 serde_json::from_value(params.get("step").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid patched step: {e}")))?;
@@ -1174,7 +1177,10 @@ mod p5_patch_and_flexibility_tests {
                     },
                 )
                 .unwrap();
-            assert_eq!(updated.steps[0].find.as_deref(), Some(format!("결재 v{v}").as_str()));
+            assert_eq!(
+                updated.steps[0].find.as_deref(),
+                Some(format!("결재 v{v}").as_str())
+            );
             assert!(count <= 3, "revisions must be capped at 3, got {count}");
         }
         assert_eq!(mgr.list_playbook_revisions("erp-flow").unwrap().len(), 3);
@@ -1235,6 +1241,9 @@ mod p5_patch_and_flexibility_tests {
 
         let planned = plan_replay_segment(&pb, &BTreeMap::new(), 0, false, false).unwrap();
         assert_eq!(planned.batch_steps.len(), 3);
-        assert_eq!(planned.batch_steps[2].2["text"], "코드: {{steps.order_code}}");
+        assert_eq!(
+            planned.batch_steps[2].2["text"],
+            "코드: {{steps.order_code}}"
+        );
     }
 }

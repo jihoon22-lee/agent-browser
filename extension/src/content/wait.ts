@@ -29,7 +29,14 @@ export function textCount(wanted: string, text = pageText(document)): number {
 
 function fieldCondition(p: Record<string,unknown>, result: Record<string,boolean>) {
   if (p.value === undefined && p.option === undefined && p.checked === undefined) return;
-  const el = resolveRefForRead(String(p.ref));
+  const ref = String(p.ref);
+  let el: Element;
+  try {
+    el = resolveRef(ref);
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "STALE_ELEMENT") el = resolveRefForRead(ref);
+    else throw err;
+  }
   if (typeof p.value === "string" && (el instanceof HTMLTextAreaElement ||
     (el instanceof HTMLInputElement && !["password","file","hidden","checkbox","radio"].includes(el.type)))) {
     result.value = el.value === p.value;

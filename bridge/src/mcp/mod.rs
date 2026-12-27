@@ -514,7 +514,14 @@ impl ServerHandler for BridgeMcp {
         let client_name = context
             .peer
             .peer_info()
-            .map(|info| info.client_info.name.trim().chars().take(64).collect::<String>())
+            .map(|info| {
+                info.client_info
+                    .name
+                    .trim()
+                    .chars()
+                    .take(64)
+                    .collect::<String>()
+            })
             .filter(|s| !s.is_empty());
         let progress_token = context.meta.get_progress_token();
         if let Some(token) = progress_token.clone()
