@@ -2,7 +2,14 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.14.0 — 로컬·Windows·실모델 검증 완료 (2026-12-27~28, PR/CI/게시 진행)
+## v0.14.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-28)
+
+[PR #110](https://github.com/jihoon22-lee/agent-browser/pull/110)을 [main a9efad7](https://github.com/jihoon22-lee/agent-browser/commit/a9efad7033bf6a11474b04c6d213a09e99571302)에 스쿼시 병합했다. [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/52184779170)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/52186772372) 모두 첫 시도에 Linux·Windows 13개 작업을 전량 통과했고, PR 검증 트리(`a2c7655`)와 병합 트리(`a9efad7`)가 0바이트 차이로 일치했다. 이 커밋에 주석 태그 `v0.14.0`을 붙여 한국 시각 2026-12-28 08:31:49(`2026-12-27T23:31:49Z`)에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.14.0)로 게시했다.
+
+- main CI의 Windows 패키지에서 `agent-browser-0.14.0-windows-x64.zip`(6,004,557B — v0.13.0 6,078,239B 대비 -73,682B)과 `SHA256SUMS`(103B)를 게시했다. ZIP SHA-256은 `6322ca6eea58b0e16aa62cb5ec67142f858fbdb28a22c7f1f352c3dcfe5d9491`, `SHA256SUMS` digest는 `63008972508807ecd3e046b05e642be4ea56b4fad5c22e42c6200ffdc60b10a9`이다. 두 실행 파일에는 Authenticode 서명이 없다. `gh release download v0.14.0`으로 재다운로드한 두 파일이 main CI 원본과 바이트 단위로 일치함을 확인했고, Windows PowerShell 5.1 `Expand-Archive`로 해제한 매니페스트 61개 파일(불일치 0건)·확장 37개 파일(로컬 빌드와 불일치 0건)·제3자 고지 191건(`@a2ui/*` 0건 · `zod` 0건)·확장 권한(v0.13.0과 동일)을 대조했다.
+- 기존 운영 Windows 설치(`C:\Users\USER\AppData\Local\AgentBrowser`, v0.13.0)가 유휴 상태(연결된 Chrome·실행 중인 OpenCode·MCP 없음)임을 확인한 뒤, 한국 시각 2026-12-28 08:35에 재다운로드한 공식 게시본의 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir C:\Users\USER\AppData\Local\AgentBrowser -Quiet`로 업데이트했다. 설치 ID(`66f2e6619f4f426cbc521188a5dee9f0`), 포트(`4317`), `data\config.json`, `data\runtime.json`, `data\.agent-browser-data-owner.json`, 자동 시작 바로 가기(`AgentBrowser.lnk`)가 업데이트 전후 보존됐다.
+- 설치된 소유 파일 64개(`app\0.14.0-678be57ae68e\browser-bridge.exe` 포함) 전체의 SHA-256 불일치는 0건이며, 실행 중인 Bridge(`PID 60680`, `browser-bridge 0.14.0`)·설치 상태·확장 파일(`0.14.0`)이 모두 일치한다. 운영 설치의 `browser-bridge.exe doctor --json` 결과는 `ok: true`, 오류 0건, `bridge` 항목 `Authenticated Bridge 0.14.0 · 127.0.0.1:4317`, `compatibility` 항목 OpenCode `2.6.7` `verified`, `panicLog.present: false`이며, Chrome·OpenCode 미연결 경고 4건(`extension`, `opencode`, `mcp`, `model`)은 업데이트 전후 동일했다. 첫 사후 진단 도중 발생한 실제 WSL2 vsock 간헐 지연에서도 `WSL_VSOCK_TRANSIENT` 자동 백오프 재시도가 정상 동작함을 확인했다.
+- 병합한 `feat/v0.14.0-quality-and-polish` 브랜치를 로컬·원격에서 삭제하고, 임시 다운로드·압축 해제 폴더, Windows 시험 폴더(`AgentBrowser-dev\testing`), 임시 E2E 아티팩트·벤치마크 결과·`release/` 및 로컬 `target/` 산출물을 정리했다.
 
 기준선은 `main` `ce2c3a9`와 v0.13.0 게시본이다. [계획 원장](plans/0140.md), [브라우저 지원 범위](browser-capabilities.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
 
