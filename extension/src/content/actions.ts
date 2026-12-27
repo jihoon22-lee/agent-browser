@@ -45,6 +45,59 @@ export function isHighRiskClick(el: Element): "delete" | "submit" | null {
 
 type P = Record<string, unknown> & CommandScope;
 const hasLayout = () => document.documentElement.getClientRects().length > 0;
+const SAFE_DISMISS_NAME_RE = /^(?:닫기|close|dismiss|×|✕|✖|x|나중에|건너뛰기|skip|later|취소|cancel|아니요|no\s*thanks|괜찮습니다|오늘\s*하루\s*보지\s*않기|그만\s*보기)$/i;
+const SAFE_DISMISS_HINT_RE = /(?:^|[\s_-])(?:close|dismiss|cancel|modal-close|dialog-close|btn-close)(?:$|[\s_-])/i;
+
+function pickSuggestedDismiss(listed: Array<{ ref: string; role: string; name: string; hint?: string }>) {
+  const safe = listed.filter(item => !DELETE_RISK_RE.test(item.name) && !SUBMIT_RISK_RE.test(item.name));
+  const byName = safe.find(item => item.name && SAFE_DISMISS_NAME_RE.test(item.name.trim()));
+  if (byName) return byName;
+  const byHint = safe.find(item => item.hint && SAFE_DISMISS_HINT_RE.test(item.hint));
+  if (byHint) return byHint;
+  return undefined;
+}
+
+function findCoveringStickyBar(top: Element, el: Element): { bar: Element; rect: DOMRect } | null {
+  const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+  for (let node: Element | null = top; node && node !== document.body && node !== document.documentElement; node = composedParent(node)) {
+    if (composedContains(node, el)) return null;
+    if (node.matches(DIALOG)) return null;
+    const pos = getComputedStyle(node).position;
+    if (pos !== "fixed" && pos !== "sticky") continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height > 0 && rect.height < vh * 0.4) return { bar: node, rect };
+    return null;
+  }
+  return null;
+}
+
+function scrollPastStickyBar(el: Element, barRect: DOMRect): boolean {
+  const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+  const elRect = el.getBoundingClientRect();
+  let dy = 0;
+  if (barRect.top <= 16 && barRect.bottom > elRect.top) {
+    dy = -(Math.ceil(barRect.bottom - elRect.top) + 16);
+  } else if (barRect.bottom >= vh - 16 && barRect.top < elRect.bottom) {
+    dy = Math.ceil(elRect.bottom - barRect.top) + 16;
+  }
+  if (!dy) return false;
+  // Prefer scrolling a scrollable ancestor container when present, otherwise window.
+  let container: Element | null = composedParent(el);
+  while (container && container !== document.body && container !== document.documentElement) {
+    const cs = getComputedStyle(container);
+    if (/(?:auto|scroll)/.test(cs.overflowY) && container.scrollHeight > container.clientHeight) {
+      const prev = container.scrollTop;
+      container.scrollTop += dy;
+      if (container.scrollTop !== prev) return true;
+    }
+    container = composedParent(container);
+  }
+  if (typeof window.scrollBy === "function") {
+    window.scrollBy(0, dy);
+    return true;
+  }
+  return false;
+}
 function clickPoint(el:Element) {
   // Inline links can wrap into disjoint rectangles; their union's center may
   // be whitespace. Choose an actual visible fragment for hit testing and input.
@@ -161,6 +214,16 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
   points = candidatePoints(el);
   const centred = pick(points, () => true) ?? pick(labelPoints(), () => true);
   if (centred) return centred;
+  // Sticky/fixed top or bottom bar compensation: nudge scroll by bar height and re-check before failing.
+  const firstHit = points[0] ? topAt(points[0]) : null;
+  if (firstHit) {
+    const sticky = findCoveringStickyBar(firstHit, el);
+    if (sticky && scrollPastStickyBar(el, sticky.rect)) {
+      points = candidatePoints(el);
+      const uncovered = pick(points, inViewport) ?? pick(labelPoints(), inViewport);
+      if (uncovered) return uncovered;
+    }
+  }
   for (const point of points) {
     const top = topAt(point);
     if (!top) continue;
@@ -171,6 +234,7 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
     const refs = sideRefs(controls);
     const text = clipText(shownText(layer), 200);
     const listed = refs.map((ref, at) => { const name = clipText(accessibleName(controls[at]!), 80); return { ref, role: controlRole(controls[at]!), name, ...(name ? {} : { hint: controlHint(controls[at]!) }) }; });
+    const suggestedDismiss = pickSuggestedDismiss(listed);
     const target = {ref:findRef(el),role:controlRole(el),name:accessibleName(el)};
     const iframeEl = top instanceof HTMLIFrameElement ? top : layer instanceof HTMLIFrameElement ? layer : null;
     const rect = iframeEl?.getBoundingClientRect();
@@ -179,13 +243,17 @@ function assertInteractable(el: Element, allowScroll = true, nativePointer = fal
       iframeRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
       ...(iframeEl.title ? { iframeTitle: clipText(iframeEl.title, 80) } : {}),
     } : {};
+    const dismissHint = suggestedDismiss
+      ? `Top dismiss candidate: ref="${suggestedDismiss.ref}" ("${suggestedDismiss.name || suggestedDismiss.hint || suggestedDismiss.role}"). `
+      : "";
     const next = listed.length
-      ? "Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don't assume consent. Then snapshot to verify the target."
+      ? `${dismissHint}Inspect details.coveredBy.controls. Use a dismiss ref only if authorized; don't assume consent. Then snapshot to verify the target.`
       : iframeEl
         ? "Covering element is an iframe. Check details.coveredBy.controls or child frames in browser_snapshot for dismiss controls."
         : "Inspect the layer and viewport in a fresh snapshot before acting.";
     const error = new ProtocolError("ELEMENT_NOT_INTERACTABLE", `Target is covered by another element. ${next}`, "never",
       { target, recovery:listed.length ? "inspect-controls" : "inspect-viewport",
+        ...(suggestedDismiss ? { suggestedDismiss: { ref: suggestedDismiss.ref, role: suggestedDismiss.role, name: suggestedDismiss.name } } : {}),
         coveredBy: { tag: top.tagName.toLowerCase(), name: accessibleName(top), ...(coveringRef ? { ref: coveringRef } : {}), ...iframeMeta, ...(text ? { text } : {}), ...(listed.length ? { controls: listed } : {}) } });
     if (top instanceof HTMLIFrameElement && !listed.length) {
       frameHitId++;
@@ -341,7 +409,7 @@ const activeIn = (el: Element) => (el.getRootNode() as Document | ShadowRoot).ac
 
 // Visible text is an observed response. Keep a short navigation window for
 // that case alone. No-effect clicks, busy pages and explicit waits keep their budgets.
-const VISIBLE_TEXT_WINDOW_MS = 100;
+const VISIBLE_TEXT_WINDOW_MS = 65;
 
 type Changes = Promise<{ urlChanged: boolean; domChanged: boolean }> & { delivered(): void; cancel(): void; observedMs(): number };
 /** Watches the page from now until `ms` after the input was delivered. DOM input is delivered at
@@ -419,8 +487,17 @@ function editorText(host: HTMLElement): string {
   }
   return text;
 }
-/** Lines as a person reads them: editors add blank lines between paragraphs and use no-break spaces. */
-const shownLines = (value: string) => value.replace(/\r\n?/g, "\n").split("\n").map(line => line.replace(/\u00a0/g, " ").trimEnd()).filter(Boolean).join("\n");
+/** Lines as a person reads them: editors add blank lines between paragraphs, NBSP and zero-width spaces. */
+const stripZeroWidth = (value: string) => value.replace(/[\u200b\ufeff]/g, "");
+const shownLines = (value: string) => stripZeroWidth(value).replace(/\r\n?/g, "\n").split("\n").map(line => line.replace(/\u00a0/g, " ").trimEnd()).filter(Boolean).join("\n");
+const CJK_IME_RE = /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF\u4E00-\u9FFF\u3040-\u30FF]/;
+const DATE_FORMAT_HINTS: Record<string, string> = {
+  date: "YYYY-MM-DD",
+  time: "HH:MM",
+  "datetime-local": "YYYY-MM-DDTHH:MM",
+  month: "YYYY-MM",
+  week: "YYYY-Www",
+};
 
 function nativeSet(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -503,8 +580,26 @@ function typeText(el: TextField, text: string, p: P, signal: AbortSignal) {
     const key = (type: string) => el.dispatchEvent(new KeyboardEvent(type, {
       key: ch === "\n" ? "Enter" : ch, code: from.code, shiftKey: SHIFTED.test(ch), ...legacy(type), bubbles: true, cancelable: true, composed: true }));
     const line = ch === "\n", inputType = line ? "insertLineBreak" : "insertText", data = line ? null : ch;
-    const pressed = key("keydown") && still() && key("keypress") && still();
+    const isImeChar = !line && CJK_IME_RE.test(ch);
     const fits = el.maxLength < 0 || el.value.length + ch.length <= el.maxLength;
+    if (isImeChar) {
+      const compEvent = (type: string) =>
+        typeof CompositionEvent !== "undefined"
+          ? new CompositionEvent(type, { bubbles: true, cancelable: type === "compositionstart", composed: true, data: ch })
+          : new Event(type, { bubbles: true, cancelable: type === "compositionstart", composed: true });
+      const started = el.dispatchEvent(compEvent("compositionstart")) && still();
+      if (started && fits) {
+        el.dispatchEvent(compEvent("compositionupdate"));
+        const accepted = el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, composed: true, cancelable: true, inputType: "insertCompositionText", data: ch })) && still();
+        if (accepted) {
+          nativeSet(el, el.value + ch);
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertCompositionText", data: ch }));
+        }
+        if (still()) el.dispatchEvent(compEvent("compositionend"));
+      }
+      continue;
+    }
+    const pressed = key("keydown") && still() && key("keypress") && still();
     if (pressed && fits && el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, composed: true, cancelable: true, inputType, data })) && still()) {
       nativeSet(el, el.value + ch);
       el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType, data }));
@@ -812,14 +907,21 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         const typed = typedReason === undefined ? {} : typedReason === "" ? { typed: true } : { typed: false, typedReason };
         // A typed textarea holds its line breaks as \n, however the text wrote them.
         const matches = value === text || (typedReason === "" && value === text.replace(/\r\n?/g, "\n"));
-        return { executed: true, verified: isPassword ? { matches, trusted:usedTrusted,...trustedResult,...typed } : { ...verificationValue(value), matches, trusted:usedTrusted,...trustedResult,...typed } };
+        const formatHint = !matches && el instanceof HTMLInputElement && text.trim() && value === "" ? DATE_FORMAT_HINTS[el.type] : undefined;
+        return { executed: true, verified: isPassword ? { matches, trusted:usedTrusted,...trustedResult,...typed } : { ...verificationValue(value), matches, ...(formatHint ? { formatHint } : {}), trusted:usedTrusted,...trustedResult,...typed } };
       }
       if ((el as HTMLElement).isContentEditable) {
         const host = el as HTMLElement, doc = host.ownerDocument;
         focusForFill(host, p, signal);
         if (!host.isContentEditable) throw new ProtocolError('ELEMENT_NOT_INTERACTABLE', 'The editor became read-only during focus.');
-        const range = doc.createRange(); range.selectNodeContents(host);
-        const selection = doc.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+        // ProseMirror/TipTap/Lexical/Slate/Quill/CKEditor keep internal selection synced best with execCommand("selectAll") first.
+        const isManagedEditor = host.matches('.ProseMirror, [data-lexical-editor], [data-slate-editor], .ql-editor, .ck-editor__editable, .monaco-editor')
+          || !!host.closest('.ProseMirror, [data-lexical-editor], [data-slate-editor], .ql-editor, .ck-editor__editable, .monaco-editor');
+        const selectedAll = isManagedEditor && typeof doc.execCommand === "function" && doc.execCommand("selectAll", false, "");
+        if (!selectedAll) {
+          const range = doc.createRange(); range.selectNodeContents(host);
+          const selection = doc.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+        }
         // Editors such as ProseMirror, Draft or Slate update their own model from insertText.
         let usedTrusted=false, trustedResult:ReturnType<typeof trustedDetails>={};
         if(p.trusted===true&&p.trustedFrames===true){const answer=await requestTrusted(String(p.requestId??''),'text',{ref:p.ref,text});if(answer.ok){usedTrusted=true;trustedResult=trustedDetails(answer);}else assertTrustedFallback(answer,p,signal);}
@@ -829,10 +931,13 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           host.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText", data: text }));
         }
         await afterInput(String(p.ref),signal);
-        // An editor renders each line as its own block, which textContent runs together.
+        // An editor renders each line as its own block and may append NBSP or zero-width placeholders.
         const multiline = /[\r\n]/.test(text);
-        const value = multiline ? editorText(host) : host.textContent ?? "";
-        return { executed: true, verified: { ...verificationValue(value), matches: value === text || host.textContent === text || (multiline && shownLines(value) === shownLines(text)), method: inserted ? "insertText" : "replace", trusted:usedTrusted,...trustedResult, ...(p.typing === true ? { typed: false, typedReason: "editor" } : {}) } };
+        const rawValue = multiline ? editorText(host) : host.textContent ?? "";
+        const cleanValue = stripZeroWidth(rawValue).replace(/\u00a0/g, " ");
+        const cleanExpected = stripZeroWidth(text).replace(/\u00a0/g, " ");
+        const matches = rawValue === text || host.textContent === text || cleanValue === cleanExpected || shownLines(rawValue) === shownLines(text);
+        return { executed: true, verified: { ...verificationValue(cleanValue), matches, method: inserted ? "insertText" : "replace", trusted:usedTrusted,...trustedResult, ...(p.typing === true ? { typed: false, typedReason: "editor" } : {}) } };
       }
       throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "browser_fill only works on text inputs, textareas and editable areas.");
     }
@@ -904,12 +1009,13 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
         if (opened) {
           if (!(el instanceof HTMLElement)) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "Cannot open this widget.");
           el.click();
-          // Allow a linked popup to appear, but never act on a recycled opener or a different list.
-          for (let i = 0; i < 5; i++) {
-            if (i) await new Promise(resolve => setTimeout(resolve, 40));
+          // Allow an async search popup to appear (up to ~1.5s), exiting immediately when ready.
+          const waitUntil = Date.now() + 1500;
+          for (let i = 0; i < 24; i++) {
+            if (i) await new Promise(resolve => setTimeout(resolve, i <= 5 ? 40 : 75));
             await afterInput(String(p.ref), signal);
             options = ariaOptions(el, true);
-            if (options.length) break;
+            if (options.length || Date.now() >= waitUntil) break;
           }
         }
         if (!options.length) throw new ProtocolError("ELEMENT_NOT_INTERACTABLE",
@@ -975,7 +1081,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
     case "scroll": return scroll(p);
     case "wait": return waitFor(p, signal);
     case "conditions": return {conditions:textConditions(p)};
-    case "extract": return extract(p);
+    case "extract": return extract(p, signal);
     default: throw new ProtocolError("INVALID_PARAMS", `Unknown action ${method}`);
   }
 }

@@ -1,7 +1,7 @@
 import { ProtocolError } from "../protocol/errors";
 import { composedClosest, composedParent, walkDeep } from "./dom";
 import { pageText, renderedText, sliceText, utf8Bytes } from "./snapshot";
-import { resolveRef } from "./refs";
+import { resolveRefForRead } from "./refs";
 import { clipText } from "./text";
 
 export const EXTRACT_BYTES = 28_000;
@@ -217,7 +217,92 @@ function findFirstTable(): Element | null {
   return found;
 }
 
-export async function extract(p: Record<string, unknown>): Promise<Record<string, unknown>> {
+function findScrollContainer(el: Element): Element | null {
+  for (let node: Element | null = el; node && node !== document.documentElement; node = composedParent(node)) {
+    const cs = typeof getComputedStyle === "function" ? getComputedStyle(node) : null;
+    const scrollable = (cs && /(?:auto|scroll)/.test(cs.overflowY)) || (node.scrollHeight > node.clientHeight && node.clientHeight > 0);
+    if (scrollable && node.scrollHeight > node.clientHeight) return node;
+  }
+  return document.scrollingElement;
+}
+
+async function extractVirtualTable(table: Element, maxChars: number, offset: number, maxScrolls: number, signal?: AbortSignal) {
+  const scroller = findScrollContainer(table);
+  const initialTop = scroller ? scroller.scrollTop : 0;
+  const seen = new Set<string>();
+  const collected: string[][] = [];
+  let header: string[] | null = null;
+  let colCount = 0;
+  let scrolls = 0;
+  let reachedEnd = false;
+  let emptyStreak = 0;
+  const capture = () => {
+    const page = tablePage(table, Math.max(maxChars, 16_000), 0);
+    if (!header && page.header) header = page.header;
+    colCount = Math.max(colCount, page.colCount);
+    let added = 0;
+    for (const row of page.rows) {
+      const key = JSON.stringify(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      collected.push(row);
+      added++;
+    }
+    return added;
+  };
+  try {
+    capture();
+    if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+      const step = Math.max(80, Math.floor(scroller.clientHeight * 0.75));
+      for (let i = 0; i < maxScrolls; i++) {
+        if (signal?.aborted) break;
+        const prev = scroller.scrollTop;
+        scroller.scrollTop = prev + step;
+        await new Promise(r => setTimeout(r, 25));
+        if (scroller.scrollTop === prev) { reachedEnd = true; break; }
+        scrolls++;
+        const added = capture();
+        if (added === 0) {
+          emptyStreak++;
+          if (emptyStreak >= 2) { reachedEnd = true; break; }
+        } else {
+          emptyStreak = 0;
+        }
+        if (collected.length >= 1000) break;
+      }
+    } else {
+      reachedEnd = true;
+    }
+  } finally {
+    if (scroller) scroller.scrollTop = initialTop;
+  }
+  const columns = Math.min(colCount, Math.max(1, Math.floor((Math.min(maxChars, EXTRACT_BYTES) - 80) / 24)));
+  const sliced: string[][] = [];
+  const basePayload = (rows: string[][]) => ({ header, rows, markdown: markdownTable(header, rows, columns) });
+  for (let i = offset; i < collected.length; i++) {
+    const candidate = [...sliced, collected[i]!.slice(0, columns)];
+    const raw = JSON.stringify(basePayload(candidate));
+    if (sliced.length && (raw.length > maxChars || utf8Bytes(raw) > EXTRACT_BYTES)) break;
+    sliced.push(collected[i]!.slice(0, columns));
+  }
+  const next = offset + sliced.length;
+  const nextOffset = next < collected.length ? next : null;
+  return {
+    ...basePayload(sliced),
+    rowCount: collected.length,
+    colCount,
+    offset,
+    nextOffset,
+    rowsTotal: collected.length,
+    rowsReturned: sliced.length,
+    columnsReturned: columns,
+    truncated: nextOffset !== null,
+    limits: [],
+    virtualScroll: { scrolls, reachedEnd },
+  };
+}
+
+export async function extract(p: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const maxChars = Math.max(200, Math.min(50000, Number(p.maxChars ?? 8000))), offset = Math.max(0, Math.floor(Number(p.offset ?? 0)));
   switch (p.kind) {
     case "text": return { executed: false, verified: {}, text: boundedSlice(pageText(document), offset, maxChars) };
@@ -227,9 +312,13 @@ export async function extract(p: Record<string, unknown>): Promise<Record<string
       return { executed: false, verified: {}, text: boundedSlice(s, offset, maxChars) };
     }
     case "table": {
-      const el = p.ref ? resolveRef(String(p.ref)) : findFirstTable();
+      const el = p.ref ? resolveRefForRead(String(p.ref)) : findFirstTable();
       const table = el instanceof HTMLTableElement ? el : composedClosest(el, 'table,[role="table"],[role="grid"]');
       if (!table) throw new ProtocolError("ELEMENT_NOT_FOUND", "No table found. Use browser_snapshot to find one, or extract text.");
+      if (p.virtualScroll === true) {
+        const maxScrolls = Math.max(1, Math.min(30, Math.floor(Number(p.maxScrolls ?? 15))));
+        return { executed: false, verified: {}, ...(await extractVirtualTable(table, maxChars, offset, maxScrolls, signal)) };
+      }
       return { executed: false, verified: {}, ...tablePage(table, maxChars, offset) };
     }
     default: throw new ProtocolError("INVALID_PARAMS", "kind must be text, selection or table");

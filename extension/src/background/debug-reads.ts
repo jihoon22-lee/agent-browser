@@ -4,6 +4,7 @@ import type { Req } from '../protocol/envelope';
 import type { DebuggerApi } from './trusted-input';
 import { aborted, interruptible } from './tabs';
 import { clipText } from '../content/text';
+import { collectMissingAxControls, type AxSupplementElement } from './ax-hybrid';
 
 /** browser_extract kinds read through Chrome's debugger instead of the page. */
 export const DEBUG_KINDS = new Set(['console', 'network', 'accessibility']);
@@ -261,6 +262,15 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
         ? page<Omit<ConsoleRecord, 'atMs'>>(records.console.map(({ atMs: _drop, ...rest }) => rest), offset, maxChars)
         : page<Omit<NetworkRecord, 'atMs'>>(records.network.map(({ atMs: _drop, ...rest }) => rest), offset, maxChars);
       return { executed: false, verified: {}, kind, ...listed, dropped: kind === 'console' ? records.droppedConsole : records.droppedNetwork, recordingSince: iso(records.since), note: RECORD_NOTE };
+    },
+    /** When the debugger is already attached on this tab, supplements missing interactive AX controls. */
+    async supplementAx(tabId: number, existingElements: Array<{ role?: string; name?: string }>): Promise<AxSupplementElement[]> {
+      if (!advancedAvailable() || !enabled() || !tabs.has(tabId)) return [];
+      try {
+        return await collectMissingAxControls(raw, tabId, existingElements);
+      } catch {
+        return [];
+      }
     },
   };
 }

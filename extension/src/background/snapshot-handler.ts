@@ -21,6 +21,8 @@ type FrameSnapRecord = {
     [key: string]: unknown;
 };
 
+export type LastSnapshotCache = Map<string, { snapshotId: number; documentId: string }>;
+
 export type SnapshotDeps = {
     api: ChromeApi;
     store: SessionStore;
@@ -33,6 +35,8 @@ export type SnapshotDeps = {
     unanswered: (e: unknown) => boolean;
     errorPage: (url: string | undefined, executed: boolean) => ProtocolError;
     retry: (nextAttempt: number, deadline: number) => Promise<unknown>;
+    lastSnapshots?: LastSnapshotCache;
+    supplementAx?: (tabId: number, existingElements: Array<{ role?: string; name?: string }>) => Promise<unknown[]>;
 };
 
 export async function readSnapshot(
@@ -45,13 +49,20 @@ export async function readSnapshot(
     snapshotDeadline: number,
 ): Promise<unknown> {
     const p = req.params;
-    const since = typeof p.since === 'number' ? p.since : undefined;
-    if (since !== undefined && typeof p.query === 'string' && p.query.trim())
+    const explicitSince = typeof p.since === 'number' ? p.since : undefined;
+    if (explicitSince !== undefined && typeof p.query === 'string' && p.query.trim())
         throw new ProtocolError('INVALID_PARAMS', 'since reads what changed in the whole page; omit query.');
     // A slow subresource must not prevent reading an already available DOM.
     const [snapshotId, initialFrames] = await Promise.all([deps.store.nextSnapshotId(), deps.frames.list(tabId)]);
-    const results: FrameSnapRecord[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
     const allFrames = initialFrames.map(f => ({ ...f })).sort((a, b) => a.frameId - b.frameId);
+    const topInitial = allFrames.find(f => f.frameId === 0);
+    const opKey = `${String(p.operationId ?? '')}:${tabId}`;
+    const wantsAutoDelta = (p.scope === 'auto' || p.autoDelta === true) && p.full !== true && explicitSince === undefined
+        && !(typeof p.query === 'string' && p.query.trim()) && !p.offset && !p.elementOffset && !p.frameOffset;
+    const previousSnap = wantsAutoDelta && topInitial?.documentId ? deps.lastSnapshots?.get(opKey) : undefined;
+    const autoSince = previousSnap && previousSnap.documentId === topInitial?.documentId ? previousSnap.snapshotId : undefined;
+    const since = explicitSince ?? autoSince;
+    const results: FrameSnapRecord[] = [], errors: FrameError[] = [], bindings: FrameInfo[] = [], carried: number[] = [];
     /** Why a frame is read in full although `since` was given, or undefined when it can be compared:
      * only the same document of this operation's tab, as the earlier snapshot read it, is. */
     const fullReason = async (f: FrameInfo): Promise<SinceReason | undefined> => {
@@ -158,6 +169,14 @@ export async function readSnapshot(
         }
     }
     await deps.store.bind(snapshotId, bindings.map(f => ({ ...f, tabId, operationId: String(p.operationId) })), carried);
+    const boundTop = bindings.find(f => f.frameId === 0);
+    if (deps.lastSnapshots && boundTop?.documentId && p.includeText !== false && !(typeof p.query === 'string' && p.query.trim())) {
+        deps.lastSnapshots.set(opKey, { snapshotId, documentId: boundTop.documentId });
+        if (deps.lastSnapshots.size > 64) {
+            const oldest = deps.lastSnapshots.keys().next().value;
+            if (oldest !== undefined) deps.lastSnapshots.delete(oldest);
+        }
+    }
     // A query answers for the whole page: a match in any frame clears every frame's "no match".
     const queryMatched = typeof p.query === 'string' && p.query.trim()
         // Totals count every match, not just the page returned (elementOffset/offset).
@@ -166,9 +185,15 @@ export async function readSnapshot(
     // The answer follows the top document (or the first frame of a later page of frames): compared with
     // the earlier snapshot, or read in full and saying why.
     const lead = results.find(f => f.frameId === 0) ?? results[0];
-    const sinceInfo = since === undefined ? undefined : lead?.diff ? { snapshotId: since, diff: true } : { snapshotId: since, diff: false, reason: lead?.since?.reason ?? 'expired' };
+    if (lead && deps.supplementAx && (p.axHybrid === true || p.scope === 'auto') && !p.query && since === undefined) {
+        const existing = Array.isArray(lead.elements) ? (lead.elements as Array<{ role?: string; name?: string }>) : [];
+        const axExtras = await deps.supplementAx(tabId, existing).catch(() => []);
+        if (axExtras.length > 0) lead.axControls = axExtras;
+    }
+    const autoDeltaApplied = autoSince !== undefined && Boolean(lead?.diff);
+    const sinceInfo = since === undefined ? undefined : lead?.diff ? { snapshotId: since, diff: true } : (explicitSince !== undefined ? { snapshotId: since, diff: false, reason: lead?.since?.reason ?? 'expired' } : undefined);
     return {
-        snapshotId, ...(queryMatched === undefined ? {} : { queryMatched }), ...(sinceInfo ? { since: sinceInfo } : {}), loading: current.status === 'loading',
+        snapshotId, ...(queryMatched === undefined ? {} : { queryMatched }), ...(sinceInfo ? { since: sinceInfo } : {}), ...(autoDeltaApplied ? { autoDelta: true } : {}), loading: current.status === 'loading',
         url: tab.url === undefined ? undefined : clipText(tab.url, 2048), title: tab.title === undefined ? undefined : clipText(tab.title, 256),
         tabId, frames: results, frameErrors: errors,
         framesOffset: frameOffset, framesTotal: allFrames.length, framesNextOffset, framesTruncated: framesNextOffset !== null,

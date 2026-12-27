@@ -2,7 +2,8 @@ import { accessibleName, createStyleCache, isInteractive, isPointerTarget, isRen
 import { ariaChecked, ariaChoice, ariaOptions, checkableRole, selectOption } from "./choices";
 import { ProtocolError } from "../protocol/errors";
 import { pageText } from "./snapshot";
-import { resolveRef } from "./refs";
+import { resolveRef, resolveRefForRead } from "./refs";
+import { clipText } from "./text";
 import { cancellationError } from "./cancellation";
 import { observePage } from "./observe";
 import { pauseMs } from "../protocol/conditions";
@@ -28,7 +29,7 @@ export function textCount(wanted: string, text = pageText(document)): number {
 
 function fieldCondition(p: Record<string,unknown>, result: Record<string,boolean>) {
   if (p.value === undefined && p.option === undefined && p.checked === undefined) return;
-  const el = resolveRef(String(p.ref));
+  const el = resolveRefForRead(String(p.ref));
   if (typeof p.value === "string" && (el instanceof HTMLTextAreaElement ||
     (el instanceof HTMLInputElement && !["password","file","hidden","checkbox","radio"].includes(el.type)))) {
     result.value = el.value === p.value;
@@ -86,6 +87,37 @@ export function waitFor(p: Record<string, unknown>, signal?: AbortSignal): Promi
     const abort = () => { clearTimeout(timer); reject(cancellationError()); };
     signal?.addEventListener("abort", abort, { once: true });
   });
+  if (p.settle === true) {
+    const timeout = Math.min(Math.max(100, Number(p.timeoutMs ?? 5000)), 30_000);
+    const quietMs = Math.min(Math.max(50, Number(p.settleQuietMs ?? 350)), 2_000);
+    const start = Date.now();
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let quietTimer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => { finished = true; mo.disconnect(); clearTimeout(quietTimer); clearTimeout(hardTimer); signal?.removeEventListener("abort", abort); };
+      const arm = () => {
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(() => {
+          if (finished) return;
+          done();
+          resolve({ executed: false, verified: { met: "settle", quietMs }, elapsedMs: Date.now() - start });
+        }, quietMs);
+      };
+      const mo = observePage(() => { if (!finished) arm(); });
+      const hardTimer = setTimeout(() => {
+        if (finished) return;
+        done();
+        reject(new ProtocolError("TIMEOUT", `Page did not settle within ${timeout} ms.`, "safe", {
+          conditions: ["settle"],
+          observedDelta: { url: location.href, textExcerpt: clipText(pageText(document), 240) },
+        }));
+      }, timeout);
+      const abort = () => { done(); reject(cancellationError()); };
+      signal?.addEventListener("abort", abort, { once: true });
+      arm();
+    });
+  }
+  const startUrl = location.href;
   const conds: [string, (text: () => string) => boolean][] = [];
   if (typeof p.text === "string") conds.push(["text", text => shows(text(), p.text as string)]);
   if (typeof p.textGone === "string") conds.push(["textGone", text => !shows(text(), p.textGone as string)]);
@@ -129,7 +161,17 @@ export function waitFor(p: Record<string, unknown>, signal?: AbortSignal): Promi
     };
     const mo = observePage(() => { check(); });
     const poll = setInterval(() => { mo.refresh(); check(); }, 250);
-    const timer = setTimeout(() => { done(); reject(new ProtocolError("TIMEOUT", `Condition not met within ${timeout} ms.`, "safe", { conditions: conds.map(([k]) => k) })); }, timeout);
+    const timer = setTimeout(() => {
+      done();
+      reject(new ProtocolError("TIMEOUT", `Condition not met within ${timeout} ms.`, "safe", {
+        conditions: conds.map(([k]) => k),
+        observedDelta: {
+          url: location.href,
+          urlChanged: location.href !== startUrl,
+          textExcerpt: clipText(pageText(document), 240),
+        },
+      }));
+    }, timeout);
     const done = () => { settled = true; mo.disconnect(); clearInterval(poll); clearTimeout(timer); clearTimeout(trailing); signal?.removeEventListener("abort", abort); };
     const abort = () => { done(); reject(cancellationError()); };
     signal?.addEventListener("abort", abort, { once: true });

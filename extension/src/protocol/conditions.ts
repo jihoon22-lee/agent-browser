@@ -9,7 +9,7 @@ export type PageConditions = Partial<Record<typeof PAGE_KEYS[number] | "value" |
 
 /** A wait naming no condition is a pause: one second unless given, ten at most. */
 export function pauseMs(p: Record<string, unknown>): number | undefined {
-  if ([...CONDITION_KEYS, "refGone", "ref"].some(key => p[key] != null)) return undefined;
+  if (p.settle === true || [...CONDITION_KEYS, "refGone", "ref"].some(key => p[key] != null)) return undefined;
   const asked = Number(p.timeoutMs ?? 1000);
   return Math.min(Number.isFinite(asked) ? Math.max(0, asked) : 1000, 10_000);
 }
