@@ -17,10 +17,13 @@ pub struct BrowserInfo {
     pub client_id: String,
     pub connected: bool,
     pub selected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_name: Option<String>,
 }
 
 struct Conn {
     client_id: String,
+    browser_name: Option<String>,
     tx: UnboundedSender<String>,
 }
 struct Pending {
@@ -122,6 +125,15 @@ impl Registry {
     }
 
     pub fn register(&self, client_id: &str, tx: UnboundedSender<String>) -> ConnId {
+        self.register_with_info(client_id, tx, None)
+    }
+
+    pub fn register_with_info(
+        &self,
+        client_id: &str,
+        tx: UnboundedSender<String>,
+        browser_name: Option<String>,
+    ) -> ConnId {
         let mut g = self.inner.lock_or_recover();
         let id = g.next;
         g.next += 1;
@@ -129,6 +141,7 @@ impl Registry {
             id,
             Conn {
                 client_id: client_id.into(),
+                browser_name,
                 tx,
             },
         );
@@ -198,22 +211,26 @@ impl Registry {
 
     pub fn snapshot(&self) -> Vec<BrowserInfo> {
         let g = self.inner.lock_or_recover();
-        let mut ids: Vec<(ConnId, &str)> = g
+        let mut ids: Vec<(ConnId, &str, Option<&str>)> = g
             .conns
             .iter()
-            .map(|(k, c)| (*k, c.client_id.as_str()))
+            .map(|(k, c)| (*k, c.client_id.as_str(), c.browser_name.as_deref()))
             .collect();
-        ids.sort_by_key(|(k, _)| *k);
+        ids.sort_by_key(|(k, _, _)| *k);
         let mut out: Vec<BrowserInfo> = Vec::new();
-        for (_, client_id) in ids {
+        for (_, client_id, browser_name) in ids {
             // A service worker that reconnected before its old socket was reaped shows up once.
-            if out.iter().any(|b| b.client_id == client_id) {
+            if let Some(existing) = out.iter_mut().find(|b| b.client_id == client_id) {
+                if browser_name.is_some() {
+                    existing.browser_name = browser_name.map(str::to_string);
+                }
                 continue;
             }
             out.push(BrowserInfo {
                 client_id: client_id.to_string(),
                 connected: true,
                 selected: g.selected.as_deref() == Some(client_id),
+                browser_name: browser_name.map(str::to_string),
             });
         }
         if let Some(sel) = &g.selected
@@ -223,6 +240,7 @@ impl Registry {
                 client_id: sel.clone(),
                 connected: false,
                 selected: true,
+                browser_name: None,
             });
         }
         out

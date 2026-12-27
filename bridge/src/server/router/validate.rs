@@ -164,6 +164,11 @@ const CONDITIONS: [&str; 6] = [
 /// Checks that depend on which action was asked for.
 pub(super) fn validate_action(name: &str, args: &Value) -> Result<(), RpcError> {
     if name == "browser_pointer" {
+        let has_mark = args["mark"].is_i64();
+        let has_xy = args["x"].is_number() && args["y"].is_number();
+        if !has_mark && !has_xy {
+            return Err(invalid("browser_pointer requires x and y (or mark)"));
+        }
         let drag = args["mode"] == "drag";
         if drag != (args["toX"].is_number() && args["toY"].is_number())
             || (!drag && (args["toX"].is_number() || args["toY"].is_number()))

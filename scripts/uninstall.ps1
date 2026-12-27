@@ -173,7 +173,7 @@ if ($committed) {
         Write-Host 'AgentBrowser owned managed runtimes, Bridge, application files, Startup shortcut and browser MCP entry were stopped or removed.'
         Write-Host 'Existing OpenCode models, authentication, other MCP servers and sessions were not removed.'
         if (-not $RemoveData) { Write-Host ('Pairing and profile data were kept in ' + $state.DataDir) }
-        Write-Host 'Remove the AgentBrowser extension yourself in chrome://extensions.'
+        Write-Host 'Remove the AgentBrowser extension yourself in chrome://extensions (or edge://extensions for Microsoft Edge).'
         Write-KeptSummary $kept $skipped $root
     }
     [pscustomobject]@{ Removed=$true; InstallDir=$root; DataPreserved=(-not $RemoveData); InstallDirKept=(Test-Path -LiteralPath $root); Kept=$kept.ToArray(); Skipped=$skipped.ToArray() }

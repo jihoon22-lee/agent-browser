@@ -390,7 +390,7 @@ try {
         if ($profileId) { Write-Host ('Harness profile: ' + $profileId) }
         else { Write-Host 'Choose OpenCode, Pi or OMP and a Windows or WSL working directory in Options.' }
         Write-Host 'Existing model/provider/auth/session settings are preserved. No harness installation or model request was performed.'
-        if ($old) { Write-Host 'Reload AgentBrowser in chrome://extensions after this update.' }
+        if ($old) { Write-Host 'Reload AgentBrowser in chrome://extensions (or edge://extensions for Microsoft Edge) after this update.' }
         Write-KeptSummary $kept $skipped
     }
     [pscustomobject]@{ Installed=$true; ProfileId=$profileId; Version=$state.Version; InstallDir=$root; ExtensionDir=(Join-Path $root 'extension'); Startup=$startupPath; Running=$running; McpFragment=(Join-Path $root 'examples\mcp-windows.json'); Kept=$kept.ToArray(); Skipped=$skipped.ToArray() }

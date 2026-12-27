@@ -1,6 +1,6 @@
 import { LocalPromptError } from "../agents/stdio";
 import { harnessName, stdioHarness } from "../agents/harness";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { advancedAvailable, imageSupport, requestModelCapability } from "../agents/capabilities";
 import { selectAttachments } from "../background/uploads";
 import { computeUsage, sessionTokenTotals } from "../agents/usage";
@@ -17,8 +17,7 @@ import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
 import type { Operation } from "./status-store";
 import { completedRequest, finishRequest, leaseOf, requestSiteNotes, resolveRequestTarget, storedLeases, sameLeaseScope, type RequestLease } from './request-target';
-import { ConfirmHighRiskSetting } from "../options/ConfirmHighRiskSetting";
-import { ActivityPanel, RecoveryCard } from "./ActivityPanel";
+import { RecoveryCard } from "./RecoveryCard";
 import { sessionActivity } from "./browser-activity";
 import { tableReport } from "./table-export";
 import { reviewedTarget, type Resume } from "./recovery";
@@ -28,15 +27,13 @@ import type { ConnStatus } from "../background/bridge-connection";
 import { ErrorNotice } from "./ErrorNotice";
 import { CopyButton } from "./CopyButton";
 import { LiveActivityDock } from "./LiveActivityDock";
-import { McpServers } from "./McpServers";
 import { VcsBadge } from "./VcsBadge";
 import { CompatibilityReportView, VerdictBadge } from "./CompatibilityView";
 import { VERDICT_META, resolveCompatibility } from "../agents/compatibility";
-import { AutomationPanel } from "./AutomationPanel";
 import { ProjectList } from "./ProjectList";
 import { ElementPicker, PickedChip } from "./ElementPicker";
 import { pickedChip } from "./element-pick";
-import { SaveAsPanel, type SaveAsPanelHandle } from "./SaveAsPanel";
+import type { SaveAsPanelHandle } from "./SaveAsPanel";
 import { latestUserText, pickedInstruction } from "./save-as";
 import { extractWorkflowDraft } from "./workflow-extract";
 import type { TurnPartItem } from "./activity-grouping";
@@ -49,11 +46,19 @@ import { PinnedSurfacesTray } from "./PinnedSurfacesTray";
 import { PENDING_CONTEXT_ACTION_KEY, type ContextMenuActionPayload } from "../background/context-menus";
 import { formatMultiTabAttachment, type MultiTabItem } from "../background/multi-tab";
 import { MultiTabPicker } from "./MultiTabPicker";
-import { PageDiffPanel } from "./PageDiffPanel";
 import { SessionSearchBar, searchSessionMessages } from "./SessionSearchBar";
-import { buildA2uiHtmlReport, buildSessionHtmlReport } from "./report-export";
 import { DomainContextBar } from "./DomainContextBar";
-import { formatErrorLogContext, formatFailedRequestsContext, type DebugSummary } from "./QaLoopPanel";
+import { formatErrorLogContext, formatFailedRequestsContext, type DebugSummary } from "./qa-context";
+import type { SelfHealContext } from "./automation-types";
+import type { SelfHealPatchProposal } from "./self-heal-patch";
+
+const LazyConfirmHighRiskSetting = lazy(() => import("../options/ConfirmHighRiskSetting").then(m => ({ default: m.ConfirmHighRiskSetting })));
+const LazyActivityPanel = lazy(() => import("./ActivityPanel").then(m => ({ default: m.ActivityPanel })));
+const LazyMcpServers = lazy(() => import("./McpServers").then(m => ({ default: m.McpServers })));
+const LazyAutomationPanel = lazy(() => import("./AutomationPanel").then(m => ({ default: m.AutomationPanel })));
+const LazySaveAsPanel = lazy(() => import("./SaveAsPanel").then(m => ({ default: m.SaveAsPanel })));
+const LazyPageDiffPanel = lazy(() => import("./PageDiffPanel").then(m => ({ default: m.PageDiffPanel })));
+const LazySelfHealPatchCard = lazy(() => import("./self-heal-patch").then(m => ({ default: m.SelfHealPatchCard })));
 
 export type WorkspaceView = "chat" | "automation" | "sessions" | "browser";
 const FAVORITE_MODELS = "★ 즐겨찾기";
@@ -276,6 +281,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return ()=>{control.cancelled=true;};
   },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [selfHealProposal, setSelfHealProposal] = useState<SelfHealPatchProposal | null>(null);
   const openedCanvases = useRef(new Map<string, { source: string; title: string }>());
   useEffect(() => { openedCanvases.current.clear(); }, [wb.sessionId, wb.profileId, wb.directory]);
   const sessionSurfaces = useMemo(() => collectSessionSurfaces(messages), [messages]);
@@ -424,6 +430,34 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return () => { live = false; };
   }, [wb.sessionId]);
 
+  useEffect(() => {
+    let live = true;
+    if (running || !chrome.storage?.session || messages.length === 0) return;
+    void chrome.storage.session.get("pendingSelfHeal").then(async saved => {
+      if (!live) return;
+      const ctx = saved.pendingSelfHeal as SelfHealContext | undefined;
+      if (!ctx?.playbookId || !ctx.failedStep) return;
+      const recentCalls: Array<{ tool: string; input?: Record<string, unknown>; ok?: boolean }> = [];
+      for (const msg of messages.slice(-6)) {
+        if (msg.info.role !== "assistant") continue;
+        for (const part of msg.parts ?? []) {
+          if (part.type === "tool" && typeof part.tool === "string") {
+            const state = part.state as { status?: string; input?: Record<string, unknown> } | undefined;
+            if (state?.status === "completed") {
+              recentCalls.push({ tool: part.tool, input: state.input, ok: true });
+            }
+          }
+        }
+      }
+      if (!recentCalls.length) return;
+      const { extractSelfHealPatchCandidate } = await import("./self-heal-patch");
+      if (!live) return;
+      const proposal = extractSelfHealPatchCandidate(ctx, recentCalls);
+      if (proposal) setSelfHealProposal(proposal);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [running, messages]);
+
   const toggleBookmark = useCallback((messageId: string) => {
     if (!wb.sessionId) return;
     setBookmarkedMsgIds(prev => {
@@ -442,10 +476,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
 
   const exportA2uiCardReport = useCallback((source: string, surfaceId: string) => {
     const title = `${currentSession?.title || "AgentBrowser"} · ${surfaceId}`;
-    const html = buildA2uiHtmlReport(title, source);
-    const safeName = `${surfaceId.replace(/[^a-zA-Z0-9_-]+/g, "_")}-report.html`;
-    download(safeName, html, "text/html;charset=utf-8");
-    setNotice(`${safeName} 정적 HTML 리포트를 내보냈습니다.`);
+    void import("./report-export").then(({ buildA2uiHtmlReport }) => {
+      const html = buildA2uiHtmlReport(title, source);
+      const safeName = `${surfaceId.replace(/[^a-zA-Z0-9_-]+/g, "_")}-report.html`;
+      download(safeName, html, "text/html;charset=utf-8");
+      setNotice(`${safeName} 정적 HTML 리포트를 내보냈습니다.`);
+    });
   }, [currentSession?.title]);
 
   const togglePinSurface = useCallback((_source: string, surfaceId: string) => {
@@ -638,7 +674,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const list = session.id === wb.sessionId ? messages : await api().listMessages(session.id);
     const name = session.title ?? "session";
     if (format === "json") download(`${name}.json`, JSON.stringify({ session, messages: list }, null, 2), "application/json");
-    else if (format === "html") download(`${name}-report.html`, buildSessionHtmlReport(name, list), "text/html;charset=utf-8");
+    else if (format === "html") {
+      const { buildSessionHtmlReport } = await import("./report-export");
+      download(`${name}-report.html`, buildSessionHtmlReport(name, list), "text/html;charset=utf-8");
+    }
     else download(`${name}.md`, list.map(message => `## ${message.info.role}\n\n${messageText(message)}`).join("\n\n"), "text/markdown");
   }
   const sessionActions = (session: Data, place: "list" | "header"): SessionAction[] => [
@@ -1296,6 +1335,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         </div>)}
       {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
         onResume={(text,review)=>send(text,{resume:{key:reviewKey,review}})} />}
+      {selfHealProposal && <Suspense fallback={null}><LazySelfHealPatchCard proposal={selfHealProposal} onDismiss={() => { setSelfHealProposal(null); void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} onApplied={() => { void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} /></Suspense>}
       {sending && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && !sending && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
@@ -1485,14 +1525,14 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     setDraft(`첨부한 ${skill.name} 스킬을 사용해 다음 작업을 수행해줘.\n`);
     setDrawer(null);
     composer.current?.focus();
-  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. 서버가 스킬 활성화를 지원하면 네이티브 활성화, 아니면 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><McpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} revision={wb.connectionRevision} /></details>;
+  })}>{wb.apiVersion === "v2" && wb.capabilities.skills && skill.id && wb.sessionId ? `${skill.name} 스킬 활성화` : `${skill.name} 스킬 첨부`}</button><p>{skill.description}</p></li>)}</ul><p className="muted">MCP 프롬프트와 실행 가능한 스킬은 서버의 /command 경로를 사용합니다. 서버가 스킬 활성화를 지원하면 네이티브 활성화, 아니면 정의 첨부 방식을 사용합니다.</p><h4 className="mcp-heading">MCP 서버</h4><Suspense fallback={null}><LazyMcpServers servers={wb.mcp} toolsChanged={wb.mcpToolsChanged} onReconnect={wb.reconnectMcp} revision={wb.connectionRevision} /></Suspense></details>;
   // v2 only, and only when the server's spec has /api/experimental/automation. The current session leads the targets.
   const automationPanel = wb.apiVersion === "v2" && wb.capabilities.automation
-    ? <AutomationPanel api={wb.client.current} revision={wb.connectionRevision} currentSessionId={wb.sessionId} sessions={wb.session && !wb.sessions.some(item => item.id === wb.session!.id) ? [wb.session, ...wb.sessions] : wb.sessions} />
+    ? <Suspense fallback={null}><LazyAutomationPanel api={wb.client.current} revision={wb.connectionRevision} currentSessionId={wb.sessionId} sessions={wb.session && !wb.sessions.some(item => item.id === wb.session!.id) ? [wb.session, ...wb.sessions] : wb.sessions} /></Suspense>
     : null;
   // v2 writes the file after a confirmed preview; v1 has no file-write API and shows the file to make by hand. It stays
   // mounted across a reconnect (another project folder), which drops only its preview.
-  const saveAsPanel = wb.profileId ? <SaveAsPanel pickRef={savePick} panelRef={savePanelRef} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion ?? "native"} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} onRefineWithAi={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /> : null;
+  const saveAsPanel = wb.profileId ? <Suspense fallback={null}><LazySaveAsPanel pickRef={savePick} panelRef={savePanelRef} api={wb.runtime ? wb.client.current : undefined} apiVersion={wb.apiVersion ?? "native"} revision={wb.connectionRevision} directory={wb.directory} lastUserText={latestUserText(messages)} commands={wb.commands} skills={wb.skills} refreshCommands={wb.refreshCommands} onRefineWithAi={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /></Suspense> : null;
   const a2uiPanel = <details className="workspace-section"><summary>A2UI 생성형 카드</summary>
     <label className="choice a2ui-toggle-label"><input type="checkbox" checked={a2uiEnabled} onChange={event => chooseA2uiMode(event.target.checked ? "auto" : "off")} /><span>에이전트가 비교 카드·대시보드·차트·표·입력 폼을 채팅 안에 인터랙티브 카드로 생성하도록 허용</span></label>
     <label>리치 카드 강도
@@ -1525,7 +1565,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}>{wb.sessionId && <ActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<PageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /><ConfirmHighRiskSetting panel />{a2uiPanel}{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}><Suspense fallback={null}>{wb.sessionId && <LazyActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<LazyPageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /><LazyConfirmHighRiskSetting panel /></Suspense>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
         <div hidden={drawer !== "compatibility"}>{compat ? <CompatibilityReportView report={compat} showTimeline /> : <p className="muted">실행 환경에 연결되면 하네스 호환성과 지원 기능 목록을 표시합니다.</p>}</div>
       </aside>

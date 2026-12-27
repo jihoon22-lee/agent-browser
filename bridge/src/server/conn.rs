@@ -129,6 +129,8 @@ pub struct ServerState {
     /// The tools MCP clients should not be offered, from the selected browser's report. It keeps the
     /// last known value while that browser is away.
     pub hidden_tools: tokio::sync::watch::Sender<Vec<String>>,
+    /// Recently observed external/local MCP client names (`clientInfo.name`).
+    pub mcp_clients: StdMutex<Vec<String>>,
 }
 
 pub(super) const DISCONNECT_GRACE: Duration = Duration::from_secs(45);
@@ -159,7 +161,26 @@ impl ServerState {
             disconnect_grace: DISCONNECT_GRACE,
             tool_reports: StdMutex::default(),
             hidden_tools: tokio::sync::watch::Sender::new(crate::mcp::tools::default_hidden()),
+            mcp_clients: StdMutex::default(),
         }
+    }
+
+    pub fn note_mcp_client(&self, raw: &str) {
+        let name: String = raw
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        if name.is_empty() {
+            return;
+        }
+        let mut list = self.mcp_clients.lock_or_recover();
+        if let Some(pos) = list.iter().position(|n| n == &name) {
+            list.remove(pos);
+        }
+        list.insert(0, name);
+        list.truncate(8);
     }
 
     /// Keeps a browser's report of the tools it would run now (`{tool: bool}`, known tools only).
@@ -203,12 +224,18 @@ impl ServerState {
 
     /// Payload shared by `status.get` and the `status.changed` event.
     pub fn status(&self) -> Value {
+        let bridge_exe = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        let mcp_clients = self.mcp_clients.lock_or_recover().clone();
         json!({
             "operation": self.ops.current(),
             // Every running operation; `operation` stays the oldest for older extensions.
             "operations": self.ops.all(),
             "browsers": self.registry.snapshot(),
             "timeline": self.timeline.entries(),
+            "bridgeExecutable": bridge_exe,
+            "mcpClients": mcp_clients,
         })
     }
 
@@ -273,6 +300,17 @@ struct Hello {
     runtime_id: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    browser_name: Option<String>,
+}
+
+fn sanitize_browser_name(raw: Option<&str>) -> Option<String> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "chrome" => Some("chrome".into()),
+        "edge" => Some("edge".into()),
+        "chromium" => Some("chromium".into()),
+        _ => None,
+    }
 }
 
 type Ws = WebSocketStream<TcpStream>;
@@ -380,7 +418,10 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
     match role {
         Role::Extension => {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let conn = state.registry.register(&hello.client_id, tx);
+            let browser_name = sanitize_browser_name(hello.browser_name.as_deref());
+            let conn = state
+                .registry
+                .register_with_info(&hello.client_id, tx, browser_name);
             // An unsaved automatic selection is already logged; the browser stays selected for this run.
             let _ = state.persist_selection().await;
             let selected =
@@ -777,6 +818,7 @@ async fn send_hello_ok(
         "serverName": SERVER_NAME,
         "authVersion": auth::VERSION,
         "serverVersion": env!("CARGO_PKG_VERSION"),
+        "bridgeVersion": env!("CARGO_PKG_VERSION"),
         "protocolVersion": PROTOCOL_VERSION,
         "connectionId": connection_id,
         "selected": selected,
@@ -912,6 +954,9 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                 let elicit = params["elicit"] == true;
                 let answer = params["confirmation"]["handle"].as_str().filter(|handle| handle.len() <= 64)
                     .map(|handle| super::confirm::Answer { handle: handle.to_string(), accepted: params["confirmation"]["accepted"] == true });
+                if let Some(client_name) = params["clientName"].as_str() {
+                    state.note_mcp_client(client_name);
+                }
                 let caller = router::Caller { session, elicit, answer, ..caller.clone() };
                 pending.push(async move {
                     let result = Abortable::new(router::call_tool_as(state, &caller, &name, arguments), registration).await;

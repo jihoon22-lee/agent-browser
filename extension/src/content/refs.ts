@@ -1,4 +1,4 @@
-import { accessibleName, composedParent, roleOf, type NameCache } from "./dom";
+import { accessibleName, composedParent, isInteractive, isRendered, roleOf, walkDeep, type NameCache } from "./dom";
 import { ProtocolError } from "../protocol/errors";
 import { recordRoot, observeRecord, recordObservation, type RecordObservation } from './record-context';
 
@@ -15,7 +15,7 @@ type RefScope = 'record' | 'target' | 'dispatch';
 const formOf = (el: Element) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el instanceof HTMLButtonElement ? el.form : null;
 
 export class RefTable {
-  private els: { node: WeakRef<Element>; parent: WeakRef<Node> | null; form: WeakRef<HTMLFormElement> | null; identity: string; ownIdentity: string; record: WeakRef<Element> | null; recordIdentity: string; keyedIdentity: string; recordKey: string; shown?: boolean }[] = [];
+  private els: { node: WeakRef<Element>; parent: WeakRef<Node> | null; form: WeakRef<HTMLFormElement> | null; identity: string; ownIdentity: string; role: string; name: string; record: WeakRef<Element> | null; recordIdentity: string; keyedIdentity: string; recordKey: string; shown?: boolean }[] = [];
   // Identity, not array position, protects recycled list rows. Editable values are
   // deliberately excluded so fill/select do not invalidate their own controls.
   private identity(el: Element, names?: NameCache, own = false): string {
@@ -53,8 +53,12 @@ export class RefTable {
   add(el: Element, records = new Map<Element,RecordObservation>(), names?: NameCache, root = recordRoot(el)): string {
     const form = formOf(el);
     const observation = root ? recordObservation(root,records) : undefined;
-    this.els.push({ node: new WeakRef(el), parent: el.parentNode ? new WeakRef(el.parentNode) : null, form: form ? new WeakRef(form) : null, identity: this.identity(el,names), ownIdentity: this.identity(el,names,true), record: root ? new WeakRef(root) : null, recordIdentity: observation?.identity ?? '', keyedIdentity: observation?.keyedIdentity ?? '', recordKey: recordKey(root) });
+    this.els.push({ node: new WeakRef(el), parent: el.parentNode ? new WeakRef(el.parentNode) : null, form: form ? new WeakRef(form) : null, identity: this.identity(el,names), ownIdentity: this.identity(el,names,true), role: roleOf(el), name: accessibleName(el, true, Infinity, names), record: root ? new WeakRef(root) : null, recordIdentity: observation?.identity ?? '', keyedIdentity: observation?.keyedIdentity ?? '', recordKey: recordKey(root) });
     return `s${snapshotToken(this.snapshotId)}f${this.frameId}e${this.offset + this.els.length}`;
+  }
+  descriptor(index: number): { role: string; name: string } | undefined {
+    const entry = this.els[index - 1 - this.offset];
+    return entry ? { role: entry.role, name: entry.name } : undefined;
   }
   /** Binds a ref that has no record of its own to the ancestor its snapshot `context` was read from.
    * Very large ancestors are left unbound: their text changes for reasons unrelated to the control. */
@@ -226,4 +230,32 @@ export function resolveRef(ref: string, allowDetached = false, scope: RefScope =
     throw new ProtocolError("STALE_ELEMENT", `Element ref ${ref} is no longer in the page. Take a new browser_snapshot.`, "never", { ref });
   }
   return el;
+}
+
+/** Read-only tools (extract, wait) may safely rebind a disconnected node in the same document
+ * ONLY when there is a single unique rendered control/table matching its exact (role, name).
+ * Write tools must NEVER call this. */
+export function resolveRefForRead(ref: string): Element {
+  try {
+    return resolveRef(ref);
+  } catch (err) {
+    if (!(err instanceof ProtocolError) || err.code !== "STALE_ELEMENT") throw err;
+    const p = RefTable.parse(ref);
+    if (!p) throw err;
+    const t = findTable(p.snapshotId, p.frameId);
+    const desc = t?.descriptor(p.index);
+    if (!desc || !desc.name) throw err;
+    const matches: Element[] = [];
+    const checkLayout = document.documentElement.getClientRects().length > 0;
+    walkDeep(document, (el) => {
+      if (matches.length > 1) return;
+      const isTable = el.tagName === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]'));
+      if (!isTable && !isInteractive(el)) return;
+      if (roleOf(el) !== desc.role) return;
+      if (!isRendered(el, { checkLayout })) return;
+      if (accessibleName(el, true, Infinity) === desc.name) matches.push(el);
+    });
+    if (matches.length === 1) return matches[0]!;
+    throw err;
+  }
 }

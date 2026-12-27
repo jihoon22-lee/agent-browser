@@ -24,7 +24,7 @@ test('live CLI refuses mixed actor builds and preserves actor metadata when only
   t.after(() => rm(root, { recursive: true, force: true }));
   const agent = join(root, 'tests/agent'), results = join(agent, 'results');
   await mkdir(join(results, 'live'), { recursive: true });
-  for (const item of ['live', 'tasks', 'runner-lib.mjs', 'runner-v2.mjs', 'suite-lib.mjs', '../fixtures/bench-data.mjs']) {
+  for (const item of ['live', 'tasks', 'workplace-bench', 'runner-lib.mjs', 'runner-v2.mjs', 'suite-lib.mjs', '../fixtures/bench-data.mjs']) {
     await cp(join('tests/agent', item), join(agent, item), { recursive: true });
   }
   const set = join(results, 'live/tasks.json');

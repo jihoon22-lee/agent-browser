@@ -1532,10 +1532,12 @@ pub(super) async fn unobserved_follow_up(
 ) -> Result<(Value, super::operation::Operation), RpcError> {
     // A smaller text budget: the elements are what the next action needs. settleMs lets a
     // link click finish committing the next document before it is read.
+    // Collapse huge repetitive nav/footer link clusters (>=12 links) to save model tokens.
     let mut params = serde_json::Map::from_iter([
         ("maxChars".into(), json!(1500)),
         ("settleMs".into(), json!(6000)),
         ("maxElements".into(), json!(FOLLOW_UP_MAX_ELEMENTS)),
+        ("collapseNav".into(), json!(true)),
     ]);
     if let Some(offset) = element_offset {
         params.insert("elementOffset".into(), json!(offset));

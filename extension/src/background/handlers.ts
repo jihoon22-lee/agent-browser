@@ -14,7 +14,7 @@ import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptib
 import { readBookmarks } from './bookmarks';
 import { trackCreatedTabs } from './tab-routing';
 import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol/conditions';
-import { readSnapshot } from './snapshot-handler';
+import { readSnapshot, type LastSnapshotCache } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
 const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
@@ -117,8 +117,8 @@ function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
     return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
 }
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>},webmcp?:()=>boolean,confirmHighRisk?:()=>boolean) {
-    const frames = frameRouter(api, store), running = new Map<string, Running>();
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>;supplementAx?(tabId:number,existingElements:Array<{role?:string;name?:string}>):Promise<unknown[]>},webmcp?:()=>boolean,confirmHighRisk?:()=>boolean) {
+    const frames = frameRouter(api, store), running = new Map<string, Running>(), lastSnapshots: LastSnapshotCache = new Map();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
     const onPage = <T>(run: Running, work: () => Promise<T>, write = false, ms = PAGE_REPLY_MS, extend?: () => boolean): Promise<T> => {
@@ -212,7 +212,13 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // While an advanced modal dialog is tracked on this tab, keep the underlying work alive
             // so the debugger stays attached until browser_dialog responds.
             const extendForDialog = WRITE.has(run.req.method) && advanced ? () => !!advanced.pending(tabId) : undefined;
-            const work=()=>onPage(run, () => api.sendToFrame(tabId, frame, { kind: 'cmd', method, params: { ...params, requestId: run.req.id } }), WRITE.has(run.req.method), own + PAGE_REPLY_MS, extendForDialog);
+            // Full top-frame snapshots on freshly mutated 10k-row pages can face a ~10-12s browser
+            // compositor stall on Windows before the renderer answers IPC; use the Bridge's full
+            // replyWithinMs budget (minus read margin) when available.
+            const replyLimit = method === "snapshot" && frame.frameId === 0 && run.replyBy !== undefined
+                ? Math.max(own + PAGE_REPLY_MS, run.replyBy - Date.now())
+                : own + PAGE_REPLY_MS;
+            const work=()=>onPage(run, () => api.sendToFrame(tabId, frame, { kind: 'cmd', method, params: { ...params, requestId: run.req.id } }), WRITE.has(run.req.method), replyLimit, extendForDialog);
             if (method === "snapshot") {
                 // A fresh worker does not assume a receiver. If a known receiver
                 // vanished, retry only this undelivered, document-bound read.
@@ -369,16 +375,39 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             : (dispatchedAt !== undefined && !verified?.trusted
                 ? Math.min(500, Math.max(0, Date.now() - dispatchedAt)) : 0);
         const deadline = Date.now() + LATE_NAVIGATION_MS - overlap;
-        while (!signal.aborted) {
-            const tab = await api.tabsGet(tabId).catch(() => undefined);
-            if (!tab) return result;
-            if (tab.pendingUrl || tab.url !== startUrl) return { ...result, verified: { ...verified, urlChanged: true, navigated: true, lateNavigation: true } };
-            // The action already ran: a cancel during this watch ends the watch, not the result.
-            const left = deadline - Date.now();
-            if (left <= 0) break;
-            try { await interruptible(new Promise(r => setTimeout(r, Math.min(left, 100))), signal); } catch { return result; }
+        let wake: (() => void) | undefined;
+        let sawUpdate = false;
+        const off = api.onTabUpdated((id, change, updated) => {
+            if (id !== tabId) return;
+            if (change.url || change.status === 'loading' || updated?.pendingUrl || (updated?.url && updated.url !== startUrl)) {
+                sawUpdate = true;
+                const fn = wake; wake = undefined; fn?.();
+            }
+        });
+        try {
+            while (!signal.aborted) {
+                const tab = await api.tabsGet(tabId).catch(() => undefined);
+                if (!tab) return result;
+                if (tab.pendingUrl || tab.url !== startUrl) return { ...result, verified: { ...verified, urlChanged: true, navigated: true, lateNavigation: true } };
+                if (sawUpdate) sawUpdate = false;
+                // The action already ran: a cancel during this watch ends the watch, not the result.
+                const left = deadline - Date.now();
+                if (left <= 0) break;
+                try {
+                    await interruptible(new Promise<void>(resolve => {
+                        let timer: ReturnType<typeof setTimeout> | undefined;
+                        const done = () => { if (timer !== undefined) { clearTimeout(timer); timer = undefined; } if (wake === done) wake = undefined; resolve(); };
+                        wake = done;
+                        if (sawUpdate) { done(); return; }
+                        timer = setTimeout(done, Math.min(left, 100));
+                    }), signal);
+                } catch { return result; }
+            }
+            return result;
+        } finally {
+            wake = undefined;
+            off();
         }
-        return result;
     }
     async function requireSnapshot(p:Record<string,unknown>, tabId?:number, documentId?:string) {
         if (!(await store.hasSnapshot(String(p.operationId),tabId,documentId)))
@@ -386,7 +415,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
     }
     async function dispatch(run: Running, snapshotAttempt = 0, snapshotDeadline = Date.now()+2000): Promise<unknown> {
         const { req, controller } = run, p = req.params, signal = controller.signal;
-        await check(req, signal);
+        if (snapshotAttempt > 0) await check(req, signal);
         const expected = p.waitFor == null ? undefined : pageConditions(p.waitFor);
         if(expected && !['browser.click','browser.press'].includes(req.method))
             throw new ProtocolError('INVALID_PARAMS','waitFor is for click/press.');
@@ -567,6 +596,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 sendFrameSnapshot: (id, frame, params) => send(id, frame, 'snapshot', params, run),
                 asError, unanswered, errorPage,
                 retry: (nextAttempt, deadline) => dispatch(run, nextAttempt, deadline),
+                lastSnapshots,
+                supplementAx: debugReads?.supplementAx,
             }, tab, tabId, req, signal, snapshotAttempt, snapshotDeadline);
         }
         if (req.method === 'browser.navigate') {

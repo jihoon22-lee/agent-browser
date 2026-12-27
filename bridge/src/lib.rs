@@ -37,51 +37,120 @@ struct Tee {
     file: Option<std::sync::Arc<std::sync::Mutex<BoundedLog>>>,
 }
 
-/// A log file that never grows past its limit while the process runs. The resident Bridge stays up for
-/// weeks; checking the size only at startup let serve.log grow without bound. Each event is one write,
-/// so the file is emptied between lines, never inside one.
+/// A log file that rotates across bounded generations (`serve.log` -> `.1` -> `.2`) while the
+/// process runs so long-lived Bridges keep recent diagnostics without unbounded disk growth.
 struct BoundedLog {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
     path: std::path::PathBuf,
     written: u64,
     limit: u64,
+    generations: usize,
 }
 impl BoundedLog {
     fn open(path: &std::path::Path, limit: u64) -> std::io::Result<Self> {
+        Self::open_with_generations(path, limit, 3)
+    }
+    fn open_with_generations(
+        path: &std::path::Path,
+        limit: u64,
+        generations: usize,
+    ) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)?;
         let written = file.metadata()?.len();
         Ok(Self {
-            file,
+            file: Some(file),
             path: path.to_path_buf(),
             written,
             limit,
+            generations: generations.max(1),
         })
+    }
+    fn generation_path(&self, index: usize) -> std::path::PathBuf {
+        let mut os = self.path.as_os_str().to_os_string();
+        os.push(format!(".{index}"));
+        std::path::PathBuf::from(os)
+    }
+    fn rotate(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(mut f) = self.file.take() {
+            let _ = f.flush();
+        }
+        let mut rotated = false;
+        if self.generations > 1 {
+            let oldest = self.generation_path(self.generations - 1);
+            let _ = std::fs::remove_file(&oldest);
+            for generation in (1..self.generations - 1).rev() {
+                let src = self.generation_path(generation);
+                let dst = self.generation_path(generation + 1);
+                if src.exists() {
+                    let _ = std::fs::rename(&src, &dst);
+                }
+            }
+            if std::fs::rename(&self.path, self.generation_path(1)).is_ok() {
+                rotated = true;
+            }
+        }
+        if rotated {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)?;
+            self.file = Some(file);
+            self.written = 0;
+            return Ok(());
+        }
+        // Fallback when another process on Windows holds the active log open (preventing rename):
+        // empty through a second write handle so logging continues without losing future lines.
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        self.file = Some(file);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|f| f.set_len(0))
+        {
+            Ok(()) => {
+                if let Some(f) = self.file.as_mut() {
+                    f.write_all(b"log truncated\n")?;
+                }
+                self.written = 14;
+                Ok(())
+            }
+            Err(_) if self.written < self.limit.saturating_mul(2) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
     fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         if self.written + line.len() as u64 > self.limit {
-            // On Windows an append handle has no right to truncate (os error 5): empty the file through
-            // a second handle. If a viewer transiently locks the file, keep logging up to a hard cap
-            // instead of dropping every future line forever.
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .open(&self.path)
-                .and_then(|f| f.set_len(0))
-            {
-                Ok(()) => {
-                    self.file.write_all(b"log truncated\n")?;
-                    self.written = 14;
-                }
-                Err(_) if self.written < self.limit.saturating_mul(2) => {}
-                Err(err) => return Err(err),
-            }
+            self.rotate()?;
         }
-        self.file.write_all(line)?;
-        self.written += line.len() as u64;
+        if self.file.is_none() {
+            self.file = Some(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)?,
+            );
+        }
+        if let Some(f) = self.file.as_mut() {
+            f.write_all(line)?;
+            self.written += line.len() as u64;
+        }
         Ok(())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(f) = self.file.as_mut() {
+            f.flush()
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -97,13 +166,105 @@ impl std::io::Write for Tee {
     fn flush(&mut self) -> std::io::Result<()> {
         if let Some(file) = &self.file {
             let mut guard = file.lock_or_recover();
-            let _ = guard.file.flush();
+            let _ = guard.flush();
         }
         std::io::stderr().flush()
     }
 }
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_PANIC_LOG_BYTES: u64 = 1024 * 1024;
+
+/// Redacts hex tokens, bearer credentials and secret key=value assignments before persisting crash notes.
+pub fn mask_sensitive_log_text(input: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut prev_sensitive_key = false;
+    for part in input.split_whitespace() {
+        let lower = part.to_ascii_lowercase();
+        if prev_sensitive_key {
+            tokens.push("[REDACTED]".into());
+            prev_sensitive_key = false;
+            continue;
+        }
+        if lower == "bearer" || lower == "basic" {
+            tokens.push(part.to_string());
+            prev_sensitive_key = true;
+            continue;
+        }
+        if let Some(eq_idx) = part.find('=').or_else(|| part.find(':')) {
+            let key = part[..eq_idx].to_ascii_lowercase();
+            let is_secret_key = [
+                "token",
+                "password",
+                "passwd",
+                "secret",
+                "cookie",
+                "authorization",
+                "api_key",
+                "apikey",
+                "api-key",
+            ]
+            .iter()
+            .any(|k| key.contains(k));
+            if is_secret_key && eq_idx + 1 < part.len() {
+                let sep = &part[eq_idx..eq_idx + 1];
+                tokens.push(format!("{}{}[REDACTED]", &part[..eq_idx], sep));
+                continue;
+            }
+        }
+        let hex_only = part.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if hex_only.len() >= 32 && hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
+            tokens.push("[REDACTED_HEX]".into());
+            continue;
+        }
+        tokens.push(part.to_string());
+    }
+    tokens.join(" ")
+}
+
+/// Appends one masked panic summary line to `<log_dir>/panic.log` (bounded at 1 MiB, 2 generations).
+pub fn write_panic_record(log_dir: &std::path::Path, thread: &str, location: &str, message: &str) {
+    if std::fs::create_dir_all(log_dir).is_err() {
+        return;
+    }
+    let path = log_dir.join("panic.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let masked = mask_sensitive_log_text(message);
+    let line = format!(
+        "ts={ts} thread={thread} location={location} message={}\n",
+        masked.replace(['\r', '\n'], " ")
+    );
+    if let Ok(mut log) = BoundedLog::open_with_generations(&path, MAX_PANIC_LOG_BYTES, 2) {
+        let _ = log.write_line(line.as_bytes());
+        let _ = log.flush();
+    }
+}
+
+/// Installs a panic hook that writes masked panic summaries to `<log_dir>/panic.log`.
+pub fn install_panic_hook(log_dir: std::path::PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".into());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".into()
+        };
+        write_panic_record(&log_dir, &thread, &location, &payload);
+        previous(info);
+    }));
+}
 
 /// `log_file` is used by `serve`, which runs detached with no usable stderr.
 /// In `mcp` mode stdout belongs to the MCP transport, so logs never go there.
@@ -281,34 +442,70 @@ pub fn run_start(port: Option<u16>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod log_tests {
-    use super::BoundedLog;
+    use super::{BoundedLog, mask_sensitive_log_text, write_panic_record};
     #[test]
-    fn the_log_stays_within_its_limit_and_keeps_whole_lines() {
-        let directory = std::env::temp_dir().join(format!("ab-log-{}", std::process::id()));
+    fn rotates_across_three_generations_within_cap() {
+        let directory = std::env::temp_dir().join(format!(
+            "ab-log-rot-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("serve.log");
         let line = format!("{}\n", "x".repeat(199));
         let mut log = BoundedLog::open(&path, 1024).unwrap();
-        for _ in 0..20 {
+        for _ in 0..24 {
             log.write_line(line.as_bytes()).unwrap();
         }
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.len() as u64 <= 1024 + line.len() as u64,
-            "log grew to {}",
-            text.len()
-        );
-        assert_eq!(text.lines().next(), Some("log truncated"));
-        assert!(
-            text.lines().skip(1).all(|kept| kept.len() == 199),
-            "a line was cut"
-        );
-        // An existing file that is already over the limit is emptied by the next line.
+        log.flush().unwrap();
+        let gen1 = directory.join("serve.log.1");
+        let gen2 = directory.join("serve.log.2");
+        let gen3 = directory.join("serve.log.3");
+        assert!(path.exists() && gen1.exists() && gen2.exists());
+        assert!(!gen3.exists(), "must never exceed 3 generations");
+        let total: u64 = [&path, &gen1, &gen2]
+            .iter()
+            .map(|p| std::fs::metadata(p).unwrap().len())
+            .sum();
+        assert!(total <= 3 * 1024, "total bytes {total} exceeded 3x limit");
+        for file in [&path, &gen1, &gen2] {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(
+                text.lines().all(|kept| kept.len() == 199),
+                "a line was cut in {}",
+                file.display()
+            );
+        }
+        // An existing file already over the limit rotates cleanly on the next line.
         drop(log);
         std::fs::write(&path, "y".repeat(4096)).unwrap();
         let mut log = BoundedLog::open(&path, 1024).unwrap();
         log.write_line(line.as_bytes()).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() < 1024);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn panic_record_masks_tokens_and_secrets() {
+        let directory = std::env::temp_dir().join(format!(
+            "ab-panic-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let raw = format!(
+            "boom token={token} Authorization: Bearer mySecretJwt123 password=topsecret {token}"
+        );
+        let masked = mask_sensitive_log_text(&raw);
+        assert!(!masked.contains(token));
+        assert!(!masked.contains("mySecretJwt123"));
+        assert!(!masked.contains("topsecret"));
+        write_panic_record(&directory, "worker", "src/lib.rs:10:1", &raw);
+        let text = std::fs::read_to_string(directory.join("panic.log")).unwrap();
+        assert!(text.contains("thread=worker"));
+        assert!(text.contains("src/lib.rs:10:1"));
+        assert!(!text.contains(token));
+        assert!(!text.contains("topsecret"));
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

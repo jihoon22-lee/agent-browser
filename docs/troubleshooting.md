@@ -37,6 +37,7 @@
 |---|---|
 | `WSL_START_PENDING` | 시작 소유 기록이 아직 확정되지 않았습니다. 반복 시작보다 현재 실행의 상태를 먼저 확인합니다. |
 | `WSL_PROBE_TIMEOUT` | 지정 배포판의 상태 확인이 제한시간 내에 끝나지 않았습니다. 실행 중인지 여부는 확정하지 않습니다. |
+| `WSL_VSOCK_TRANSIENT` | WSL2 vsock 전송이 일시적으로 응답하지 않아 읽기 전용 프로브를 지수 백오프(200→600→1,200ms)로 자동 재시도했습니다. 반복 발생하면 `doctor --json`의 카운터와 WSL 상태를 확인합니다(쓰기 명령·프로세스 시작은 자동 재시도하지 않음). |
 | `WSL_LAUNCH_UNAVAILABLE`, `WSL_CONTROL_FAILED` | Windows에서 지정 배포판·사용자로 명령을 실행하지 못했습니다. 배포판·사용자 설정을 확인합니다. |
 | `WSL_OWNER_FILE_MISSING`, `WSL_OWNER_FILE_UNREADABLE`, `WSL_DATA_ACCESS_DENIED` | 선택한 WSL 사용자에게 설치 데이터의 Windows 마운트 경로가 보이고 읽기·쓰기가 가능한지 확인합니다. |
 | `WSL_OWNER_RECORD_INVALID`, `WSL_OWNER_NONCE_MISMATCH` | 실행 소유 기록을 확인할 수 없습니다. `runtime.json`이나 소유 기록을 임의 삭제하지 않습니다. |
@@ -94,7 +95,8 @@ Windows 자체가 파일 쓰기를 거부하면 해당 작업의 오류가 표�
 | 확장 아이콘이 없음 | Chrome 확장 프로그램 메뉴에서 AgentBrowser를 고정합니다. `chrome://extensions`에서 설치·사용 상태도 확인합니다. |
 | 확장을 로드할 수 없음 | ZIP 전체를 압축 해제하고 설치를 마친 뒤, 설치 폴더의 `extension`을 선택했는지 확인합니다. `manifest.json`이 그 폴더 바로 아래 있어야 합니다. |
 | 업데이트 후 확장이 비활성화됨 | 압축해제된 확장 프로그램은 Chrome의 개발자 모드가 필요합니다. 조직에서 허용하는 경우 `chrome://extensions`에서 개발자 모드와 AgentBrowser의 사용 상태를 확인하고, 설치 폴더의 확장을 새로고침합니다. |
-| 업데이트했는데 이전 화면이 표시됨 | `chrome://extensions`에서 AgentBrowser를 새로고침한 뒤 패널을 다시 엽니다. 진행 중인 작업은 먼저 중단합니다. |
+| 업데이트했는데 이전 화면이 표시되거나 버전 불일치 배너가 보임 | `chrome://extensions`(Edge는 `edge://extensions`)에서 AgentBrowser를 새로고침한 뒤 패널을 다시 엽니다. 진행 중인 작업은 먼저 중단합니다. 버전 어긋남 배너가 표시된 동안에도 기본 브라우저 제어는 유지됩니다. |
+| Bridge 비정상 종료가 의심됨 | `data/logs/serve.log`(3세대 회전: `serve.log`, `.1`, `.2`, 최대 15 MB)와 마스킹된 `data/logs/panic.log`를 `doctor --json` 또는 `diagnose.cmd`로 확인합니다. |
 | 다른 Chrome 프로필에 설치됨 | 실제 작업할 Chrome 프로필에서 확장을 로드합니다. 여러 프로필이 연결되어 있으면 패널의 **브라우저 → 이 브라우저 사용** 선택도 확인합니다. |
 | 개발자 모드·로컬 확장 로드가 차단됨 | 조직 정책을 확인합니다. AgentBrowser에서 정책을 우회하지 않으며 담당자에게 승인된 배포 방식을 확인해야 합니다. |
 

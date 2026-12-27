@@ -1,14 +1,14 @@
 // Pure aggregation for run-suite.mjs and compare-suites.mjs. Nothing here reads or keeps a model or provider name.
 import { parseArgs } from 'node:util';
 import { basename, dirname } from 'node:path';
-import { TASK_IDS, getTask } from './tasks/index.mjs';
+import { TASK_IDS, WORKPLACE_TASK_IDS, getTask } from './tasks/index.mjs';
 
 export const METRICS = ['modelSteps', 'bridgeCalls', 'executeCalls', 'tokens', 'cacheRead', 'elapsedSec'];
 
 export function parseSuiteArgs(argv) {
   const { values } = parseArgs({ args: argv, options: { tasks: { type: 'string', default: 'all' }, runs: { type: 'string', default: '1' }, parallel: { type: 'string', default: '1' }, label: { type: 'string' } } });
   if (!values.label || !/^[A-Za-z0-9_.-]{1,40}$/.test(values.label) || values.label.startsWith('.')) throw new Error('--label <name> is required: letters, digits, _ . - only');
-  const tasks = values.tasks === 'all' ? [...TASK_IDS] : values.tasks.split(',').map(id => getTask(id.trim()).id);
+  const tasks = values.tasks === 'all' ? [...TASK_IDS] : values.tasks === 'workplace' ? [...WORKPLACE_TASK_IDS] : values.tasks.split(',').map(id => getTask(id.trim()).id);
   const runs = Number(values.runs), parallel = Number(values.parallel);
   if (!Number.isInteger(runs) || runs < 1 || runs > 20) throw new Error('--runs must be 1..20');
   if (!Number.isInteger(parallel) || parallel < 1 || parallel > 6) throw new Error('--parallel must be 1..6');

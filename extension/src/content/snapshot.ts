@@ -1,16 +1,18 @@
 import { ariaChecked, checkableRole, optionLabel } from "./choices";
-import { accessibleName, composedClosest, composedParent, createStyleCache, deepActiveElement, isInteractive, isPointerTarget, isRendered, rangeBounds, roleOf, walkDeep, type NameCache } from "./dom";
+import { accessibleName, composedClosest, composedParent, createPointerMatcher, createStyleCache, deepActiveElement, isInteractive, isRendered, rangeBounds, roleOf, walkDeep, walkDeepAsync, type NameCache } from "./dom";
 import { baselineOf, refResolves, registerTable, RefTable, tableOfRef, type BaselineEntry } from "./refs";
 import { clipText, safeRange, safeSlice } from "./text";
 import { recordRoot, recordObservation, type RecordObservation } from './record-context';
 
+export type SnapshotScope = "auto" | "viewport" | "dialog" | "landmark" | "full";
+export type CollapsedSection = { role: string; name: string; count: number };
 export type SnapElement = { ref: string; role: string; name: string; tag: string; value?: string; min?: string; max?: string; step?: string; checked?: boolean; disabled?: boolean; options?: string[]; href?: string; opensNewTab?: boolean; inShadow?: boolean; state?: string[]; context?: string; change?: "added" | "changed" };
 export type TextSlice = { content: string; totalChars: number; offset: number; returnedChars: number; truncated: boolean; nextOffset: number | null };
 /** What changed since an earlier snapshot of this document. Counts cover the whole frame; `removed`
  * names up to 20 removed elements that snapshot listed, by the ref the model holds. */
 export type FrameDiff = { since: number; added: number; changed: number; unchanged: number; removed: Array<{ ref: string; role: string; name: string }>; removedTotal: number };
 /** `carried` (for the extension, not the model) names the earlier snapshots whose refs a diff reported as still valid. */
-export type FrameSnapshot = { frameId: number; url: string; title: string; text: TextSlice; elements: SnapElement[]; elementsTruncated: boolean; elementsTotal: number; elementsOffset: number; elementsNextOffset: number | null; limits: string[]; query?: string; diff?: FrameDiff; carried?: number[] };
+export type FrameSnapshot = { frameId: number; url: string; title: string; text: TextSlice; elements: SnapElement[]; elementsTruncated: boolean; elementsTotal: number; elementsOffset: number; elementsNextOffset: number | null; limits: string[]; query?: string; diff?: FrameDiff; carried?: number[]; scope?: SnapshotScope; scopeHint?: string; collapsedSections?: CollapsedSection[] };
 
 /** Lines added or removed between two page texts, as "+ line" and "- line". Lines both texts share
  * are left out, even if they moved: the result is bounded by what changed, not by the page. */
@@ -226,49 +228,191 @@ function aroundMatch(line: string, query: string): string {
   return `${start > 0 ? "…" : ""}${safeSlice(collapsed, start, start + 298)}${start + 298 < collapsed.length ? "…" : ""}`;
 }
 
-/** Discover controls and shadow hosts together. On ordinary pages the text
- * pass then needs only body.innerText, without another full document walk. */
-function snapshotControls(checkLayout: boolean, limits: Set<string>) {
+const MODAL_SELECTOR = 'dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]';
+const COLLAPSE_LANDMARKS = 'nav, footer, [role="navigation"], [role="contentinfo"]';
+const COLLAPSE_MIN_LINKS = 12;
+const LARGE_DOM_CONTROLS = 400;
+const AUTO_VIEWPORT_CONTROLS = 1_200;
+const STREAM_TEXT_BREAK_LINE = new Set(["DIV", "P", "TR", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "BR", "SECTION", "ARTICLE", "HEADER", "FOOTER", "BLOCKQUOTE", "PRE", "DT", "DD"]);
+const STREAM_TEXT_BREAK_SPACE = new Set(["TD", "TH"]);
+const STREAM_TEXT_SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+
+function findActiveDialog(doc: Document, checkLayout: boolean): Element | null {
+  const list = Array.from(doc.querySelectorAll(MODAL_SELECTOR));
+  for (let i = list.length - 1; i >= 0; i--) {
+    const el = list[i]!;
+    if (isRendered(el, { checkLayout })) return el;
+  }
+  return null;
+}
+
+function inViewportBand(el: Element): boolean {
+  const vh = typeof window !== "undefined" && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 900;
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0 && r.top === 0 && r.bottom === 0) return true;
+  return r.bottom >= -vh && r.top <= vh * 2;
+}
+
+function collectCollapsedNavs(root: Document | Element, active: Element | null, checkLayout: boolean): { skipped: Set<Element>; sections: CollapsedSection[] } {
+  const skipped = new Set<Element>();
+  const sections: CollapsedSection[] = [];
+  const doc = root instanceof Document ? root : root.ownerDocument;
+  const scope = root instanceof Document ? root.body : root;
+  if (!scope) return { skipped, sections };
+  const candidates = Array.from(scope.querySelectorAll(COLLAPSE_LANDMARKS));
+  for (const el of candidates) {
+    if (el.matches(MODAL_SELECTOR) || el.querySelector(MODAL_SELECTOR)) continue;
+    if (active && el.contains(active)) continue;
+    // Skip nested landmarks inside an already collapsed container.
+    let nested = false;
+    for (const parent of skipped) if (parent.contains(el)) { nested = true; break; }
+    if (nested) continue;
+    const links = el.querySelectorAll("a[href], [role='link']").length;
+    if (links < COLLAPSE_MIN_LINKS) continue;
+    if (checkLayout && !isRendered(el, { checkLayout })) continue;
+    const roleAttr = el.getAttribute("role");
+    const role = roleAttr || (el.tagName === "FOOTER" ? "contentinfo" : "navigation");
+    const name = clipText(accessibleName(el, false, 60) || (role === "contentinfo" ? "footer" : "navigation"), 60);
+    skipped.add(el);
+    sections.push({ role, name, count: links });
+  }
+  void doc;
+  return { skipped, sections };
+}
+
+/** Non-reflowing visible text walker used for large light-DOM pages and scoped snapshots so
+ * `body.innerText` never triggers a multi-second synchronous layout pass on 5k-10k rows. */
+function readTextNonReflow(
+  root: Element,
+  hiddenSubtrees: Set<Element>,
+  maxCharsLimit: number,
+  viewportOnly = false,
+): { text: string; truncated: boolean } {
+  const doc = root.ownerDocument;
+  const chunks: string[] = [];
+  let length = 0;
+  let truncated = false;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as Element;
+      if (STREAM_TEXT_SKIP.has(el.tagName) || (el as HTMLElement).hidden || hiddenSubtrees.has(el)
+        || (viewportOnly && !inViewportBand(el))) {
+        node = walker.nextSibling();
+        while (!node && walker.parentNode() && walker.currentNode !== root) node = walker.nextSibling();
+        continue;
+      }
+      if (STREAM_TEXT_BREAK_LINE.has(el.tagName) && length > 0 && chunks[chunks.length - 1] !== "\n") {
+        chunks.push("\n");
+        length++;
+      } else if (STREAM_TEXT_BREAK_SPACE.has(el.tagName) && length > 0) {
+        chunks.push(" ");
+        length++;
+      }
+    } else {
+      const raw = (node.nodeValue ?? "").replace(/\s+/g, " ");
+      if (raw.trim()) {
+        chunks.push(raw);
+        length += raw.length;
+        if (length >= maxCharsLimit) {
+          truncated = true;
+          break;
+        }
+      }
+    }
+    node = walker.nextNode();
+  }
+  const text = chunks.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { text, truncated };
+}
+
+function makeControlCollector(checkLayout: boolean, limits: Set<string>, skippedLandmarks: Set<Element>, viewportOnly: boolean) {
   const styleCache = createStyleCache();
+  const pointerMatches = createPointerMatcher(document, styleCache);
   const visibility = { checkVisibilityCSS: true };
+  const hiddenSubtrees = new Set<Element>(skippedLandmarks);
   const controls: { el: Element; pointer: boolean; inShadow: boolean }[] = [];
   let encounteredShadow = false;
-  // A style read for pruning is needed by the immediately following
-  // pointer check. Retain only the current row while traversing a large list.
+  let outsideViewport = 0;
   let currentStyle: CSSStyleDeclaration | undefined;
   const skipSubtree = (el: Element) => {
     currentStyle = undefined;
-    if ((el as HTMLElement).hidden) return true;
+    if (skippedLandmarks.has(el)) return true;
+    if ((el as HTMLElement).hidden) { hiddenSubtrees.add(el); return true; }
     // Leaf visibility is checked at the point of use. A leaf has no subtree to prune.
     if (!el.firstElementChild && !el.shadowRoot) {
       const tag = el.tagName;
       if (tag !== "CANVAS" && tag !== "EMBED" && tag !== "OBJECT") return false;
     }
     currentStyle = getComputedStyle(el);
-    return currentStyle.display === "none";
+    if (currentStyle.display === "none") { hiddenSubtrees.add(el); return true; }
+    return false;
   };
-  walkDeep(document, (el, inShadow) => {
+  const visit = (el: Element, inShadow: boolean) => {
     if (!encounteredShadow && el.shadowRoot) encounteredShadow = true;
     const tag = el.tagName;
     if (tag === "CANVAS") limits.add("canvas-content-not-readable");
     if ((tag === "EMBED" || tag === "OBJECT") && /pdf/i.test(el.getAttribute("type") ?? "")) limits.add("embedded-content-not-readable");
     const interactive = isInteractive(el);
     const isTable = !interactive && (tag === "TABLE" || (el.hasAttribute("role") && el.matches('[role="table"],[role="grid"]')));
-    const pointer = !interactive && !isTable && isPointerTarget(el, styleCache, currentStyle);
+    const pointer = !interactive && !isTable && pointerMatches(el, inShadow, currentStyle);
     if (!interactive && !isTable && !pointer) return;
-    // Chrome checks both box generation and CSS visibility in one operation. Avoid
-    // materializing DOMRectLists and retaining styles for every unlisted control.
     const shownInLayout = checkLayout && typeof el.checkVisibility === "function"
       ? el.checkVisibility(visibility)
       : isRendered(el, { checkLayout, cache: styleCache });
     if (!shownInLayout) return;
+    if (viewportOnly && !inViewportBand(el)) { outsideViewport++; return; }
     controls.push({ el, inShadow, pointer });
-  }, false, skipSubtree);
-  return { controls, encounteredShadow };
+  };
+  return { skipSubtree, visit, controls, hiddenSubtrees, hasTextTransform: pointerMatches.hasTextTransform, getEncounteredShadow: () => encounteredShadow, getOutsideViewport: () => outsideViewport };
 }
 
-export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars: number; offset: number; checkLayout: boolean; maxElements?: number; elementOffset?: number; query?: string; since?: number; includeText?: boolean }): FrameSnapshot {
-  // `since` names an earlier snapshot of this frame: only what changed since then is listed.
+export type SnapshotOptions = {
+  snapshotId: number;
+  frameId: number;
+  maxChars: number;
+  offset: number;
+  checkLayout: boolean;
+  maxElements?: number;
+  elementOffset?: number;
+  query?: string;
+  since?: number;
+  includeText?: boolean;
+  scope?: SnapshotScope;
+  collapseNav?: boolean;
+  full?: boolean;
+};
+
+function resolveScope(o: SnapshotOptions): { effectiveScope: SnapshotScope | undefined; root: Document | Element; scopeHint?: string; collapseNav: boolean; viewportOnly: boolean } {
+  const requested = o.full ? "full" : o.scope;
+  const active = deepActiveElement(document);
+  if (requested === "dialog") {
+    const dialog = findActiveDialog(document, o.checkLayout);
+    if (dialog) return { effectiveScope: "dialog", root: dialog, collapseNav: false, viewportOnly: false };
+    return { effectiveScope: "full", root: document, scopeHint: "No open dialog found; returned full page.", collapseNav: Boolean(o.collapseNav), viewportOnly: false };
+  }
+  if (requested === "auto") {
+    const dialog = findActiveDialog(document, o.checkLayout);
+    if (dialog) return { effectiveScope: "dialog", root: dialog, scopeHint: "Active modal dialog prioritized; pass scope='full' for background page.", collapseNav: false, viewportOnly: false };
+    return { effectiveScope: "auto", root: document, collapseNav: true, viewportOnly: false };
+  }
+  if (requested === "viewport") {
+    return { effectiveScope: "viewport", root: document, collapseNav: Boolean(o.collapseNav), viewportOnly: true };
+  }
+  if (requested === "landmark") {
+    return { effectiveScope: "landmark", root: document, collapseNav: true, viewportOnly: false };
+  }
+  void active;
+  return { effectiveScope: requested, root: document, collapseNav: Boolean(o.collapseNav), viewportOnly: false };
+}
+
+function finalizeSnapshot(
+  o: SnapshotOptions,
+  scopeInfo: ReturnType<typeof resolveScope>,
+  collected: { controls: { el: Element; pointer: boolean; inShadow: boolean }[]; encounteredShadow: boolean; hiddenSubtrees: Set<Element>; hasTextTransform: boolean; outsideViewport: number; collapsedSections: CollapsedSection[] },
+  limits: Set<string>,
+): FrameSnapshot {
   const base = typeof o.since === "number" ? baselineOf(o.since, o.frameId) : undefined;
   const query = !base && o.query ? clipText(fold(o.query), 80) : "";
   const compactQuery = query.replace(/\s/g, "");
@@ -278,52 +422,80 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const names: NameCache = new WeakMap();
   const max = Math.max(1, Math.min(o.maxElements ?? 150, 150));
   const offset = Math.max(0, Math.floor(o.elementOffset ?? 0));
-  // Registered when done, so the snapshot it is compared with cannot be evicted while reading.
   const table = new RefTable(o.snapshotId, o.frameId, offset);
   const elements: SnapElement[] = [];
   const nodes: Element[] = [];
   const contexts: string[] = [];
-  const limits = new Set<string>();
   if (typeof o.since === "number" && !base) limits.add("since-unavailable");
   const clip = (value: string, size: number) => {
     if (value.length > size) { limits.add("element-fields-truncated"); return clipText(value, size); }
     return value;
   };
-  const { controls, encounteredShadow } = snapshotControls(o.checkLayout, limits);
+  let { controls } = collected;
+  let { outsideViewport } = collected;
+  let effectiveScope = scopeInfo.effectiveScope;
+  let scopeHint = scopeInfo.scopeHint;
+  if (effectiveScope === "auto" && !query && controls.length > AUTO_VIEWPORT_CONTROLS) {
+    const filtered: typeof controls = [];
+    for (const item of controls) {
+      if (inViewportBand(item.el)) filtered.push(item);
+      else outsideViewport++;
+    }
+    if (filtered.length > 0) {
+      controls = filtered;
+      effectiveScope = "viewport";
+    }
+  }
+  if (effectiveScope === "viewport" && outsideViewport > 0 && !scopeHint) {
+    scopeHint = `${outsideViewport} controls outside viewport were omitted; pass scope='full' or scroll to read more.`;
+  }
+  const { encounteredShadow, hiddenSubtrees, collapsedSections } = collected;
   const skipText = o.includeText === false && !base;
-  const { text: page, hasShadow } = skipText ? { text: "", hasShadow: true } : readPage(document, encounteredShadow);
-  // A nested shadow host can supply a sibling's row label. A Greek sigma's case
-  // also depends on word boundaries added by rendered blocks.
+  const maxTextChars = Math.min(o.maxChars, 20000);
+  const textRoot = scopeInfo.root instanceof Element ? scopeInfo.root : document.body;
+  // Query-miss fast path on large light-DOM pages without CSS text-transform: avoid forcing body.innerText layout when textContent already misses.
+  const canPrefilterQuery = Boolean(query && controls.length >= LARGE_DOM_CONTROLS && !collected.hasTextTransform && !encounteredShadow && !/[ςσ]/.test(compactQuery) && textRoot);
+  const hasSkippedTag = canPrefilterQuery && Boolean(textRoot!.querySelector(`:scope * :is(${SKIP})`));
+  const queryTextContentMiss = canPrefilterQuery && !hasSkippedTag
+    && !(textRoot!.textContent ?? "").toLowerCase().replace(/\s/g, "").includes(compactQuery);
+
+  let page = "";
+  let hasShadow = encounteredShadow;
+  let streamedEarly = false;
+  if (!skipText && textRoot) {
+    if (queryTextContentMiss) {
+      page = "";
+      hasShadow = false;
+    } else if (scopeInfo.root instanceof Element || effectiveScope === "viewport" || (!base && !query && !encounteredShadow && controls.length >= LARGE_DOM_CONTROLS)) {
+      const cap = offset + maxTextChars + 256;
+      const streamed = readTextNonReflow(textRoot, hiddenSubtrees, cap, effectiveScope === "viewport");
+      page = streamed.text;
+      streamedEarly = streamed.truncated;
+      hasShadow = false;
+    } else {
+      const read = readPage(document, encounteredShadow);
+      page = read.text;
+      hasShadow = read.hasShadow;
+    }
+  }
   const prefilter = !hasShadow && !/[ςσ]/.test(compactQuery);
-  // In plain light DOM a row can only add whitespace to its textContent. Test the whole
-  // document once for a miss. Nested exclusions and shadow slots can join unrelated
-  // fragments, so keep their per-row checks. Labels, values and links still match.
-  const searchRows = !query || !prefilter || !document.body
-    || Boolean(document.body.querySelector(`:scope * :is(${SKIP})`))
-    || (document.body.textContent ?? "").toLowerCase().replace(/\s/g, "").includes(compactQuery);
-  // For a plain leaf button there is no other name or value if there
-  // are no labels and neither the DOM nor rendered page contains the query.
-  // Keep both checks: CSS can transform text and a label may live elsewhere.
-  const pageMiss = !!query && prefilter && !skipText && !!page
-    && !page.toLowerCase().replace(/\s/g, "").includes(compactQuery);
+  const searchRows = !query || !prefilter || !textRoot
+    || Boolean(hasSkippedTag || (!canPrefilterQuery && textRoot.querySelector(`:scope * :is(${SKIP})`)))
+    || (!queryTextContentMiss && (textRoot.textContent ?? "").toLowerCase().replace(/\s/g, "").includes(compactQuery));
+  const pageMiss = !!query && prefilter && !skipText && (queryTextContentMiss || (!!page && !page.toLowerCase().replace(/\s/g, "").includes(compactQuery)));
   const skipPlainButtons = o.checkLayout && !searchRows && pageMiss && !document.querySelector("label");
   if (base && base.text === null) limits.add("since-text-unavailable");
-  // A query keeps only the lines that mention it, so a long page costs only what was asked for.
-  // A diff keeps only the lines added or removed since the earlier snapshot.
   const fullText = skipText ? ""
     : base ? (base.text === null ? page : diffLines(base.text, page))
     : pageMiss ? ""
     : query ? page.split("\n").filter(line => fold(line).includes(query)).map(line => aroundMatch(line, query)).join("\n")
     : page;
-  // Null marks counted but unpublished controls. Keep removal metadata only
-  // for refs the model received, without retaining or dereferencing DOM nodes.
   const known = new WeakMap<Element, BaselineEntry | null>();
   const entries = new Set<BaselineEntry>(), shown: BaselineEntry[] = [];
   let visible = 0;
   const seen = new Set<BaselineEntry>(), carried = new Set<string>();
   const counts = { added: 0, changed: 0, unchanged: 0 };
   const focused = deepActiveElement(document);
-  // Check disabled states for fingerprints and output, with its inert/aria-disabled walk done once per ancestor for the whole snapshot.
   const disabledMarks = new Map<Element, boolean>();
   const disabledAbove = (node: Element | null): boolean => {
     if (!node) return false;
@@ -335,8 +507,11 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     return marked;
   };
 
-  const text = sliceText(fullText, o.offset, Math.min(o.maxChars, 20000));
-  // JSON escaping can make a character several times larger on the wire.
+  const text = sliceText(fullText, o.offset, maxTextChars);
+  if (streamedEarly && !text.truncated) {
+    text.truncated = true;
+    text.nextOffset = text.offset + text.returnedChars;
+  }
   let encodedText = JSON.stringify(text);
   while (encodedText.length > MAX_SNAPSHOT_CHARS / 2 || utf8Bytes(encodedText) > MAX_SNAPSHOT_BYTES / 2) {
     Object.assign(text, sliceText(fullText, o.offset, Math.max(1, Math.floor(text.returnedChars * .8))));
@@ -346,11 +521,13 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   const result: FrameSnapshot = {
     frameId: o.frameId, url: clip(location.href, 2048), title: clip(document.title, 256), text,
     elements, elementsTruncated: false, elementsTotal: 0, elementsOffset: offset, elementsNextOffset: null, limits: [],
+    ...(effectiveScope ? { scope: effectiveScope } : {}),
+    ...(scopeHint ? { scopeHint } : {}),
+    ...(collapsedSections.length ? { collapsedSections } : {}),
   };
   let budgetFull = false;
   const header = JSON.stringify(result);
   let usedChars = header.length, usedBytes = utf8Bytes(header);
-  // A PDF or image tab is a viewer around content the DOM does not hold.
   if (document.contentType && !/^text\/|html|xml/i.test(document.contentType)) limits.add("document-content-not-readable");
   controls.forEach(({ el, inShadow, pointer }) => {
     if (++visible < BASELINE_ELEMENTS) known.set(el, null);
@@ -372,7 +549,6 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       if (was === null) limits.add("since-unshown-added");
       counts[change]++;
     }
-    // Match only what a snapshot would show: a password value must not become a search oracle.
     let name: string | undefined;
     if (query) {
       if (skipPlainButtons && !inShadow && el instanceof HTMLButtonElement
@@ -416,9 +592,6 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       if (el.target === "_blank") e.opensNewTab = true;
     }
     if (change) e.change = change;
-    // Reserve space for refs, pagination numbers and limit flags before admitting
-    // another item. The cursor stays on that item when the aggregate budget fills.
-    // Reserve room for the ref (~16 chars) and the separator before admitting another item.
     const encoded = JSON.stringify(e);
     const itemBytes = utf8Bytes(encoded) + 24;
     if (usedChars + encoded.length + 24 > MAX_SNAPSHOT_CHARS - 1024 || usedBytes + itemBytes > MAX_SNAPSHOT_BYTES - 1024) {
@@ -438,11 +611,9 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
     const removed = base.entries.filter(entry => !seen.has(entry));
     result.diff = { since: o.since!, ...counts, removedTotal: removed.length,
       removed: removed.slice(0, REMOVED_LISTED).map(entry => ({ ref: entry.ref, role: entry.role, name: entry.name })) };
-    // Refs reported as still valid stay resolvable while this snapshot is kept.
     for (const ref of carried) { const owner = tableOfRef(ref); if (owner) table.carried.add(owner); }
     if (table.carried.size) result.carried = [...table.carried].map(owner => owner.snapshotId);
   }
-  // Repeated controls ("취소" per row) are indistinguishable without their row or card.
   const key = (e: SnapElement) => `${e.role}\u0000${e.name}`;
   const groups = new Map<string, Element[]>();
   elements.forEach((e, i) => {
@@ -462,7 +633,6 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       const root = contextRoot(nodes[i]!, countsMap);
       if (root) {
         context = contextText(root);
-        // What the model was shown is what the ref means: bind it to the ancestor this context came from.
         if (context && context !== e.name) table.bindContext(e.ref, root, records);
       }
     }
@@ -476,8 +646,6 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       const probe = { ...result, elements: elements.slice(0, mid) };
       if (utf8Bytes(JSON.stringify(probe)) <= MAX_SNAPSHOT_BYTES - 512) lo = mid; else hi = mid - 1;
     }
-    // Guarantee forward pagination progress: when elements exist at this offset, keep at least the first
-    // element (trimming its verbose fields if necessary) so elementsNextOffset is strictly > offset.
     if (lo === 0 && elements.length > 0) {
       const first = elements[0]!;
       delete first.context;
@@ -498,7 +666,6 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
       }
       lo = 1;
     }
-    // Refs cut here were never shown: a later diff must not treat them as known.
     for (let i = lo; i < shown.length; i++) {
       known.set(nodes[i]!, null);
       entries.delete(shown[i]!);
@@ -514,7 +681,42 @@ export function takeSnapshot(o: { snapshotId: number; frameId: number; maxChars:
   result.elementsNextOffset = result.elementsTruncated ? next : null;
   if (!query && !base) table.nextOffset = result.elementsNextOffset;
   result.limits = [...limits];
-  if (visible < BASELINE_ELEMENTS) table.baseline = { known, entries: [...entries], text: !skipText && page.length <= BASELINE_TEXT ? page : null };
+  if (visible < BASELINE_ELEMENTS) table.baseline = { known, entries: [...entries], text: !skipText && !streamedEarly && page.length <= BASELINE_TEXT ? page : null };
   registerTable(table);
   return result;
+}
+
+export function takeSnapshot(o: SnapshotOptions): FrameSnapshot {
+  const limits = new Set<string>();
+  const scopeInfo = resolveScope(o);
+  const active = deepActiveElement(document);
+  const { skipped, sections } = scopeInfo.collapseNav ? collectCollapsedNavs(scopeInfo.root, active, o.checkLayout) : { skipped: new Set<Element>(), sections: [] };
+  const collector = makeControlCollector(o.checkLayout, limits, skipped, scopeInfo.viewportOnly);
+  walkDeep(scopeInfo.root, collector.visit, false, collector.skipSubtree);
+  return finalizeSnapshot(o, scopeInfo, {
+    controls: collector.controls,
+    encounteredShadow: collector.getEncounteredShadow(),
+    hiddenSubtrees: collector.hiddenSubtrees,
+    hasTextTransform: collector.hasTextTransform,
+    outsideViewport: collector.getOutsideViewport(),
+    collapsedSections: sections,
+  }, limits);
+}
+
+/** Cooperative async snapshot for the content script: yields every ~12ms on huge DOMs so Chrome never freezes. */
+export async function takeSnapshotAsync(o: SnapshotOptions, signal?: AbortSignal): Promise<FrameSnapshot> {
+  const limits = new Set<string>();
+  const scopeInfo = resolveScope(o);
+  const active = deepActiveElement(document);
+  const { skipped, sections } = scopeInfo.collapseNav ? collectCollapsedNavs(scopeInfo.root, active, o.checkLayout) : { skipped: new Set<Element>(), sections: [] };
+  const collector = makeControlCollector(o.checkLayout, limits, skipped, scopeInfo.viewportOnly);
+  await walkDeepAsync(scopeInfo.root, collector.visit, false, collector.skipSubtree, { sliceStart: performance.now(), visited: 0, signal });
+  return finalizeSnapshot(o, scopeInfo, {
+    controls: collector.controls,
+    encounteredShadow: collector.getEncounteredShadow(),
+    hiddenSubtrees: collector.hiddenSubtrees,
+    hasTextTransform: collector.hasTextTransform,
+    outsideViewport: collector.getOutsideViewport(),
+    collapsedSections: sections,
+  }, limits);
 }

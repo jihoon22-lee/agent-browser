@@ -5,6 +5,12 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.14.0 실무 웹앱 20과제 · 내구성 · Edge · 자가복구 검증
+
+- **실무 웹앱 20과제 (`tests/fixtures/site/workplace/`, `tests/agent/workplace-bench/`)**: 스티키 헤더 가림, 배너/모달 닫기, ProseMirror/리치 에디터, 한글 IME, 비동기 ARIA combobox, 날짜/시간 입력, 가상 스크롤 표, 열린 Shadow DOM, 동일 출처 iframe 결재, 스테일 ref 재조회, 안정화 대기, 다단계 페이지네이션을 포함하는 20개 합성 과제(`wp-01`~`wp-20`)를 `node tests/agent/run-suite.mjs --label wp-v0140 --tasks workplace --runs 3 --parallel 4`로 격리 실행합니다.
+- **대형 DOM · 내구성 · 자가복구 E2E**: `tests/e2e/soak-endurance.spec.ts`(5천 행 즉시 읽기, 1만 행 전체/뷰포트/자동 증분 스냅샷, 30회 연속 클릭)와 `tests/e2e/self-heal-patch.spec.ts`(`optional`/`saveAs`/`repeatNext` 재실행 및 UI 변이 후 `playbook.applyPatch`/`playbook.rollback`)를 Linux Chromium, Windows Chrome, Windows Microsoft Edge(`windows-run.ts --browser edge`)에서 검증합니다.
+- **Windows 장기 상주 계측**: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\measure-endurance.ps1 -BridgePid <pid> -DataDir <dir> -DurationSeconds 20 -IntervalSeconds 5`로 상주 `browser-bridge.exe`의 RSS·핸들·CPU·로그 크기·`panic.log` 부재를 계측합니다.
+
 ## v0.13.0 연속 버전 호환성 프로브 및 문서 드리프트 검사
 
 - `scripts/compat-probe.mjs`는 임의 로컬 실행 파일(`--executable`) 또는 공식 GitHub Release 바이너리(`--download <tag>` / `--latest`, SHA-256 검증)를 격리된 임시 `HOME`/`XDG_*`에서 LLM 호출 없이 실행해 OpenAPI·Pi RPC·OMP ACP 필수 계약과 선택 기능을 실측하고 `protocol/compatibility.json` 대비 차이를 출력한다.

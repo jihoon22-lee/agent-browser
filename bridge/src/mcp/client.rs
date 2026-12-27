@@ -492,6 +492,8 @@ pub struct CallMeta {
     pub elicit: bool,
     /// The user's answer to an earlier offer: `{handle, accepted}`.
     pub confirmation: Option<Value>,
+    /// Display name reported by the MCP client in `initialize.clientInfo.name`.
+    pub client_name: Option<String>,
 }
 
 pub struct ServeClient {
@@ -725,6 +727,19 @@ impl ServeClient {
                 *self.start_failed_at.lock_or_recover() = None;
                 return;
             }
+            Err(e) if e.contains("timed out") => {
+                crate::runtime::wsl::record_wsl_vsock_transient();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                match self.open().await {
+                    Ok(ws) => {
+                        *slot = Some(ws);
+                        *self.last_error.lock_or_recover() = None;
+                        *self.start_failed_at.lock_or_recover() = None;
+                        return;
+                    }
+                    Err(e2) => e2,
+                }
+            }
             Err(e) => e,
         };
         // A running Bridge rejected our credentials: never spawn a duplicate serve or enter cooldown.
@@ -857,6 +872,9 @@ impl ServeClient {
         }
         if let Some(confirmation) = meta.confirmation.as_ref() {
             params["confirmation"] = confirmation.clone();
+        }
+        if let Some(client_name) = meta.client_name.as_deref() {
+            params["clientName"] = json!(client_name);
         }
         let req = Envelope::req("tool.call", params);
         let req_text = req.to_text();

@@ -41,6 +41,12 @@ function handler(req, res) {
       const handled = benchApi(bench, req.method, url.pathname, body, (event) => events.push({ ...event, method: req.method, at: Date.now() }));
       if (handled) return send(res, ...handled);
     }
+    if (req.method === "POST" && url.pathname === "/api/workplace/event") {
+      const body = await readJson(req);
+      const id = `WP-${1000 + events.length + 1}`;
+      events.push({ type: "workplace", id, body, at: Date.now() });
+      return send(res, 200, { ok: true, id });
+    }
     if (req.method === "POST" && url.pathname === "/api/search") {
       const body = await readJson(req);
       events.push({ type: "search", body, at: Date.now() });

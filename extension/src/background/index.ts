@@ -182,7 +182,7 @@ const requests=panelRequests((method,params)=>conn.request(method,params),()=>ch
 });
 const AUTOMATION_BRIDGE_METHODS = new Set([
   "playbook.list", "playbook.get", "playbook.save", "playbook.delete", "playbook.match",
-  "playbook.exportSkill", "playbook.importSkill", "playbook.run",
+  "playbook.exportSkill", "playbook.importSkill", "playbook.run", "playbook.applyPatch", "playbook.rollback",
   "sitenote.list", "sitenote.save", "sitenote.delete", "sitenote.match",
   "schedule.list", "schedule.save", "schedule.delete", "schedule.toggle", "schedule.runNow",
   "watch.list", "watch.save", "watch.delete", "watch.reportChange",

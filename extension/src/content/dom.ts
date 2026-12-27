@@ -76,6 +76,92 @@ function isStyleRendered(el: Element, cache?: StyleCache): boolean {
   return visibility !== "hidden" && visibility !== "collapse";
 }
 
+export type PointerMatcher = (el: Element, inShadow: boolean, style?: CSSStyleDeclaration) => boolean;
+
+function collectPointerSelectors(doc: Document): { fallback: boolean; selectors: string; hasTextTransform: boolean } {
+  let hasTextTransform = false;
+  try {
+    if (doc.body && getComputedStyle(doc.body).cursor === "pointer") return { fallback: true, selectors: "", hasTextTransform: true };
+    if (doc.documentElement && getComputedStyle(doc.documentElement).cursor === "pointer") return { fallback: true, selectors: "", hasTextTransform: true };
+  } catch {
+    return { fallback: true, selectors: "", hasTextTransform: true };
+  }
+  const selectors: string[] = [];
+  let visited = 0;
+  const MAX_RULES = 4000;
+  const visitRules = (rules: CSSRuleList): boolean => {
+    for (let i = 0; i < rules.length; i++) {
+      if (++visited > MAX_RULES) return false;
+      const rule = rules[i];
+      if (!rule) continue;
+      if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) {
+        if (!visitRules((rule as CSSGroupingRule).cssRules)) return false;
+      }
+      if ("style" in rule && "selectorText" in rule) {
+        const styleRule = rule as CSSStyleRule;
+        const tt = styleRule.style?.textTransform;
+        if (tt && tt !== "none" && tt !== "inherit" && tt !== "initial") hasTextTransform = true;
+        const cursor = styleRule.style?.cursor;
+        if (cursor === "pointer") {
+          const text = styleRule.selectorText?.trim();
+          if (!text) continue;
+          if (/(?:^|[\s,>+~])(?:\*|html|body)(?:$|[\s,>+~.#[:])/i.test(text)) return false;
+          selectors.push(text);
+        }
+      }
+    }
+    return true;
+  };
+  try {
+    for (let i = 0; i < doc.styleSheets.length; i++) {
+      const sheet = doc.styleSheets[i];
+      if (!sheet) continue;
+      let rules: CSSRuleList;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        // Cross-origin stylesheet: fall back safely to getComputedStyle.
+        return { fallback: true, selectors: "", hasTextTransform: true };
+      }
+      if (!visitRules(rules)) return { fallback: true, selectors: "", hasTextTransform: true };
+    }
+  } catch {
+    return { fallback: true, selectors: "", hasTextTransform: true };
+  }
+  const combined = selectors.join(",");
+  if (combined) {
+    try {
+      doc.documentElement?.matches(combined);
+    } catch {
+      return { fallback: true, selectors: "", hasTextTransform: true };
+    }
+  }
+  return { fallback: false, selectors: combined, hasTextTransform };
+}
+
+/** Fast pointer-cursor check: scans same-origin stylesheets once so plain leaves avoid getComputedStyle. */
+export function createPointerMatcher(doc: Document, cache?: StyleCache): PointerMatcher & { hasTextTransform: boolean } {
+  const { fallback, selectors, hasTextTransform } = collectPointerSelectors(doc);
+  const match = (el: Element, inShadow: boolean, style?: CSSStyleDeclaration): boolean => {
+    if (!(el instanceof HTMLElement || el instanceof SVGSVGElement) || el === doc.body || el === doc.documentElement) return false;
+    if (!inShadow && !fallback && !style) {
+      const inlineCursor = el.hasAttribute("style") ? el.style?.cursor : "";
+      if (inlineCursor !== "pointer") {
+        if (!selectors) return false;
+        let matched = false;
+        try {
+          matched = el.matches(selectors);
+        } catch {
+          return isPointerTarget(el, cache);
+        }
+        if (!matched) return false;
+      }
+    }
+    return isPointerTarget(el, cache, style);
+  };
+  return Object.assign(match, { hasTextTransform });
+}
+
 /** Frameworks attach click handlers at the root, so a pointer cursor is often the only DOM
  * signal. Count only the outermost pointer region outside an existing control. */
 export function isPointerTarget(el: Element, cache?: StyleCache, style?: CSSStyleDeclaration): boolean {
@@ -214,8 +300,13 @@ export function shownText(root: Element): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-export function walkDeep(root: Document | ShadowRoot, visit: (el: Element, inShadow: boolean) => void, inShadow = false, skipSubtree?: (el: Element) => boolean) {
+export function walkDeep(root: Document | ShadowRoot | Element, visit: (el: Element, inShadow: boolean) => void, inShadow = false, skipSubtree?: (el: Element) => boolean) {
   const doc = root.ownerDocument ?? (root as Document);
+  if (root instanceof Element) {
+    if (skipSubtree?.(root)) return;
+    visit(root, inShadow);
+    if (root.shadowRoot) walkDeep(root.shadowRoot, visit, true, skipSubtree);
+  }
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let node = walker.nextNode();
   while (node) {
@@ -228,6 +319,44 @@ export function walkDeep(root: Document | ShadowRoot, visit: (el: Element, inSha
     }
     visit(el, inShadow);
     if (el.shadowRoot) walkDeep(el.shadowRoot, visit, true, skipSubtree);
+    node = walker.nextNode();
+  }
+}
+
+const nextMacrotask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+/** Cooperative time-sliced variant of walkDeep: yields every ~12ms on huge DOMs so Chrome never stalls. */
+export async function walkDeepAsync(
+  root: Document | ShadowRoot | Element,
+  visit: (el: Element, inShadow: boolean) => void,
+  inShadow = false,
+  skipSubtree?: (el: Element) => boolean,
+  budget?: { sliceStart: number; visited: number; signal?: AbortSignal },
+) {
+  const state = budget ?? { sliceStart: performance.now(), visited: 0 };
+  const doc = root.ownerDocument ?? (root as Document);
+  if (root instanceof Element) {
+    if (skipSubtree?.(root)) return;
+    visit(root, inShadow);
+    if (root.shadowRoot) await walkDeepAsync(root.shadowRoot, visit, true, skipSubtree, state);
+  }
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let node = walker.nextNode();
+  while (node) {
+    if ((++state.visited & 2047) === 0 && performance.now() - state.sliceStart >= 48) {
+      if (state.signal?.aborted) return;
+      await nextMacrotask();
+      if (state.signal?.aborted) return;
+      state.sliceStart = performance.now();
+    }
+    const el = node as Element;
+    if (skipSubtree?.(el)) {
+      node = walker.nextSibling();
+      while (!node && walker.parentNode() && walker.currentNode !== root) node = walker.nextSibling();
+      continue;
+    }
+    visit(el, inShadow);
+    if (el.shadowRoot) await walkDeepAsync(el.shadowRoot, visit, true, skipSubtree, state);
     node = walker.nextNode();
   }
 }

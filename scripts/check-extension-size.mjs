@@ -30,6 +30,12 @@ const js = bytes(all.filter(file => file.panel));
 const canvasJs = bytes(all.filter(file => file.canvas));
 const total = bytes(all);
 console.log(JSON.stringify({ all, total, js, canvasJs, count: panel.size }));
-if (js > 750_000 || all.some(file => (file.panel || file.canvas) && /^chunks\/a2ui-/i.test(file.path))) {
-  throw new Error("The empty panel exceeds 750 KB or loads the full card library before a card is visible.");
+if (
+  js > 630_000 ||
+  total > 1_280_000 ||
+  all.some(file => (file.panel || file.canvas) && /^chunks\/a2ui(?:card)?-/i.test(file.path))
+) {
+  throw new Error(
+    `Extension bundle limit exceeded (panel js=${js} limit=630000, total=${total} limit=1280000) or A2UI chunk loaded eagerly.`,
+  );
 }

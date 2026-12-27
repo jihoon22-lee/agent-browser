@@ -24,9 +24,6 @@ export default defineConfig({
           if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/") || id.includes("/node_modules/scheduler/")) {
             return "react";
           }
-          if (id.includes("/@a2ui/") || id.includes("/lit") || id.includes("/zod/")) {
-            return "a2ui";
-          }
           return undefined;
         },
       },

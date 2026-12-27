@@ -5,6 +5,9 @@ export type ConnStatus = {
   state: "unpaired" | "connecting" | "connected" | "auth_failed" | "not_paired" | "disconnected";
   detail?: string;
   retryInMs?: number;
+  bridgeVersion?: string;
+  extensionVersion?: string;
+  versionMismatch?: boolean;
 };
 export interface KeyValueStore { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> }
 export interface ConnDeps {
@@ -164,9 +167,27 @@ export class BridgeConnection {
                   this.cancelTimer(authDeadline);
                   this.backoff = 1_000;
                   if (repair) void this.deps.storage.set("repairPending", false);
-                  this.setStatus({ state: "connected" });
+                  const ackResult = ack.result as { bridgeVersion?: unknown; serverVersion?: unknown } | undefined;
+                  const bridgeVersion = typeof ackResult?.bridgeVersion === "string"
+                    ? ackResult.bridgeVersion
+                    : typeof ackResult?.serverVersion === "string"
+                      ? ackResult.serverVersion
+                      : undefined;
+                  const extensionVersion = this.deps.extensionVersion;
+                  const versionMismatch = Boolean(
+                    bridgeVersion &&
+                    extensionVersion &&
+                    extensionVersion !== "unknown" &&
+                    compareVersions(bridgeVersion, extensionVersion) !== 0,
+                  );
+                  this.setStatus({
+                    state: "connected",
+                    ...(bridgeVersion ? { bridgeVersion } : {}),
+                    ...(bridgeVersion && extensionVersion && extensionVersion !== "unknown" ? { extensionVersion } : {}),
+                    ...(versionMismatch ? { versionMismatch: true } : {}),
+                  });
                   this.startHeartbeat(ws);
-                  void this.reloadIfOutdated((ack.result as { serverVersion?: unknown } | undefined)?.serverVersion);
+                  void this.reloadIfOutdated(bridgeVersion);
                 },
               });
               this.send(ws, prove);

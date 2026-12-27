@@ -6,7 +6,7 @@ function ConvertTo-SafeDiagnostic($Doctor,[string]$Version) {
     $profiles=New-Object 'System.Collections.Generic.Dictionary[string,int]' ([StringComparer]::Ordinal)
     $checks=@()
     $reasons=@('query_timeout','query_authentication_failed','query_failed','invalid_response','registration_missing','connected','disabled','authentication_required','executable_missing','permission_denied','connection_timeout','connection_failed','unknown_status',
-        'WSL_PROCESS_STILL_RUNNING','WSL_PROCESS_STOPPED_KEEPER_UNVERIFIED','WSL_PROBE_TIMEOUT','WSL_LAUNCH_UNAVAILABLE','WSL_START_PENDING','WSL_OWNER_FILE_MISSING','WSL_OWNER_FILE_UNREADABLE','WSL_OWNER_RECORD_INVALID','WSL_OWNER_NONCE_MISMATCH','WSL_KEEPER_UNVERIFIED','WSL_DIRECTORY_UNAVAILABLE','WSL_EXECUTABLE_UNAVAILABLE','WSL_DATA_ACCESS_DENIED','WSL_REQUIRED_TOOL_MISSING','WSL_PROC_ACCESS_DENIED','WSL_WINDOWS_EXECUTION_FAILED','WSL_INTEROP_REGISTRATION_UNAVAILABLE','WSL_PROCESS_OR_KEEPER_UNVERIFIED','WSL_PROBE_RECORD_UNAVAILABLE','WSL_CONTROL_FAILED','WSL_PREREQUISITES_AVAILABLE','PROFILE_OPERATION_IN_PROGRESS','OVERLAY_OUTDATED')
+        'WSL_PROCESS_STILL_RUNNING','WSL_PROCESS_STOPPED_KEEPER_UNVERIFIED','WSL_PROBE_TIMEOUT','WSL_LAUNCH_UNAVAILABLE','WSL_START_PENDING','WSL_OWNER_FILE_MISSING','WSL_OWNER_FILE_UNREADABLE','WSL_OWNER_RECORD_INVALID','WSL_OWNER_NONCE_MISMATCH','WSL_KEEPER_UNVERIFIED','WSL_DIRECTORY_UNAVAILABLE','WSL_EXECUTABLE_UNAVAILABLE','WSL_DATA_ACCESS_DENIED','WSL_REQUIRED_TOOL_MISSING','WSL_PROC_ACCESS_DENIED','WSL_WINDOWS_EXECUTION_FAILED','WSL_INTEROP_REGISTRATION_UNAVAILABLE','WSL_PROCESS_OR_KEEPER_UNVERIFIED','WSL_PROBE_RECORD_UNAVAILABLE','WSL_CONTROL_FAILED','WSL_PREREQUISITES_AVAILABLE','WSL_VSOCK_TRANSIENT','PANIC_LOG_PRESENT','PROFILE_OPERATION_IN_PROGRESS','OVERLAY_OUTDATED')
     foreach($check in $Doctor.checks) {
         $number=$null
         if($check.profileId) {
@@ -14,7 +14,7 @@ function ConvertTo-SafeDiagnostic($Doctor,[string]$Version) {
             if(-not $profiles.ContainsKey($key)){$profiles[$key]=$profiles.Count+1}
             $number=$profiles[$key]
         }
-        $id=if($check.id -cin @('bridge','extension','wslPrerequisites','opencode','apiVersion','profiles','model','mcp','executable','runtime','harness')){[string]$check.id}else{'unknown'}
+        $id=if($check.id -cin @('bridge','extension','wslPrerequisites','opencode','apiVersion','profiles','model','mcp','executable','runtime','harness','logs')){[string]$check.id}else{'unknown'}
         $status=if($check.status -cin @('ok','warning','error')){[string]$check.status}else{'unknown'}
         $item=[ordered]@{check=$id;profile=$number;status=$status}
         if($check.harness -is [string] -and $check.harness -cin @('opencode','pi','omp')){$item.harness=$check.harness}

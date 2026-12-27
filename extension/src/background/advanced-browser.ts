@@ -21,9 +21,10 @@ type Dialog={dialogId:string;type:string;message:string;requestId?:string;operat
 const confirmsLeave=(confirmed:unknown,d:Dialog)=>{const answer=confirmed as {kind?:unknown;dialogId?:unknown}|null|undefined;return answer?.kind==='leavePage'&&answer.dialogId===d.dialogId;};
 type LayoutMetrics = { cssContentSize: { width: number; height: number } };
 type RegionRect = { x: number; y: number; width: number; height: number };
-type ScreenshotResult = { mimeType: 'image/png'; base64: string; captureId?: string; scope: unknown; geometry: CaptureGeometry; coordinates: string };
+type ScreenshotResult = { mimeType: 'image/png'; base64: string; captureId?: string; scope: unknown; geometry: CaptureGeometry; coordinates: string; marks?: Array<{ mark: number; x: number; y: number; role: string; name: string }> };
 type RaceOutcome = { ok: boolean; result?: unknown; error?: unknown };
-type StoredCapture={geometry:CaptureGeometry;bitmap:ImageBitmap};
+type SomMarkEntry = { mark: number; x: number; y: number; role: string; name: string };
+type StoredCapture={geometry:CaptureGeometry;bitmap:ImageBitmap;marks?:SomMarkEntry[]};
 export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedInput,enabled:()=>boolean,ensure:(tabId:number)=>Promise<boolean>,vision:(requestId:unknown,args:Record<string,unknown>)=>Promise<boolean>,current:(tabId:number)=>{id?:string;generation?:number;tabs?:number[]}|null=()=>null,inputStatus?:(tabId:number)=>Promise<{required:boolean;pending?:boolean}>) {
  const works=new Map<string,{tabId:number;method:string;promise:Promise<unknown>}>();
  const captures=new Map<string,StoredCapture>(),pending=new Map<number,Dialog>(),observers=new Map<number,{req:Req;notify:(dialog:Dialog)=>void}>();
@@ -96,7 +97,23 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
    else if(scope!=='viewport')throw new ProtocolError('INVALID_PARAMS','Unknown screenshot scope.');
    if(region.width*region.height*before.dpr**2>8_000_000)throw new ProtocolError('INVALID_PARAMS','Capture is too large; use a smaller region.');
    aborted(signal);
-   const shot=await interruptible(debug.send<{data:string}>(tabId,'Page.captureScreenshot',{format:'png',captureBeyondViewport:scope==='fullPage',clip:{x:region.x+(scope==='fullPage'?0:before.scrollX),y:region.y+(scope==='fullPage'?0:before.scrollY),width:region.width,height:region.height,scale:1}}),signal);
+   let somMarks: SomMarkEntry[] | undefined;
+   const topFrame = req.params.som === true && scope === 'viewport'
+     ? (await api.listFrames(tabId).catch(() => [])).find(f => f.frameId === 0)
+     : undefined;
+   if (topFrame) {
+     try {
+       await api.inject(tabId, topFrame);
+       const shown = await api.sendToFrame(tabId, topFrame, { kind: 'som-show' }) as { ok?: boolean; marks?: SomMarkEntry[] } | undefined;
+       if (shown?.ok && Array.isArray(shown.marks)) somMarks = shown.marks;
+     } catch { somMarks = undefined; }
+   }
+   let shot: { data: string };
+   try {
+     shot=await interruptible(debug.send<{data:string}>(tabId,'Page.captureScreenshot',{format:'png',captureBeyondViewport:scope==='fullPage',clip:{x:region.x+(scope==='fullPage'?0:before.scrollX),y:region.y+(scope==='fullPage'?0:before.scrollY),width:region.width,height:region.height,scale:1}}),signal);
+   } finally {
+     if (topFrame) void api.sendToFrame(tabId, topFrame, { kind: 'som-hide' }).catch(() => {});
+   }
    const after=await geometry(req),c:CaptureGeometry={...before,created:Date.now(),region,imageWidth:0,imageHeight:0};try{validateCapture(c,after);}catch(error){
      // Chrome's debugger infobar animates the viewport on attach. Retry only the read, bounded.
      const changed=(error instanceof ProtocolError&&error.details&&typeof error.details==='object')?(error.details as {changed?:unknown}).changed:undefined;
@@ -106,8 +123,8 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
    const image=await bitmap(shot.data);c.imageWidth=image.width;c.imageHeight=image.height;
    // A full-page image is for reading only. Action coordinates always refer to the visible viewport.
    const captureId=scope==='fullPage'?undefined:crypto.randomUUID();
-   if(captureId){const own=()=>[...captures].filter(([,s])=>s.geometry.operationId===c.operationId);while(own().length>=3){const [key,old]=own()[0]!;old.bitmap.close();captures.delete(key);}captures.set(captureId,{geometry:c,bitmap:image});}else image.close();
-   return {mimeType:'image/png',base64:shot.data,captureId,scope,geometry:c,coordinates:'Use image pixel coordinates with browser_pointer; capture expires after 30s or any input. Full-page images cannot authorize input.'};
+   if(captureId){const own=()=>[...captures].filter(([,s])=>s.geometry.operationId===c.operationId);while(own().length>=3){const [key,old]=own()[0]!;old.bitmap.close();captures.delete(key);}captures.set(captureId,{geometry:c,bitmap:image,...(somMarks?{marks:somMarks}:{})});}else image.close();
+   return {mimeType:'image/png',base64:shot.data,captureId,scope,geometry:c,...(somMarks?{marks:somMarks}:{}),coordinates:somMarks?'Use image pixel coordinates (x,y) or mark number with browser_pointer; capture expires after 30s or any input.':'Use image pixel coordinates with browser_pointer; capture expires after 30s or any input. Full-page images cannot authorize input.'};
  }
  async function pointer(req:Req,signal:AbortSignal,started:()=>void) {
    const p=req.params,tabId=Number(p.tabId);await requireDebugger(tabId);
@@ -118,8 +135,15 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
    try {
      const c=capture.geometry,action=p.mode??'click';
      if(!['click','double','right','hover','drag','wheel'].includes(String(action)))throw new ProtocolError('INVALID_PARAMS','Unknown pointer mode.');
-     if(typeof p.x!=='number'||typeof p.y!=='number')throw new ProtocolError('INVALID_PARAMS','Image coordinates must be numbers.');
-     const from=capturePoint(c,p.x,p.y),to=action==='drag'?capturePoint(c,Number(p.toX),Number(p.toY)):undefined;
+     let px = p.x, py = p.y;
+     if (typeof p.mark === 'number' && Number.isInteger(p.mark)) {
+       const found = capture.marks?.find(m => m.mark === p.mark);
+       if (!found) throw new ProtocolError('INVALID_PARAMS', `Unknown mark ${p.mark} for this capture.`);
+       px = Math.round((found.x - c.region.x) * c.imageWidth / c.region.width);
+       py = Math.round((found.y - c.region.y) * c.imageHeight / c.region.height);
+     }
+     if(typeof px!=='number'||typeof py!=='number')throw new ProtocolError('INVALID_PARAMS','Image coordinates (or mark) must be numbers.');
+     const from=capturePoint(c,px,py),to=action==='drag'?capturePoint(c,Number(p.toX),Number(p.toY)):undefined;
      if(action==='wheel'&&![p.deltaX??0,p.deltaY??0].every(v=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=2000))throw new ProtocolError('INVALID_PARAMS','Wheel delta must be finite and at most 2000 CSS pixels.');
      let inspected=false,frame:Awaited<ReturnType<ChromeApi['listFrames']>>[number]|undefined;
      const comparePixels=async()=>{
@@ -127,7 +151,7 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
        const image=await bitmap(fresh.data);
        try{
          if(image.width!==c.imageWidth||image.height!==c.imageHeight)throw stale();
-         for(const point of [{x:Number(p.x),y:Number(p.y)},...(to?[{x:Number(p.toX),y:Number(p.toY)}]:[])]){
+         for(const point of [{x:Number(px),y:Number(py)},...(to?[{x:Number(p.toX),y:Number(p.toY)}]:[])]){
            const radius=Math.ceil(64*c.imageWidth/c.region.width),x=Math.max(0,Math.floor(point.x-radius)),y=Math.max(0,Math.floor(point.y-radius));
            const w=Math.min(image.width-x,radius*2),h=Math.min(image.height-y,radius*2);
            const before=pixels(capture.bitmap,x,y,w,h),after=pixels(image,x,y,w,h);

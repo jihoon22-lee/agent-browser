@@ -12,11 +12,12 @@ const { values } = parseArgs({
   args: separator < 0 ? args : args.slice(0, separator),
   options: {
     exe: { type: "string" }, extension: { type: "string" }, chrome: { type: "string" },
+    browser: { type: "string" },
     headed: { type: "boolean" }, "work-root": { type: "string" }, demo: { type: "boolean" }, help: { type: "boolean" },
   },
 });
 if (values.help) {
-  console.log("Native Windows Node 24: node windows-run.ts --exe <browser-bridge.exe> --extension <dist> [--chrome <installed chrome.exe>] [--headed] [--work-root <directory>] [--demo] -- [Playwright test arguments]");
+  console.log("Native Windows Node 24: node windows-run.ts --exe <browser-bridge.exe> --extension <dist> [--browser chrome|edge] [--chrome <installed browser.exe>] [--headed] [--work-root <directory>] [--demo] -- [Playwright test arguments]");
   console.log("Demo mode requires AB_DEMO_INFO; optional AB_DEMO_STOP_FILE and AB_DEMO_TIMEOUT_MS. External fixture: AB_FIXTURE_BASE plus AB_FIXTURE_ALT.");
   process.exit(0);
 }
@@ -24,6 +25,7 @@ const env = {
   ...process.env, AB_E2E_PLATFORM: "windows", AB_E2E_DEMO: values.demo ? "1" : "0",
   ...(values.exe ? { AB_BRIDGE_EXE: values.exe } : {}),
   ...(values.extension ? { AB_EXTENSION_DIR: values.extension } : {}),
+  ...(values.browser ? { AB_BROWSER_CHANNEL: values.browser } : {}),
   ...(values.chrome ? { AB_BROWSER_EXECUTABLE: values.chrome } : {}),
   ...(values.headed ? { AB_HEADED: "1" } : {}),
   ...(values["work-root"] ? { AB_WORK_ROOT: values["work-root"] } : {}),

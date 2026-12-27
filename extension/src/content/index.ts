@@ -2,7 +2,7 @@ import { visualTarget } from './visual-target';
 import { resolveRef } from "./refs";
 import { resetRegistry } from "./refs";
 import { highlight } from "./highlight";
-import { takeSnapshot } from "./snapshot";
+import { takeSnapshotAsync } from "./snapshot";
 import { clearFrameHit, coveringFramePlace, frameHitFor, reaches, reachableOverlayRef, resetTyped, runAction, topAt } from "./actions";
 import { ownPlace } from "./frame-place";
 import { composedContains, deepActiveElement, isDisabled } from "./dom";
@@ -14,6 +14,7 @@ import { PICKER_SINK_PATH } from "../protocol/picker";
 import { pageTools } from "./webmcp";
 import { attachDomRecorder } from "./recorder";
 import { detectHitlBlocker } from "./hitl-detect";
+import { createSomOverlay } from "./som-overlay";
 
 declare global { interface Window { __agentBrowserContent?: boolean } }
 
@@ -26,8 +27,26 @@ if (!window.__agentBrowserContent) {
   const READS = new Set(["snapshot", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
   let acting = 0;
   let stopDomRecorder: (() => void) | null = null;
+  let removeSomOverlay: (() => void) | null = null;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (msg?.kind === "som-show") {
+      try {
+        removeSomOverlay?.();
+        const overlay = createSomOverlay(document);
+        removeSomOverlay = overlay.remove;
+        sendResponse({ ok: true, marks: overlay.marks });
+      } catch {
+        sendResponse({ ok: false, marks: [] });
+      }
+      return;
+    }
+    if (msg?.kind === "som-hide") {
+      removeSomOverlay?.();
+      removeSomOverlay = null;
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg?.kind === "recorder-start") {
       if (!stopDomRecorder) {
         stopDomRecorder = attachDomRecorder(window, event => {
@@ -136,9 +155,9 @@ if (!window.__agentBrowserContent) {
     const input = !READS.has(String(msg.method));
     if (input) { interruptPicker(); acting++; }
     (async () => {
-      if (msg.method === "snapshot") return withCommandCancellation(msg.params, () => {
+      if (msg.method === "snapshot") return withCommandCancellation(msg.params, async (signal) => {
         if (msg.overlay && (!Number.isSafeInteger(msg.overlayIndex) || msg.overlayIndex < 0 || ownPlace() !== msg.overlayIndex)) return { elements: [] };
-        const snapshot = takeSnapshot({ ...msg.params, checkLayout: true });
+        const snapshot = await takeSnapshotAsync({ ...msg.params, checkLayout: true }, signal);
         if (!msg.overlay) return snapshot;
         return { elements: snapshot.elements.filter(el => !el.disabled && ["button", "link", "clickable"].includes(el.role)
           && reachableOverlayRef(el.ref)).map(({ ref, role, name }) => ({ ref, role, name })) };
