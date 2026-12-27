@@ -212,7 +212,13 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             // While an advanced modal dialog is tracked on this tab, keep the underlying work alive
             // so the debugger stays attached until browser_dialog responds.
             const extendForDialog = WRITE.has(run.req.method) && advanced ? () => !!advanced.pending(tabId) : undefined;
-            const work=()=>onPage(run, () => api.sendToFrame(tabId, frame, { kind: 'cmd', method, params: { ...params, requestId: run.req.id } }), WRITE.has(run.req.method), own + PAGE_REPLY_MS, extendForDialog);
+            // Full top-frame snapshots on freshly mutated 10k-row pages can face a ~10-12s browser
+            // compositor stall on Windows before the renderer answers IPC; use the Bridge's full
+            // replyWithinMs budget (minus read margin) when available.
+            const replyLimit = method === "snapshot" && frame.frameId === 0 && run.replyBy !== undefined
+                ? Math.max(own + PAGE_REPLY_MS, run.replyBy - Date.now())
+                : own + PAGE_REPLY_MS;
+            const work=()=>onPage(run, () => api.sendToFrame(tabId, frame, { kind: 'cmd', method, params: { ...params, requestId: run.req.id } }), WRITE.has(run.req.method), replyLimit, extendForDialog);
             if (method === "snapshot") {
                 // A fresh worker does not assume a receiver. If a known receiver
                 // vanished, retry only this undelivered, document-bound read.

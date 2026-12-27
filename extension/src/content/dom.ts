@@ -343,7 +343,7 @@ export async function walkDeepAsync(
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let node = walker.nextNode();
   while (node) {
-    if ((++state.visited & 511) === 0 && performance.now() - state.sliceStart >= 12) {
+    if ((++state.visited & 2047) === 0 && performance.now() - state.sliceStart >= 48) {
       if (state.signal?.aborted) return;
       await nextMacrotask();
       if (state.signal?.aborted) return;
