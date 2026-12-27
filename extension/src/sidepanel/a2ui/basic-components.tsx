@@ -109,7 +109,12 @@ function TextView({ args }: { args: ComponentRenderArgs }) {
   const resolved = args.resolveDynamic(args.rawProps.text);
   const text = resolved === undefined || resolved === null ? "" : String(resolved);
   const variant = typeof args.props.variant === "string" ? args.props.variant : undefined;
-  const cls = variant === "caption" ? "a2ui-text a2ui-text-caption" : "a2ui-text";
+  const cls =
+    variant === "caption"
+      ? "a2ui-text a2ui-text-caption"
+      : !variant || variant === "body"
+        ? "a2ui-text a2ui-text-body"
+        : "a2ui-text";
   return (
     <div className={cls} style={flexWeight(args.props.weight)}>
       {Markdown ? <Markdown markdown={text} /> : text}
@@ -406,10 +411,14 @@ function PanelModalView({ args, tagName }: { args: ComponentRenderArgs; tagName:
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
-    if (!dialog.open && typeof dialog.showModal === "function") {
-      try {
-        dialog.showModal();
-      } catch {
+    if (!dialog.open) {
+      if (typeof dialog.showModal === "function") {
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute("open", "");
+        }
+      } else {
         dialog.setAttribute("open", "");
       }
     }
@@ -454,12 +463,11 @@ function PanelModalView({ args, tagName }: { args: ComponentRenderArgs; tagName:
         <dialog
           ref={dialogRef}
           className="a2ui-modal-dialog"
-          open
           onCancel={e => { e.preventDefault(); closeModal(); }}
           onClick={e => { if (e.target === dialogRef.current) closeModal(); }}
         >
           <div className="a2ui-modal-content">
-            <button type="button" className="a2ui-modal-close" aria-label="닫기" onClick={closeModal}>×</button>
+            <button type="button" className="a2ui-modal-close" aria-label="Close" onClick={closeModal}>×</button>
             {contentId ? args.renderChild(contentId) : null}
           </div>
         </dialog>

@@ -413,6 +413,7 @@ button.job-link:hover:not(:disabled) { background: var(--hover); color: var(--ac
 .a2ui-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--canvas); color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .a2ui-button:hover { background: var(--hover); }
 .a2ui-button.primary { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
+.a2ui-button .a2ui-text, .a2ui-button .a2ui-text p { color: inherit; margin: 0; }
 .a2ui-button.borderless { background: transparent; border-color: transparent; }
 .a2ui-checkbox { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text); cursor: pointer; }
 .a2ui-choice-picker { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }

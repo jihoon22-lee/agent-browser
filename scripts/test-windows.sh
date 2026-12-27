@@ -32,6 +32,7 @@ for(const name of [
  'prompt.md','goal-prompt.md','task-tab.mjs','task-tab.d.mts','workspace/opencode.json.template',
  'tasks/index.mjs','tasks/index.d.mts','tasks/common.mjs','tasks/board-collect.mjs','tasks/compare-cart.mjs',
  'tasks/inbox-track.mjs','tasks/order-form.mjs','tasks/search-detail.mjs','tasks/settings-tabs.mjs',
+ 'workplace-bench/tasks.mjs',
  'live/tasks.mjs','live/live-lib.mjs','live/probe-lib.mjs','live/probe-lib.d.mts','live/checkpoints.mjs','live/checkpoints.d.mts',
 ])
  cpSync(join(root,'tests/agent',name),join(dest,'tests/agent',name));
