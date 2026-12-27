@@ -435,7 +435,7 @@ function finalizeSnapshot(
   let { outsideViewport } = collected;
   let effectiveScope = scopeInfo.effectiveScope;
   let scopeHint = scopeInfo.scopeHint;
-  if (effectiveScope === "auto" && !query && !base && controls.length > AUTO_VIEWPORT_CONTROLS) {
+  if (effectiveScope === "auto" && !query && controls.length > AUTO_VIEWPORT_CONTROLS) {
     const filtered: typeof controls = [];
     for (const item of controls) {
       if (inViewportBand(item.el)) filtered.push(item);

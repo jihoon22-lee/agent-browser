@@ -33,7 +33,8 @@ test("10k-row immediate read succeeds without timeout and sustained multi-cycle 
     const auto2 = await world.mcp.call("browser_snapshot", { operationId, scope: "auto" });
     expect(auto1.ok).toBe(true);
     expect(auto2.ok).toBe(true);
-    expect(auto2.data?.delta?.since).toBe(auto1.data?.snapshotId);
+    expect(auto2.data?.autoDelta).toBe(true);
+    expect(auto2.data?.since?.snapshotId).toBe(auto1.data?.snapshotId);
 
     // Sustained 30-cycle interaction loop verifying no operation leak or stale-state drift.
     await page.reload();
@@ -55,6 +56,6 @@ test("10k-row immediate read succeeds without timeout and sustained multi-cycle 
     const rel = await world.mcp.call("browser_tabs", { action: "release", operationId });
     expect(rel.ok).toBe(true);
   } finally {
-    await world.close();
+    await world.stop();
   }
 });

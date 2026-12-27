@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>전자결재 프레임</title>
+</head>
+<body>
+  <h3>내부 결재 의견</h3>
+  <label for="iframe-note">결재 의견</label>
+  <input id="iframe-note" type="text" placeholder="의견 입력" />
+  <button id="iframe-approve" type="button">프레임 결재 제출</button>
+  <p id="iframe-result" role="status"></p>
+  <script>
+    document.getElementById("iframe-approve").addEventListener("click", async () => {
+      const note = document.getElementById("iframe-note").value;
+      const res = await fetch("/api/workplace/event", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "iframe-approval", note }),
+      }).then(r => r.json());
+      document.getElementById("iframe-result").textContent = "제출 완료: " + res.id;
+    });
+  </script>
+</body>
+</html>

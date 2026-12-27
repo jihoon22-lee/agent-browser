@@ -193,7 +193,7 @@ export async function readSnapshot(
     const autoDeltaApplied = autoSince !== undefined && Boolean(lead?.diff);
     const sinceInfo = since === undefined ? undefined : lead?.diff ? { snapshotId: since, diff: true } : (explicitSince !== undefined ? { snapshotId: since, diff: false, reason: lead?.since?.reason ?? 'expired' } : undefined);
     return {
-        snapshotId, ...(queryMatched === undefined ? {} : { queryMatched }), ...(sinceInfo ? { since: sinceInfo } : {}), ...(autoDeltaApplied ? { autoDelta: true } : {}), loading: current.status === 'loading',
+        snapshotId, ...(lead?.scope ? { scope: lead.scope } : {}), ...(queryMatched === undefined ? {} : { queryMatched }), ...(sinceInfo ? { since: sinceInfo } : {}), ...(autoDeltaApplied ? { autoDelta: true } : {}), loading: current.status === 'loading',
         url: tab.url === undefined ? undefined : clipText(tab.url, 2048), title: tab.title === undefined ? undefined : clipText(tab.title, 256),
         tabId, frames: results, frameErrors: errors,
         framesOffset: frameOffset, framesTotal: allFrames.length, framesNextOffset, framesTruncated: framesNextOffset !== null,

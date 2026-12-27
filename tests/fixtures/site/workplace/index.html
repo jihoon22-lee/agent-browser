@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>WorkHub 사내 포털</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.5; }
+    header.sticky-bar {
+      position: sticky; top: 0; z-index: 20; height: 56px;
+      background: #1e293b; color: #fff; display: flex; align-items: center; justify-content: space-between; padding: 0 16px;
+    }
+    nav.top-nav { display: flex; gap: 8px; align-items: center; }
+    nav.top-nav a, nav.top-nav button { color: #e2e8f0; background: transparent; border: 1px solid #475569; padding: 4px 10px; border-radius: 6px; cursor: pointer; text-decoration: none; }
+    .dropdown-wrap { position: relative; }
+    .dropdown-menu { display: none; position: absolute; top: 100%; left: 0; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; min-width: 140px; padding: 4px; z-index: 30; }
+    .dropdown-wrap.open .dropdown-menu { display: flex; flex-direction: column; gap: 4px; }
+    .dropdown-menu button { color: #0f172a; border: 0; text-align: left; padding: 6px 8px; }
+    main { padding: 16px; max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    section.panel { border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px; background: #fff; }
+    .banner-overlay {
+      position: fixed; inset: 0; z-index: 50; background: rgba(15, 23, 42, 0.55);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .banner-overlay[hidden] { display: none; }
+    .banner-card { background: #fff; padding: 20px; border-radius: 10px; max-width: 420px; }
+    .ProseMirror { border: 1px solid #94a3b8; border-radius: 6px; padding: 8px; min-height: 70px; background: #fff; }
+    .virtual-wrap { height: 180px; overflow-y: auto; border: 1px solid #cbd5e1; }
+    .virtual-row { display: grid; grid-template-columns: 90px 1fr 120px 90px; height: 36px; align-items: center; padding: 0 8px; border-bottom: 1px solid #e2e8f0; }
+    footer.site-footer { padding: 16px; background: #f1f5f9; display: flex; flex-wrap: wrap; gap: 10px; }
+  </style>
+</head>
+<body>
+  <header class="sticky-bar">
+    <strong>WorkHub 사내 포털</strong>
+    <nav class="top-nav" aria-label="주 메뉴">
+      <a href="#approval">결재</a>
+      <a href="#editor-sec">보고서</a>
+      <a href="#ledger-sec">원장</a>
+      <a href="#policy-sec">정책</a>
+      <div class="dropdown-wrap" id="report-dropdown">
+        <button type="button" id="report-menu-btn" aria-haspopup="menu" aria-expanded="false">보고서 메뉴</button>
+        <div class="dropdown-menu" role="menu">
+          <button type="button" role="menuitem" id="q-report-btn">분기 리포트</button>
+          <button type="button" role="menuitem" id="y-report-btn">연간 요약</button>
+        </div>
+      </div>
+    </nav>
+  </header>
+
+  <div id="promo-banner" class="banner-overlay" role="dialog" aria-modal="true" aria-label="사내 공지" hidden>
+    <div class="banner-card">
+      <h2>정기 점검 안내</h2>
+      <p>이번 주말 02:00~04:00 사내 ERP 점검이 예정되어 있습니다.</p>
+      <button type="button" id="dismiss-banner">공지 닫기</button>
+    </div>
+  </div>
+
+  <div id="quick-modal" class="banner-overlay" role="dialog" aria-modal="true" aria-label="긴급 품의 모달" hidden>
+    <div class="banner-card">
+      <h2>긴급 품의 작성</h2>
+      <label>품의 제목 <input id="modal-title" type="text" /></label>
+      <label>금액(원) <input id="modal-amount" type="number" /></label>
+      <div style="margin-top:10px; display:flex; gap:8px;">
+        <button type="button" id="modal-submit">모달 품의 제출</button>
+        <button type="button" id="modal-cancel">취소</button>
+      </div>
+    </div>
+  </div>
+
+  <main>
+    <section class="panel" id="status-bar">
+      <p id="ticket-code">티켓코드: TKT-2026-0814</p>
+      <p id="global-status" role="status">대기 중</p>
+      <button type="button" id="open-modal-btn">긴급 품의 열기</button>
+      <button type="button" id="open-detail-tab">상세 참조 탭 열기</button>
+    </section>
+
+    <section class="panel" id="approval">
+      <h2>결재 · 경비 청구</h2>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div>
+          <label for="dept-combo">담당 부서</label>
+          <input id="dept-combo" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="dept-listbox" placeholder="부서 검색" />
+          <ul id="dept-listbox" role="listbox" hidden></ul>
+        </div>
+        <label>예약 날짜 <input id="res-date" type="date" /></label>
+        <label>예약 시간 <input id="res-time" type="time" /></label>
+        <label>참조 티켓 <input id="ref-ticket" type="text" placeholder="TKT-..." /></label>
+        <div id="editor-sec">
+          <label for="pm-editor">보고서 본문</label>
+          <div id="pm-editor" class="ProseMirror" contenteditable="true" role="textbox" aria-multiline="true" aria-label="보고서 본문"></div>
+        </div>
+        <div style="margin-top:14px;">
+          <button type="button" id="primary-approve-btn">결재 승인</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="policy-sec">
+      <h2>부서 정책 설정</h2>
+      <label><input type="checkbox" id="pol-auto" /> 자동 알림 허용</label>
+      <label><input type="radio" name="tier" value="standard" id="tier-std" /> 일반 등급</label>
+      <label><input type="radio" name="tier" value="priority" id="tier-pri" /> 우선 등급</label>
+      <label>승인 주기
+        <select id="pol-cycle">
+          <option value="daily">매일</option>
+          <option value="weekly">매주</option>
+          <option value="monthly">매월</option>
+        </select>
+      </label>
+      <button type="button" id="pol-save-btn">정책 저장</button>
+    </section>
+
+    <section class="panel" id="virtual-sec">
+      <h2>가상 스크롤 경비 원장 (12건)</h2>
+      <div class="virtual-wrap" id="v-scroller">
+        <div role="grid" aria-label="가상 경비표">
+          <div role="row" class="virtual-row">
+            <div role="columnheader">항목코드</div>
+            <div role="columnheader">내역</div>
+            <div role="columnheader">금액</div>
+            <div role="columnheader">상태</div>
+          </div>
+          <div id="v-body"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="ledger-sec">
+      <h2>페이지 원장</h2>
+      <div style="display:flex; gap:8px; margin-bottom:8px;">
+        <input id="ledger-filter" type="text" aria-label="원장 필터" placeholder="필터 입력" />
+        <button type="button" id="ledger-filter-btn">필터 적용</button>
+        <button type="button" id="ledger-sort-btn">금액순 정렬</button>
+      </div>
+      <table id="paged-table" aria-label="페이지 원장 표">
+        <thead><tr><th>코드</th><th>항목</th><th>금액</th><th>상태</th></tr></thead>
+        <tbody id="paged-tbody"></tbody>
+      </table>
+      <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
+        <span id="page-indicator">1 / 3 페이지</span>
+        <button type="button" id="next-page-btn">다음 페이지</button>
+      </div>
+    </section>
+
+    <section class="panel" id="shadow-sec">
+      <h2>Shadow DOM 경비 위젯</h2>
+      <div id="shadow-host"></div>
+    </section>
+
+    <section class="panel" id="iframe-sec">
+      <h2>외부 결재 프레임</h2>
+      <iframe id="approval-frame" src="/workplace/iframe-approval.html" width="100%" height="150" title="전자결재 프레임"></iframe>
+    </section>
+
+    <section class="panel" id="bulk-sec" hidden>
+      <h2>대용량 원장 목록</h2>
+      <div id="bulk-rows"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer" aria-label="하단 링크">
+    <a href="#f1">도움말</a><a href="#f2">보안정책</a><a href="#f3">개인정보</a><a href="#f4">약관</a>
+    <a href="#f5">사내규정</a><a href="#f6">IT지원</a><a href="#f7">시설안내</a><a href="#f8">복리후생</a>
+    <a href="#f9">교육포털</a><a href="#f10">회의실</a><a href="#f11">출장신청</a><a href="#f12">휴가관리</a>
+    <a href="#f13">조직도</a><a href="#f14">연락처</a>
+  </footer>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const statusEl = document.getElementById("global-status");
+    const postEvent = async (payload) => {
+      const res = await fetch("/api/workplace/event", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      }).then(r => r.json());
+      statusEl.textContent = "처리 완료: " + res.id;
+      return res;
+    };
+
+    // UI mutation mode (?v=2) for self-heal regression testing
+    if (params.get("v") === "2") {
+      document.getElementById("primary-approve-btn").textContent = "전자결재 확정";
+      document.getElementById("ledger-filter-btn").textContent = "조회하기";
+    }
+    if (params.get("banner") === "1") {
+      document.getElementById("promo-banner").hidden = false;
+    }
+    if (params.get("modal") === "1") {
+      document.getElementById("quick-modal").hidden = false;
+    }
+    document.getElementById("dismiss-banner").addEventListener("click", () => {
+      document.getElementById("promo-banner").hidden = true;
+      statusEl.textContent = "공지 닫힘";
+    });
+
+    // Hover dropdown menu
+    const ddWrap = document.getElementById("report-dropdown");
+    const ddBtn = document.getElementById("report-menu-btn");
+    ddWrap.addEventListener("mouseenter", () => { ddWrap.classList.add("open"); ddBtn.setAttribute("aria-expanded", "true"); });
+    ddWrap.addEventListener("pointerover", () => { ddWrap.classList.add("open"); ddBtn.setAttribute("aria-expanded", "true"); });
+    document.getElementById("q-report-btn").addEventListener("click", async () => {
+      ddWrap.classList.remove("open");
+      await postEvent({ kind: "report", report: "quarterly", kpi: "매출 42.5억" });
+      statusEl.textContent = "분기 리포트 KPI: 매출 42.5억";
+    });
+
+    // Modal
+    const modalEl = document.getElementById("quick-modal");
+    document.getElementById("open-modal-btn").addEventListener("click", () => { modalEl.hidden = false; });
+    document.getElementById("modal-cancel").addEventListener("click", () => { modalEl.hidden = true; statusEl.textContent = "모달 취소됨"; });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !modalEl.hidden) { modalEl.hidden = true; statusEl.textContent = "모달 취소됨"; } });
+    document.getElementById("modal-submit").addEventListener("click", async () => {
+      const title = document.getElementById("modal-title").value;
+      const amount = document.getElementById("modal-amount").value;
+      modalEl.hidden = true;
+      await postEvent({ kind: "modal-proposal", title, amount });
+    });
+
+    // Detail tab
+    document.getElementById("open-detail-tab").addEventListener("click", () => {
+      window.open("/detail.html?code=REF-9910", "_blank");
+    });
+
+    // Async ARIA combobox (300ms delayed options)
+    const combo = document.getElementById("dept-combo");
+    const list = document.getElementById("dept-listbox");
+    const depts = ["재무기획팀", "플랫폼개발팀", "인사운영팀", "보안대응팀", "고객성공팀"];
+    const populateCombo = () => {
+      combo.setAttribute("aria-expanded", "true");
+      list.hidden = false;
+      list.innerHTML = "";
+      setTimeout(() => {
+        const q = combo.value.trim();
+        const filtered = depts.filter(d => !q || d.includes(q));
+        list.innerHTML = filtered.map(d => `<li role="option" aria-selected="false" tabindex="-1">${d}</li>`).join("");
+        for (const li of list.querySelectorAll("li")) {
+          li.addEventListener("click", () => {
+            combo.value = li.textContent;
+            li.setAttribute("aria-selected", "true");
+            combo.setAttribute("aria-expanded", "false");
+            list.hidden = true;
+          });
+        }
+      }, 280);
+    };
+    combo.addEventListener("focus", populateCombo);
+    combo.addEventListener("input", populateCombo);
+
+    // Primary approval form submit
+    document.getElementById("primary-approve-btn").addEventListener("click", async () => {
+      await postEvent({
+        kind: "approval",
+        dept: combo.value,
+        date: document.getElementById("res-date").value,
+        time: document.getElementById("res-time").value,
+        ticket: document.getElementById("ref-ticket").value,
+        body: document.getElementById("pm-editor").innerText.trim(),
+      });
+    });
+
+    // Policy save
+    document.getElementById("pol-save-btn").addEventListener("click", async () => {
+      const tier = document.querySelector('input[name="tier"]:checked')?.value ?? "";
+      await postEvent({
+        kind: "policy",
+        autoNotify: document.getElementById("pol-auto").checked,
+        tier,
+        cycle: document.getElementById("pol-cycle").value,
+      });
+    });
+
+    // Virtual scroll grid (12 rows, 4 visible at 36px each -> scrollHeight 432)
+    const vScroller = document.getElementById("v-scroller");
+    const vBody = document.getElementById("v-body");
+    const vRows = Array.from({ length: 12 }, (_, i) => [
+      `EXP-${String(i + 1).padStart(3, "0")}`,
+      `출장경비 ${i + 1}`,
+      `${(i + 1) * 10000}`,
+      i % 2 === 0 ? "승인" : "대기",
+    ]);
+    const renderVirtual = () => {
+      const start = Math.min(vRows.length - 4, Math.max(0, Math.floor(vScroller.scrollTop / 36)));
+      vBody.innerHTML = vRows.slice(start, start + 4).map(r =>
+        `<div role="row" class="virtual-row">${r.map(c => `<div role="gridcell">${c}</div>`).join("")}</div>`,
+      ).join("");
+    };
+    vBody.style.minHeight = "432px";
+    vScroller.addEventListener("scroll", renderVirtual);
+    renderVirtual();
+
+    // Paginated ledger (3 pages)
+    let allLedger = [
+      { code: "LG-01", item: "서버 호스팅", amount: 320000, status: "완료" },
+      { code: "LG-02", item: "클라우드 스토리지", amount: 180000, status: "대기" },
+      { code: "LG-03", item: "라이선스 갱신", amount: 540000, status: "완료" },
+      { code: "LG-04", item: "교육비 지원", amount: 210000, status: "대기" },
+      { code: "LG-05", item: "장비 구매", amount: 890000, status: "완료" },
+      { code: "LG-06", item: "출장 항공권", amount: 450000, status: "대기" },
+      { code: "LG-07", item: "회의 다과", amount: 75000, status: "완료" },
+      { code: "LG-08", item: "보안 점검", amount: 640000, status: "대기" },
+      { code: "LG-09", item: "네트워크 회선", amount: 290000, status: "완료" },
+    ];
+    let curPage = 1, curFilter = "", sortedDesc = false;
+    const renderLedger = () => {
+      let rows = allLedger.filter(r => !curFilter || r.item.includes(curFilter) || r.status.includes(curFilter) || r.code.includes(curFilter));
+      if (sortedDesc) rows = [...rows].sort((a, b) => b.amount - a.amount);
+      const pageCount = Math.max(1, Math.ceil(rows.length / 3));
+      curPage = Math.min(curPage, pageCount);
+      const slice = rows.slice((curPage - 1) * 3, curPage * 3);
+      document.getElementById("paged-tbody").innerHTML = slice.map(r =>
+        `<tr><td>${r.code}</td><td>${r.item}</td><td>${r.amount}</td><td>${r.status}</td></tr>`,
+      ).join("");
+      document.getElementById("page-indicator").textContent = `${curPage} / ${pageCount} 페이지`;
+      document.getElementById("next-page-btn").hidden = curPage >= pageCount;
+    };
+    document.getElementById("ledger-filter-btn").addEventListener("click", () => {
+      statusEl.textContent = "필터 적용 중...";
+      setTimeout(() => {
+        curFilter = document.getElementById("ledger-filter").value.trim();
+        curPage = 1;
+        renderLedger();
+        statusEl.textContent = "필터 완료";
+      }, 150);
+    });
+    document.getElementById("ledger-sort-btn").addEventListener("click", () => {
+      sortedDesc = !sortedDesc;
+      renderLedger();
+      statusEl.textContent = "정렬 완료";
+    });
+    document.getElementById("next-page-btn").addEventListener("click", () => {
+      curPage++;
+      renderLedger();
+    });
+    renderLedger();
+
+    // Open Shadow DOM widget
+    const shadow = document.getElementById("shadow-host").attachShadow({ mode: "open" });
+    shadow.innerHTML = `
+      <label><input id="sh-check" type="checkbox" /> 영수증 첨부 확인</label>
+      <button id="sh-submit" type="button">그림자 경비 확인</button>
+      <span id="sh-status"></span>
+    `;
+    shadow.getElementById("sh-submit").addEventListener("click", async () => {
+      const checked = shadow.getElementById("sh-check").checked;
+      const res = await postEvent({ kind: "shadow-expense", checked });
+      shadow.getElementById("sh-status").textContent = "확인됨: " + res.id;
+    });
+
+    // Large DOM mode (?rows=5000)
+    const bulkCount = Number(params.get("rows") || 0);
+    if (bulkCount > 0) {
+      document.getElementById("bulk-sec").hidden = false;
+      const container = document.getElementById("bulk-rows");
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < Math.min(bulkCount, 10000); i++) {
+        const div = document.createElement("div");
+        div.innerHTML = `<span>항목-${i} (${i === 3456 ? "긴급승인대상-CODE-7788" : "일반"})</span><button type="button">보기 ${i}</button>`;
+        frag.appendChild(div);
+      }
+      container.appendChild(frag);
+    }
+  </script>
+</body>
+</html>
