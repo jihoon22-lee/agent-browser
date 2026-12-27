@@ -83,6 +83,7 @@ export function AutomationHub({
   const [reviewDraft, setReviewDraft] = useState<PlaybookDraft | null>(null);
   const [skillImportText, setSkillImportText] = useState("");
   const [selfHealOffer, setSelfHealOffer] = useState("");
+  const [selfHealCtx, setSelfHealCtx] = useState<ReplayOutcome["selfHeal"] | null>(null);
   const [varPromptPb, setVarPromptPb] = useState<Playbook | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
 
@@ -294,6 +295,7 @@ export function AutomationHub({
       setNotice(out.summary);
       if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
         setSelfHealOffer(formatSelfHealPrompt(out));
+        setSelfHealCtx(out.selfHeal);
       }
       await refresh();
     });
@@ -459,10 +461,17 @@ export function AutomationHub({
         <div className="notice">
           <p>고속 재실행이 실패했습니다. 현재 스냅샷과 함께 AI 자가복구를 실행할까요?</p>
           <div className="domain-card-actions">
-            <button type="button" className="primary" onClick={() => { onSendPromptToChat(selfHealOffer); setSelfHealOffer(""); }}>
+            <button type="button" className="primary" onClick={() => {
+              if (selfHealCtx) {
+                void chrome.storage?.session?.set?.({ pendingSelfHeal: selfHealCtx }).catch(() => {});
+              }
+              onSendPromptToChat(selfHealOffer);
+              setSelfHealOffer("");
+              setSelfHealCtx(null);
+            }}>
               AI 자가복구 시작
             </button>
-            <button type="button" className="quiet" onClick={() => setSelfHealOffer("")}>닫기</button>
+            <button type="button" className="quiet" onClick={() => { setSelfHealOffer(""); setSelfHealCtx(null); }}>닫기</button>
           </div>
         </div>
       )}
@@ -566,6 +575,11 @@ export function AutomationHub({
                     <div className="auto-row-actions">
                       <button type="button" className="primary" onClick={() => runPlaybook(pb)}>고속 실행</button>
                       <button type="button" onClick={() => void exportSkill(pb)}>SKILL.md</button>
+                      <button type="button" className="quiet" onClick={() => void runSafe(async () => {
+                        const res = await callAutomationBridge<{ playbook: Playbook; revisionCount: number }>("playbook.rollback", { playbookId: pb.id });
+                        setNotice(`'${res.playbook.name}'을(를) 직전 버전으로 복원했습니다 (남은 백업 ${res.revisionCount}건).`);
+                        await refresh();
+                      })}>복원</button>
                       <button type="button" className="quiet" onClick={() => void runSafe(async () => { await callAutomationBridge("playbook.delete", { id: pb.id }); await refresh(); })}>삭제</button>
                     </div>
                   </li>

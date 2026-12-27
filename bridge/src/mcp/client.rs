@@ -492,6 +492,8 @@ pub struct CallMeta {
     pub elicit: bool,
     /// The user's answer to an earlier offer: `{handle, accepted}`.
     pub confirmation: Option<Value>,
+    /// Display name reported by the MCP client in `initialize.clientInfo.name`.
+    pub client_name: Option<String>,
 }
 
 pub struct ServeClient {
@@ -870,6 +872,9 @@ impl ServeClient {
         }
         if let Some(confirmation) = meta.confirmation.as_ref() {
             params["confirmation"] = confirmation.clone();
+        }
+        if let Some(client_name) = meta.client_name.as_deref() {
+            params["clientName"] = json!(client_name);
         }
         let req = Envelope::req("tool.call", params);
         let req_text = req.to_text();

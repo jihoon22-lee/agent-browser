@@ -22,6 +22,18 @@ pub struct PlaybookVariable {
     pub sensitive: bool,
 }
 
+fn default_repeat_max_pages() -> u8 {
+    5
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepeatNext {
+    pub next_find: String,
+    #[serde(default = "default_repeat_max_pages")]
+    pub max_pages: u8,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybookStep {
@@ -32,6 +44,8 @@ pub struct PlaybookStep {
     pub find: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +64,12 @@ pub struct PlaybookStep {
     pub wait_for: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_next: Option<RepeatNext>,
     #[serde(default)]
     pub high_risk: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -346,6 +366,38 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             })
         {
             step.text = Some("{{비밀번호}}".into());
+        }
+        if let Some(mode) = step.mode.as_deref() {
+            let clean_mode = mode.trim();
+            if matches!(clean_mode, "click" | "double" | "right" | "hover") {
+                step.mode = Some(clean_mode.to_string());
+            } else {
+                step.mode = None;
+            }
+        }
+        if let Some(save_as) = step.save_as.as_deref() {
+            let trimmed = save_as.trim();
+            if trimmed.is_empty() {
+                step.save_as = None;
+            } else if trimmed.len() > 48
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err(invalid(
+                    "saveAs 키는 1~48자의 문자·숫자·밑줄·하이픈만 사용할 수 있습니다.",
+                ));
+            } else {
+                step.save_as = Some(trimmed.to_string());
+            }
+        }
+        if let Some(rn) = step.repeat_next.as_mut() {
+            rn.next_find = truncate_utf8(rn.next_find.trim(), 200).to_string();
+            if rn.next_find.is_empty() {
+                step.repeat_next = None;
+            } else {
+                rn.max_pages = rn.max_pages.clamp(1, 30);
+            }
         }
         if is_high_risk_step(step).is_some() {
             step.high_risk = true;

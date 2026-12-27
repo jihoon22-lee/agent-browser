@@ -195,6 +195,10 @@ export function App() {
       </> : <p className="muted">{connected ? "진행 중인 작업이 없습니다." : "브리지 연결 후 작업 상태를 확인할 수 있습니다."}</p>}
     </section>
     {localOperation&&op&&<BrowserExtras operationId={op.id} visible={view==="browser"} notice={advancedNotice} />}
+    {state.mcpClients.length > 0 && <section aria-label="연결된 MCP 클라이언트">
+      <h2>최근 MCP 클라이언트</h2>
+      <p className="muted">{state.mcpClients.join(" · ")}</p>
+    </section>}
     <section aria-label="최근 작업 기록"><h2>최근 작업 기록</h2>
       {state.timeline.length ? <ol className="timeline">{[...state.timeline].reverse().map((entry, index) => <li key={`${entry.atMs}-${index}`}><div><time>{new Date(entry.atMs).toLocaleTimeString("ko-KR")}</time><span className={entry.outcome === "ok" ? "outcome" : "outcome failed"}>{outcomeLabel(entry.outcome)}</span></div><strong title={entry.tool}>{toolLabel(entry.tool) ?? entry.tool}</strong>{entry.summary && <p>{entry.summary}</p>}</li>)}</ol> : <p className="muted">아직 기록이 없습니다.</p>}
     </section>

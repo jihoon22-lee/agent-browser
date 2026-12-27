@@ -11,6 +11,7 @@ export type PlaybookStep = {
   tool: string;
   find?: string;
   role?: string;
+  mode?: "click" | "double" | "right" | "hover";
   text?: string;
   option?: string;
   checked?: boolean;
@@ -20,6 +21,9 @@ export type PlaybookStep = {
   kind?: string;
   waitFor?: Record<string, unknown>;
   context?: string;
+  optional?: boolean;
+  saveAs?: string;
+  repeatNext?: { nextFind: string; maxPages?: number };
   highRisk: boolean;
   note?: string;
 };

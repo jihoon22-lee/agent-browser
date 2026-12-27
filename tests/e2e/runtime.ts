@@ -9,8 +9,12 @@ export function runtimeConfig(env: NodeJS.ProcessEnv = process.env, platform: No
   }
   const nativeWindows = platform === "win32";
   const pathJoin = nativeWindows ? win32.join : posix.join;
+  const browserChannel = (env.AB_BROWSER_CHANNEL || "chrome").toLowerCase();
   const browserExecutable = env.AB_BROWSER_EXECUTABLE || (nativeWindows
-    ? pathJoin(env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe") : undefined);
+    ? browserChannel === "edge"
+      ? pathJoin(env["ProgramFiles(x86)"] || env.ProgramFiles || "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe")
+      : pathJoin(env.ProgramFiles || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe")
+    : undefined);
   if (env.AB_HEADED && !["0", "1"].includes(env.AB_HEADED)) throw new Error("AB_HEADED must be 0 or 1");
   let externalFixture: { base: string; alt: number } | undefined;
   if (env.AB_FIXTURE_BASE || env.AB_FIXTURE_ALT) {

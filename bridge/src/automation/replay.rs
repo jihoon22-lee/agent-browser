@@ -166,26 +166,34 @@ fn effective_variables(
     Ok((resolved, sensitive_vars))
 }
 
-fn step_to_batch_json(
+fn step_to_batch_json_with_deferred(
     step: &PlaybookStep,
     vars: &BTreeMap<String, String>,
+    deferred_steps: &BTreeSet<String>,
 ) -> Result<Value, RpcError> {
     let mut obj = serde_json::Map::new();
     let tool = step.tool.trim().trim_start_matches("browser_");
     obj.insert("tool".into(), json!(tool));
     let sub = |raw: &str| -> Result<String, RpcError> {
         let (rendered, missing) = substitute_text(raw, vars);
-        if !missing.is_empty() {
+        let unresolved: Vec<String> = missing
+            .into_iter()
+            .filter(|k| !deferred_steps.contains(k))
+            .collect();
+        if !unresolved.is_empty() {
             return Err(invalid(format!(
                 "Unresolved variable(s) in step '{}': {}",
                 step.id,
-                missing.join(", ")
+                unresolved.join(", ")
             )));
         }
         Ok(rendered)
     };
     if let Some(find) = step.find.as_deref().filter(|s| !s.is_empty()) {
         obj.insert("find".into(), json!(sub(find)?));
+    }
+    if let Some(mode) = step.mode.as_deref().filter(|s| !s.is_empty()) {
+        obj.insert("mode".into(), json!(mode));
     }
     if let Some(text) = step.text.as_deref() {
         obj.insert("text".into(), json!(sub(text)?));
@@ -212,6 +220,42 @@ fn step_to_batch_json(
         obj.insert("waitFor".into(), wait_for.clone());
     }
     Ok(Value::Object(obj))
+}
+
+fn step_to_batch_json(
+    step: &PlaybookStep,
+    vars: &BTreeMap<String, String>,
+) -> Result<Value, RpcError> {
+    step_to_batch_json_with_deferred(step, vars, &BTreeSet::new())
+}
+
+fn step_uses_runtime_var(step: &PlaybookStep) -> bool {
+    step_referenced_vars(step)
+        .iter()
+        .any(|k| k.starts_with("steps."))
+}
+
+fn extract_saved_step_value(data: &Value) -> String {
+    if let Some(t) = data.get("text").and_then(Value::as_str) {
+        return super::store::truncate_utf8(t.trim(), 4000).to_string();
+    }
+    if let Some(md) = data.get("markdown").and_then(Value::as_str) {
+        return super::store::truncate_utf8(md.trim(), 4000).to_string();
+    }
+    if let Some(rows) = data.get("rows").and_then(Value::as_array)
+        && let Some(first) = rows.first().and_then(Value::as_array)
+    {
+        let joined = first
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return super::store::truncate_utf8(joined.trim(), 4000).to_string();
+    }
+    if let Some(s) = data.as_str() {
+        return super::store::truncate_utf8(s.trim(), 4000).to_string();
+    }
+    super::store::truncate_utf8(&data.to_string(), 4000).to_string()
 }
 
 /// Plans deterministic batch steps up to the first unapproved write/payment blocker (if unattended).
@@ -245,6 +289,12 @@ pub fn plan_replay_segment_with_policy(
     let (vars, sensitive_vars) = effective_variables(pb, provided, start_index)?;
     let mut batch_steps = Vec::new();
     let mut blocked_at = None;
+    let mut deferred_steps = BTreeSet::new();
+    for step in pb.steps.iter().take(start_index) {
+        if let Some(key) = step.save_as.as_deref().filter(|s| !s.is_empty()) {
+            deferred_steps.insert(format!("steps.{key}"));
+        }
+    }
     for (idx, step) in pb.steps.iter().enumerate().skip(start_index) {
         if unattended && let Some(reason) = is_high_risk_step(step) {
             let single_approved = allow_write_once && idx == start_index;
@@ -255,7 +305,10 @@ pub fn plan_replay_segment_with_policy(
                 break;
             }
         }
-        let payload = step_to_batch_json(step, &vars)?;
+        let payload = step_to_batch_json_with_deferred(step, &vars, &deferred_steps)?;
+        if let Some(key) = step.save_as.as_deref().filter(|s| !s.is_empty()) {
+            deferred_steps.insert(format!("steps.{key}"));
+        }
         batch_steps.push((idx, step.clone(), payload));
     }
     Ok(PlannedReplay {
@@ -524,16 +577,25 @@ pub(super) async fn run_protected(
         claim.bind(&op_id)?;
     }
     let mut remaining = planned.batch_steps.as_slice();
+    let mut runtime_vars = planned.resolved_vars.clone();
     let mut screen_id = None;
     let mut stopped = None;
     while !remaining.is_empty() || planned.blocked_at.is_some() {
         state.ops.check_active(&op_id)?;
         let first = completed == req.resume_from_step;
-        // Read-only steps can share a batch. Recheck the live page at each
-        // write boundary, including a new document reached within one playbook.
+        // Read-only steps can share a batch unless one needs runtime step-var substitution, optional skip,
+        // saveAs capture, or repeatNext pagination. Recheck the live page at each write boundary.
+        let is_control_step = |s: &PlaybookStep| {
+            s.optional
+                || s.save_as.is_some()
+                || s.repeat_next.is_some()
+                || step_uses_runtime_var(s)
+        };
         let reads = remaining
             .iter()
-            .take_while(|(_, s, _)| matches!(s.tool.as_str(), "snapshot" | "extract" | "wait"))
+            .take_while(|(_, s, _)| {
+                !is_control_step(s) && matches!(s.tool.as_str(), "snapshot" | "extract" | "wait")
+            })
             .count();
         if req.unattended && (first || reads == 0) {
             let screen = match probe_live_hitl(state, tab_id, &pb.start_url).await {
@@ -594,7 +656,14 @@ pub(super) async fn run_protected(
         let (chunk, rest) = remaining.split_at(len);
         remaining = rest;
         state.ops.check_active(&op_id)?;
-        let mut step_values: Vec<Value> = chunk.iter().map(|(_, _, v)| v.clone()).collect();
+        let mut step_values: Vec<Value> = Vec::with_capacity(chunk.len());
+        for (_, pb_step, planned_val) in chunk {
+            if step_uses_runtime_var(pb_step) {
+                step_values.push(step_to_batch_json(pb_step, &runtime_vars)?);
+            } else {
+                step_values.push(planned_val.clone());
+            }
+        }
         let mut lookup_error = None;
         if let (Some((_, step, _)), Some(value)) = (chunk.first(), step_values.first_mut())
             && let Some(find) = value["find"].as_str()
@@ -737,6 +806,50 @@ pub(super) async fn run_protected(
                 });
             }
             if ok {
+                if let Some(save_key) = pb_step.save_as.as_deref().filter(|s| !s.is_empty())
+                    && let Some(data) = step_res.and_then(|r| r.get("data")).filter(|d| !d.is_null())
+                {
+                    runtime_vars.insert(format!("steps.{save_key}"), extract_saved_step_value(data));
+                }
+                if let Some(rn) = &pb_step.repeat_next
+                    && rn.max_pages > 1
+                {
+                    let extra_pages = usize::from(rn.max_pages.clamp(1, 30) - 1);
+                    let repeat_payload = if step_uses_runtime_var(pb_step) {
+                        step_to_batch_json(pb_step, &runtime_vars)?
+                    } else {
+                        step_json.clone()
+                    };
+                    for _ in 0..extra_pages {
+                        state.ops.check_active(&op_id)?;
+                        let next_click = router::call_tool_as(
+                            state,
+                            &caller,
+                            "browser_click",
+                            json!({"operationId": op_id, "find": rn.next_find}),
+                        )
+                        .await;
+                        if !next_click.ok {
+                            break;
+                        }
+                        let page_out = router::call_tool_as(
+                            state,
+                            &caller,
+                            "browser_batch",
+                            json!({"operationId": op_id, "steps": [repeat_payload.clone()]}),
+                        )
+                        .await;
+                        if let Some(page_step) = page_out.data["steps"].as_array().and_then(|a| a.first())
+                            && page_step["ok"] == true
+                            && let Some(data) = page_step.get("data").filter(|d| !d.is_null())
+                            && matches!(pb_step.tool.as_str(), "extract" | "snapshot")
+                        {
+                            extracted.push(data.clone());
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 completed = *global_idx + 1;
             } else {
                 let err_code = step_res
@@ -778,6 +891,23 @@ pub(super) async fn run_protected(
                         .error
                         .as_ref()
                         .is_some_and(|e| e.code == ErrorCode::ExecutionUnknown);
+                // Optional step (e.g. dismiss cookie/promo banner): skip cleanly when element is absent.
+                if pb_step.optional
+                    && !uncertain
+                    && matches!(
+                        err_code.as_str(),
+                        "ELEMENT_NOT_FOUND" | "ElementNotFound" | "TIMEOUT" | "Timeout"
+                    )
+                {
+                    if let Some(last_audit) = audit_steps.last_mut()
+                        && last_audit.index == *global_idx + 1
+                    {
+                        last_audit.kind = "optional_skip".into();
+                        last_audit.outcome = "skipped".into();
+                    }
+                    completed = *global_idx + 1;
+                    continue;
+                }
                 let prompt = build_self_heal_prompt(&pb, *global_idx, pb_step, &err_code, &err_msg);
                 let self_heal = SelfHealContext {
                     playbook_id: pb.id.clone(),

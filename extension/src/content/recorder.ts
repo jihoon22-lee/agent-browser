@@ -12,7 +12,7 @@ export type ElementDescriptor = {
 
 export type RecordedEvent = {
   at: number;
-  kind: "click" | "fill" | "select" | "press" | "navigate";
+  kind: "click" | "hover" | "fill" | "select" | "press" | "navigate";
   url: string;
   role?: string;
   name?: string;
@@ -23,6 +23,7 @@ export type RecordedEvent = {
   key?: string;
   sensitive?: boolean;
   fieldKey?: string;
+  inIframe?: boolean;
 };
 
 export type PlaybookVariableDraft = {
@@ -38,12 +39,16 @@ export type PlaybookStepDraft = {
   tool: string;
   find?: string;
   role?: string;
+  mode?: "click" | "double" | "right" | "hover";
   text?: string;
   option?: string;
   checked?: boolean;
   key?: string;
   url?: string;
   context?: string;
+  waitFor?: Record<string, unknown>;
+  optional?: boolean;
+  saveAs?: string;
   highRisk: boolean;
 };
 
@@ -171,7 +176,7 @@ export function createRecorderSession(initialUrl: string, onEvent?: (event: Reco
   };
 
   return {
-    recordClick(el: Element, url = currentUrl) {
+    recordClick(el: Element, url = currentUrl, inIframe = false) {
       currentUrl = url;
       const desc = captureElementDescriptor(el);
       if (!desc.name) return;
@@ -182,6 +187,23 @@ export function createRecorderSession(initialUrl: string, onEvent?: (event: Reco
         role: desc.role,
         name: desc.name,
         context: desc.context || undefined,
+        ...(inIframe ? { inIframe: true } : {}),
+      });
+    },
+    recordHover(el: Element, url = currentUrl, inIframe = false) {
+      currentUrl = url;
+      const desc = captureElementDescriptor(el);
+      if (!desc.name) return;
+      const last = recorded.at(-1);
+      if (last && last.kind === "hover" && last.name === desc.name && last.url === url) return;
+      push({
+        at: Date.now(),
+        kind: "hover",
+        url,
+        role: desc.role,
+        name: desc.name,
+        context: desc.context || undefined,
+        ...(inIframe ? { inIframe: true } : {}),
       });
     },
     recordInput(el: Element, url = currentUrl) {
@@ -295,7 +317,8 @@ export function buildPlaybookMarkdown(
         return `${n}. '${step.find || "선택"}' ${step.option ? `'${step.option}' 선택` : step.checked === false ? "해제" : "체크"}`;
       }
       if (step.tool === "press") return `${n}. ${step.key || "Enter"} 키 입력`;
-      return `${n}. '${step.find || "요소"}' 클릭`;
+      if (step.tool === "click" && step.mode === "hover") return `${n}. '${step.find || "메뉴"}' 마우스 올리기(hover)`;
+      return `${n}. '${step.find || "요소"}' 클릭${step.optional ? " (선택)" : ""}`;
     })
     .join("\n");
 }
@@ -377,6 +400,19 @@ export function buildPlaybookDraftFromEvents(
       });
       continue;
     }
+    if (ev.kind === "hover") {
+      if (!ev.name) continue;
+      steps.push({
+        id: stepId,
+        tool: "click",
+        mode: "hover",
+        find: ev.name,
+        role: ev.role,
+        context: ev.context,
+        highRisk: false,
+      });
+      continue;
+    }
     if (ev.kind === "click") {
       if (!ev.name) continue;
       const risk = classifyStepRisk({ tool: "click", find: ev.name });
@@ -388,6 +424,24 @@ export function buildPlaybookDraftFromEvents(
         context: ev.context,
         highRisk: risk !== null,
       });
+    }
+  }
+
+  // Auto-suggest waitFor on click/press steps that triggered a URL transition or delayed element appearance.
+  for (let i = 0; i + 1 < events.length; i++) {
+    const curEv = events[i]!;
+    const nextEv = events[i + 1]!;
+    const curStep = steps[i];
+    if (!curStep || !["click", "press"].includes(curStep.tool) || curStep.mode === "hover") continue;
+    if (nextEv.url && curEv.url && stripUrlQuery(nextEv.url) !== stripUrlQuery(curEv.url)) {
+      try {
+        const nextPath = new URL(nextEv.url).pathname;
+        if (nextPath && nextPath !== "/") {
+          curStep.waitFor = { urlIncludes: nextPath, timeoutMs: 8000 };
+        }
+      } catch { /* ignore */ }
+    } else if (nextEv.name && nextEv.at - curEv.at >= 350 && nextEv.name !== curEv.name) {
+      curStep.waitFor = { element: nextEv.name, timeoutMs: 5000 };
     }
   }
 
@@ -412,61 +466,111 @@ function realEventTarget(ev: Event): Element | null {
   return ev.target instanceof Element ? ev.target : null;
 }
 
-/** Attaches capture-phase listeners (Shadow-DOM aware) to record live demonstrations until cleanup. */
+/** Attaches capture-phase listeners (Shadow-DOM + same-origin iframe + hover-menu aware) until cleanup. */
 export function attachDomRecorder(
   win: Window,
   emit: (event: RecordedEvent) => void,
 ): () => void {
   const session = createRecorderSession(win.location.href, emit);
-  const recordFieldIfEditable = (target: Element | null) => {
-    if (target && isEditableElement(target)) session.recordInput(target, win.location.href);
-  };
-  const onClick = (ev: Event) => {
-    const raw = realEventTarget(ev);
-    if (!raw) return;
-    if (isEditableElement(raw) || raw instanceof HTMLSelectElement) return;
-    if (raw instanceof HTMLInputElement && (raw.type === "checkbox" || raw.type === "radio")) return;
-    const target =
-      composedClosest(
+  const cleanups: Array<() => void> = [];
+  const attachedDocs = new WeakSet<Document>();
+  let lastHover: { el: Element; at: number; url: string; inIframe: boolean } | null = null;
+
+  const attachToDocument = (doc: Document, inIframe: boolean) => {
+    if (attachedDocs.has(doc)) return;
+    attachedDocs.add(doc);
+    const currentHref = () => {
+      try { return win.location.href; } catch { return ""; }
+    };
+    const recordFieldIfEditable = (target: Element | null) => {
+      if (target && isEditableElement(target)) session.recordInput(target, currentHref());
+    };
+    const onPointerOver = (ev: Event) => {
+      const raw = realEventTarget(ev);
+      if (!raw) return;
+      const trigger = composedClosest(
         raw,
-        "button,a,[role=button],[role=link],[role=tab],[role=menuitem],input[type=submit],input[type=button]",
-      ) ?? raw;
-    if (isEditableElement(target) || target instanceof HTMLSelectElement) return;
-    if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio")) return;
-    session.recordClick(target, win.location.href);
-  };
-  const onChange = (ev: Event) => {
-    const target = realEventTarget(ev);
-    if (!target) return;
-    if (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio"))) {
-      session.recordSelect(target, win.location.href);
-      return;
-    }
-    recordFieldIfEditable(target);
-  };
-  const onBlur = (ev: Event) => {
-    const target = realEventTarget(ev);
-    if (target && (target as HTMLElement).isContentEditable) {
+        "[aria-haspopup],[aria-expanded],[role=menuitem],[role=menubar] > *,nav button,nav [role=button]",
+      );
+      if (trigger) {
+        lastHover = { el: trigger, at: Date.now(), url: currentHref(), inIframe };
+      }
+    };
+    const onClick = (ev: Event) => {
+      const raw = realEventTarget(ev);
+      if (!raw) return;
+      if (isEditableElement(raw) || raw instanceof HTMLSelectElement) return;
+      if (raw instanceof HTMLInputElement && (raw.type === "checkbox" || raw.type === "radio")) return;
+      const target =
+        composedClosest(
+          raw,
+          "button,a,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],input[type=submit],input[type=button]",
+        ) ?? raw;
+      if (isEditableElement(target) || target instanceof HTMLSelectElement) return;
+      if (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio")) return;
+      // If a hover trigger opened a submenu within 1.5s before clicking a revealed menuitem/link, capture the hover first.
+      if (
+        lastHover &&
+        Date.now() - lastHover.at <= 1500 &&
+        lastHover.el.isConnected &&
+        lastHover.el !== target &&
+        !lastHover.el.contains(target) &&
+        target.matches("[role=menuitem],[role=option],a,button")
+      ) {
+        session.recordHover(lastHover.el, lastHover.url, lastHover.inIframe);
+      }
+      lastHover = null;
+      session.recordClick(target, currentHref(), inIframe);
+    };
+    const onChange = (ev: Event) => {
+      const target = realEventTarget(ev);
+      if (!target) return;
+      if (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && (target.type === "checkbox" || target.type === "radio"))) {
+        session.recordSelect(target, currentHref());
+        return;
+      }
       recordFieldIfEditable(target);
+    };
+    const onBlur = (ev: Event) => {
+      const target = realEventTarget(ev);
+      if (target && (target as HTMLElement).isContentEditable) {
+        recordFieldIfEditable(target);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key !== "Enter") return;
+      const target = realEventTarget(ev);
+      // Flush current editable input BEFORE recording Enter so Enter-submit never drops or reorders the fill.
+      recordFieldIfEditable(target);
+      session.recordKey(ev.key, target ?? undefined, currentHref());
+    };
+
+    doc.addEventListener("pointerover", onPointerOver, true);
+    doc.addEventListener("click", onClick, true);
+    doc.addEventListener("change", onChange, true);
+    doc.addEventListener("blur", onBlur, true);
+    doc.addEventListener("keydown", onKeyDown, true);
+    cleanups.push(() => {
+      doc.removeEventListener("pointerover", onPointerOver, true);
+      doc.removeEventListener("click", onClick, true);
+      doc.removeEventListener("change", onChange, true);
+      doc.removeEventListener("blur", onBlur, true);
+      doc.removeEventListener("keydown", onKeyDown, true);
+    });
+
+    // Attach to accessible same-origin child iframes too.
+    for (const frame of Array.from(doc.querySelectorAll("iframe"))) {
+      try {
+        if (frame.contentDocument) attachToDocument(frame.contentDocument, true);
+      } catch {
+        // Cross-origin iframes run their own content script when granted.
+      }
     }
-  };
-  const onKeyDown = (ev: KeyboardEvent) => {
-    if (ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key !== "Enter") return;
-    const target = realEventTarget(ev);
-    // Flush current editable input BEFORE recording Enter so Enter-submit never drops or reorders the fill.
-    recordFieldIfEditable(target);
-    session.recordKey(ev.key, target ?? undefined, win.location.href);
   };
 
-  win.document.addEventListener("click", onClick, true);
-  win.document.addEventListener("change", onChange, true);
-  win.document.addEventListener("blur", onBlur, true);
-  win.document.addEventListener("keydown", onKeyDown, true);
+  attachToDocument(win.document, false);
   return () => {
-    win.document.removeEventListener("click", onClick, true);
-    win.document.removeEventListener("change", onChange, true);
-    win.document.removeEventListener("blur", onBlur, true);
-    win.document.removeEventListener("keydown", onKeyDown, true);
+    for (const off of cleanups) off();
   };
 }

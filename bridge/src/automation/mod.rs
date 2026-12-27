@@ -78,6 +78,9 @@ impl AutomationManager {
     fn playbooks_dir(&self) -> PathBuf {
         self.data_dir().join("playbooks")
     }
+    fn playbook_revisions_dir(&self, id: &str) -> PathBuf {
+        self.playbooks_dir().join(".revisions").join(id)
+    }
     fn site_notes_dir(&self) -> PathBuf {
         self.data_dir().join("site-notes")
     }
@@ -124,7 +127,103 @@ impl AutomationManager {
     pub fn delete_playbook(&self, id: &str) -> Result<bool, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let id = validate_id(id)?;
+        let _ = std::fs::remove_dir_all(self.playbook_revisions_dir(id));
         delete_json_file(&self.playbooks_dir().join(format!("{id}.json")))
+    }
+
+    pub fn list_playbook_revisions(&self, id: &str) -> Result<Vec<String>, RpcError> {
+        let id = validate_id(id)?;
+        let dir = self.playbook_revisions_dir(id);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(vec![]);
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".json").map(str::to_string)
+            })
+            .collect();
+        names.sort();
+        names.reverse();
+        Ok(names)
+    }
+
+    /// Replaces one step in an existing playbook and keeps up to 3 previous revisions on disk for 1-click rollback.
+    pub fn apply_playbook_patch(
+        &self,
+        id: &str,
+        step_index: usize,
+        mut patched_step: playbook::PlaybookStep,
+    ) -> Result<(Playbook, String, usize), RpcError> {
+        let _guard = self.io_lock.lock_or_recover();
+        let id = validate_id(id)?;
+        let mut pb = self
+            .get_playbook(id)?
+            .ok_or_else(|| invalid("Playbook not found"))?;
+        if step_index >= pb.steps.len() {
+            return Err(invalid(format!(
+                "stepIndex {step_index} is out of bounds (len={})",
+                pb.steps.len()
+            )));
+        }
+        let rev_dir = self.playbook_revisions_dir(id);
+        std::fs::create_dir_all(&rev_dir)
+            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
+        let rev_id = format!("{:016}-{}", now_ms(), uuid::Uuid::new_v4().simple());
+        write_json_atomic(&rev_dir.join(format!("{rev_id}.json")), &pb)?;
+
+        // Retain only the 3 most recent backups per playbook.
+        let mut revs = self.list_playbook_revisions(id)?;
+        while revs.len() > 3 {
+            if let Some(oldest) = revs.pop() {
+                let _ = delete_json_file(&rev_dir.join(format!("{oldest}.json")));
+            }
+        }
+
+        if patched_step.id.trim().is_empty() {
+            patched_step.id = pb.steps[step_index].id.clone();
+        }
+        pb.steps[step_index] = patched_step;
+        let prev_updated = pb.updated_at;
+        let mut clean = sanitize_playbook(pb, now_ms())?;
+        clean.updated_at = clean.updated_at.max(prev_updated.saturating_add(1));
+        write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &clean)?;
+        let remaining_revs = self.list_playbook_revisions(id)?.len();
+        Ok((clean, rev_id, remaining_revs))
+    }
+
+    /// Restores the most recent (or specified) backup revision of a playbook.
+    pub fn rollback_playbook(
+        &self,
+        id: &str,
+        revision_id: Option<&str>,
+    ) -> Result<(Playbook, usize), RpcError> {
+        let _guard = self.io_lock.lock_or_recover();
+        let id = validate_id(id)?;
+        let revs = self.list_playbook_revisions(id)?;
+        let target_rev = match revision_id.filter(|r| !r.trim().is_empty()) {
+            Some(req_rev) => {
+                let clean_rev = validate_id(req_rev)?;
+                if !revs.iter().any(|r| r == clean_rev) {
+                    return Err(invalid("Requested playbook revision not found"));
+                }
+                clean_rev.to_string()
+            }
+            None => revs
+                .first()
+                .cloned()
+                .ok_or_else(|| invalid("No previous playbook revision to restore"))?,
+        };
+        let rev_path = self.playbook_revisions_dir(id).join(format!("{target_rev}.json"));
+        let mut restored: Playbook =
+            read_json(&rev_path)?.ok_or_else(|| invalid("Backup revision file is missing"))?;
+        let current_updated = self.get_playbook(id)?.map_or(0, |p| p.updated_at);
+        restored.updated_at = now_ms().max(current_updated.saturating_add(1));
+        write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &restored)?;
+        let _ = delete_json_file(&rev_path);
+        let remaining = self.list_playbook_revisions(id)?.len();
+        Ok((restored, remaining))
     }
 
     pub fn match_playbooks(&self, url: &str) -> Result<Vec<Playbook>, RpcError> {
@@ -465,6 +564,8 @@ pub fn is_extension_automation_method(method: &str) -> bool {
             | "playbook.exportSkill"
             | "playbook.importSkill"
             | "playbook.run"
+            | "playbook.applyPatch"
+            | "playbook.rollback"
             | "sitenote.list"
             | "sitenote.save"
             | "sitenote.delete"
@@ -574,6 +675,42 @@ pub async fn handle_rpc(
             }
             let outcome = run_playbook_hybrid(state, req).await?;
             serde_json::to_value(outcome).map_err(|e| invalid(e.to_string()))
+        }
+        "playbook.applyPatch" => {
+            let id = params["playbookId"]
+                .as_str()
+                .or_else(|| params["id"].as_str())
+                .ok_or_else(|| invalid("playbookId is required"))?;
+            let step_index = params["stepIndex"]
+                .as_u64()
+                .ok_or_else(|| invalid("stepIndex is required"))? as usize;
+            let step: playbook::PlaybookStep =
+                serde_json::from_value(params.get("step").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| invalid(format!("Invalid patched step: {e}")))?;
+            let (saved, revision_id, revision_count) =
+                mgr.apply_playbook_patch(id, step_index, step)?;
+            emit_automation_event(state, json!({ "kind": "playbook.saved", "id": saved.id }));
+            Ok(json!({
+                "playbook": saved,
+                "revisionId": revision_id,
+                "revisionCount": revision_count
+            }))
+        }
+        "playbook.rollback" => {
+            let id = params["playbookId"]
+                .as_str()
+                .or_else(|| params["id"].as_str())
+                .ok_or_else(|| invalid("playbookId is required"))?;
+            let rev = params.get("revisionId").and_then(Value::as_str);
+            let (restored, revision_count) = mgr.rollback_playbook(id, rev)?;
+            emit_automation_event(
+                state,
+                json!({ "kind": "playbook.saved", "id": restored.id }),
+            );
+            Ok(json!({
+                "playbook": restored,
+                "revisionCount": revision_count
+            }))
         }
         "handoff.resume" => {
             ensure_selected_browser(state, client_id)?;
@@ -991,5 +1128,113 @@ pub async fn handle_rpc(
             Ok(json!({ "name": name, "mime": mime, "dataUrl": data_url }))
         }
         _ => Err(invalid(format!("Unknown automation method: {method}"))),
+    }
+}
+
+#[cfg(test)]
+mod p5_patch_and_flexibility_tests {
+    use super::*;
+    use playbook::{PlaybookStep, RepeatNext};
+    use replay::plan_replay_segment;
+
+    #[test]
+    fn playbook_patch_keeps_last_three_revisions_and_rolls_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "ab-pb-patch-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mgr = AutomationManager::new(dir.clone());
+        let pb = mgr
+            .save_playbook(Playbook {
+                id: "erp-flow".into(),
+                name: "ERP 승인".into(),
+                start_url: "https://erp.example.test/".into(),
+                steps: vec![PlaybookStep {
+                    id: "step-1".into(),
+                    tool: "click".into(),
+                    find: Some("결재 v0".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(pb.steps[0].find.as_deref(), Some("결재 v0"));
+
+        for v in 1..=5 {
+            let (updated, _rev, count) = mgr
+                .apply_playbook_patch(
+                    "erp-flow",
+                    0,
+                    PlaybookStep {
+                        id: "step-1".into(),
+                        tool: "click".into(),
+                        find: Some(format!("결재 v{v}")),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(updated.steps[0].find.as_deref(), Some(format!("결재 v{v}").as_str()));
+            assert!(count <= 3, "revisions must be capped at 3, got {count}");
+        }
+        assert_eq!(mgr.list_playbook_revisions("erp-flow").unwrap().len(), 3);
+
+        let (rolled, remaining) = mgr.rollback_playbook("erp-flow", None).unwrap();
+        assert_eq!(rolled.steps[0].find.as_deref(), Some("결재 v4"));
+        assert_eq!(remaining, 2);
+
+        let (rolled2, remaining2) = mgr.rollback_playbook("erp-flow", None).unwrap();
+        assert_eq!(rolled2.steps[0].find.as_deref(), Some("결재 v3"));
+        assert_eq!(remaining2, 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn optional_save_as_and_repeat_next_sanitize_and_plan_deferred_step_vars() {
+        let pb = sanitize_playbook(
+            Playbook {
+                id: "collect-table".into(),
+                name: "표 수집".into(),
+                start_url: "https://app.example.test/list".into(),
+                steps: vec![
+                    PlaybookStep {
+                        id: "s1".into(),
+                        tool: "click".into(),
+                        find: Some("쿠키 닫기".into()),
+                        optional: true,
+                        ..Default::default()
+                    },
+                    PlaybookStep {
+                        id: "s2".into(),
+                        tool: "extract".into(),
+                        kind: Some("text".into()),
+                        save_as: Some("order_code".into()),
+                        repeat_next: Some(RepeatNext {
+                            next_find: "다음 페이지".into(),
+                            max_pages: 99,
+                        }),
+                        ..Default::default()
+                    },
+                    PlaybookStep {
+                        id: "s3".into(),
+                        tool: "fill".into(),
+                        find: Some("메모".into()),
+                        text: Some("코드: {{steps.order_code}}".into()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap();
+        assert!(pb.steps[0].optional);
+        assert_eq!(pb.steps[1].save_as.as_deref(), Some("order_code"));
+        assert_eq!(pb.steps[1].repeat_next.as_ref().unwrap().max_pages, 30);
+
+        let planned = plan_replay_segment(&pb, &BTreeMap::new(), 0, false, false).unwrap();
+        assert_eq!(planned.batch_steps.len(), 3);
+        assert_eq!(planned.batch_steps[2].2["text"], "코드: {{steps.order_code}}");
     }
 }

@@ -3,9 +3,9 @@ import type { ConnStatus } from "../background/bridge-connection";
 export type Operation = { id: string; tabs: number[]; currentTab: number; state: string; clientId?: string; currentTabClosed?: boolean; paused?: boolean; /** The OpenCode session that made it, when the Bridge knows (v2). */ sessionId?: string };
 export type BrowserInfo = { clientId: string; connected: boolean; selected: boolean; browserName?: "chrome" | "edge" | "chromium" };
 export type TimelineEntry = { atMs: number; operationId?: string | null; tool: string; summary: string; outcome: string };
-export type PanelState = { conn: ConnStatus; operation: Operation | null; operations: Operation[]; browsers: BrowserInfo[]; timeline: TimelineEntry[]; stopping: boolean; stopped: boolean; error: string | null };
+export type PanelState = { conn: ConnStatus; operation: Operation | null; operations: Operation[]; browsers: BrowserInfo[]; mcpClients: string[]; timeline: TimelineEntry[]; stopping: boolean; stopped: boolean; error: string | null };
 // Until the background answers, the connection is being established, not down.
-export const initialPanelState: PanelState = { conn: { state: "connecting" }, operation: null, operations: [], browsers: [], timeline: [], stopping: false, stopped: false, error: null };
+export const initialPanelState: PanelState = { conn: { state: "connecting" }, operation: null, operations: [], browsers: [], mcpClients: [], timeline: [], stopping: false, stopped: false, error: null };
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object";
 const isOperation = (value: unknown): value is Operation => object(value) && typeof value.id === "string" && Array.isArray(value.tabs) && value.tabs.every(Number.isInteger) && typeof value.currentTab === "number" && typeof value.state === "string";
@@ -16,7 +16,7 @@ export function reduceStatus(state: PanelState, message: unknown): PanelState {
   if (!object(message)) return state;
   if (message.kind === "conn-status" && object(message.status) && ["unpaired", "connecting", "connected", "auth_failed", "not_paired", "disconnected"].includes(String(message.status.state))) {
     const conn = message.status as ConnStatus;
-    return { ...state, conn, ...(conn.state !== "connected" ? { operation: null, operations: [], browsers: [], stopping: false, stopped: false } : { error: null }) };
+    return { ...state, conn, ...(conn.state !== "connected" ? { operation: null, operations: [], browsers: [], mcpClients: [], stopping: false, stopped: false } : { error: null }) };
   }
   if (message.kind === "bridge-event" && message.event === "status.changed" && object(message.data)) {
     const data = message.data;
@@ -24,7 +24,8 @@ export function reduceStatus(state: PanelState, message: unknown): PanelState {
     const operation = data.operation;
     // Every running operation; an older Bridge sends only the oldest.
     const operations = Array.isArray(data.operations) ? data.operations.filter(isOperation) : operation ? [operation] : [];
-    return { ...state, operation, operations, browsers: data.browsers, timeline: data.timeline.slice(-20), stopping: !!operation && operation.id === state.operation?.id && state.stopping, stopped: operation ? false : state.stopped };
+    const mcpClients = Array.isArray(data.mcpClients) ? data.mcpClients.filter((c): c is string => typeof c === "string" && c.length > 0) : state.mcpClients;
+    return { ...state, operation, operations, browsers: data.browsers, mcpClients, timeline: data.timeline.slice(-20), stopping: !!operation && operation.id === state.operation?.id && state.stopping, stopped: operation ? false : state.stopped };
   }
   if (message.kind === "stop-requested") return { ...state, stopping: true, stopped: false, error: null };
   if (message.kind === "stop-completed") {

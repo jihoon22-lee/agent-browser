@@ -308,14 +308,21 @@ namespace AgentBrowser.Installer {
         void WaitForExtension(){extensionDetected.ForeColor=Muted;extensionDetected.Text="확장을 추가하면 자동으로 다음 단계로 넘어갑니다.\r\n이미 추가했다면 확장 카드의 새로고침을 누르세요.";}
         void OpenChromeExtensions(){
             try{
-                string chrome=ChromePath();
-                if(chrome==null)throw new IOException("Chrome을 찾지 못했습니다.");
-                if(!Has(args,"--no-browser-launch"))Process.Start(new ProcessStartInfo(chrome,"chrome://extensions"){UseShellExecute=false});
-                CopyText(extensionFolder.Text,"Chrome 확장 페이지를 열고 폴더 경로를 복사했습니다. 개발자 모드를 켜고 [압축해제된 확장 프로그램 로드]에서 Alt+D 후 붙여 넣으세요.");
-            }catch(Exception error){bool copied=false;if(!String.IsNullOrEmpty(extensionFolder.Text)){try{Clipboard.SetText(extensionFolder.Text);copied=true;}catch(System.Runtime.InteropServices.ExternalException){}}status.Fail("Chrome을 직접 열고 주소창에 chrome://extensions 를 입력하세요."+(copied?" 폴더 경로는 복사했습니다.":" 아래 폴더 경로를 직접 복사하세요.")+"\r\n("+error.Message+")");}
+                string browser=ChromePath();
+                string url="chrome://extensions";
+                string label="Chrome";
+                if(browser==null){browser=EdgePath();url="edge://extensions";label="Microsoft Edge";}
+                if(browser==null)throw new IOException("Chrome 또는 Microsoft Edge를 찾지 못했습니다.");
+                if(!Has(args,"--no-browser-launch"))Process.Start(new ProcessStartInfo(browser,url){UseShellExecute=false});
+                CopyText(extensionFolder.Text,label+" 확장 페이지를 열고 폴더 경로를 복사했습니다. 개발자 모드를 켜고 [압축해제된 확장 프로그램 로드]에서 Alt+D 후 붙여 넣으세요.");
+            }catch(Exception error){bool copied=false;if(!String.IsNullOrEmpty(extensionFolder.Text)){try{Clipboard.SetText(extensionFolder.Text);copied=true;}catch(System.Runtime.InteropServices.ExternalException){}}status.Fail("Chrome(chrome://extensions) 또는 Microsoft Edge(edge://extensions)를 직접 열어 주소창에 입력하세요."+(copied?" 폴더 경로는 복사했습니다.":" 아래 폴더 경로를 직접 복사하세요.")+"\r\n("+error.Message+")");}
         }
         static string ChromePath(){
             foreach(var hive in new[]{"HKEY_CURRENT_USER","HKEY_LOCAL_MACHINE"}){var value=Microsoft.Win32.Registry.GetValue(hive+@"\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe","",null) as string;if(!String.IsNullOrEmpty(value)&&File.Exists(value))return value;}
+            return null;
+        }
+        static string EdgePath(){
+            foreach(var hive in new[]{"HKEY_CURRENT_USER","HKEY_LOCAL_MACHINE"}){var value=Microsoft.Win32.Registry.GetValue(hive+@"\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe","",null) as string;if(!String.IsNullOrEmpty(value)&&File.Exists(value))return value;}
             return null;
         }
         void ShowAdvanced(){

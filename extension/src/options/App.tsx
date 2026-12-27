@@ -19,6 +19,7 @@ import { ConfirmHighRiskSetting } from "./ConfirmHighRiskSetting";
 import { ConcurrentSetting } from "./ConcurrentSetting";
 import { TabGroupsPermission } from "./TabGroupsPermission";
 import { NotificationsPermission } from "./NotificationsPermission";
+import { McpSnippets } from "./McpSnippets";
 import { THEMES, themeNames, useTheme } from "../theme/themes";
 const LABELS: Record<ConnStatus["state"], string> = { unpaired: "페어링 토큰을 입력하세요.", connecting: "연결하는 중…", connected: "Bridge에 연결되었습니다.", auth_failed: "상호 인증에 실패했습니다. 주소·버전·토큰을 확인하세요.", not_paired: "다른 확장과 페어링되어 있습니다. 토큰으로 다시 페어링하세요.", disconnected: "Bridge 연결을 다시 시도하는 중…" };
 const blank: ProfileForm = { harness: "opencode", id: "", name: "", kind: "windows", directory: "", executable: "", distribution: "", user: "", baseUrl: "http://127.0.0.1:4096", username: "opencode", password: "", port: "", envText: "" };
@@ -32,6 +33,7 @@ export function App() {
   const [form, setForm] = useState<ProfileForm>(blank), [editing, setEditing] = useState(false), [makeDefault, setMakeDefault] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [profileCompat, setProfileCompat] = useState<Record<string, CompatibilityReport>>({});
+  const [bridgeExecutable, setBridgeExecutable] = useState<string>();
   const [notice, setNotice] = useState(""), [error, setErrorText] = useState(""), [errorCode, setErrorCode] = useState<string>(), [busy, setBusy] = useState(false), [doctor, setDoctor] = useState<Data>();
   const setError = (message: string, code?: string) => { setErrorText(message); setErrorCode(message ? code : undefined); };
   // An open side panel hears this directly: it stops waiting on a stopped server or reconnects to a started one.
@@ -47,8 +49,12 @@ export function App() {
   }, []);
   useEffect(() => {
     let active = true;
-    if (status.state === "connected") void refresh().catch(error => { if (active) setError(error instanceof Error ? error.message : String(error), codeOf(error)); });
-    else { setProfiles([]); setDefaultId(""); setDeletingId(null); }
+    if (status.state === "connected") {
+      void refresh().catch(error => { if (active) setError(error instanceof Error ? error.message : String(error), codeOf(error)); });
+      void bridgeRequest("status.get").then(data => {
+        if (active && typeof data?.bridgeExecutable === "string" && data.bridgeExecutable) setBridgeExecutable(data.bridgeExecutable);
+      }).catch(() => {});
+    } else { setProfiles([]); setDefaultId(""); setDeletingId(null); }
     return () => { active = false; };
   }, [status.state]);
   // Pairing is the only thing an unpaired page can do, so the code field takes the cursor.
@@ -138,6 +144,7 @@ export function App() {
     <CodeModeSetting connected={connected} />
     <TabGroupsPermission />
     <NotificationsPermission />
+    <McpSnippets bridgeExecutable={bridgeExecutable} />
     <section><h2>연결 진단</h2><p>Extension·Bridge·실행 환경·하네스·MCP 상태를 확인합니다. 모델 요청은 보내지 않습니다.</p><button disabled={busy || !connected} onClick={() => void run(async () => { setDoctor(await bridgeRequest("doctor.run")); })}>진단 실행</button>{doctor && <DoctorChecks result={doctor} profiles={profiles} />}<details className="compat-overview-details"><summary>하네스별 공식 기준선 및 지원 기능 비교 (OpenCode · Pi · OMP)</summary><ManifestOverviewView /></details></section>
   </main>;
 }

@@ -49,6 +49,8 @@ import { MultiTabPicker } from "./MultiTabPicker";
 import { SessionSearchBar, searchSessionMessages } from "./SessionSearchBar";
 import { DomainContextBar } from "./DomainContextBar";
 import { formatErrorLogContext, formatFailedRequestsContext, type DebugSummary } from "./qa-context";
+import type { SelfHealContext } from "./automation-types";
+import type { SelfHealPatchProposal } from "./self-heal-patch";
 
 const LazyConfirmHighRiskSetting = lazy(() => import("../options/ConfirmHighRiskSetting").then(m => ({ default: m.ConfirmHighRiskSetting })));
 const LazyActivityPanel = lazy(() => import("./ActivityPanel").then(m => ({ default: m.ActivityPanel })));
@@ -56,6 +58,7 @@ const LazyMcpServers = lazy(() => import("./McpServers").then(m => ({ default: m
 const LazyAutomationPanel = lazy(() => import("./AutomationPanel").then(m => ({ default: m.AutomationPanel })));
 const LazySaveAsPanel = lazy(() => import("./SaveAsPanel").then(m => ({ default: m.SaveAsPanel })));
 const LazyPageDiffPanel = lazy(() => import("./PageDiffPanel").then(m => ({ default: m.PageDiffPanel })));
+const LazySelfHealPatchCard = lazy(() => import("./self-heal-patch").then(m => ({ default: m.SelfHealPatchCard })));
 
 export type WorkspaceView = "chat" | "automation" | "sessions" | "browser";
 const FAVORITE_MODELS = "★ 즐겨찾기";
@@ -278,6 +281,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return ()=>{control.cancelled=true;};
   },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [selfHealProposal, setSelfHealProposal] = useState<SelfHealPatchProposal | null>(null);
   const openedCanvases = useRef(new Map<string, { source: string; title: string }>());
   useEffect(() => { openedCanvases.current.clear(); }, [wb.sessionId, wb.profileId, wb.directory]);
   const sessionSurfaces = useMemo(() => collectSessionSurfaces(messages), [messages]);
@@ -425,6 +429,34 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     });
     return () => { live = false; };
   }, [wb.sessionId]);
+
+  useEffect(() => {
+    let live = true;
+    if (running || !chrome.storage?.session || messages.length === 0) return;
+    void chrome.storage.session.get("pendingSelfHeal").then(async saved => {
+      if (!live) return;
+      const ctx = saved.pendingSelfHeal as SelfHealContext | undefined;
+      if (!ctx?.playbookId || !ctx.failedStep) return;
+      const recentCalls: Array<{ tool: string; input?: Record<string, unknown>; ok?: boolean }> = [];
+      for (const msg of messages.slice(-6)) {
+        if (msg.info.role !== "assistant") continue;
+        for (const part of msg.parts ?? []) {
+          if (part.type === "tool" && typeof part.tool === "string") {
+            const state = part.state as { status?: string; input?: Record<string, unknown> } | undefined;
+            if (state?.status === "completed") {
+              recentCalls.push({ tool: part.tool, input: state.input, ok: true });
+            }
+          }
+        }
+      }
+      if (!recentCalls.length) return;
+      const { extractSelfHealPatchCandidate } = await import("./self-heal-patch");
+      if (!live) return;
+      const proposal = extractSelfHealPatchCandidate(ctx, recentCalls);
+      if (proposal) setSelfHealProposal(proposal);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [running, messages]);
 
   const toggleBookmark = useCallback((messageId: string) => {
     if (!wb.sessionId) return;
@@ -1303,6 +1335,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         </div>)}
       {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
         onResume={(text,review)=>send(text,{resume:{key:reviewKey,review}})} />}
+      {selfHealProposal && <Suspense fallback={null}><LazySelfHealPatchCard proposal={selfHealProposal} onDismiss={() => { setSelfHealProposal(null); void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} onApplied={() => { void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} /></Suspense>}
       {sending && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && !sending && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
