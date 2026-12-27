@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-27
+
+대형 DOM 성능 돌파, 실웹 정확도 강화(가림 보정·리치 에디터·한글 IME·가상 스크롤 표·AXTree/SoM), A2UI 외부 라이브러리 및 Zod 완전 제거(번들 514 KB 절감·Dependabot 알림 0건), 장기 상주 안정성(3세대 로그 로테이션·패닉 로그·WSL vsock 백오프·버전 어긋남 배너), 플레이북 제어흐름·자가복구 1클릭 패치/롤백·녹화기 2.0·Microsoft Edge 공식 지원·범용 MCP 클라이언트 스니펫을 담은 품질·마감 릴리스입니다. 확장 권한과 기본 설치 경로는 그대로입니다.
+
+- **대형 DOM 스냅샷 성능 및 토큰 효율 (P1)**:
+  - `readPage()`의 강제 전체 레이아웃(`body.innerText`) 의존을 대형 문서·스코프 스냅샷에서 가시 텍스트 스트리밍 TreeWalker(`readTextNonReflow`)로 전환하고, 협력적 비동기 DOM 탐색(`walkDeepAsync`)과 단일 패스 포인터 매처(`createPointerMatcher`), 전체 스냅샷 응답 예산 활용을 적용했습니다. Windows Chrome 159 50표본×3세트 실측에서 `snapshot-5000` 중앙 p95 **44.0ms**(v0.12.2 65.5ms 대비 -32.8%), `tabs` 중앙 p95 **3.3ms**(신뢰 입력 2.8ms)를 달성했습니다.
+  - `browser_snapshot`에 `scope: "auto" | "viewport" | "dialog" | "landmark" | "full"` 스코프(열린 모달 우선, 1,200+ 컨트롤 대형 페이지 뷰포트+버퍼 우선, 반복 `<nav>`/`<footer>` 요약 접기)와 동일 문서·동일 작업 연속 호출 자동 증분(`autoDelta`)을 추가했습니다.
+- **실웹 정확도·복합 위젯·AXTree/SoM (P2)**:
+  - `position: fixed/sticky` 상·하단 바 가림 시 가림 높이를 계산해 자동 스크롤 보정 후 재검사하며, 모달·배너 가림 오류에 최우선 닫기 후보(`details.suggestedDismiss` 및 인라인 후보 안내)를 구조화해 제공합니다(자동 동의·결제 클릭 금지 유지).
+  - ProseMirror/TipTap/Lexical/Slate/Quill/CKEditor/Monaco 리치 텍스트 에디터 교체·정규화, 한글·CJK IME 조합 이벤트 안전 입력, 비동기 ARIA `combobox` 옵션 대기(최대 1,500ms, 출현 즉시 조기 종료), 날짜/시간 `formatHint`, 가상 스크롤 표 수집(`browser_extract { kind: "table", virtualScroll: true, maxScrolls }`), 안정화 대기(`browser_wait { settle: true, settleQuietMs }`) 및 실패 시 `details.observedDelta`, 읽기 전용 도구의 유일 구조 지문 1회 재바인딩을 추가했습니다.
+  - 신뢰 입력 활성 시 CDP `Accessibility.getFullAXTree`로 DOM 휴리스틱이 놓친 상호작용 컨트롤을 보충하며, 고급 기능+이미지 지원 모델 검증 시 선택적 Set-of-Mark(`browser_screenshot { som: true }`, `browser_pointer { captureId, mark }`) 오버레이를 제공합니다.
+- **자체 순수 React/TS A2UI 런타임 전환 & Zod 보안 알림 해소 (P3)**:
+  - `@a2ui/react`, `@a2ui/web_core`, `zod` 의존성을 완전히 제거하고 자체 경량 A2UI 런타임(`surface-runtime.ts`, `basic-components.tsx`)으로 전환했으며 보조 사이드패널 뷰를 코드 분할했습니다.
+  - `extension/dist` 총 크기가 **1,760 KB → 1,258 KB (-502 KB)**로 줄고, `chunks/a2ui-*.js`(**539 KB → 0 KB**)와 제3자 패키지(**214 → 191건**)가 감축되어 기존 GitHub Dependabot Zod 알림 2건이 완전히 해소되었습니다.
+- **장기 상주 안정성·WSL 내성·버전 동기화 (P4)**:
+  - Bridge 로그를 3세대 회전(`serve.log` → `.1` → `.2`, 각 5 MB · 최대 15 MB, Windows 파일 잠금 안전 폴백)으로 교체하고 민감 정보를 마스킹하는 `panic.log`(1 MB 상한) 훅과 `doctor --json`·`diagnose.ps1` 점검 항목을 추가했습니다.
+  - WSL 읽기 전용 프로브와 최초 MCP 연결에 지수 백오프 재시도(200→600→1,200ms)·`WSL_VSOCK_TRANSIENT` 진단 카운터·`(path, mtime, size)` CLI 버전 캐시를 추가했습니다(쓰기 명령·프로세스 시작 재시도 금지 유지).
+  - `auth.hello` `browserName`(`chrome|edge|chromium`) 및 `auth.prove` `bridgeVersion`을 교환해 Bridge↔확장 버전 어긋남 시 기본 제어를 유지하면서 상단 새로고침 안내 배너를 표시합니다.
+  - Windows Bridge 메모리·핸들·CPU 추세 계측 스크립트(`scripts/measure-endurance.ps1`)와 대형 DOM/지속 반복 내구성 E2E(`soak-endurance.spec.ts`)를 추가했습니다.
+- **자동화 마감·녹화기 2.0·Microsoft Edge·범용 MCP 스니펫 (P5)**:
+  - 플레이북에 `optional` 단계, `saveAs`(`{{steps.<key>}}` 변수 저장), `repeatNext`(최대 30페이지 페이지네이션)를 추가했습니다.
+  - AI 자가복구 성공 시 대체 단계 Diff를 제안해 1클릭 패치 적용(`playbook.applyPatch`, 직전 3개 리비전 JSON 백업)과 1클릭 롤백(`playbook.rollback`)을 지원합니다.
+  - 녹화기 2.0이 열린 Shadow DOM·동일 출처 `iframe`·hover 메뉴 트리거를 기록하고, URL 전환 시 자동 `waitFor` 제안·단계별 `optional` 토글·저장 전 1클릭 드라이런을 제공합니다.
+  - Microsoft Edge(`edge://extensions`, 설치기 Edge 폴백, Windows Edge 159 E2E 통과)를 공식 확인했고, 확장 설정에 6개 MCP 클라이언트(Claude Code · Claude Desktop · Codex CLI · Gemini CLI · Cursor · Windsurf)용 실제 Bridge 경로 설정 스니펫 복사 UI와 연결된 MCP 클라이언트 표시·`notifications/progress` 진행률 보고를 추가했습니다.
+
 ## [0.13.0] - 2026-12-26
 
 하네스 버전 지원을 특정 스냅샷 고정에서 **런타임 프로토콜 계약 프로브 기반 연속 지원**으로 전환하고, 현재 하네스·버전별 사용 가능한 기능과 버전 변경 이력을 제품 UI·진단·문서에서 한눈에 확인할 수 있도록 통합했습니다. 이번 릴리스부터 **OpenCode v1 지원은 종료**됩니다. 확장 권한과 기본 설치 경로는 그대로입니다.

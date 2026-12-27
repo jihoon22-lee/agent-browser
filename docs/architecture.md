@@ -3,13 +3,13 @@
 요구사항 원장은 [handoff.md](./handoff.md)이고, API 계약은 저장소의 [OpenCode v2 호환성 문서](./opencode-v2-compatibility.md)·[2.4.5 OpenAPI 명세](./reference/opencode-2.4.5-openapi.json)와 [Pi·OMP 호환성 문서](./harness-compatibility.md)를 따른다. 구현과 검증 결과는 [status.md](./status.md)에서 구분한다.
 
 ```text
-Windows Chrome
-  └─ Chrome Extension (MV3)
-       ├─ Side Panel ── HTTP + SSE ──> OpenCode serve (v1/v2, Basic 인증)
+Windows Chrome / Microsoft Edge
+  └─ Chromium Extension (MV3, 자체 순수 React A2UI 런타임)
+       ├─ Side Panel ── HTTP + SSE ──> OpenCode serve (v2.2+, Basic 인증)
        │                               Windows / WSL / 기존 외부 서버
        ├─ Options / Service Worker
        │    ↕ ws://127.0.0.1:4317/extension
-       │  browser-bridge.exe serve   (해당 사용자·설정·포트의 상주 프로세스)
+       │  browser-bridge.exe serve   (3세대 회전 로그·패닉 훅·자동화 스케줄러)
        │    ├─ 프로필 저장, 관리 OpenCode 시작·재사용·종료·진단
        │    ├─ Pi RPC 대화 워커 / OMP ACP 프로필 프로세스 (stdio)
        │    ↕ ws://127.0.0.1:4317/mcp-proxy

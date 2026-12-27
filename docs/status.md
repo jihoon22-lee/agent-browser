@@ -2,6 +2,40 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.14.0 — 로컬·Windows·실모델 검증 완료 (2026-12-27~28, PR/CI/게시 진행)
+
+기준선은 `main` `ce2c3a9`와 v0.13.0 게시본이다. [계획 원장](plans/0140.md), [브라우저 지원 범위](browser-capabilities.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
+
+### 로컬 및 실제 Windows 검증 (2026-12-27~28)
+
+- **Linux 단위·빌드·계약·린트:**
+  - Rust: `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets -- -D warnings`, `cargo test --offline --locked --workspace`(단위 369건 + 통합 172건 = **541건 통과**, 자식 프로세스 보조 1건 제외), `cargo xwin build --offline --locked --release --target x86_64-pc-windows-msvc --bin browser-bridge` 통과.
+  - Extension: `tsc --noEmit` + Vite + content 빌드, `check-extension-size.mjs`(`extension/dist` 총 **1,258 KB** [v0.13.0 1,760 KB 대비 -502 KB], 초기 JS 612 KB ≤ 630 KB, `chunks/a2ui-*.js` **0 KB**), `pnpm --filter agent-browser-e2e check`, Biome 린트 330파일(0오류), Vitest **142파일 1,791건**, `test:automation` **10파일 81건**(V8 커버리지 라인 **98.64%** · 분기 **82.27%** · 함수 **93.55%**), `test:stress` 3건, Vite 없는 직접 TS 로드 3건 통과.
+  - 제3자 고지: `node scripts/generate-third-party-notices.mjs` **191패키지**(v0.13.0 214건 대비 -23건, `@a2ui/*` 0건 · `zod` 0건 — GitHub Dependabot Zod 알림 2건 해소).
+  - Node·Python·문서·워크플로: `ci-checks.test.mjs`·`compat-probe.test.mjs`·`upstream-compat-report.test.mjs` 17건, 합성 Node 회귀 **180건**(신규 `workplace-bench/tasks.test.mjs` 포함), `package_release_test.py` 4건, `ci-checks.mjs`(로컬 Markdown 40파일 · 패키지 문서 7건/22목록 · `docs/compatibility.md` 드리프트 0건), `actionlint` 1.7.12(0오류), `git diff --check` 통과.
+- **Linux Chromium Playwright E2E:** 전체 394건 중 활성 **385건 통과**(9건 선택 권한 스킵) + 선택 다운로드 권한(`A07|A24|P01`) 3건 통과 = **총 388건 통과**(`W21`/`W21b` 자체 순수 React A2UI 대비·네이티브 `<dialog>` 모달·320/400/440px 오버플로 0, `self-heal-patch`, `soak-endurance` 포함) + `bench:browser` 통과.
+- **실제 Windows x64 검증 (`browser-bridge.exe` release, Windows Chrome `159.0.8154.113`, Microsoft Edge `159.0.4402.55`):**
+  - Windows Chrome E2E: `automation-v012.spec.ts`(`A120`), `browser-quality.spec.ts`(`Q01~Q13`), `self-heal-patch.spec.ts`, `soak-endurance.spec.ts` 전량 통과.
+  - Windows Microsoft Edge E2E(`windows-run.ts --browser edge`): `browser-quality.spec.ts`(`Q01~Q13`), `self-heal-patch.spec.ts`, `soak-endurance.spec.ts` 전량 통과(실제 `msedge.exe` 로드·제어 확인).
+  - **Windows Chrome 50표본×3세트 성능 벤치마크 (`AB_METRICS_SAMPLES=50`, `AB_METRICS_REQUIRE_QUALITY=1`, 모든 실제 상태 오라클 통과, 중앙 p95 기준):**
+    - DOM 모드(3세트×50표본): `tabs` **3.3ms**(p50 1.8ms, 목표 ≤5ms), `fill` **10.7ms**, `snapshot-100` **9.9ms**, `snapshot-1000` **18.9ms**, `snapshot-5000` **44.0ms**(p50 36.7ms, v0.12.2 65.5ms 대비 **-32.8%**, 목표 ≤50ms), `query-miss-5000` **36.2ms**, `click-dom-change` **125.6ms**(p50 112.3ms), `click-no-change` **1034.2ms**(1,000ms 지연 이동 계약 유지).
+    - 신뢰 입력 모드(3세트×50표본): `tabs` **2.8ms**(p50 1.8ms, v0.12.2 6.4ms 대비 **-56.3%**), `fill` **11.8ms**, `snapshot-100` **12.2ms**, `snapshot-1000` **20.8ms**, `snapshot-5000` **46.6ms**(p50 40.1ms), `query-miss-5000` **43.3ms**, `click-dom-change` **141.2ms**(p50 125.8ms), `click-no-change` **1048.9ms**.
+    - 대형 DOM 관찰: 5,000행 생성 직후 즉시 읽기와 10,000행 프레임 안정화 후 전체·뷰포트·자동 증분 읽기는 Linux Chromium·Windows Chrome·Windows Edge 모두 100% 통과했다. 10,000행 `innerHTML` 직후 0ms 대기의 경우 확장 없는 Windows Chrome 159(`--headless=new`) 자체에서도 브라우저-렌더러 IPC 지연이 최대 ~11.1초 관측되며, `handlers.ts`가 최상위 전체 스냅샷에 Bridge `replyWithinMs`(14.5초) 예산을 활용해 Windows Chrome에서는 연속 통과했으나 Edge `--headless=new`에서는 브라우저 자체 첫 페인트 지연에 따라 `retry: "safe"` 시간 초과가 발생할 수 있다.
+  - **Windows 장기 상주 내구성 계측 (`scripts/measure-endurance.ps1`, 격리 `browser-bridge.exe` 20초·5초 간격 3회):** `ok: true`, 초기/최종 RSS **9.64 MB**(증가 `0.00~0.01 MB`, private `2.38 MB`), 핸들 **133 유지**(증가 `0`), 유휴 CPU `0.00s`, `panic.log` 미생성.
+  - **Windows PowerShell 5.1 & C# 설치기/GUI 회귀:** `scripts/build-release.ps1 -SkipBuild` ZIP 생성, `jsonc.tests.ps1`, `diagnostics.tests.ps1`, `security-review.tests.ps1`, `package.tests.ps1`(허용 목록·체크섬·재현 ZIP·`-File` 설치/재설치/제거), `harness-profiles.tests.ps1`, `NativeEngineTests` **85/85**(배포 경계 7건 포함), `SetupFlowTests` **36/36**, `ManagedPathTests` **3/3**, `SetupDisplayTests` **10·12.5·15·20pt `PrintWindow` PNG 육안 확인 완료**(설치 위치·확장 추가·실행 환경·고급 설정 한글 표시·잘림·겹침 없음), `NativeCoreTests` 통과.
+  - **WSL→Windows `interop-check.mjs`:** `standard-path: PASS (windows-breakaway)` 및 `korean-space-path: PASS (windows-breakaway)` 통과.
+- **격리된 허용 모델 실제 평가 (OpenCode v2.6.7, `codemode off`, 전역 설정 미변경 · 공급자/모델/원문 비노출):**
+  - **로컬 실무 웹앱 20과제(`wp-01`~`wp-20`) × 3회:** **60/60 (100.0%)** 통과 — 중앙 4모델스텝, 3도구호출, 9,384토큰, 21.1초.
+  - **로컬 기존 합성 6과제 × 3회:** **18/18 (100.0%)** 통과 — 중앙 7모델스텝, 6도구호출, 10,026토큰, 27.3초.
+  - **Online-Mind2Web 100과제 × 1회 (고정 커밋 `7cde728f`, 도달성 프로브 부족분 0건, WebJudge 채점, `judgeError 0`·`notExecutable 0`):**
+    - 전체 성공률 **70/100 (70.0%)** *(실행 중 HTTP 403 차단 4건 제외 시 **70/96 = 72.9%**)* — `easy` **21/27 (77.8%)**, `medium` **36/48 (75.0%)**, `hard` **13/25 (52.0%)**.
+    - 중앙 소요 시간 **125.3초**(기준 에이전트 129.5초 대비 단축, `hard` **150.4초** vs 243.4초), 중앙 18모델스텝·17도구호출·62,839토큰.
+    - 도구 호출 실패율 **12.56%**(307/2,445 호출), 첫 호출 성공률 **100/100**, 미충족 오탐(`unmetButOk`) **0건**, 가림 제어 후보 제시 42/58건(후보 클릭 실패 **0건**).
+  - **Online-Mind2Web 경계 30과제 × 3회 (`easy` 5 · `medium` 11 · `hard` 14 — 1회차 비차단 실패 27건 + 최고난도 통과 3건, WebJudge 채점, `judgeError 0`):**
+    - 회차별 성공: 1회차 `3/30`, 2회차 **11/30**(도구 실패율 14.22%, 1,118호출, 가림 후보 클릭 실패 0건), 3회차 **12/30**(도구 실패율 12.68%, 1,017호출, 가림 후보 클릭 실패 0건).
+    - 3회 종합: **pass@3 13/30 (43.3%)**, 다수결(≥2/3) **10/30 (33.3%)**, 최고난도 통과 3건 전량 **3/3 일관 통과**, 100과제 환산 pass@3 **80/100**.
+- **미검증·알려진 제한:** 물리 모니터의 Windows OS 배율(125%/150%) 실시간 전환, 실제 PC OS 절전/복귀, 로그아웃 후 재로그인, 사용자 운영 Chrome/Edge 프로필의 확장 수동 새로고침 및 실제 UI 조작, 실행 파일 Authenticode 서명 없음.
+
 ## v0.13.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-26)
 
 [PR #109](https://github.com/jihoon22-lee/agent-browser/pull/109)을 [main 231db2f](https://github.com/jihoon22-lee/agent-browser/commit/231db2fcb2b210126f5bc973a70048b3f65bb792)에 병합했다. 첫 PR 실행([51937407674](https://github.com/jihoon22-lee/agent-browser/actions/runs/51937407674))에서 Windows Chrome E2E 샤드 2의 `W11`(105개 하위 세션 트리)이 `OpenCodeV2Adapter.listChildren`의 `limit=100` 페이지네이션 누락으로 실패함을 확인하고, `cursor.next` 페이지네이션과 회귀 테스트를 보완해 최종 [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51939514374)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/51941089714) 모두 13개 작업을 통과했다. PR 검증 트리(`6cefb16`)와 병합 트리(`231db2f`)가 0바이트 차이로 일치했다. 이 커밋에 주석 태그 `v0.13.0`을 붙여 한국 시각 2026-12-26 20:45:27에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.13.0)로 게시했다.

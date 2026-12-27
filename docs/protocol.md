@@ -33,7 +33,7 @@ JSON 메시지 규약이다. 계약의 원장은 `protocol/` 디렉터리이며 
 `authVersion: 1`인 HMAC-SHA256 상호 인증을 사용한다. 인증 전에 일반 메서드를 보내면
 `AUTH_REQUIRED`로 응답하고 연결을 닫는다.
 
-1. 클라이언트 → `auth.hello`: `{authVersion:1, role, clientId, clientNonce, clientVersion, repair:false}`. 관리 런타임이 띄운 MCP 프록시는 선택 필드 `runtimeId`(기동마다 새로 만드는 `AGENT_BROWSER_RUNTIME_ID`, 64자 이하 영숫자·하이픈)와 `cwd`(프록시의 현재 폴더)를 함께 보낸다. 인증 transcript에는 포함하지 않으며 아래 "패널 요청 자동 결합"에만 쓴다.
+1. 클라이언트 → `auth.hello`: `{authVersion:1, role, clientId, clientNonce, clientVersion, repair:false, browserName?}`. 확장은 선택 필드 `browserName`(`"chrome" | "edge" | "chromium"`)을 보고한다. 관리 런타임이 띄운 MCP 프록시는 선택 필드 `runtimeId`(기동마다 새로 만드는 `AGENT_BROWSER_RUNTIME_ID`, 64자 이하 영숫자·하이픈)와 `cwd`(프록시의 현재 폴더)를 함께 보낸다. 인증 transcript에는 포함하지 않으며 아래 "패널 요청 자동 결합"에만 쓴다.
    `clientNonce`는 새 연결마다 만드는 64자리 소문자 hex이고, `clientId`는 비어 있지 않은 256바이트 이하 문자열이다.
 2. 서버 → hello 성공 응답: `{authVersion:1, serverName:"agent-browser", serverNonce, serverProof}`.
    `serverNonce`도 연결마다 새로 만드는 64자리 소문자 hex다. 이 응답만으로 연결을 인증하거나
@@ -41,8 +41,8 @@ JSON 메시지 규약이다. 계약의 원장은 `protocol/` 디렉터리이며 
 3. 클라이언트는 토큰으로 `serverProof`를 검증한 뒤에만 `auth.prove`를 보낸다:
    `{authVersion:1, proof:clientProof}`. 증명이 틀리면 `AUTH_FAILED`로 닫으며 토큰이나 클라이언트 증명을 보내지 않는다.
 4. 서버는 클라이언트 증명을 검증한 뒤 페어링·등록을 수행하고, prove 성공 응답에
-   `{authVersion:1, serverName, serverVersion, protocolVersion, connectionId, selected, clientId}`를 보낸다.
-   Extension은 이 응답 뒤부터 브라우저 명령을 처리한다.
+   `{authVersion:1, serverName, serverVersion, bridgeVersion, protocolVersion, connectionId, selected, clientId}`를 보낸다.
+   Extension은 이 응답 뒤부터 브라우저 명령을 처리하며, `bridgeVersion`이 확장 버전과 다르면 기본 제어를 유지한 채 패널 상단에 새로고침 안내 배너를 표시한다.
 
 증명은 토큰 문자열의 **UTF-8 바이트를 키**로 사용하는 HMAC-SHA256의 64자리 소문자 hex다.
 토큰이 hex처럼 보여도 디코딩하지 않는다. 입력은 아래 배열을 공백 없는 JSON으로 직렬화한 UTF-8 바이트다.
@@ -102,6 +102,8 @@ MCP 연결은 동일한 토큰으로 인증했더라도 프로필과 런타임 �
 - `schedule.list`의 `includePlaybooks: true`는 플레이북 선택용 `choices`에 ID와 이름만 추가한다. 예약 상태 `dispatched`는 지시 전달, `partial_failure`는 후속 단계 실패, `execution_unknown`은 확인이 필요한 실행이다. 감시의 `watch.reportChange`는 기준 화면에서 파생한 `eventId`로 같은 변경 보고의 중복 실행을 막는다.
 - `inbox.list`의 `summary: true`는 미열람 항목 수 `unread`와 미해결 인계 수 `pending`을 반환한다. `audit.list`의 `summary: true`는 실행별 메타데이터와 `stepCount`만 반환한다. 단계와 썸네일은 `audit.get`에서 읽는다.
 - 페이지가 응답하지 않으면 확장은 오류 세부 정보에 `reason`과 `waitedMs`를 기록한다. 읽기와 이미 전달된 쓰기의 결과가 불확실한 경우를 구분하며, 후자는 자동 재시도하지 않는다.
+- **(0.14.0)** `playbook.applyPatch`는 AI 자가복구로 검증된 단일 단계 교체를 원자적으로 적용하고 직전 3개 리비전을 `data/playbooks/.revisions/<id>/`에 보관한다. `playbook.rollback`은 최신 또는 지정 리비전으로 되돌린다. 두 메서드 모두 `Role::Extension` 전용이다.
+- **(0.14.0)** `status.get`·`status.changed`는 연결된 브라우저의 `browserName`(`chrome|edge|chromium`)과 연결 중인 외부 MCP 클라이언트의 `mcpClients` 목록을 포함하며, MCP 서버는 `browser_batch`·`browser_wait`·`browser_extract` 장시간 호출에서 클라이언트가 `progressToken`을 제공하면 `notifications/progress`를 전송한다.
 
 ## MCP 요청 취소
 

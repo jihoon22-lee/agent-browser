@@ -27,9 +27,11 @@ ZIP 전체를 **설치 대상과 다른 임시 폴더**에 풀고 `AgentBrowser-
 
 실행 파일이나 로컬 확장 로드가 허용되지 않는 환경에서는 승인된 설치 방법을 확인합니다. 권한·보안 정책을 바꾸는 방법을 설치 해결책으로 사용하지 않습니다.
 
-## 2. Chrome 확장 로드와 페어링
+## 2. Chrome · Microsoft Edge 확장 로드와 페어링
 
-1. 마법사의 **Chrome 확장 추가** 단계에서 **Chrome 확장 페이지 열기**를 누릅니다. Chrome이 `chrome://extensions`로 열리고 설치 폴더의 `extension` 경로가 클립보드에 복사됩니다. Chrome이 열리지 않으면 사용할 Chrome 프로필에서 주소창에 `chrome://extensions`를 직접 입력합니다.
+Chrome(116 이상)과 **Microsoft Edge(Chromium 기반)** 모두 동일한 확장을 지원합니다.
+
+1. 마법사의 **Chrome 확장 추가** 단계에서 **Chrome 확장 페이지 열기**를 누릅니다. Chrome이 `chrome://extensions`로 열리고 설치 폴더의 `extension` 경로가 클립보드에 복사됩니다. Chrome이 없으면 설치된 Microsoft Edge(`edge://extensions`)를 자동으로 열거나, 사용할 브라우저 주소창에 `chrome://extensions` 또는 `edge://extensions`를 직접 입력합니다.
 2. 개발자 모드를 켜고 **압축해제된 확장 프로그램 로드**를 선택합니다. 폴더 선택 창에서 **Alt+D**를 누르고 복사된 경로를 붙여 넣습니다. 기본 경로는 `%LOCALAPPDATA%\AgentBrowser\extension`입니다. 임시 압축 해제 폴더를 로드하지 않습니다.
 3. 확장을 추가하면 마법사가 이를 확인하고 **Chrome 연결** 단계로 자동으로 넘어갑니다. 넘어가지 않으면 **다음**을 누릅니다. 이미 추가해 둔 확장이면 확장 카드의 새로고침을 누릅니다.
 4. **Chrome 연결** 단계가 열리면 6자리 코드가 바로 표시되고 확장 설정 화면이 열립니다. 설정 화면이 열리지 않으면 확장의 **세부정보 → 확장 프로그램 옵션**을 엽니다.
