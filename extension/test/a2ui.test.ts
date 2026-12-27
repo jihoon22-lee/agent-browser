@@ -1,6 +1,6 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MAX_GLOBAL_DEPTH, MessageProcessor } from "@a2ui/web_core";
+import { MAX_GLOBAL_DEPTH, MessageProcessor } from "../src/sidepanel/a2ui/surface-runtime";
 import { A2UI_MAX_NESTING_DEPTH, AGENT_BROWSER_CATALOG_ID, parseA2uiBlock } from "../src/sidepanel/a2ui/parser";
 import { safeV09Catalog } from "../src/sidepanel/a2ui/catalog";
 import { A2uiCard, formatA2uiActionMessage } from "../src/sidepanel/a2ui/A2uiCard";

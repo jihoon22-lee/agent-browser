@@ -11,11 +11,8 @@
     "test:stress": "vitest run --config vitest.stress.config.ts"
   },
   "dependencies": {
-    "@a2ui/react": "0.17.0",
-    "@a2ui/web_core": "0.17.0",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "zod": "3.25.76"
+    "react-dom": "19.3.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

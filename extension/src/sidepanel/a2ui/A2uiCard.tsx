@@ -1,9 +1,12 @@
 import { Component, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { A2uiSurface, MarkdownComponentContext, type ReactCatalogComponent } from "@a2ui/react";
-import { MessageProcessor, type ProcessableMessage } from "@a2ui/web_core/processing";
-import type { ActionPayload } from "@a2ui/web_core";
-import type { SurfaceModel } from "@a2ui/web_core/state";
-import { injectBasicCatalogStyles } from "@a2ui/web_core/catalogs/basic/v1";
+import { A2uiSurface } from "./basic-components";
+import {
+  MarkdownComponentContext,
+  MessageProcessor,
+  type ActionPayload,
+  type ProcessableMessage,
+  type SurfaceModel,
+} from "./surface-runtime";
 import { A2UI_CATALOGS, A2uiPanelActionsContext } from "./catalog";
 import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, parseA2uiStreaming, type ParsedA2uiPayload } from "./parser";
 import { CopyButton } from "../CopyButton";
@@ -139,21 +142,10 @@ class A2uiErrorBoundary extends Component<
   render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
-let stylesInjected = false;
-function ensureStyles() {
-  if (stylesInjected || typeof document === "undefined") return;
-  stylesInjected = true;
-  try {
-    injectBasicCatalogStyles();
-  } catch {
-    // jsdom lacks constructable stylesheets; CSS variables in style.css still apply.
-  }
-}
-
 type ProcessedState = {
   source: string;
   ready: boolean;
-  surfaces: SurfaceModel<ReactCatalogComponent>[];
+  surfaces: SurfaceModel[];
   errors: string[];
 };
 
@@ -205,7 +197,7 @@ function humanizeA2uiError(raw: string): string {
   return raw;
 }
 
-function hasKnownRoot(surface: SurfaceModel<ReactCatalogComponent>): boolean {
+function hasKnownRoot(surface: SurfaceModel): boolean {
   const root = surface.componentsModel.get("root");
   if (!root) return false;
   return surface.catalog.components.has(root.type);
@@ -243,8 +235,6 @@ export const A2uiCard = memo(function A2uiCard({
     () => ({ onSendPrompt, onDraftPrompt }),
     [onSendPrompt, onDraftPrompt],
   );
-
-  useEffect(() => { ensureStyles(); }, []);
 
   // The error boundary below wraps only the rendered surface: a throw here would take down the whole message list.
   const parsed = useMemo((): ParsedA2uiPayload | null => {
@@ -299,7 +289,7 @@ export const A2uiCard = memo(function A2uiCard({
       const msg = (err as { error?: { message?: string } })?.error?.message;
       if (msg) errors.push(msg);
     }
-    let allSurfaces = Array.from(processor.model.surfacesMap.values()) as SurfaceModel<ReactCatalogComponent>[];
+    let allSurfaces = Array.from(processor.model.surfacesMap.values());
     let renderable = allSurfaces.filter(hasKnownRoot);
 
     // Resilient fallback: if one malformed component rolled back createSurface, retry with only valid components.
@@ -312,7 +302,7 @@ export const A2uiCard = memo(function A2uiCard({
       }
       if (salvaged) {
         process(salvaged);
-        allSurfaces = Array.from(processor.model.surfacesMap.values()) as SurfaceModel<ReactCatalogComponent>[];
+        allSurfaces = Array.from(processor.model.surfacesMap.values());
         renderable = allSurfaces.filter(hasKnownRoot);
       }
     }

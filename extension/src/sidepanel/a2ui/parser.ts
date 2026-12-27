@@ -1,4 +1,4 @@
-import type { ProcessableMessage } from "@a2ui/web_core";
+import type { ProcessableMessage } from "./surface-runtime";
 import {
   A2UI_MAX_NESTING_DEPTH,
   AGENT_BROWSER_CATALOG_ID,

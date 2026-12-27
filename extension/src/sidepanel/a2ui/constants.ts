@@ -1,5 +1,5 @@
-import { MAX_GLOBAL_DEPTH } from "@a2ui/web_core/validation";
 export { AGENT_BROWSER_CATALOG_ID } from "./action";
+export const MAX_GLOBAL_DEPTH = 50;
 
 export const STANDARD_V1_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 export const V09_BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json";

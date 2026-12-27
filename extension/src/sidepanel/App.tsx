@@ -1,14 +1,15 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useReducer, useRef, useState } from "react";
 import type { ConnStatus } from "../background/bridge-connection";
 import { initialPanelState, reduceStatus } from "./status-store";
 import "./style.css";
 import { BrowserExtras, useAdvancedNotice } from "./BrowserExtras";
 import { Workbench, type WorkspaceView } from "./Workbench";
-import { AutomationHub } from "./AutomationHub";
 import { ErrorNotice } from "./ErrorNotice";
 import { friendlyError } from "./error-text";
 import { outcomeLabel, toolLabel } from "./tool-names";
 import { SettingsIcon, StopIcon } from "./Icons";
+
+const LazyAutomationHub = lazy(() => import("./AutomationHub").then(m => ({ default: m.AutomationHub })));
 
 function errorText(error: unknown): string {
   if (error && typeof error === "object") {
@@ -164,13 +165,15 @@ export function App() {
     </nav>
     <div className="app-content">
     <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} externalDraft={externalDraft} />
-    <AutomationHub
-      connected={connected}
-      visible={view === "automation"}
-      onInboxBadgeChange={setAutomationBadge}
-      onSendPromptToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: true }); setView("chat"); }}
-      onDraftToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: false }); setView("chat"); }}
-    />
+    <Suspense fallback={null}>
+      <LazyAutomationHub
+        connected={connected}
+        visible={view === "automation"}
+        onInboxBadgeChange={setAutomationBadge}
+        onSendPromptToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: true }); setView("chat"); }}
+        onDraftToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: false }); setView("chat"); }}
+      />
+    </Suspense>
     <div id="view-browser" className="browser-view view-scroll" role="tabpanel" aria-labelledby="tab-browser" hidden={view !== "browser"}>
       <div className="view-heading"><div><span className="eyebrow">BROWSER</span><h2>브라우저 작업</h2></div><span className={`status-pill ${op ? "busy" : ""}`}>{op ? "작업 진행 중" : "대기"}</span></div>
     {state.browsers.length > 1 && <section aria-label="브라우저 선택">
