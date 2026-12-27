@@ -1,7 +1,7 @@
 import type { ConnStatus } from "../background/bridge-connection";
 
 export type Operation = { id: string; tabs: number[]; currentTab: number; state: string; clientId?: string; currentTabClosed?: boolean; paused?: boolean; /** The OpenCode session that made it, when the Bridge knows (v2). */ sessionId?: string };
-export type BrowserInfo = { clientId: string; connected: boolean; selected: boolean };
+export type BrowserInfo = { clientId: string; connected: boolean; selected: boolean; browserName?: "chrome" | "edge" | "chromium" };
 export type TimelineEntry = { atMs: number; operationId?: string | null; tool: string; summary: string; outcome: string };
 export type PanelState = { conn: ConnStatus; operation: Operation | null; operations: Operation[]; browsers: BrowserInfo[]; timeline: TimelineEntry[]; stopping: boolean; stopped: boolean; error: string | null };
 // Until the background answers, the connection is being established, not down.

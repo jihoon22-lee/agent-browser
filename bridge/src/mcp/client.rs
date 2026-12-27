@@ -725,6 +725,19 @@ impl ServeClient {
                 *self.start_failed_at.lock_or_recover() = None;
                 return;
             }
+            Err(e) if e.contains("timed out") => {
+                crate::runtime::wsl::record_wsl_vsock_transient();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                match self.open().await {
+                    Ok(ws) => {
+                        *slot = Some(ws);
+                        *self.last_error.lock_or_recover() = None;
+                        *self.start_failed_at.lock_or_recover() = None;
+                        return;
+                    }
+                    Err(e2) => e2,
+                }
+            }
             Err(e) => e,
         };
         // A running Bridge rejected our credentials: never spawn a duplicate serve or enter cooldown.

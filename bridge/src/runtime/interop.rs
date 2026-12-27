@@ -120,27 +120,38 @@ pub(super) async fn preflight(
         if diagnostic { "diagnose" } else { "launch" }.into(),
         bridge,
     ]);
-    let mut probe = tokio::process::Command::new(process::wsl_executable());
-    probe
-        .envs(env)
-        .env_remove("WSL_INTEROP")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        probe.creation_flags(0x08000000);
-    }
-    match tokio::time::timeout(WSL_PREFLIGHT_TIMEOUT, limited_output(probe, 4096)).await {
-        Err(_) => (Some(-2), None),
-        Ok(None) => (Some(-3), None),
-        // The canary passed, but the configured executable failed its version query.
-        Ok(Some((Some(37), _))) if diagnostic => (Some(0), None),
-        Ok(Some((Some(0), stdout))) if diagnostic => (Some(0), parse_cli_version(&stdout)),
-        Ok(Some((code, _))) => (code, None),
-    }
+    wsl::retry_wsl_readonly_probe(
+        |(code, _)| matches!(code, Some(-2 | -3)),
+        |_| {
+            let mut probe = tokio::process::Command::new(process::wsl_executable());
+            probe
+                .envs(&env)
+                .env_remove("WSL_INTEROP")
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            {
+                probe.creation_flags(0x08000000);
+            }
+            async move {
+                match tokio::time::timeout(WSL_PREFLIGHT_TIMEOUT, limited_output(probe, 4096)).await
+                {
+                    Err(_) => (Some(-2), None),
+                    Ok(None) => (Some(-3), None),
+                    // The canary passed, but the configured executable failed its version query.
+                    Ok(Some((Some(37), _))) if diagnostic => (Some(0), None),
+                    Ok(Some((Some(0), stdout))) if diagnostic => {
+                        (Some(0), parse_cli_version(&stdout))
+                    }
+                    Ok(Some((code, _))) => (code, None),
+                }
+            }
+        },
+    )
+    .await
 }
 
 impl Manager {

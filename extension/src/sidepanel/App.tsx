@@ -148,7 +148,8 @@ export function App() {
       <div className="brand"><svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5" /><path d="M3 9h18M9 9v12" /><path className="brand-spark" d="M16 12.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" /></svg><div><h1>AgentBrowser</h1><div className={`connection ${connected ? "online" : "offline"}`} role="status"><span className="dot" />{connectionLabel(state.conn)}</div></div></div>
       <div className="header-actions"><button className="quiet icon-text-btn" onClick={() => void chrome.runtime.openOptionsPage()}><SettingsIcon size={13} />설정</button>{(op || state.stopping) && <button className="stop icon-text-btn" aria-label="브라우저 작업 중단" disabled={!connected || !op || state.stopping} onClick={() => void stop()}><StopIcon size={11} />{state.stopping ? "중단 중…" : "중단"}</button>}</div>
     </header>
-    {(state.conn.detail || state.error || state.stopped || (view !== "browser" && (advancedNotice.recovery || advancedNotice.dialog))) && <div className="global-notices">
+    {(state.conn.detail || state.conn.versionMismatch || state.error || state.stopped || (view !== "browser" && (advancedNotice.recovery || advancedNotice.dialog))) && <div className="global-notices">
+      {state.conn.versionMismatch && <p className="notice" role="status">확장(v{state.conn.extensionVersion})과 Bridge(v{state.conn.bridgeVersion}) 버전이 다릅니다. 기본 브라우저 제어는 계속 동작합니다. <button type="button" className="quiet" onClick={() => chrome.runtime.reload?.()}>확장 새로고침</button></p>}
       {state.conn.detail && <p className="muted" title={state.conn.detail}>{friendlyError(state.conn.detail).text}</p>}
       {state.error && <ErrorNotice message={state.error} />}
       {state.stopped && <p className="notice" role="status">중단됨: 이후 브라우저 조작이 차단되었습니다. 이미 제출된 웹사이트 요청은 취소되지 않습니다.</p>}
@@ -178,7 +179,10 @@ export function App() {
       <div className="view-heading"><div><span className="eyebrow">BROWSER</span><h2>브라우저 작업</h2></div><span className={`status-pill ${op ? "busy" : ""}`}>{op ? "작업 진행 중" : "대기"}</span></div>
     {state.browsers.length > 1 && <section aria-label="브라우저 선택">
       <h2>연결된 브라우저</h2>
-      <ul>{state.browsers.map((browser) => <li key={browser.clientId}>{browser.clientId === clientId ? "이 브라우저" : browser.clientId} · {browser.connected ? "연결됨" : "끊김"}{browser.selected ? " · 선택됨" : ""}</li>)}</ul>
+      <ul>{state.browsers.map((browser) => {
+        const brand = browser.browserName === "edge" ? "Microsoft Edge" : browser.browserName === "chrome" ? "Chrome" : browser.browserName === "chromium" ? "Chromium" : null;
+        return <li key={browser.clientId}>{browser.clientId === clientId ? (brand ? `이 브라우저 (${brand})` : "이 브라우저") : (brand ? `${brand} · ${browser.clientId}` : browser.clientId)} · {browser.connected ? "연결됨" : "끊김"}{browser.selected ? " · 선택됨" : ""}</li>;
+      })}</ul>
       <button onClick={() => void select()} disabled={!connected || !clientId || selected || selecting || !!op}>{selecting ? "선택 중…" : "이 브라우저 사용"}</button>
       {!!op && !selected && <p className="muted">작업을 종료하거나 중단한 후 선택할 수 있습니다.</p>}
     </section>}

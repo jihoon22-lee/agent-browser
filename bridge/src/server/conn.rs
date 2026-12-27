@@ -273,6 +273,17 @@ struct Hello {
     runtime_id: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    browser_name: Option<String>,
+}
+
+fn sanitize_browser_name(raw: Option<&str>) -> Option<String> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "chrome" => Some("chrome".into()),
+        "edge" => Some("edge".into()),
+        "chromium" => Some("chromium".into()),
+        _ => None,
+    }
 }
 
 type Ws = WebSocketStream<TcpStream>;
@@ -380,7 +391,10 @@ pub async fn handle(stream: TcpStream, state: Arc<ServerState>) {
     match role {
         Role::Extension => {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let conn = state.registry.register(&hello.client_id, tx);
+            let browser_name = sanitize_browser_name(hello.browser_name.as_deref());
+            let conn = state
+                .registry
+                .register_with_info(&hello.client_id, tx, browser_name);
             // An unsaved automatic selection is already logged; the browser stays selected for this run.
             let _ = state.persist_selection().await;
             let selected =
@@ -777,6 +791,7 @@ async fn send_hello_ok(
         "serverName": SERVER_NAME,
         "authVersion": auth::VERSION,
         "serverVersion": env!("CARGO_PKG_VERSION"),
+        "bridgeVersion": env!("CARGO_PKG_VERSION"),
         "protocolVersion": PROTOCOL_VERSION,
         "connectionId": connection_id,
         "selected": selected,

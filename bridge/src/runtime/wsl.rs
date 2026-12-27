@@ -4,7 +4,52 @@ use super::{
     process::{self, Identity},
     profile::Profile,
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+static WSL_VSOCK_TRANSIENT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn record_wsl_vsock_transient() {
+    WSL_VSOCK_TRANSIENT.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn wsl_vsock_transient_count() -> u64 {
+    WSL_VSOCK_TRANSIENT.load(Ordering::Relaxed)
+}
+
+pub(super) const WSL_TRANSIENT_BACKOFF_MS: [u64; 3] = [200, 600, 1200];
+
+/// Retries a read-only WSL probe with bounded exponential backoff on transient transport/vsock stalls.
+/// NEVER wrap write commands or process launches with this helper.
+pub(super) async fn retry_wsl_readonly_probe<T, F, Fut>(
+    is_transient: impl Fn(&T) -> bool,
+    mut probe: F,
+) -> T
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let mut attempt = 0usize;
+    loop {
+        let out = probe(attempt).await;
+        if !is_transient(&out) || attempt >= WSL_TRANSIENT_BACKOFF_MS.len() {
+            return out;
+        }
+        record_wsl_vsock_transient();
+        let delay = Duration::from_millis(WSL_TRANSIENT_BACKOFF_MS[attempt]);
+        tracing::warn!(
+            attempt = attempt + 1,
+            delay_ms = WSL_TRANSIENT_BACKOFF_MS[attempt],
+            reason = "WSL_VSOCK_TRANSIENT",
+            "retrying transient read-only WSL probe"
+        );
+        tokio::time::sleep(delay).await;
+        attempt += 1;
+    }
+}
 
 pub(super) fn wsl_args(profile: &Profile) -> Vec<String> {
     let mut args = vec![
@@ -106,7 +151,15 @@ where
     if code != Some(-2) {
         return code;
     }
+    record_wsl_vsock_transient();
     tracing::debug!("Retrying a timed out WSL stop state inspection");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let second = read(Duration::from_secs(3)).await;
+    if second != Some(-2) {
+        return second;
+    }
+    record_wsl_vsock_transient();
+    tokio::time::sleep(Duration::from_millis(600)).await;
     read(Duration::from_secs(3)).await
 }
 /// While the server boots, wait for a cheap local hint before starting another
@@ -474,5 +527,27 @@ pub(super) async fn wsl_control_with_timeout(
         Err(_) => Some(-2),
         Ok(Err(_)) => Some(-3),
         Ok(Ok(status)) => status.code(),
+    }
+}
+
+#[cfg(test)]
+mod vsock_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retry_wsl_readonly_probe_recovers_after_transient_timeout_and_counts() {
+        let before = wsl_vsock_transient_count();
+        let mut calls = 0usize;
+        let out = retry_wsl_readonly_probe(
+            |code: &Option<i32>| matches!(code, Some(-2 | -3)),
+            |_| {
+                calls += 1;
+                async move { if calls < 2 { Some(-2) } else { Some(0) } }
+            },
+        )
+        .await;
+        assert_eq!(out, Some(0));
+        assert_eq!(calls, 2);
+        assert!(wsl_vsock_transient_count() >= before + 1);
     }
 }

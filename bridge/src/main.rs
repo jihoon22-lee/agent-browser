@@ -107,13 +107,19 @@ fn main() -> anyhow::Result<()> {
             );
         }
     }
+    let log_dir = agent_browser_bridge::config::home_dir()
+        .ok()
+        .map(|h| h.join("logs"));
     let log_file = match cli.command {
-        Command::Serve { .. } => agent_browser_bridge::config::home_dir()
-            .ok()
-            .map(|h| h.join("logs").join("serve.log")),
+        Command::Serve { .. } => log_dir.as_ref().map(|d| d.join("serve.log")),
         _ => None,
     };
     agent_browser_bridge::init_logging(log_file);
+    if matches!(cli.command, Command::Serve { .. } | Command::Mcp)
+        && let Some(dir) = log_dir
+    {
+        agent_browser_bridge::install_panic_hook(dir);
+    }
     match cli.command {
         Command::Serve { port } => agent_browser_bridge::run_serve(port),
         Command::Mcp => agent_browser_bridge::run_mcp(),

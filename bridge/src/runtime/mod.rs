@@ -11,7 +11,7 @@ mod interop;
 #[cfg(all(test, unix))]
 mod interop_tests;
 mod storage;
-mod wsl;
+pub(crate) mod wsl;
 
 use crate::rpc::RpcError;
 use http::*;
@@ -1630,7 +1630,28 @@ impl Manager {
                 checks.push(json!({"id":"model","profileId":id,"status":"warning","message":"Model inference is untested and delegated to the user after deployment","inferenceTested":false}));
             }
         }
-        Ok(json!({"ok":checks.iter().all(|check| check["status"] != "error"),"checks":checks}))
+        let panic_path = self.home.join("logs").join("panic.log");
+        let panic_meta = std::fs::metadata(&panic_path).ok();
+        if let Some(meta) = &panic_meta
+            && meta.len() > 0
+        {
+            checks.push(json!({
+                "id": "logs",
+                "status": "warning",
+                "reason": "PANIC_LOG_PRESENT",
+                "sizeBytes": meta.len(),
+                "message": "A masked panic.log file was recorded from a previous unexpected Bridge error"
+            }));
+        }
+        Ok(json!({
+            "ok": checks.iter().all(|check| check["status"] != "error"),
+            "checks": checks,
+            "wslVsockTransientCount": wsl::wsl_vsock_transient_count(),
+            "panicLog": {
+                "present": panic_meta.as_ref().is_some_and(|m| m.len() > 0),
+                "sizeBytes": panic_meta.as_ref().map_or(0, |m| m.len())
+            }
+        }))
     }
 
     async fn diagnostic_target(
@@ -1932,8 +1953,42 @@ async fn diagnostic_http(
     limited_json(response, 8 * 1024 * 1024).await
 }
 
+type VersionCacheKey = (String, u64, u64);
+
+static CLI_VERSION_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<VersionCacheKey, CliVersion>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn local_executable_cache_key(profile: &Profile) -> Option<VersionCacheKey> {
+    if profile.kind == Kind::Wsl {
+        return None;
+    }
+    let exe = profile.executable.as_deref()?;
+    let meta = std::fs::metadata(exe).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    Some((exe.to_string(), mtime, meta.len()))
+}
+
 async fn probe_cli_version(profile: &Profile) -> Option<CliVersion> {
-    parse_cli_version(&cli_version_output(profile).await?)
+    let cache_key = local_executable_cache_key(profile);
+    if let Some(key) = &cache_key
+        && let Some(cached) = CLI_VERSION_CACHE.lock_or_recover().get(key).cloned()
+    {
+        return Some(cached);
+    }
+    let parsed = parse_cli_version(&cli_version_output(profile).await?)?;
+    if let Some(key) = cache_key {
+        let mut cache = CLI_VERSION_CACHE.lock_or_recover();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, parsed.clone());
+    }
+    Some(parsed)
 }
 
 async fn cli_version_output(profile: &Profile) -> Option<String> {
