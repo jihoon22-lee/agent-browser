@@ -45,6 +45,9 @@ pub struct HandoffPause {
     pub batch_row_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_step: Option<usize>,
+    /// Inside repeatNext, odd offsets click Next and even offsets read the new page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_offset: Option<u8>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resume_variables: BTreeMap<String, String>,
     #[serde(default)]
@@ -235,6 +238,15 @@ fn reserve<'a>(
     ))
 }
 
+/// These failures permanently invalidate the approved target. A login that
+/// is still waiting or a temporarily busy browser can use the original pause.
+pub(super) fn expired(error: &RpcError) -> bool {
+    matches!(
+        error.code,
+        ErrorCode::TabNotFound | ErrorCode::TabClosed | ErrorCode::StaleElement
+    )
+}
+
 pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcome, RpcError> {
     let (h, _approval) = reserve(state, validate_id(id)?)?;
     let out = async {
@@ -279,6 +291,7 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
     // awaiting review) owns any remaining work. Only pre-dispatch errors
     // such as a missing login can keep the same handoff open.
     let resolved = out.is_ok()
+        || matches!(&out, Err(e) if expired(e))
         || (h.batch_id.is_some()
             && matches!(&out, Err(e) if matches!(e.code, ErrorCode::Cancelled | ErrorCode::ExecutionUnknown)));
     {

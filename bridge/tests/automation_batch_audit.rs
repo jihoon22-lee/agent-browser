@@ -218,6 +218,7 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             batch_id: None,
             batch_row_index: None,
             resume_step: Some(2),
+            repeat_offset: None,
             resume_variables: Default::default(),
             playbook_revision: None,
             document_id: None,

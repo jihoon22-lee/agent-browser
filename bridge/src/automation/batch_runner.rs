@@ -102,8 +102,10 @@ impl Claim {
                         }
                     }
                     Err(e)
-                        if matches!(e.code, ErrorCode::ExecutionUnknown | ErrorCode::Cancelled) =>
+                        if matches!(e.code, ErrorCode::ExecutionUnknown | ErrorCode::Cancelled)
+                            || (resuming && super::handoff::expired(e)) =>
                     {
+                        job.pending_handoff_id = None;
                         (Status::NeedsReview, Some(&e.message))
                     }
                     Err(e) if resuming => (Status::PausedHandoff, Some(&e.message)),

@@ -6,7 +6,10 @@ import { startWorld, type World } from "./harness";
 let world: World;
 const samples = Number(process.env.AB_APPROVAL_SAMPLES || 1);
 if (!Number.isSafeInteger(samples) || samples < 1 || samples > 100) throw Error("AB_APPROVAL_SAMPLES must be 1..100");
-test.beforeAll(async () => { world = await startWorld(); });
+test.beforeAll(async () => {
+  world = await startWorld();
+  console.log("A141", process.platform, world.runtime.browserProduct, world.runtime.browserVersion, "samples", samples);
+});
 test.afterAll(async () => { await world?.stop(); });
 test.beforeEach(() => { test.setTimeout(90_000 + 12_000 * samples); });
 const admin = (method: string, params: Record<string,unknown> = {}) => world.admin(method, params);
@@ -223,4 +226,63 @@ test("A141 emptying a previously edited rich text field still protects the tab",
     await world.mcp.call("browser_tabs",{action:"release",operationId});
     await page.close();
   }
+});
+
+test("A141 pagination checks each real next control before clicking it",async()=>{
+  const step={tool:"snapshot",repeatNext:{nextFind:"다음 페이지",maxPages:3}};
+  const {page,run}=await scenario("repeat-check",'<button>다음 페이지</button>',[step],"/payment/history");
+  try {
+    await toggle(true);
+    const out=await run();
+    expect(out.status).toBe("ok");
+    expect(out.extracted).toHaveLength(3);
+    expect(await hits(page)).toEqual(["다음 페이지","다음 페이지"]);
+    await toggle(false);
+    await page.evaluate(()=>{
+      document.body.innerHTML='<form method="post" action="/payment/confirm"><button>다음 페이지</button></form>';
+      (window as any).clicked=[];
+    });
+    const first=await run();
+    expect(first.status).toBe("paused_handoff");
+    expect(first.handoff.reason).toBe("payment");
+    expect(await hits(page)).toHaveLength(0);
+    const second=await resume(first.handoff.id);
+    expect(second.status).toBe("paused_handoff");
+    expect(second.handoff.reason).toBe("payment");
+    expect(await hits(page)).toHaveLength(1);
+    expect((await resume(second.handoff.id)).status).toBe("ok");
+    expect(await hits(page)).toHaveLength(2);
+  } finally {await toggle(false);await page.close();}
+});
+
+test("A141 a retired approval cannot be retried after the document is replaced",async()=>{
+  const {page,batch}=await scenario("expired-doc",'<button>제출</button>',[click("제출")]);
+  try {
+    const {outcome,batch:job}=await batch();
+    await page.reload();
+    await expect(resume(outcome.handoff.id)).rejects.toThrow();
+    expect((await admin("handoff.list")).handoffs.some((h:any)=>h.id===outcome.handoff.id&&!h.resolved)).toBe(false);
+    const stored=(await admin("batch.get",{id:job.id})).batch;
+    expect(stored.rows[0].status).toBe("needs_review");
+    expect(stored.pendingHandoffId).toBeFalsy();
+    await admin("batch.delete",{id:job.id});
+  } finally {await page.close();}
+});
+
+test("A141 a later step failing to resolve variables cannot reopen a consumed approval",async()=>{
+  const {page,batch}=await scenario("post-input-error",'<button>제출</button><input aria-label="이름">',[
+    {...click("없는 안내문"),optional:true,saveAs:"missing"}, click("제출"),
+    {tool:"fill",find:"이름",text:"{{steps.missing}}"},
+  ]);
+  try {
+    const first=await batch();
+    const id=first.outcome.handoff.id;
+    await resume(id).catch(()=>null);
+    expect(await hits(page)).toEqual(["제출"]);
+    expect((await admin("handoff.list")).handoffs.some((h:any)=>h.id===id&&!h.resolved)).toBe(false);
+    await expect(resume(id)).rejects.toThrow();
+    expect((await admin("batch.get",{id:first.batch.id})).batch.rows[0].status).toBe("needs_review");
+    expect(await hits(page)).toEqual(["제출"]);
+    await admin("batch.delete",{id:first.batch.id});
+  } finally {await page.close();}
 });

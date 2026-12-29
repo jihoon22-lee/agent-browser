@@ -86,7 +86,9 @@ test("A122 one handoff approval covers exactly one step, never the next one", as
   const pending = await admin("playbook.run",{playbookId:"once",unattended:true,tabId});
   await p.reload();
   await expect(admin("handoff.resume",{id:pending.handoff.id})).rejects.toThrow();
-  expect((await admin("handoff.list")).handoffs.find((h:any)=>h.id===pending.handoff.id).resolved).toBe(false);
+  // A replacement document permanently retires this approval.
+  expect((await admin("handoff.list")).handoffs.find((h:any)=>h.id===pending.handoff.id).resolved).toBe(true);
+  await expect(admin("handoff.resume",{id:pending.handoff.id})).rejects.toThrow();
   expect(await p.evaluate(()=>(window as any).quality.counts.change??0)).toBe(0);
   await p.close();
 });
