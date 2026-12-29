@@ -169,6 +169,8 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 ## Pi·OMP 관리 연결 (v0.10.0)
 
+OMP에는 각 세션의 `agentbrowser` 서버를 ACP로 전달한다. [OMP의 도구 그룹화](https://github.com/can1357/oh-my-pi/blob/v19.8.11/docs/mcp-config.md#large-servers-as-namespaces)로 개별 호출 이름이 사라지지 않도록 Bridge가 만드는 임시 설정에 `mcp.namespaceThreshold: 0`을 둔다. 사용자의 전역 설정과 도구 승인 정책은 변경하지 않는다.
+
 `runtime.ensure`와 연결을 요청한 `runtime.status`는 Pi·OMP에 `profileId`, `harness`, `directory`, `version`, `state`, `owned`, 실행마다 새로 만든 `instance`를 반환한다. 서버 URL·HTTP 인증·OpenCode API 버전은 없다. 외부 서버나 HTTP 필드는 허용하지 않는다. 기존 OpenCode 프로필은 읽을 때 기본값을 적용하고 프로필 목록에는 종류를 표시한다.
 
 아래 메서드는 인증된 Extension의 내부 화면만 부른다. 모든 요청에 `profileId`와 `instance`가 필요하다. 대화 대상은 이 프로필과 작업 폴더에서 Bridge가 발급한 `sessionId`로 지정한다. Native ID나 다른 프로그램에서 만든 대화 ID를 인수로 받지 않는다.

@@ -139,6 +139,12 @@ for (const name of ["pi", "omp"] as const) {
       const edited = scope.instance + ext,
         abandoned = "ag_" + "a".repeat(32) + ext;
       const data = await readFile(join(root, edited));
+      if (name === "omp") {
+        // OMP groups large MCP servers by default. Browser calls must remain
+        // individually named, as in the real-harness browser_tabs tests.
+        const mcp = data.toString("utf8").split(/^mcp:\s*$/m)[1]?.split(/^[^\s#]/m)[0];
+        expect(mcp).toMatch(/^  namespaceThreshold: 0$/m);
+      }
       await appendFile(join(root, edited), "\n# user changed this\n");
       await writeFile(join(root, abandoned), data);
       await writeFile(join(root, "ag_notes" + ext), data);
