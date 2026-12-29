@@ -41,7 +41,12 @@ for(const advanced of [false,true])test(`D02 interrupted mouse never releases or
  const result=await world.ok('browser_click',{operationId,ref:reference});expect(result.verified).toMatchObject({incomplete:true,inputRecoveryRequired:true});
  const before=await state(page);expect(before.dragging).toBe(true);expect(before.clicks).toBe(0);expect(before.events.filter((e:any)=>e.type==='mouseup')).toHaveLength(0);
  const blocked=await world.mcp.call('browser_click',{operationId,ref:reference,mode:'hover'});expect(blocked.error?.code).toBe('ELEMENT_NOT_INTERACTABLE');expect(blocked.executed).toBe('no');expect((await state(page)).moves).toBe(before.moves);
- const panel=await world.context.newPage();await panel.setViewportSize({width:400,height:900});await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);await panel.getByRole('tab',{name:'브라우저',exact:true}).click();await expect(panel.getByRole('alert').filter({hasText:'페이지를 직접 확인'})).toBeVisible();await panel.screenshot({path:info.outputPath('input-recovery.png'),fullPage:true});await panel.close();
+ const panel=await world.context.newPage();await panel.setViewportSize({width:400,height:900});await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
+ // The count in ::after can be part of the tab's accessible name.
+ const browser=panel.getByRole('tab',{name:/^브라우저(?:\s*1)?$/});
+ await expect(browser).toHaveAttribute('data-ops','1');
+ await browser.click();
+ await expect(panel.getByRole('alert').filter({hasText:'페이지를 직접 확인'})).toBeVisible();await panel.screenshot({path:info.outputPath('input-recovery.png'),fullPage:true});await panel.close();
  await world.adminPage.evaluate(()=>chrome.storage.local.set({trustedInput:false,advancedBrowser:false}));
  await page.evaluate(()=>history.pushState({},'','#same-document'));await world.ok('browser_snapshot',{operationId});
  expect((await world.mcp.call('browser_fill',{operationId,ref:ref((await world.ok('browser_snapshot',{operationId})).data,'Editor'),text:'no'})).error?.code).toBe('ELEMENT_NOT_INTERACTABLE');
