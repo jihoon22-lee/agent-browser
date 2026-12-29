@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { startWorld } from "./harness";
+import { startWorld, type World } from "./harness";
 import { diagnose, setupHarness, startTurn, type Harness } from "./native-harness";
 import { getTask, TASK_IDS } from "../agent/tasks/index.mjs";
 import { Solver, solutions } from "./task-solvers";
@@ -15,6 +15,35 @@ if (
   platforms.some((os) => !["windows", "wsl"].includes(os))
 ) {
   throw Error("Specify pi, omp or opencode on windows or wsl");
+}
+
+/** Hold a real CLI's synthetic reply while the real Options page saves a name. */
+async function renameInFlight(world: World, h: Harness) {
+  const active = () => h.panel.evaluate(async profileId => {
+    const { panelBrowserRequest } = await (globalThis as any).chrome.storage.local.get("panelBrowserRequest");
+    return [panelBrowserRequest ?? []].flat()
+      .filter(lease => lease.profileId === profileId)
+      .map(({ sessionId, requestId }) => ({ sessionId, requestId }));
+  }, h.profileId);
+  const instance = async () => {
+    // OpenCode's launch identity stays in this disposable test home's runtime
+    // record. Only the stdio clients receive their instance in runtime.status.
+    if (h.info.apiVersion === "v2") {
+      return JSON.parse(await readFile(join(h.home, "runtime.json"), "utf8")).runtimes[h.profileId].instance;
+    }
+    return (await world.admin("runtime.status", { profileId: h.profileId })).instance;
+  };
+  const before = await active(), original = await instance();
+  expect(before).toEqual([{ sessionId: expect.any(String), requestId: expect.any(String) }]);
+  expect(original).toEqual(expect.any(String));
+  const name = "실행 중 " + h.profileId;
+  await world.adminPage.reload();
+  await world.adminPage.getByRole("button", { name: "편집", exact: true }).click();
+  await world.adminPage.getByLabel("이름", { exact: true }).fill(name);
+  await world.adminPage.getByRole("button", { name: "프로필 저장", exact: true }).click();
+  await expect(h.panel.locator(".workspace-identity .control-chip > strong")).toHaveText(name);
+  expect(await instance()).toBe(original);
+  expect(await active()).toEqual(before);
 }
 
 for (const name of harnesses) {
@@ -41,6 +70,7 @@ for (const name of harnesses) {
         }
         const attached = await turn.call("browser_tabs", { action: "attach" });
         expect(attached.ok, JSON.stringify(attached.error)).toBeTruthy();
+        await renameInFlight(world, h);
         const snap = await turn.call("browser_snapshot", { operationId: attached.operationId });
         expect(snap.ok, JSON.stringify(snap.error)).toBeTruthy();
         expect(snap.data.tabId).toBe(id);

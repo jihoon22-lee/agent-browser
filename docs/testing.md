@@ -9,6 +9,8 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 합성 페이지와 격리된 프로필만 사용한다. `approval-usability.spec.ts`가 인계·배치·페이지 반복·빈 편집창·녹화 기본값과 인증을, `user-confirmation.spec.ts`가 일반 클릭과 동시 대화 알림을 검사한다. `panel-tools.spec.ts` T07은 실제 문서·금액·시각·타이머 변경을 대조한다. `stdio.spec.ts`와 `workbench-v2.spec.ts` V2-14는 합성 요청 도중 프로필을 편집하고 워커 인스턴스, 스트림 연결 수, 응답 완료를 확인한다.
 
+실제 하네스는 아래의 `native-harness.config.ts` 절차로 검증한다. `uses the panel's Chrome tab`은 탭 연결 후 옵션에서 이름을 바꾸고 같은 요청으로 스냅샷·입력·응답을 완료한다. OpenCode는 격리한 시험 폴더의 `runtime.json`에서, Pi·OMP는 `runtime.status`에서 실행 ID를 대조한다. `mixed harnesses`는 네 대화에서 확장 워커를 재시작해도 각 패널이 선택한 프로필과 탭을 유지하는지 확인한다. OMP는 도구 자동 그룹화가 있는 19.8.11과 공식 기준선 19.8.0에서 개별 도구 이름을 확인한다.
+
 Linux에서는 빌드 후 `pnpm --filter agent-browser-e2e exec playwright test approval-usability.spec.ts user-confirmation.spec.ts panel-tools.spec.ts stdio.spec.ts workbench-v2.spec.ts`를 실행한다. Windows는 `bash scripts/test-windows.sh --prepare-only`로 준비한 격리 폴더의 `tests/e2e`에서 Windows Node로 실행한다.
 
 ```powershell

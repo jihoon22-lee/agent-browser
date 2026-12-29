@@ -217,6 +217,10 @@ export async function startTurn(
 ) {
   const { panel } = h;
   await panel.getByRole("tab", { name: "세션", exact: true }).click();
+  // The panel verifies the managed WSL runtime independently of the initial
+  // startup check. Wait for its ready state before issuing the first click.
+  if (h.wsl && h.info.apiVersion === "v2")
+    await expect(panel.getByRole("button", { name: "새 세션", exact: true })).toBeEnabled({ timeout: 120_000 });
   await panel.getByRole("button", { name: "새 세션", exact: true }).click();
   const input = panel.getByRole("textbox", { name: "메시지", exact: true });
   const marker = "AB-FIXTURE-" + randomUUID();
