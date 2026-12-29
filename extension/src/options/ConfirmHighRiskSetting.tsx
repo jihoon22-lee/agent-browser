@@ -27,7 +27,7 @@ export function ConfirmHighRiskSetting({panel = false}: {panel?: boolean} = {}) 
     finally { setBusy(false); }
   }
   const controls = <>
-    <p>제출·결제·삭제·해지로 인식한 버튼은 클릭하기 전에 한 번 더 묻습니다. 승인은 해당 클릭 한 번에만 적용됩니다.</p>
+    <p>이 설정을 켜면 제출·삭제·해지 버튼을 누르기 전에 묻습니다. 결제·송금·주문 확정으로 인식한 클릭은 설정과 관계없이 매번 확인합니다.</p>
     <label className="check"><input type="checkbox" disabled={busy} checked={enabled} onChange={() => void toggle()} /> 제출·삭제 클릭 전 확인 요청</label>
     {error && <p role="alert" className="error">{error}</p>}
     {enabled && <p role="status">고위험 클릭 사전 확인 모드가 켜졌습니다. 확인을 지원하지 않는 클라이언트에서는 고위험 클릭이 차단됩니다.</p>}

@@ -1,5 +1,7 @@
+import sensitiveFields from "../../../protocol/sensitive-fields.json";
 import { accessibleName, composedClosest, roleOf } from "./dom";
-import { classifyStepRisk } from "./hitl-detect";
+import { controlRisk } from "./action-risk";
+import { classifyStepRisk, isOtpField } from "./hitl-detect";
 import { recordText } from "./record-context";
 import { clipText } from "./text";
 
@@ -22,6 +24,7 @@ export type RecordedEvent = {
   checked?: boolean;
   key?: string;
   sensitive?: boolean;
+  highRisk?: boolean;
   fieldKey?: string;
   inIframe?: boolean;
 };
@@ -64,8 +67,14 @@ export type PlaybookDraft = {
   allowUnattendedWrite: boolean;
 };
 
-const SENSITIVE_RE =
-  /(?:password|passwd|pwd|secret|token|otp|pin|cvv|cvc|passcode|비밀번호|패스워드|인증번호|인증코드|보안코드)/i;
+/** Short names are identifier components, not letters inside shipping or grouping. */
+function sensitiveName(value: string | null) {
+  if (!value) return false;
+  const compact = value.toLowerCase().replace(/[\s_-]+/g, "");
+  if (sensitiveFields.phrases.some(phrase => compact.includes(phrase))) return true;
+  return value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase().split(/[^a-z]+/).some(part => sensitiveFields.tokens.includes(part));
+}
 
 function stripUrlQuery(raw: string): string {
   try {
@@ -101,7 +110,7 @@ function slugVariable(raw: string, fallbackIdx: number): string {
 export function isSensitiveField(el: Element): boolean {
   if (el instanceof HTMLInputElement) {
     const type = (el.type || "").toLowerCase();
-    if (type === "password") return true;
+    if (type === "password" || isOtpField(el)) return true;
   }
   const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
   if (ac) {
@@ -122,10 +131,8 @@ export function isSensitiveField(el: Element): boolean {
     el.getAttribute("aria-label"),
     el.getAttribute("placeholder"),
     accessibleName(el, true),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return SENSITIVE_RE.test(attrs);
+  ];
+  return attrs.some(sensitiveName);
 }
 
 export function captureElementDescriptor(el: Element): ElementDescriptor {
@@ -183,6 +190,7 @@ export function createRecorderSession(initialUrl: string, onEvent?: (event: Reco
       push({
         at: Date.now(),
         kind: "click",
+        ...(controlRisk(el) ? { highRisk: true } : {}),
         url,
         role: desc.role,
         name: desc.name,
@@ -206,11 +214,11 @@ export function createRecorderSession(initialUrl: string, onEvent?: (event: Reco
         ...(inIframe ? { inIframe: true } : {}),
       });
     },
-    recordInput(el: Element, url = currentUrl) {
+    recordInput(el: Element, url = currentUrl, protectedEdit = false) {
       currentUrl = url;
       const desc = captureElementDescriptor(el);
       if (!desc.name) return;
-      const sensitive = isSensitiveField(el);
+      const sensitive = protectedEdit || isSensitiveField(el);
       const rawValue =
         el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
           ? el.value
@@ -355,12 +363,13 @@ export function buildPlaybookDraftFromEvents(
         varName = `${baseName}_${suffix++}`;
       }
       usedVars.add(varName);
+      const sensitive = ev.sensitive === true || sensitiveName(ev.name ?? "") || sensitiveName(varName);
       variables.push({
         name: varName,
         label: ev.name || varName,
-        defaultValue: ev.sensitive ? "" : (ev.value ?? ""),
+        defaultValue: sensitive ? "" : (ev.value ?? ""),
         required: true,
-        sensitive: ev.sensitive === true,
+        sensitive,
       });
       steps.push({
         id: stepId,
@@ -388,7 +397,7 @@ export function buildPlaybookDraftFromEvents(
       continue;
     }
     if (ev.kind === "press") {
-      const risk = classifyStepRisk({ tool: "press", find: ev.name });
+      const risk = classifyStepRisk({ tool: "press", find: ev.name, key: ev.key, role: ev.role });
       steps.push({
         id: stepId,
         tool: "press",
@@ -415,7 +424,7 @@ export function buildPlaybookDraftFromEvents(
     }
     if (ev.kind === "click") {
       if (!ev.name) continue;
-      const risk = classifyStepRisk({ tool: "click", find: ev.name });
+      const risk = classifyStepRisk({ tool: "click", find: ev.name, role: ev.role, highRisk: ev.highRisk });
       steps.push({
         id: stepId,
         tool: "click",
@@ -470,8 +479,11 @@ function realEventTarget(ev: Event): Element | null {
 export function attachDomRecorder(
   win: Window,
   emit: (event: RecordedEvent) => void,
-): () => void {
+): () => RecordedEvent | undefined {
   const session = createRecorderSession(win.location.href, emit);
+  // The final field can remain focused until Stop. Track only its identity
+  // and sensitivity while typing. The value is read once at commit or stop.
+  let dirty: { element: Element; sensitive: boolean } | undefined;
   const cleanups: Array<() => void> = [];
   const attachedDocs = new WeakSet<Document>();
   let lastHover: { el: Element; at: number; url: string; inIframe: boolean } | null = null;
@@ -482,8 +494,15 @@ export function attachDomRecorder(
     const currentHref = () => {
       try { return win.location.href; } catch { return ""; }
     };
+    const onInput = (event: Event) => {
+      const element = realEventTarget(event);
+      if (element && isEditableElement(element) && dirty?.element !== element)
+        dirty = {element, sensitive:isSensitiveField(element)};
+    };
     const recordFieldIfEditable = (target: Element | null) => {
-      if (target && isEditableElement(target)) session.recordInput(target, currentHref());
+      if (!target || !isEditableElement(target)) return;
+      session.recordInput(target, currentHref(), dirty?.element === target && dirty.sensitive);
+      if (dirty?.element === target) dirty = undefined;
     };
     const onPointerOver = (ev: Event) => {
       const raw = realEventTarget(ev);
@@ -548,12 +567,14 @@ export function attachDomRecorder(
 
     doc.addEventListener("pointerover", onPointerOver, true);
     doc.addEventListener("click", onClick, true);
+    doc.addEventListener("input", onInput, true);
     doc.addEventListener("change", onChange, true);
     doc.addEventListener("blur", onBlur, true);
     doc.addEventListener("keydown", onKeyDown, true);
     cleanups.push(() => {
       doc.removeEventListener("pointerover", onPointerOver, true);
       doc.removeEventListener("click", onClick, true);
+      doc.removeEventListener("input", onInput, true);
       doc.removeEventListener("change", onChange, true);
       doc.removeEventListener("blur", onBlur, true);
       doc.removeEventListener("keydown", onKeyDown, true);
@@ -572,5 +593,13 @@ export function attachDomRecorder(
   attachToDocument(win.document, false);
   return () => {
     for (const off of cleanups) off();
+    const last = dirty;
+    dirty = undefined;
+    if (!last?.element.isConnected || !isEditableElement(last.element)) return;
+    // Return this event directly to the serialized Stop command. An async
+    // recorder-event posted during Stop would arrive after it closed.
+    const final = createRecorderSession(win.location.href);
+    final.recordInput(last.element, win.location.href, last.sensitive);
+    return final.events()[0];
   };
 }

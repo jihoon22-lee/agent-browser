@@ -118,7 +118,7 @@ export type InboxItem = {
 
 export type HandoffPause = {
   id: string;
-  reason: "login_redirect" | "captcha_2fa" | "unapproved_write" | "payment" | "repeated_failure";
+  reason: "login_redirect" | "captcha2fa" | "unapproved_write" | "payment" | "repeated_failure";
   title: string;
   detail: string;
   operationId?: string;

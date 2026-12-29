@@ -186,17 +186,28 @@ test('J22 across two Chrome windows: existing A -> existing B -> new child in B 
 });
 for(const kind of ['link-tab','popup-window','nested-popup'] as const)test(`J23 ${kind}: user closes adopted child, original resumes, next request remains usable`,async()=>{
  const page=await world.open('journey.html'),original=await world.tabId(page),operationId=await attach(page);
+ const closePopup=async(popup:Page,tabId:number,parent:number)=>{
+  const closed=world.relay.nextEvent('tab.closed',d=>d.tabId===tabId);
+  await popup.close();await closed;
+  // The relay observes the event before the Bridge handles it. The next
+  // snapshot comes over a separate MCP connection.
+  await expect.poll(async()=>{
+   const status=await world.admin('status.get');
+   return status.operations.find((op:{id:string})=>op.id===operationId)?.currentTab;
+  }).toBe(parent);
+  expect((await snap(operationId)).tabId).toBe(parent);
+ };
  await page.evaluate(kind=>{const a=document.querySelector('a')!;a.textContent='팝업 상세';a.target='_blank';if(kind!=='link-tab'){a.removeAttribute('target');a.onclick=e=>{e.preventDefault();window.open(a.href,'','popup,width=600,height=500');};}},kind);
  const childEvent=world.context.waitForEvent('page');await ok('browser_click',{operationId,ref:find(await snap(operationId),'팝업 상세')});
  const child=await childEvent;await child.waitForLoadState();const childId=await world.tabId(child);expect((await snap(operationId)).tabId).toBe(childId);
  if(kind==='nested-popup'){
   await child.evaluate(()=>{const a=document.querySelector('a')!;a.textContent='두 번째 팝업';a.href='journey.html?nested=1';a.target='_blank';});
   const grandchildEvent=world.context.waitForEvent('page');await ok('browser_click',{operationId,ref:find(await snap(operationId),'두 번째 팝업')});const grandchild=await grandchildEvent;await grandchild.waitForLoadState();
-  const grandchildId=await world.tabId(grandchild),gone=world.relay.nextEvent('tab.closed',d=>d.tabId===grandchildId);await grandchild.close();await gone;
-  expect((await snap(operationId)).tabId).toBe(childId);await editAndSave(operationId,'상세 메모','중첩 복귀');
+  await closePopup(grandchild,await world.tabId(grandchild),childId);
+  await editAndSave(operationId,'상세 메모','중첩 복귀');
  }
- const closed=world.relay.nextEvent('tab.closed',d=>d.tabId===childId);await child.close();await closed;
- expect((await snap(operationId)).tabId).toBe(original);await editAndSave(operationId,'비교 메모','팝업 닫은 뒤 계속');
+ await closePopup(child,childId,original);
+ await editAndSave(operationId,'비교 메모','팝업 닫은 뒤 계속');
  await finish();await begin(page);const next=await create();await editAndSave(next.operationId,'상세 메모','다음 요청도 정상');
 });
 for(const initial of ['existing','created'] as const)test(`J24 ${initial}: native beforeunload cancellation preserves tab and operation, then continue elsewhere`,async()=>{

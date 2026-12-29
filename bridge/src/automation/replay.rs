@@ -7,7 +7,7 @@ use super::{
     playbook::{Playbook, PlaybookStep, is_high_risk_step, is_sensitive_name, substitute_text},
     store::invalid,
 };
-use crate::rpc::{ErrorCode, RpcError};
+use crate::rpc::{ErrorCode, Retry, RpcError};
 use crate::server::{
     conn::ServerState,
     now_ms,
@@ -139,16 +139,13 @@ fn effective_variables(
         }
     }
     let mut resolved = BTreeMap::new();
-    let mut sensitive_vars = BTreeSet::new();
+    let mut sensitive_vars = super::playbook::sensitive_variables(pb);
     for var in &pb.variables {
-        if var.sensitive || is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
-            sensitive_vars.insert(var.name.clone());
-        }
         if let Some(val) = provided.get(&var.name)
             && !val.is_empty()
         {
             resolved.insert(var.name.clone(), val.clone());
-        } else if !var.sensitive && !var.default_value.is_empty() {
+        } else if !sensitive_vars.contains(&var.name) && !var.default_value.is_empty() {
             resolved.insert(var.name.clone(), var.default_value.clone());
         } else if var.required && (start_index == 0 || needed_in_remaining.contains(&var.name)) {
             return Err(invalid(format!(
@@ -476,20 +473,62 @@ pub(super) async fn run_protected(
     claim: Option<&super::batch_runner::Claim>,
     resume: Option<&HandoffPause>,
 ) -> Result<ReplayOutcome, RpcError> {
+    let mut changed = false;
+    let result = run_steps(state, req, claim, resume, &mut changed).await;
+    // A later lookup, substitution or persistence error must never make an
+    // earlier submission retryable. Returned outcomes already track progress.
+    result.map_err(|error| {
+        if changed
+            && !matches!(
+                error.code,
+                ErrorCode::Cancelled | ErrorCode::ExecutionUnknown
+            )
+        {
+            RpcError::new(
+                ErrorCode::ExecutionUnknown,
+                Retry::Unsafe,
+                format!(
+                    "앞 단계가 실행됐을 수 있습니다. 작업 결과를 확인하세요. {}",
+                    error.message
+                ),
+            )
+        } else {
+            error
+        }
+    })
+}
+
+fn stale_approval(message: &str) -> RpcError {
+    RpcError::new(ErrorCode::StaleElement, Retry::Never, message)
+}
+
+async fn run_steps(
+    state: &ServerState,
+    req: ReplayRequest,
+    claim: Option<&super::batch_runner::Claim>,
+    resume: Option<&HandoffPause>,
+    changed: &mut bool,
+) -> Result<ReplayOutcome, RpcError> {
     let started_at = now_ms();
     let pb = state
         .automation
         .get_playbook(&req.playbook_id)?
-        .ok_or_else(|| invalid(format!("Playbook not found: {}", req.playbook_id)))?;
+        .ok_or_else(|| {
+            if resume.is_some() {
+                stale_approval("플레이북이 삭제되어 기존 인계를 종료했습니다.")
+            } else {
+                invalid(format!("Playbook not found: {}", req.playbook_id))
+            }
+        })?;
     let total_steps = pb.steps.len();
     if req.resume_from_step >= total_steps
         || resume.is_some_and(|h| h.playbook_revision != Some(pb.updated_at))
     {
-        return Err(invalid(
+        return Err(stale_approval(
             "플레이북 단계 또는 버전이 변경됐습니다. 실행 전 다시 확인하세요.",
         ));
     }
-    let planned = plan_replay_segment_with_policy(
+    let mut planned = plan_replay_segment_with_policy(
         &pb,
         &req.variables,
         req.resume_from_step,
@@ -573,28 +612,66 @@ pub(super) async fn run_protected(
         (op, new_tab, guard)
     };
 
+    // Only a tab this replay opened can be cleaned up, even after a handoff.
+    let close_on_done = req.close_tab_on_done
+        && (created_new_tab || resume.is_some_and(|h| h.close_tab_on_done && h.tab_id == tab_id));
     if let Some(claim) = claim {
         claim.bind(&op_id)?;
     }
+    // Resolve even the first statically blocked step. We need the real
+    // element (not just its name) for a single approval shared with Chrome.
+    let blocked = planned.blocked_at.take();
+    if let Some((idx, _, step)) = &blocked {
+        planned.batch_steps.push((*idx, step.clone(), Value::Null));
+    }
+    let mut approval_target = None;
     let mut remaining = planned.batch_steps.as_slice();
     let mut runtime_vars = planned.resolved_vars.clone();
     let mut screen_id = None;
     let mut stopped = None;
-    while !remaining.is_empty() || planned.blocked_at.is_some() {
+    let mut first = true;
+    let mut repeat_offset = resume.and_then(|h| h.repeat_offset).unwrap_or(0);
+    while !remaining.is_empty() {
         state.ops.check_active(&op_id)?;
-        let first = completed == req.resume_from_step;
+        // Pagination shares the same target check, approval and dispatch as
+        // an ordinary click. Its cursor only advances after a completed action.
+        let (index, original, _) = &remaining[0];
+        let repeat = original
+            .repeat_next
+            .as_ref()
+            .filter(|_| matches!(original.tool.as_str(), "extract" | "snapshot"));
+        let turn = repeat_offset % 2 == 1;
+        let next;
+        let segment = if turn {
+            let rn = repeat.ok_or_else(|| stale_approval("페이지 넘김 단계가 변경됐습니다."))?;
+            next = [(
+                *index,
+                PlaybookStep {
+                    tool: "click".into(),
+                    find: Some(rn.next_find.clone()),
+                    optional: true,
+                    ..Default::default()
+                },
+                Value::Null,
+            )];
+            &next[..]
+        } else {
+            remaining
+        };
         // Read-only steps can share a batch unless one needs runtime step-var substitution, optional skip,
         // saveAs capture, or repeatNext pagination. Recheck the live page at each write boundary.
         let is_control_step = |s: &PlaybookStep| {
             s.optional || s.save_as.is_some() || s.repeat_next.is_some() || step_uses_runtime_var(s)
         };
-        let reads = remaining
+        let reads = segment
             .iter()
             .take_while(|(_, s, _)| {
                 !is_control_step(s) && matches!(s.tool.as_str(), "snapshot" | "extract" | "wait")
             })
             .count();
-        if req.unattended && (first || reads == 0) {
+        let (step_index, current, _) = &segment[0];
+        let input = matches!(current.tool.as_str(), "click" | "press");
+        if (first || reads == 0) && (req.unattended || input || resume.is_some()) {
             let screen = match probe_live_hitl(state, tab_id, &pb.start_url).await {
                 Ok(s) => s,
                 Err(e) if first => return Err(e),
@@ -613,49 +690,30 @@ pub(super) async fn run_protected(
                 && h.approve_step
                 && h.document_id.as_ref() != Some(&screen.document_id)
             {
-                return Err(invalid(
+                return Err(stale_approval(
                     "확인한 문서가 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
                 ));
             }
             screen_id = Some(screen.document_id);
-            if let Some(mut signal) = screen.blocker {
-                let payment = signal.reason == HandoffReason::Payment;
-                let approved = payment
-                    && first
-                    && resume.is_some_and(|h| h.reason == HandoffReason::Payment && h.approve_step);
-                if !approved {
-                    if first && resume.is_some() {
-                        return Err(invalid(signal.detail));
-                    }
-                    signal.approve_step = payment;
-                    stopped = Some(signal);
-                    break;
+            // A checkout can contain a perfectly ordinary read or "next"
+            // button. Payment is decided against the activated control below.
+            if let Some(signal) = screen
+                .blocker
+                .filter(|s| s.reason != HandoffReason::Payment)
+            {
+                if first && resume.is_some() {
+                    return Err(invalid(signal.detail));
                 }
+                stopped = Some(signal);
+                break;
             }
-        }
-        if remaining.is_empty() {
-            if let Some((idx, kind, step)) = &planned.blocked_at {
-                let target = step.find.as_deref().unwrap_or(&step.tool);
-                stopped = Some(Blocker {
-                    reason: if *kind == "payment" {
-                        HandoffReason::Payment
-                    } else {
-                        HandoffReason::UnapprovedWrite
-                    },
-                    title: format!("{}단계 확인 필요", idx + 1),
-                    detail: format!("‘{target}’ 동작 하나를 승인하면 해당 단계만 실행됩니다."),
-                    approve_step: true,
-                });
-            }
-            break;
         }
         let len = reads.clamp(1, BATCH_CHUNK);
-        let (chunk, rest) = remaining.split_at(len);
-        remaining = rest;
+        let chunk = &segment[..len];
         state.ops.check_active(&op_id)?;
         let mut step_values: Vec<Value> = Vec::with_capacity(chunk.len());
         for (_, pb_step, planned_val) in chunk {
-            if step_uses_runtime_var(pb_step) {
+            if planned_val.is_null() || step_uses_runtime_var(pb_step) {
                 step_values.push(step_to_batch_json(pb_step, &runtime_vars)?);
             } else {
                 step_values.push(planned_val.clone());
@@ -664,7 +722,7 @@ pub(super) async fn run_protected(
         let mut lookup_error = None;
         if let (Some((_, step, _)), Some(value)) = (chunk.first(), step_values.first_mut())
             && let Some(find) = value["find"].as_str()
-            && (step.role.is_some() || step.context.is_some() || screen_id.is_some())
+            && (input || step.role.is_some() || step.context.is_some() || screen_id.is_some())
         {
             match router::recorded_target(
                 state,
@@ -686,12 +744,75 @@ pub(super) async fn run_protected(
                 Err(error) => lookup_error = Some(*error),
             }
         }
+        let approved = first && resume.is_some_and(|h| h.approve_step);
+        if approved && lookup_error.is_some() {
+            return Err(stale_approval(
+                "승인한 대상을 찾을 수 없습니다. 작업 탭을 다시 확인하세요.",
+            ));
+        }
+        let mut step_caller = caller.clone();
+        let static_block = blocked
+            .as_ref()
+            .is_some_and(|(idx, _, _)| idx == step_index);
+        if lookup_error.is_none() && (input || static_block || approved) {
+            let mut payment = is_high_risk_step(current) == Some("payment");
+            let mut ask = static_block;
+            let mut target_id = None;
+            if input {
+                let target = router::replay_target(state, &op_id, &step_values[0]).await?;
+                let id = target["targetId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        invalid("작업 대상을 확인할 수 없습니다. 확장 프로그램을 새로고침하세요.")
+                    })?;
+                let live = target["risk"].as_str();
+                payment |= live == Some("payment");
+                let auto_write = pb.allow_unattended_write || req.allow_unattended_write;
+                ask |= target["confirmClick"] == true
+                    || (req.unattended && !auto_write && live.is_some());
+                target_id = Some(id.to_owned());
+                step_caller.replay_target = Some((id.to_owned(), approved));
+            }
+            if approved {
+                let prior = resume.expect("approval requires a handoff");
+                if prior.target_id != target_id
+                    || (payment && prior.reason != HandoffReason::Payment)
+                {
+                    return Err(stale_approval(
+                        "승인한 요소나 동작이 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
+                    ));
+                }
+            } else if payment || ask {
+                approval_target = target_id;
+                let target = current.find.as_deref().unwrap_or(&current.tool);
+                stopped = Some(Blocker {
+                    reason: if payment {
+                        HandoffReason::Payment
+                    } else {
+                        HandoffReason::UnapprovedWrite
+                    },
+                    title: format!(
+                        "{}단계 {} 확인 필요",
+                        step_index + 1,
+                        if payment { "결제·송금" } else { "실행" }
+                    ),
+                    detail: format!("‘{target}’ 동작 하나를 승인하면 해당 단계만 실행됩니다."),
+                    approve_step: true,
+                });
+                break;
+            }
+        }
         let batch_out = match lookup_error {
             Some(error) => error,
             None => {
+                *changed |= matches!(
+                    current.tool.as_str(),
+                    "click" | "press" | "fill" | "select" | "navigate"
+                );
                 router::call_tool_as(
                     state,
-                    &caller,
+                    &step_caller,
                     "browser_batch",
                     json!({"operationId": op_id, "steps": step_values}),
                 )
@@ -699,6 +820,7 @@ pub(super) async fn run_protected(
             }
         };
 
+        first = false;
         let step_results = batch_out.data["steps"]
             .as_array()
             .cloned()
@@ -811,47 +933,13 @@ pub(super) async fn run_protected(
                     runtime_vars
                         .insert(format!("steps.{save_key}"), extract_saved_step_value(data));
                 }
-                if let Some(rn) = &pb_step.repeat_next
-                    && rn.max_pages > 1
+                if turn
+                    || repeat.is_some_and(|rn| repeat_offset / 2 + 1 < rn.max_pages.clamp(1, 30))
                 {
-                    let extra_pages = usize::from(rn.max_pages.clamp(1, 30) - 1);
-                    let repeat_payload = if step_uses_runtime_var(pb_step) {
-                        step_to_batch_json(pb_step, &runtime_vars)?
-                    } else {
-                        step_json.clone()
-                    };
-                    for _ in 0..extra_pages {
-                        state.ops.check_active(&op_id)?;
-                        let next_click = router::call_tool_as(
-                            state,
-                            &caller,
-                            "browser_click",
-                            json!({"operationId": op_id, "find": rn.next_find}),
-                        )
-                        .await;
-                        if !next_click.ok {
-                            break;
-                        }
-                        let page_out = router::call_tool_as(
-                            state,
-                            &caller,
-                            "browser_batch",
-                            json!({"operationId": op_id, "steps": [repeat_payload.clone()]}),
-                        )
-                        .await;
-                        if let Some(page_step) =
-                            page_out.data["steps"].as_array().and_then(|a| a.first())
-                            && page_step["ok"] == true
-                            && let Some(data) = page_step.get("data").filter(|d| !d.is_null())
-                            && matches!(pb_step.tool.as_str(), "extract" | "snapshot")
-                        {
-                            extracted.push(data.clone());
-                        } else {
-                            break;
-                        }
-                    }
+                    repeat_offset += 1;
+                } else {
+                    completed = *global_idx + 1;
                 }
-                completed = *global_idx + 1;
             } else {
                 let err_code = step_res
                     .and_then(|r| r["error"]["code"].as_str())
@@ -966,6 +1054,10 @@ pub(super) async fn run_protected(
         if stopped.is_some() {
             break;
         }
+        if completed > *index {
+            remaining = &remaining[len..];
+            repeat_offset = 0;
+        }
     }
     if let Some(blocker) = stopped {
         state.ops.check_active(&op_id)?;
@@ -984,6 +1076,7 @@ pub(super) async fn run_protected(
             batch_id: req.batch_id.clone(),
             batch_row_index: req.batch_row_index,
             resume_step: Some(completed),
+            repeat_offset: (repeat_offset > 0).then_some(repeat_offset),
             resume_variables: non_sensitive_resume_vars(&planned, &pb.steps[completed..]),
             created_at: now_ms(),
             resolved: false,
@@ -992,6 +1085,9 @@ pub(super) async fn run_protected(
             document_id: screen_id,
             browser_id: Some(op.client_id),
             approve_step: blocker.approve_step,
+            target_id: approval_target,
+            manual: !req.unattended,
+            close_tab_on_done: close_on_done,
             resuming: false,
         })?;
         audit_steps.push(AuditStep {
@@ -1057,19 +1153,34 @@ pub(super) async fn run_protected(
         last_step.thumbnail_data_url = capture_audit_thumbnail(state, tab_id).await;
     }
 
-    // Close newly opened background tab on clean unattended completion when requested.
-    if req.close_tab_on_done && created_new_tab {
-        let _ = router::call_tool_as(
+    let mut summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
+    let mut remaining_tab = tab_id;
+    if close_on_done && let Some(tid) = tab_id {
+        let result = router::call_tool_as(
             state,
             &caller,
             "browser_tabs",
-            json!({"operationId": op_id, "action": "close"}),
+            json!({"operationId": op_id, "action": "close", "tabId":tid}),
         )
         .await;
+        if result.ok && result.verified["closed"] == true {
+            remaining_tab = None;
+        } else {
+            let reason = match result.error.as_ref().map(|e| e.code) {
+                Some(ErrorCode::ElementNotInteractable) => {
+                    "미저장 편집 내용 또는 검사할 수 없는 영역이 있습니다"
+                }
+                Some(ErrorCode::StaleElement | ErrorCode::FrameUnavailable) => {
+                    "문서가 바뀌었거나 검사할 수 없습니다"
+                }
+                Some(ErrorCode::Cancelled) => "닫기가 중단되었습니다",
+                _ => "탭이 닫혔는지 확인할 수 없습니다",
+            };
+            summary.push_str(&format!(" · 임시 탭 {tid} 확인 필요 — {reason}."));
+        }
     }
     op_guard.release_now();
 
-    let summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
     let (audit_id, alert) = save_run_audit(
         state,
         &pb,
@@ -1085,11 +1196,7 @@ pub(super) async fn run_protected(
         completed_steps: completed,
         total_steps,
         operation_id: None,
-        tab_id: if req.close_tab_on_done && created_new_tab {
-            None
-        } else {
-            tab_id
-        },
+        tab_id: remaining_tab,
         audit_id,
         handoff: None,
         self_heal: None,

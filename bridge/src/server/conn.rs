@@ -54,6 +54,7 @@ impl Role {
                     method,
                     "heartbeat"
                         | "status.get"
+                        | "confirmation.pending"
                         | "operation.abort"
                         | "operation.pause"
                         | "operation.resume"
@@ -63,6 +64,7 @@ impl Role {
                         | "profile.list"
                         | "profile.discover"
                         | "profile.save"
+                        | "profile.updateMetadata"
                         | "profile.delete"
                         | "runtime.ensure"
                         | "runtime.status"
@@ -1268,6 +1270,10 @@ async fn extension_request(
     match method {
         "heartbeat" => Envelope::ok(id, json!({ "at": now_ms() })),
         "status.get" => Envelope::ok(id, state.status()),
+        "confirmation.pending" => match authenticated_client {
+            Some(client) => Envelope::ok(id, state.confirmations.pending_for(&state.ops, client)),
+            None => forbidden(id, method),
+        },
         "request.begin" | "request.end" => {
             // Selection validation and reservation must be atomic with browser.use.
             // Never wait on this socket: attach may need its tabs.get response.
@@ -1535,6 +1541,7 @@ async fn management_request(
         "settings.get" => state.runtime.settings(),
         "settings.set" => state.runtime.save_settings(params),
         "profile.list" => state.runtime.list(),
+        "profile.updateMetadata" => state.runtime.update_metadata(params),
         "profile.discover" => crate::runtime::discovery::discover(params).await,
         "profile.save" => {
             let profile =

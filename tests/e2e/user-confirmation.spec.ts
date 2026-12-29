@@ -119,3 +119,55 @@ test('U03 approving a named high-risk action is single-use and bound to that con
   expect(await hits()).toBe(samples);
   if (samples > 1) console.log('GUARD ' + JSON.stringify({scenario:'U03', n:samples, failed:0, unintended:0}));
 });
+
+test("U04 three concurrent conversations share one alert only when its owner is unknown",async()=>{
+  await set({concurrentRequests:true});
+  const {page, session, operationId}=await start("form.html");
+  const send = (message: unknown) => world.adminPage.evaluate(m=>(globalThis as any).chrome.runtime.sendMessage(m),message);
+  const attention=async()=>{
+    await send({kind:"request-attention"});
+    return world.adminPage.evaluate(async()=> (await (globalThis as any).chrome.storage.session.get("panelRequestAttention")).panelRequestAttention);
+  };
+  for (const id of ["second","third"]) {
+    const other=await world.open("quality.html?"+id);
+    const lease={requestId:id,messageId:"msg-"+id,sessionId:api.session().id,profileId:"fixture",directory:api.directory,createdAt:Date.now()};
+    expect((await send({kind:"request-prepare",lease,target:{tabId:await world.tabId(other),windowId:1}})).ok).toBe(true);
+    if (id==="second") api.state.permissions.push({sessionID:lease.sessionId,id:"perm",action:"read"});
+  }
+  await page.locator("#name").fill("synthetic");
+  const close = (extra: Record<string,unknown>={})=> modern.request("tools/call", {
+    name:"browser_tabs",arguments:{action:"close",operationId},_meta:meta(session),...extra,
+  });
+  const asked=await close();
+  expect(asked.resultType).toBe("input_required");
+  api.state.forms.push({id:"frm_a",sessionID:"global",metadata:{kind:"mcp-elicitation",server:"browser",
+    message:asked.inputRequests.confirm.params.message},fields:[{key:"confirm",type:"boolean"}]});
+  await expect.poll(attention).toEqual({"confirm-request":"question",second:"permission"});
+  await close({inputResponses:answer(false),requestState:asked.requestState});
+  await expect.poll(attention).toEqual({$global:"question",second:"permission"});
+  api.state.forms.length=0;
+  await expect.poll(attention).toEqual({second:"permission"});
+  expect(page.isClosed()).toBe(false);
+});
+
+test("U05 each payment confirmation is independent of the optional submit setting",async()=>{
+  const {page,session,operationId}=await start("quality.html");
+  await set({confirmHighRisk:false, trustedInput:false,advancedBrowser:false});
+  await page.evaluate(()=>{
+    document.body.innerHTML="<button>제출</button><button>결제 내역</button><button>주문 확정</button>";
+    (window as any).hits=[];
+    document.body.addEventListener("click",event=>(window as any).hits.push((event.target as HTMLElement).innerText));
+  });
+  const hit=(find:string,extra:Record<string,unknown>={})=>modern.request("tools/call", {
+    name:"browser_click",arguments:{operationId,find},_meta:meta(session),...extra,
+  });
+  const hits=()=>page.evaluate(()=>(window as any).hits);
+  for(const label of ["제출","결제 내역"]) expect(outcome(await hit(label)).ok).toBe(true);
+  for(const yes of [true,false]){
+    const offer=await hit("주문 확정");
+    expect(offer.resultType).toBe("input_required");
+    const result=await hit("주문 확정",{inputResponses:answer(yes),requestState:offer.requestState});
+    expect(outcome(result).ok).toBe(yes);
+    expect(await hits()).toEqual(["제출","결제 내역","주문 확정"]);
+  }
+});

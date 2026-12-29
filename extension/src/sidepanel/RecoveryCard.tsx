@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Issue } from "./browser-activity";
 import { resumePrompt, reviewPage, stepName, type PageReview } from "./recovery";
 import { CalloutWidget } from "./a2ui/widgets/DocWidgets";
@@ -6,10 +6,11 @@ import { KeyValueView } from "./a2ui/widgets/PanelSurface";
 
 const safeHost = (url: string) => { try { return new URL(url).host || url; } catch { return url; } };
 
-type Props = { onRead: () => void; issue: Issue; chosen: number | null; disabled: boolean; onResume: (text: string, page: PageReview) => Promise<void> };
+type Props = { onRead: () => void; issue: Issue; chosen: number | null; disabled: boolean; onResume: (text: string, page: PageReview, refresh: (page: PageReview) => void) => Promise<void> };
 export function RecoveryCard({ issue, chosen, disabled, onResume, onRead }: Props) {
   const [page, setPage] = useState<PageReview>(), [text, setText] = useState("");
   const [reading, setReading] = useState(false), [error, setError] = useState("");
+  useEffect(() => { setPage(undefined); setError(""); }, [chosen]);
   const preview = async () => {
     onRead(); setReading(true); setError(""); setPage(undefined);
     try { setPage(await reviewPage(chosen)); }
@@ -35,7 +36,7 @@ export function RecoveryCard({ issue, chosen, disabled, onResume, onRead }: Prop
       <div className="toolbar">
         <button type="button" className="primary" disabled={disabled || !text.trim()} onClick={() => {
           setPage(undefined);
-          void onResume(resumePrompt(issue, text), page);
+          void onResume(resumePrompt(issue, text), page, setPage);
         }}>새 요청으로 이어가기</button>
         <button type="button" onClick={() => { setPage(undefined); setText(""); }}>취소</button>
       </div>

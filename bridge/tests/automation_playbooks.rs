@@ -298,3 +298,129 @@ fn replay_policy_secret_redaction_and_untrusted_skill_import() {
     assert_eq!(listed.len(), 1);
     assert!(listed[0].steps[0].thumbnail_data_url.is_none());
 }
+
+#[test]
+fn click_risk_matches_recording_and_active_controls() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/approval-cases.json")).unwrap();
+    for item in cases {
+        let step = PlaybookStep {
+            tool: "click".into(),
+            find: Some(item["label"].as_str().unwrap().into()),
+            ..Default::default()
+        };
+        let expected = match item["risk"].as_str() {
+            Some("payment") => Some("payment"),
+            Some(_) => Some("unapproved_write"),
+            None => None,
+        };
+        assert_eq!(is_high_risk_step(&step), expected, "{item}");
+    }
+    let explicit = PlaybookStep {
+        tool: "click".into(),
+        find: Some("승인 내역".into()),
+        high_risk: true,
+        ..Default::default()
+    };
+    assert_eq!(is_high_risk_step(&explicit), Some("unapproved_write"));
+}
+
+#[test]
+fn field_boundaries_apply_to_defaults_replay_and_audit() {
+    use agent_browser_bridge::automation::{
+        audit::redact_params,
+        playbook::{is_sensitive_name, sanitize_playbook},
+        replay::plan_replay_segment,
+    };
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/field-sensitivity.json")).unwrap();
+    for (group, sensitive) in [("ordinary", false), ("protected", true)] {
+        for case in cases[group].as_array().unwrap() {
+            let label = case.as_str().unwrap();
+            assert_eq!(is_sensitive_name(label), sensitive, "{label}");
+            let step = PlaybookStep {
+                tool: "fill".into(),
+                find: Some(label.into()),
+                text: Some("{{field}}".into()),
+                ..Default::default()
+            };
+            let var = PlaybookVariable {
+                name: "field".into(),
+                label: label.into(),
+                default_value: "demo".into(),
+                required: true,
+                ..Default::default()
+            };
+            let pb = sanitize_playbook(
+                Playbook {
+                    variables: vec![var],
+                    steps: vec![step],
+                    ..sample_playbook()
+                },
+                5,
+            )
+            .unwrap();
+            assert_eq!(pb.variables[0].default_value.is_empty(), sensitive);
+            let plan = plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false);
+            assert_eq!(plan.is_err(), sensitive);
+            if !sensitive {
+                assert_eq!(plan.unwrap().batch_steps[0].2["text"], "demo");
+            }
+            let redacted = redact_params(&serde_json::json!({"find":label,"text":"demo"}));
+            assert_eq!(redacted["text"] == "[REDACTED]", sensitive);
+        }
+    }
+}
+
+#[test]
+fn nonactivating_controls_keep_only_explicit_warnings() {
+    for (tool, mode, key, role) in [
+        ("click", Some("hover"), None, None),
+        ("press", None, Some("Tab"), None),
+        ("click", None, None, Some("textbox")),
+    ] {
+        let mut step = PlaybookStep {
+            tool: tool.into(),
+            find: Some("결제하기".into()),
+            mode: mode.map(String::from),
+            key: key.map(String::from),
+            role: role.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(is_high_risk_step(&step), None);
+        step.high_risk = true;
+        assert_eq!(is_high_risk_step(&step), Some("unapproved_write"));
+    }
+}
+
+#[test]
+fn field_aliases_and_old_unmarked_defaults_cannot_save_or_replay_a_protected_value() {
+    use agent_browser_bridge::automation::{
+        playbook::sanitize_playbook, replay::plan_replay_segment,
+    };
+    let step = PlaybookStep {
+        tool: "fill".into(),
+        find: Some("인증번호".into()),
+        text: Some("{{answer}}".into()),
+        ..Default::default()
+    };
+    let var = PlaybookVariable {
+        name: "answer".into(),
+        label: "Code".into(),
+        default_value: "fixture".into(),
+        required: true,
+        ..Default::default()
+    };
+    let mut pb = Playbook {
+        steps: vec![step],
+        variables: vec![var],
+        ..sample_playbook()
+    };
+    let saved = sanitize_playbook(pb.clone(), 100).unwrap();
+    assert!(saved.variables[0].sensitive);
+    assert!(saved.variables[0].default_value.is_empty());
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+    pb.steps[0].find = Some("Code".into());
+    pb.variables[0].label = "otpCode".into();
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+}

@@ -14,7 +14,9 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const button = (label: string) => [...host.querySelectorAll("button")].find(element => element.textContent === label)!;
 async function render() { await act(async () => root.render(createElement(App))); }
 it("edits a profile without exposing or replacing saved secrets", async () => {
-  await render(); await act(async () => button("편집").click()); await act(async () => button("프로필 저장").click());
+  await render(); await act(async () => button("편집").click());
+  await fill("작업 디렉터리", "C:\\changed");
+  await act(async () => button("프로필 저장").click());
   const call = send.mock.calls.find(([message]) => message.method === "profile.save")![0];
   expect(call.params.profile.id).toBe("native"); expect(call.params.profile).not.toHaveProperty("password"); expect(call.params.profile).not.toHaveProperty("env");
   expect(host.textContent).not.toContain("PRIVATE_KEY");
@@ -155,3 +157,23 @@ it.each(["omp", "pi"])("labels stopping a %s profile as a harness action", async
   await act(async () => button("하네스 중지").click());
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ method: "runtime.stop", params: { profileId: "native" } }));
 });
+
+it("renames live profiles and selects a default without resending any runtime fields",async()=>{
+  await render();
+  await act(async()=>button("편집").click());
+  await fill("이름","  조사 환경  ");
+  await act(async()=>button("프로필 저장").click());
+  expect(send).toHaveBeenCalledWith({kind:"bridge",method:"profile.updateMetadata",params:{profileId:"native",name:"조사 환경",makeDefault:true}});
+  expect(send).toHaveBeenCalledWith({kind:"profiles-changed",profileId:"native",metadataOnly:true});
+  expect(send.mock.calls.some(([msg])=>msg.method==="profile.save"||msg.method==="runtime.stop")).toBe(false);
+});
+
+it.each([["인증 사용자","user"],["새 비밀번호","fixture"],["포트(선택)","5224"],["OpenCode 실행 파일의 절대 경로","C:\\other.exe"]])(
+  "keeps the existing save path for a change to %s",async(label,value)=>{
+    await render();
+    await act(async()=>button("편집").click());
+    await fill(label,value);
+    await act(async()=>button("프로필 저장").click());
+    expect(send.mock.calls.some(([msg])=>msg.method==="profile.save")).toBe(true);
+    expect(send.mock.calls.some(([msg])=>msg.method==="profile.updateMetadata")).toBe(false);
+  });

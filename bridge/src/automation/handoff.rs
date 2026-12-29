@@ -45,6 +45,9 @@ pub struct HandoffPause {
     pub batch_row_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_step: Option<usize>,
+    /// Inside repeatNext, odd offsets click Next and even offsets read the new page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_offset: Option<u8>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resume_variables: BTreeMap<String, String>,
     #[serde(default)]
@@ -55,6 +58,14 @@ pub struct HandoffPause {
     pub browser_id: Option<String>,
     #[serde(default)]
     pub approve_step: bool,
+    /// Identity of the inspected DOM node, never an authorization by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    /// Existing saved pauses were all resumed as unattended.
+    #[serde(default)]
+    pub manual: bool,
+    #[serde(default)]
+    pub close_tab_on_done: bool,
     #[serde(default)]
     pub resuming: bool,
     pub created_at: u64,
@@ -119,6 +130,28 @@ pub fn resolve_handoff(
         write_json_atomic(path, &list)?;
     }
     Ok(updated)
+}
+
+/// A cancelled or deleted batch can no longer claim any of its approvals.
+pub(super) fn retire_batch(state: &ServerState, batch_id: &str) -> Result<(), RpcError> {
+    let mgr = &state.automation;
+    let _lock = mgr.io_lock.lock_or_recover();
+    let mut list = mgr.list_handoffs()?;
+    let mut changed = false;
+    for h in list
+        .iter_mut()
+        .filter(|h| !h.resolved && h.batch_id.as_deref() == Some(batch_id))
+    {
+        h.resolved = true;
+        h.resolved_at = Some(now_ms());
+        h.resume_variables.clear();
+        changed = true;
+    }
+    if changed {
+        write_json_atomic(&mgr.handoffs_path(), &list)?;
+        super::emit_automation_event(state, serde_json::json!({"kind":"handoff.updated"}));
+    }
+    Ok(())
 }
 
 pub(super) fn close(
@@ -205,16 +238,26 @@ fn reserve<'a>(
     ))
 }
 
+/// These failures permanently invalidate the approved target. A login that
+/// is still waiting or a temporarily busy browser can use the original pause.
+pub(super) fn expired(error: &RpcError) -> bool {
+    matches!(
+        error.code,
+        ErrorCode::TabNotFound | ErrorCode::TabClosed | ErrorCode::StaleElement
+    )
+}
+
 pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcome, RpcError> {
     let (h, _approval) = reserve(state, validate_id(id)?)?;
     let out = async {
-        let req = ReplayRequest {
+        let mut req = ReplayRequest {
             playbook_id: h
                 .playbook_id
                 .clone()
                 .ok_or_else(|| invalid("Missing playbook"))?,
             tab_id: h.tab_id,
-            unattended: true,
+            unattended: !h.manual,
+            close_tab_on_done: h.close_tab_on_done,
             allow_write_once: h.approve_step,
             resume_from_step: h.resume_step.ok_or_else(|| invalid("Missing step"))?,
             batch_id: h.batch_id.clone(),
@@ -224,12 +267,14 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
             ..Default::default()
         };
         let claim = if let (Some(bid), Some(i)) = (&h.batch_id, h.batch_row_index) {
-            Some(Claim::resume(
+            let (claim, allowed) = Claim::resume(
                 state.automation.batches.slot(bid)?,
                 i,
                 &req.playbook_id,
                 &h.id,
-            )?)
+            )?;
+            req.allow_unattended_write = allowed;
+            Some(claim)
         } else {
             None
         };
@@ -242,18 +287,24 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
     .await;
     let uncertain = matches!(&out,Err(e) if e.code==ErrorCode::ExecutionUnknown)
         || matches!(&out,Ok(r) if r.status=="execution_unknown");
-    let resolved = matches!(&out,Ok(r) if r.status=="ok" || r.status=="paused_handoff" || r.completed_steps>h.resume_step.unwrap_or_default());
+    // A returned outcome has consumed this pause. A successor (or a row
+    // awaiting review) owns any remaining work. Only pre-dispatch errors
+    // such as a missing login can keep the same handoff open.
+    let resolved = out.is_ok()
+        || matches!(&out, Err(e) if expired(e))
+        || (h.batch_id.is_some()
+            && matches!(&out, Err(e) if matches!(e.code, ErrorCode::Cancelled | ErrorCode::ExecutionUnknown)));
     {
         let mgr = &state.automation;
         let _lock = mgr.io_lock.lock_or_recover();
         let mut list = mgr.list_handoffs()?;
         if let Some(saved) = list.iter_mut().find(|h| h.id == id) {
-            saved.resuming = uncertain;
-            saved.resolved = resolved;
+            saved.resuming = uncertain && !resolved;
+            saved.resolved |= resolved;
             if resolved {
                 saved.resume_variables.clear();
             }
-            saved.resolved_at = resolved.then(now_ms);
+            saved.resolved_at = saved.resolved.then(now_ms);
             write_json_atomic(&mgr.handoffs_path(), &list)?;
         }
     }

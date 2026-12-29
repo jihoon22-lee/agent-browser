@@ -223,7 +223,7 @@ function recorderError() {
   return { ok: false, error: { message } };
 }
 
-async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
+function mergeRecording(st: RecorderSessionState, ev: RecordedEvent) {
   if (st.overflow) return;
   const last = st.events.at(-1);
   if (last && ev.kind === "fill" && last.kind === "fill" && ev.fieldKey && last.fieldKey === ev.fieldKey && last.url === ev.url) {
@@ -233,6 +233,11 @@ async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
   } else {
     st.events.push(ev);
   }
+}
+
+async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
+  if (st.overflow) return;
+  mergeRecording(st,ev);
   await writeRecorderState(st);
 }
 
@@ -688,7 +693,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.kind === "recorder-stop") {
     void serializeRecorder(async () => {
       const st = await readRecorderState();
-      if (st.tabId) await chrome.tabs.sendMessage(st.tabId, { kind: "recorder-stop" }).catch(() => {});
+      if (st.active && st.tabId) {
+        const stopped = await chrome.tabs.sendMessage(st.tabId, { kind: "recorder-stop" }).catch(() => null);
+        if (stopped?.finalInput?.kind === "fill") mergeRecording(st, stopped.finalInput);
+      }
       const next: RecorderSessionState = { ...st, active: false };
       await writeRecorderState(next);
       return next;
@@ -765,7 +773,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     })().catch(e => sendResponse({ ok: false, error: { message: e instanceof Error ? e.message : "QA 후속 캡처 실패" } }));
     return true;
   }
-  if (msg?.kind === "bridge" && (["status.get", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.discover", "profile.save", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run", "settings.get", "settings.set",
+  if (msg?.kind === "bridge" && (["status.get", "confirmation.pending", "operation.abort", "operation.pause", "operation.resume", "browser.use", "profile.list", "profile.discover", "profile.save", "profile.updateMetadata", "profile.delete", "runtime.ensure", "runtime.status", "runtime.stop", "doctor.run", "settings.get", "settings.set",
     "agent.catalog", "agent.sessions", "agent.create", "agent.rename", "agent.remove", "agent.select",
     "agent.messages", "agent.send", "agent.cancel", "agent.events", "agent.state", "agent.reply"].includes(msg.method) || AUTOMATION_BRIDGE_METHODS.has(msg.method))) {
     const work=()=>conn.request(msg.method, msg.params ?? {}).then(async r => {

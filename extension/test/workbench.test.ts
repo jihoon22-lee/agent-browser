@@ -958,6 +958,67 @@ describe("start screen", () => {
     expect(host.textContent).toContain("기존 질문");
   });
 
+  it("refreshes profile metadata without reconnecting or discarding an active draft",async()=>{
+    await render();
+    const send = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>;
+    send.mockClear();
+    await act(async()=>{
+      for (const listener of [...listeners]) listener({kind:"profiles-changed",profileId:"native",metadataOnly:true});
+      await new Promise(resolve=>setTimeout(resolve,0));
+    });
+    expect(send.mock.calls.some(([msg])=>msg.method==="profile.list")).toBe(true);
+    expect(send.mock.calls.some(([msg])=>msg.method==="runtime.ensure")).toBe(false);
+    expect(host.textContent).toContain("기존 질문");
+  });
+
+  it("recovers this panel's profile and session when another panel was used last", async () => {
+    twoProfiles();
+    await render();
+    // Another panel has selected a different runtime and opened another conversation.
+    await chrome.storage.local.set({ lastProfileId: "second", "recentSession:native": "ses-other" });
+    let down = true;
+    const attempts: string[] = [];
+    override(async (message, original) => {
+      if (message.method !== "runtime.ensure") return original(message);
+      attempts.push(message.params.profileId);
+      return down ? offline : original(message);
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { test.online(false); await vi.advanceTimersByTimeAsync(5001); });
+      expect(attempts).toEqual(["native"]);
+      down = false;
+      await act(async () => {
+        for (const listener of [...listeners]) listener({kind:"conn-status",status:{state:"connected"}});
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(attempts).toEqual(["native", "native"]);
+      expect(host.textContent).toContain("기존 질문");
+      expect((await chrome.storage.local.get("lastProfileId")).lastProfileId).toBe("second");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not replace an in-flight profile selection when the Bridge reconnects", async () => {
+    twoProfiles();
+    await render();
+    const pending = deferred<void>();
+    const attempts: string[] = [];
+    override(async (message, original) => {
+      if (message.method === "runtime.ensure") {
+        attempts.push(message.params.profileId);
+        await pending.promise;
+      }
+      return original(message);
+    });
+    await selectProfile("second");
+    await act(async () => {
+      for (const listener of [...listeners]) listener({kind:"conn-status",status:{state:"connected"}});
+    });
+    await act(async () => pending.resolve());
+    expect(attempts).toEqual(["second"]);
+    expect(host.querySelector(".workspace-identity .control-chip > strong")?.textContent).toBe("둘째 환경");
+  });
+
   it("drops a Bridge-down error once the Bridge is connected again", async () => {
     await render();
     expect(host.textContent).toContain("기존 질문");
@@ -1472,12 +1533,25 @@ it("opens another running conversation and stops only a specific saved request",
   const changed=new Set<(changes:any,area:string)=>void>();
   (chrome.storage as any).onChanged={addListener:(fn:any)=>changed.add(fn),removeListener:(fn:any)=>changed.delete(fn)};
   await render();
-  await act(async()=>{for(const fn of changed)fn({panelRequestAttention:{newValue:{"held-by-second":"permission"}}},"session");});
+  await act(async()=>{for(const fn of changed)fn({panelRequestAttention:{newValue:{"held-by-second":"permission",$global:"question"}}},"session");});
   const running=host.querySelector<HTMLElement>('[aria-label="진행 중인 대화"]')!;
   expect(running?.textContent).toContain("둘째 환경");
   expect(running.textContent).toContain("권한 확인");
+  expect(running.querySelectorAll('[aria-label="공통 브라우저 확인"]')).toHaveLength(1);
+  expect(running.textContent).not.toContain("답변 대기");
   await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="중단"]')!.click());
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({kind:"request-cancel",scope:expect.objectContaining({requestId:other.requestId,profileId:"second",sessionId:other.sessionId})});
   await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="열기"]')!.click());
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({method:"runtime.ensure",params:{profileId:"second"}}));
+});
+
+it("keeps the instruction and shows the new business content when a review goes stale",async()=>{
+  const {view,runtime}=await openRecovery();
+  view.result.excerpt="주문 A-20 결제 금액 2,500원";
+  await act(async()=>button("새 요청으로 이어가기").click());
+  expect(runtime.mock.calls.some(([m])=>m.kind==="request-prepare")).toBe(false);
+  expect(host.querySelector(".resume-preview")?.textContent).toContain("2,500원");
+  expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="이어갈 작업"]')?.value).toBe("주문 번호만 읽어줘");
+  await act(async()=>button("새 요청으로 이어가기").click());
+  expect(runtime.mock.calls.filter(([m])=>m.kind==="request-prepare")).toHaveLength(1);
 });

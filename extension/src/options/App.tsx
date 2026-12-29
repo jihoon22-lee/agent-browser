@@ -4,7 +4,7 @@ import type { Harness } from "../agents/types";
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_BRIDGE_URL, type ConnStatus } from "../background/bridge-connection";
 import { bridgeRequest, codeOf, type Data } from "../sidepanel/workbench-state";
-import { validatePairing, profilePayload, type ProfileForm, passwordDropped, formFromProfile, withProfileId } from "./profile-form";
+import { validatePairing, profilePayload, sameLaunchSettings, type ProfileForm, passwordDropped, formFromProfile, withProfileId } from "./profile-form";
 import { HarnessSearch } from "./HarnessSearch";
 import { DoctorChecks } from "./DoctorChecks";
 import { CompatibilityReportView, ManifestOverviewView, VerdictBadge } from "../sidepanel/CompatibilityView";
@@ -66,6 +66,23 @@ export function App() {
   };
   useEffect(() => { if (status.state === "unpaired" || status.state === "not_paired") codeInput.current?.focus(); }, [status.state]);
   async function run(action: () => Promise<void>) { if (busy) return; setBusy(true); setError(""); setNotice(""); try { await action(); } catch (error) { setError(error instanceof Error ? error.message : "요청에 실패했습니다.", codeOf(error)); } finally { setBusy(false); } }
+  async function saveProfile() {
+    const payload = profilePayload(editing ? form : withProfileId(form));
+    const original = editing ? profiles.find(item => item.id === form.id) : undefined;
+    const metadataOnly = !!original && sameLaunchSettings(formFromProfile(blank, original), payload);
+    if (metadataOnly) {
+      await bridgeRequest("profile.updateMetadata", { profileId: payload.id, name: payload.name, makeDefault });
+    } else {
+      await bridgeRequest("profile.save", { profile: payload, makeDefault });
+    }
+    await chrome.runtime.sendMessage({ kind: "profiles-changed", profileId: payload.id, metadataOnly }).catch(() => {});
+    setForm(blank);
+    setEditing(false);
+    await refresh();
+    setNotice(!metadataOnly && passwordDropped(original as (Data & { kind: string }) | undefined, payload)
+      ? "실행 방식·서버 주소·인증 사용자 중 하나가 바뀌어 이전 비밀번호는 지웠습니다. 인증이 필요한 서버라면 새 비밀번호를 입력해 다시 저장하세요."
+      : "실행 프로필을 저장했습니다.");
+  }
   const field = (key: keyof ProfileForm, value: string) => setForm(previous => ({ ...previous, [key]: value }));
   const native = stdioHarness(form.harness);
   const selectHarness = (harness: Harness) => setForm(previous => ({
@@ -110,7 +127,7 @@ export function App() {
       {deletingId === profile.id && <div className="inline-confirm" role="group" aria-label="프로필 삭제 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDeletingId(null); } }}><p>프로필 '{profile.name}'을 삭제할까요? 기존 하네스 설정·대화는 유지됩니다.</p><div className="row profile-actions"><button type="button" className="stop" disabled={busy} onClick={() => { setDeletingId(null); void run(async () => { await bridgeRequest("profile.delete", { profileId: profile.id }); if (editing && form.id === profile.id) { setForm(blank); setEditing(false); } await chrome.runtime.sendMessage({ kind: "profiles-changed", profileId: profile.id }).catch(() => {}); await refresh(); setNotice("프로필을 삭제했습니다."); }); }}>삭제 확인</button><button type="button" autoFocus onClick={() => setDeletingId(null)}>취소</button></div></div>}
       </li>;
       })}</ul>
-      <form onSubmit={event => { event.preventDefault(); void run(async () => { const payload = profilePayload(editing ? form : withProfileId(form)); const original = editing ? profiles.find(item => item.id === form.id) as { kind: string; baseUrl?: string; username?: string; hasPassword?: boolean } | undefined : undefined; await bridgeRequest("profile.save", { profile: payload, makeDefault }); await chrome.runtime.sendMessage({ kind: "profiles-changed", profileId: payload.id }).catch(() => {}); setForm(blank); setEditing(false); await refresh(); setNotice(passwordDropped(original, payload) ? "실행 방식·서버 주소·인증 사용자 중 하나가 바뀌어 이전 비밀번호는 지웠습니다. 인증이 필요한 서버라면 새 비밀번호를 입력해 다시 저장하세요." : "실행 프로필을 저장했습니다."); }); }}>
+      <form onSubmit={event => { event.preventDefault(); void run(saveProfile); }}>
         <h3>{editing ? "프로필 편집" : "새 프로필"}</h3><div className="grid"><label>ID(선택)<input value={form.id} disabled={editing} onChange={e => field("id", e.target.value)} placeholder="비워 두면 자동으로 만듭니다" /></label><label>이름<input ref={nameInput} value={form.name} onChange={e => field("name", e.target.value)} placeholder="업무 환경" /></label></div>
         <label>하네스<select aria-label="하네스" value={form.harness ?? "opencode"} onChange={e => selectHarness(e.target.value as Harness)}>
           <option value="opencode">OpenCode (v2.2+)</option><option value="pi">Pi (RPC)</option><option value="omp">OMP (ACP)</option>

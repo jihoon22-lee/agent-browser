@@ -3,7 +3,7 @@ use super::store::{invalid, truncate_utf8, validate_id};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_PLAYBOOK_STEPS: usize = 100;
 pub const MAX_PLAYBOOK_VARS: usize = 50;
@@ -194,27 +194,45 @@ pub fn matches_url_pattern(url: &str, pattern: &str) -> bool {
     glob_match(p.path, u.path)
 }
 
+#[derive(Deserialize)]
+struct SensitiveNames {
+    tokens: Vec<String>,
+    phrases: Vec<String>,
+}
+
+/// Same identifier boundaries as the recorder, including userPIN and OTPCode.
 pub fn is_sensitive_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "pwd",
-        "secret",
-        "token",
-        "otp",
-        "pin",
-        "cvv",
-        "cvc",
-        "passcode",
-        "비밀번호",
-        "패스워드",
-        "인증번호",
-        "인증코드",
-        "보안코드",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    static WORDS: std::sync::LazyLock<SensitiveNames> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../protocol/sensitive-fields.json"))
+            .expect("bundled field vocabulary")
+    });
+    let compact: String = name
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if WORDS.phrases.iter().any(|p| compact.contains(p)) {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    let mut part = String::new();
+    for (i, &c) in bytes.iter().enumerate() {
+        if !c.is_ascii_alphabetic()
+            || (i > 0
+                && c.is_ascii_uppercase()
+                && (bytes[i - 1].is_ascii_lowercase()
+                    || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase)))
+        {
+            if WORDS.tokens.contains(&part) {
+                return true;
+            }
+            part.clear();
+        }
+        if c.is_ascii_alphabetic() {
+            part.push(char::from(c.to_ascii_lowercase()));
+        }
+    }
+    WORDS.tokens.contains(&part)
 }
 
 /// Replaces `{{var}}` placeholders using `values`. Returns rendered text and any unresolved names.
@@ -246,61 +264,120 @@ pub fn substitute_text(template: &str, values: &BTreeMap<String, String>) -> (St
     (out, missing)
 }
 
-/// Classifies a step for unattended execution safety. Returns `Some("payment")` or `Some("unapproved_write")`.
+#[derive(Deserialize)]
+struct ActionWords {
+    navigation: Vec<String>,
+    payment: Vec<String>,
+    delete: Vec<String>,
+    submit: Vec<String>,
+}
+
+/// The DOM and replay classifiers use the same vocabulary. Only whole navigation
+/// labels are exempt. A suffix such as "삭제" changes the action.
+fn label_risk(label: &str) -> Option<&'static str> {
+    static WORDS: std::sync::LazyLock<ActionWords> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../protocol/action-risk.json"))
+            .expect("bundled action vocabulary")
+    });
+    let lower = label.to_ascii_lowercase();
+    let compact: String = lower.split_whitespace().collect();
+    if compact.is_empty() {
+        return None;
+    }
+    let base = compact
+        .strip_suffix("조회")
+        .or_else(|| compact.strip_suffix("보기"));
+    if WORDS.navigation.iter().any(|name| {
+        let value = name.replace(' ', "");
+        value == compact || base == Some(&value)
+    }) {
+        return None;
+    }
+    let english = format!(
+        " {} ",
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let matches = |words: &[String]| {
+        words.iter().any(|term| {
+            if term.is_ascii() {
+                english.contains(&format!(" {term} "))
+            } else {
+                compact.contains(&term.replace(' ', ""))
+            }
+        })
+    };
+    if matches(&WORDS.delete) {
+        Some("unapproved_write")
+    } else if matches(&WORDS.payment) {
+        Some("payment")
+    } else {
+        matches(&WORDS.submit).then_some("unapproved_write")
+    }
+}
+
 pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
     let tool = step.tool.trim().trim_start_matches("browser_");
-    let target = step.find.as_deref().unwrap_or("").to_ascii_lowercase();
-    let note = step.note.as_deref().unwrap_or("").to_ascii_lowercase();
-    let combined = format!("{target} {note}");
-
-    let is_payment = [
-        "결제",
-        "송금",
-        "이체",
-        "주문 확정",
-        "구매 확정",
-        "pay now",
-        "checkout",
-        "purchase",
-        "place order",
-        "wire transfer",
-    ]
-    .iter()
-    .any(|kw| combined.contains(kw));
-    if is_payment && matches!(tool, "click" | "press") {
-        return Some("payment");
-    }
-
-    if step.high_risk {
-        return Some("unapproved_write");
-    }
-
-    if matches!(tool, "click" | "press") {
-        let risky = [
-            "제출",
-            "삭제",
-            "제거",
-            "승인",
-            "발송",
-            "전송",
-            "확정",
-            "등록 완료",
-            "submit",
-            "delete",
-            "remove",
-            "approve",
-            "send",
-            "confirm",
-            "publish",
-            "transfer",
-        ]
-        .iter()
-        .any(|kw| combined.contains(kw));
-        if risky {
-            return Some("unapproved_write");
+    let mut write = step.high_risk;
+    let focuses_field = matches!(
+        step.role.as_deref(),
+        Some("textbox" | "searchbox" | "checkbox" | "radio" | "switch" | "combobox")
+    );
+    let activates = match tool {
+        "click" => {
+            !focuses_field && matches!(step.mode.as_deref(), None | Some("click" | "double"))
+        }
+        "press" => matches!(step.key.as_deref(), None | Some("Enter" | "Space" | " ")),
+        _ => false,
+    };
+    if activates {
+        for label in [step.find.as_deref(), step.note.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            match label_risk(label) {
+                Some("payment") => return Some("payment"),
+                Some(_) => write = true,
+                None => {}
+            }
         }
     }
-    None
+    write.then_some("unapproved_write")
+}
+
+/// A generic variable name can still be bound to a sensitive input. Apply
+/// the same rule to legacy data at read time and to newly saved playbooks.
+pub(super) fn sensitive_variables(pb: &Playbook) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = pb
+        .variables
+        .iter()
+        .filter(|v| v.sensitive || is_sensitive_name(&v.name) || is_sensitive_name(&v.label))
+        .map(|v| v.name.trim().to_owned())
+        .collect();
+    for step in &pb.steps {
+        if step.find.as_deref().is_some_and(is_sensitive_name) {
+            for text in [step.text.as_deref(), step.option.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                names.extend(substitute_text(text, &BTreeMap::new()).1);
+            }
+        }
+    }
+    names
+}
+
+pub(super) fn protect_defaults(pb: &mut Playbook) {
+    let sensitive = sensitive_variables(pb);
+    for var in &mut pb.variables {
+        if sensitive.contains(var.name.trim()) {
+            var.sensitive = true;
+            var.default_value.clear();
+        }
+    }
 }
 
 pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcError> {
@@ -330,6 +407,7 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             "플레이북은 최대 100단계와 50개 변수, URL 패턴 20개까지 지원합니다.",
         ));
     }
+    protect_defaults(&mut pb);
     let mut names = std::collections::HashSet::new();
     for var in &mut pb.variables {
         var.name = var.name.trim().to_string();
@@ -337,16 +415,8 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             return Err(invalid("변수 이름은 중복 없이 1~64바이트로 지정하세요."));
         }
         var.label = truncate_utf8(var.label.trim(), 120).to_string();
-        if is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
-            var.sensitive = true;
-        }
-        if var.sensitive {
-            // Never persist raw password/OTP defaults on disk.
-            var.default_value.clear();
-        } else {
-            if var.default_value.len() > 1000 {
-                return Err(invalid("변수 기본값이 1,000바이트를 초과합니다."));
-            }
+        if var.default_value.len() > 1000 {
+            return Err(invalid("변수 기본값이 1,000바이트를 초과합니다."));
         }
     }
 

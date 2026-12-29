@@ -53,7 +53,7 @@ function replaceSelection(target: HTMLInputElement | HTMLTextAreaElement, text: 
   return true;
 }
 
-function defaultSubmitter(form: HTMLFormElement): HTMLElement | undefined {
+export function defaultSubmitter(form: HTMLFormElement): HTMLElement | undefined {
   // form.elements omits image inputs; include external form-associated controls in tree order.
   return [...(form.getRootNode() as Document | ShadowRoot).querySelectorAll('button,input')].find(el =>
     (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === form &&

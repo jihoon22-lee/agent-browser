@@ -56,6 +56,49 @@ pub struct Answer {
 pub struct Confirmations(Mutex<HashMap<String, (Pending, Instant)>>);
 
 impl Confirmations {
+    /// Only the paired Extension needs to correlate OpenCode's project-wide
+    /// forms. Never return handles, caller arguments, or the refusal itself.
+    pub(super) fn pending_for(&self, ops: &super::operation::OperationGate, client: &str) -> Value {
+        let now = Instant::now();
+        let candidates: Vec<_> = self
+            .0
+            .lock_or_recover()
+            .values()
+            .filter(|(_, minted)| now.saturating_duration_since(*minted) < TTL)
+            .map(|(p, _)| {
+                let k = &p.key;
+                (
+                    k.request.clone(),
+                    k.operation.clone(),
+                    k.generation,
+                    k.tab,
+                    k.target_epoch,
+                    k.tool.clone(),
+                    question(&p.marker),
+                )
+            })
+            .collect();
+        let pending: Vec<_> = candidates
+            .into_iter()
+            .filter_map(
+                |(request, operation, generation, tab, epoch, tool, message)| {
+                    let bound = ops.request_binding(&request)?;
+                    if bound.client != client || bound.operation.as_ref() != Some(&operation) {
+                        return None;
+                    }
+                    let op = ops.check_active(&operation).ok()?;
+                    (op.client_id == client
+                        && op.generation == generation
+                        && op.current_tab == tab
+                        && op.target_epoch == epoch
+                        && !op.current_tab_closed)
+                        .then(|| json!({"requestId":request,"tool":tool,"message":message}))
+                },
+            )
+            .collect();
+        json!({"pending":pending})
+    }
+
     pub fn mint(&self, pending: Pending) -> String {
         self.mint_at(pending, Instant::now())
     }

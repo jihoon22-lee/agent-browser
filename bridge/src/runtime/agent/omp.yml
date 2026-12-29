@@ -6,4 +6,6 @@ browser:
 mcp:
   shared: false
   evalNamespaces: false
+  # Keep the individual browser tools visible even with more than 12 tools.
+  namespaceThreshold: 0
   acpServers: []

@@ -62,6 +62,13 @@ pub(crate) fn is_loopback_host(host: Option<&str>) -> bool {
 }
 
 impl Profile {
+    pub(super) fn validate_name(name: &str) -> Result<(), RpcError> {
+        if name.trim().is_empty() || name.len() > 200 {
+            return Err(invalid("A profile name of at most 200 bytes is required"));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), RpcError> {
         if !self.harness.opencode()
             && (self.kind == Kind::External
@@ -85,9 +92,7 @@ impl Profile {
                 "Profile id must contain 1–64 ASCII letters, digits, _ or -",
             ));
         }
-        if self.name.trim().is_empty() || self.name.len() > 200 {
-            return Err(invalid("A profile name of at most 200 bytes is required"));
-        }
+        Self::validate_name(&self.name)?;
         if self.directory.trim().is_empty() || self.directory.contains(['\0', '\r', '\n']) {
             return Err(invalid("An explicit working directory is required"));
         }

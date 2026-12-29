@@ -357,6 +357,19 @@ pub(super) async fn run_batch_within(
         String::new()
     };
     match stop {
+        Some("failed")
+            if last.tool == "browser_click"
+                && last.executed == Executed::No
+                && last
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| e.details["highRisk"].is_string())
+                && planned[completed - 1].1["mode"].as_str().unwrap_or("click") == "click" =>
+        {
+            data["note"] = json!(format!(
+                "Confirmation required at step {completed}. This click did not run.{rest} Never repeat the batch or earlier steps. Use browser_click for this step alone to request confirmation."
+            ));
+        }
         Some("dialogPending") if completed < total => {
             data["note"] = json!(format!(
                 "Stopped after step {completed}: a dialog opened.{rest} Handle the dialog with browser_dialog."

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import fields from "../../tests/fixtures/field-sensitivity.json";
 import { describe, expect, it } from "vitest";
 import {
   buildPlaybookDraftFromEvents,
@@ -211,4 +212,54 @@ it("retains the beginning of a long recording and marks the overflow explicitly"
   expect(session.overflowed()).toBe(true);
   session.clear();
   expect(session.overflowed()).toBe(false);
+});
+
+describe("sensitive field boundaries", () => {
+  for (const name of fields.ordinary) {
+    it("records an ordinary " + name + " default", () => {
+      const el = document.createElement("input");
+      el.setAttribute("aria-label",name);
+      el.value="test-only";
+      document.body.replaceChildren(el);
+      expect(isSensitiveField(el)).toBe(false);
+      const session=createRecorderSession("https://site.test/");
+      session.recordInput(el);
+      const pb=buildPlaybookDraftFromEvents("example",session.events());
+      expect(pb.variables[0]).toMatchObject({sensitive:false,defaultValue:"test-only"});
+    });
+  }
+  it.each(fields.protected)("does not persist %s", name=>{
+    const el=document.createElement("input");
+    el.setAttribute("aria-label",name);
+    el.value="test-only";
+    document.body.replaceChildren(el);
+    const session=createRecorderSession("https://site.test/");
+    session.recordInput(el);
+    expect(session.events()[0]).toMatchObject({sensitive:true,value:""});
+    expect(JSON.stringify(buildPlaybookDraftFromEvents("example",session.events()))).not.toContain("test-only");
+  });
+});
+
+it("flushes only an edited field still awaiting change at stop and protects its value",async()=>{
+  const {attachDomRecorder}=await import("../src/content/recorder");
+  document.body.innerHTML='<input value="initial" aria-label="Shipping address">';
+  const el=document.querySelector("input")!;
+  const emit=vi.fn();
+  expect(attachDomRecorder(window,emit)()).toBeUndefined();
+  const finish=attachDomRecorder(window,emit);
+  el.value="final";
+  el.dispatchEvent(new InputEvent("input",{bubbles:true}));
+  expect(emit).not.toHaveBeenCalled();
+  expect(finish()).toMatchObject({kind:"fill",value:"final",sensitive:false});
+  expect(finish()).toBeUndefined();
+  const flush=attachDomRecorder(window,emit);
+  el.value="fixture";
+  el.dispatchEvent(new InputEvent("input",{bubbles:true}));
+  el.autocomplete="one-time-code";
+  expect(flush()).toMatchObject({kind:"fill",value:"",sensitive:true});
+  const commit=attachDomRecorder(window,emit);
+  el.dispatchEvent(new InputEvent("input",{bubbles:true}));
+  el.dispatchEvent(new Event("change",{bubbles:true}));
+  expect(commit()).toBeUndefined();
+  expect(emit).toHaveBeenCalledTimes(1);
 });

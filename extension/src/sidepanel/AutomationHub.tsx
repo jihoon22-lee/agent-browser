@@ -153,7 +153,6 @@ export function AutomationHub({
     if (!connected || !visible) return;
     const version = ++listVersion.current;
     const current = () => version === listVersion.current;
-    setError("");
     try {
       if (sub === "playbooks") {
         const res = await callAutomationBridge<{ playbooks: Playbook[] }>("playbook.list");
@@ -413,6 +412,8 @@ export function AutomationHub({
 
   const focusAndResumeHandoff = async (h: HandoffPause) => {
     await runSafe(async () => {
+      setSelfHealOffer("");
+      setSelfHealCtx(null);
       if (h.tabId) {
         await chrome.tabs.update(h.tabId, { active: true }).catch(() => {});
       }

@@ -599,3 +599,23 @@ it("retires a lease when its stdio runtime instance has been replaced",async()=>
   expect(call).toHaveBeenCalledWith("request.end",expect.objectContaining({requestId:"pi",abort:true}));
   expect(storage.panelBrowserRequest).toBeUndefined();
 });
+
+it("attributes one v2 global form only to the waiting request, preserving another permission",async()=>{
+  storage.panelBrowserRequest=["one","two","three"].map(id=>lease(id));
+  const message="AgentBrowser가 호스트 탭을 닫으려고 합니다. 탭을 닫을까요?";
+  const form={id:"frm_1",kind:"form",sessionID:"global",metadata:{kind:"mcp-elicitation",server:"browser",message},fields:[{key:"confirm",type:"boolean"}]};
+  api.get.mockImplementation(async(path:string)=>path==="/question"?[form]:path==="/permission"?[{sessionID:"session-two"}]:[]);
+  let pending=[{requestId:"one",tool:"browser_tabs",message}];
+  call.mockImplementation(async method=>method==="confirmation.pending"?{pending}:{state:"ready",baseUrl:"http://127.0.0.1:4444"});
+  const publish=vi.fn();
+  const req=panelRequests(call,()=>true,publish);
+  await req.attention();
+  expect(publish).toHaveBeenLastCalledWith({one:"question",two:"permission"});
+  pending.push({requestId:"three",tool:"browser_tabs",message});
+  await req.attention();
+  expect(publish).toHaveBeenLastCalledWith({$global:"question",two:"permission"});
+  pending=[];
+  await req.attention();
+  expect(publish).toHaveBeenLastCalledWith({$global:"question",two:"permission"});
+  expect(JSON.stringify(publish.mock.calls)).not.toContain(message);
+});

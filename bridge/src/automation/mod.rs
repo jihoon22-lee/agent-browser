@@ -103,13 +103,19 @@ impl AutomationManager {
     // --- Playbooks ---
     pub fn list_playbooks(&self) -> Result<Vec<Playbook>, RpcError> {
         let mut list: Vec<Playbook> = list_json_dir(&self.playbooks_dir(), MAX_STORE_ITEMS)?;
+        list.iter_mut().for_each(playbook::protect_defaults);
         list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         Ok(list)
     }
 
     pub fn get_playbook(&self, id: &str) -> Result<Option<Playbook>, RpcError> {
         let id = validate_id(id)?;
-        read_json(&self.playbooks_dir().join(format!("{id}.json")))
+        let mut saved: Option<Playbook> =
+            read_json(&self.playbooks_dir().join(format!("{id}.json")))?;
+        if let Some(pb) = &mut saved {
+            playbook::protect_defaults(pb);
+        }
+        Ok(saved)
     }
 
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {
@@ -158,7 +164,7 @@ impl AutomationManager {
     ) -> Result<(Playbook, String, usize), RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let id = validate_id(id)?;
-        let mut pb = self
+        let pb = self
             .get_playbook(id)?
             .ok_or_else(|| invalid("Playbook not found"))?;
         if step_index >= pb.steps.len() {
@@ -167,28 +173,30 @@ impl AutomationManager {
                 pb.steps.len()
             )));
         }
-        let rev_dir = self.playbook_revisions_dir(id);
-        std::fs::create_dir_all(&rev_dir)
-            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
-        let rev_id = format!("{:016}-{}", now_ms(), uuid::Uuid::new_v4().simple());
-        write_json_atomic(&rev_dir.join(format!("{rev_id}.json")), &pb)?;
-
-        // Retain only the 3 most recent backups per playbook.
-        let mut revs = self.list_playbook_revisions(id)?;
-        while revs.len() > 3 {
-            if let Some(oldest) = revs.pop() {
-                let _ = delete_json_file(&rev_dir.join(format!("{oldest}.json")));
-            }
-        }
-
         if patched_step.id.trim().is_empty() {
             patched_step.id = pb.steps[step_index].id.clone();
         }
-        pb.steps[step_index] = patched_step;
-        let prev_updated = pb.updated_at;
-        let mut clean = sanitize_playbook(pb, now_ms())?;
-        clean.updated_at = clean.updated_at.max(prev_updated.saturating_add(1));
-        write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &clean)?;
+        let mut patched = pb.clone();
+        patched.steps[step_index] = patched_step;
+        // The revision filename is also the rollback order. Multiple edits
+        // in one millisecond must sort by version, never by the random suffix.
+        let version = now_ms().max(pb.updated_at.saturating_add(1));
+        let clean = sanitize_playbook(patched, version)?;
+        let rev_dir = self.playbook_revisions_dir(id);
+        std::fs::create_dir_all(&rev_dir)
+            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
+        let rev_id = format!("{version:016}-{}", uuid::Uuid::new_v4().simple());
+        let backup = rev_dir.join(format!("{rev_id}.json"));
+        write_json_atomic(&backup, &pb)?;
+        if let Err(error) =
+            write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &clean)
+        {
+            let _ = delete_json_file(&backup);
+            return Err(error);
+        }
+        for oldest in self.list_playbook_revisions(id)?.iter().skip(3) {
+            let _ = delete_json_file(&rev_dir.join(format!("{oldest}.json")));
+        }
         let remaining_revs = self.list_playbook_revisions(id)?.len();
         Ok((clean, rev_id, remaining_revs))
     }
@@ -222,6 +230,7 @@ impl AutomationManager {
             read_json(&rev_path)?.ok_or_else(|| invalid("Backup revision file is missing"))?;
         let current_updated = self.get_playbook(id)?.map_or(0, |p| p.updated_at);
         restored.updated_at = now_ms().max(current_updated.saturating_add(1));
+        playbook::protect_defaults(&mut restored);
         write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &restored)?;
         let _ = delete_json_file(&rev_path);
         let remaining = self.list_playbook_revisions(id)?.len();
@@ -410,7 +419,19 @@ impl AutomationManager {
 
     // --- Inbox ---
     pub fn list_inbox(&self) -> Result<Vec<InboxItem>, RpcError> {
-        Ok(read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default())
+        let mut items = read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default();
+        // A resolved handoff remains in history, but no longer needs attention.
+        if items.iter().any(|i| !i.read && i.kind == "handoff") {
+            let pauses = self.list_handoffs()?;
+            for item in &mut items {
+                if item.kind == "handoff"
+                    && let Some(id) = &item.handoff_id
+                {
+                    item.read |= !pauses.iter().any(|h| h.id == *id && !h.resolved);
+                }
+            }
+        }
+        Ok(items)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1054,7 +1075,9 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_batch(id)? }))
+            let deleted = mgr.delete_batch(id)?;
+            handoff::retire_batch(state, id)?;
+            Ok(json!({ "deleted": deleted }))
         }
         "batch.control" => {
             ensure_selected_browser(state, client_id)?;
@@ -1063,6 +1086,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let reply = batch_runner::control(state, id, params)?;
             if params["action"] == "cancel" {
+                handoff::retire_batch(state, id)?;
                 state.broadcast_status();
             }
             Ok(reply)
@@ -1164,8 +1188,13 @@ mod p5_patch_and_flexibility_tests {
             .unwrap();
         assert_eq!(pb.steps[0].find.as_deref(), Some("결재 v0"));
 
+        // Simulate multiple edits inside a clock tick, independent of disk speed.
+        let mut ahead = pb.clone();
+        ahead.updated_at = now_ms() + 60_000;
+        write_json_atomic(&mgr.playbooks_dir().join("erp-flow.json"), &ahead).unwrap();
+        let mut previous = ahead.updated_at;
         for v in 1..=5 {
-            let (updated, _rev, count) = mgr
+            let (updated, rev, count) = mgr
                 .apply_playbook_patch(
                     "erp-flow",
                     0,
@@ -1182,6 +1211,10 @@ mod p5_patch_and_flexibility_tests {
                 Some(format!("결재 v{v}").as_str())
             );
             assert!(count <= 3, "revisions must be capped at 3, got {count}");
+            assert!(updated.updated_at > previous);
+            assert!(rev.starts_with(&format!("{:016}-", updated.updated_at)));
+            assert_eq!(mgr.list_playbook_revisions("erp-flow").unwrap()[0], rev);
+            previous = updated.updated_at;
         }
         assert_eq!(mgr.list_playbook_revisions("erp-flow").unwrap().len(), 3);
 

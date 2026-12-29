@@ -697,3 +697,48 @@ async fn high_risk_click_confirms_once_rejects_decline_and_blocks_forgery() {
     assert_eq!(clicks[3]["userConfirmed"]["kind"], "highRiskClick");
     assert_eq!(clicks[3]["userConfirmed"]["ref"], "e_del");
 }
+
+#[tokio::test]
+async fn only_the_paired_browser_can_correlate_active_prompts_without_handles() {
+    let mut f = setup().await;
+    attach(&mut f).await;
+    let offer = call_tool(
+        &mut f.mcp,
+        "browser_tabs",
+        json!({"action":"close"}),
+        "ses_a",
+        json!({"elicit":true}),
+    )
+    .await;
+    async fn pending(browser: &Browser) -> Value {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        browser
+            .outbound
+            .send((Envelope::req("confirmation.pending", json!({})), tx))
+            .unwrap();
+        let reply = rx.await.unwrap();
+        match reply {
+            Envelope::Res {
+                ok: true,
+                result: Some(r),
+                ..
+            } => r,
+            _ => panic!("{reply:?}"),
+        }
+    }
+    assert_eq!(
+        pending(&f.browser).await,
+        json!({"pending":[{"requestId":"req-a","tool":"browser_tabs","message":offer["confirmation"]["message"]}]})
+    );
+    let forbidden = call(&mut f.mcp, "confirmation.pending", json!({})).await;
+    assert!(matches!(forbidden, Envelope::Res { ok: false, .. }));
+    call_tool(
+        &mut f.mcp,
+        "browser_tabs",
+        json!({"action":"close"}),
+        "ses_a",
+        json!({"confirmation":{"handle":offer["confirmation"]["handle"],"accepted":false}}),
+    )
+    .await;
+    assert_eq!(pending(&f.browser).await, json!({"pending":[]}));
+}

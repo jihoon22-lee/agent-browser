@@ -36,6 +36,16 @@ export function profilePayload(form: ProfileForm): Record<string, unknown> {
   return profile;
 }
 
+/** Compare the normalized edit form with the same form before editing. Blank secrets
+ * are absent on both sides. Any supplied secret or environment requires a full save. */
+export function sameLaunchSettings(original: ProfileForm, payload: Record<string, unknown>): boolean {
+  let before: Record<string, unknown>;
+  try { before = profilePayload(original); }
+  catch { return false; }
+  return [...new Set([...Object.keys(before), ...Object.keys(payload)])]
+    .every(key => key === "name" || before[key] === payload[key]);
+}
+
 /** The Bridge keeps a saved password only for the same server and user (profile.rs preserve_secrets). */
 export function passwordDropped(original: { kind: string; baseUrl?: string; username?: string; hasPassword?: boolean } | undefined, payload: Record<string, unknown>): boolean {
   if (!original?.hasPassword || original.kind !== "external") return false;

@@ -67,7 +67,7 @@ Bridge와 Extension을 함께 업데이트해야 하며 기존 페어링 토큰 
 
 | 방향 | 메서드 |
 |---|---|
-| Extension → serve | `heartbeat`, `status.get`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.discover`, `profile.list`, `profile.save`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록, 자동화 관리 메서드(`playbook.*`, `sitenote.*`, `schedule.*`, `watch.*`, `inbox.*`, `audit.*`, `handoff.*`, `batch.*`) |
+| Extension → serve | `heartbeat`, `status.get`, `confirmation.pending`, `request.begin`, `request.end`, `operation.abort`, `operation.pause`, `operation.resume`, `browser.use`, `profile.discover`, `profile.list`, `profile.save`, `profile.updateMetadata`, `profile.delete`, `runtime.ensure`, `runtime.status`, `runtime.stop`, `doctor.run`, `settings.get`, `settings.set`, 아래 `agent.*` 명시 목록, 자동화 관리 메서드(`playbook.*`, `sitenote.*`, `schedule.*`, `watch.*`, `inbox.*`, `audit.*`, `handoff.*`, `batch.*`) |
 | Mcp → serve | `tool.call`, `tool.cancel`, `status.get`, `pairing.open` (자동화 관리 메서드는 모두 `FORBIDDEN_METHOD`로 거부) |
 | serve → Extension | `browser.*` 명령(`browser.click` 등), `status.changed` 및 `automation.event` 이벤트 |
 | 인증 전 Extension → serve | `pair.request`(첫 메시지로만, 아래 참고) |
@@ -98,7 +98,11 @@ MCP 연결은 동일한 토큰으로 인증했더라도 프로필과 런타임 �
 - `batch.list`·`batch.create`·`batch.control`의 `summary: true`는 행과 원본 열을 제외하고 `total`, `succeeded`, `failed`, `paused`, `needsReview`, `currentRow`, `revision` 등을 반환한다. `batch.get`의 0부터 시작하는 `offset`과 1~100 사이의 `limit`은 해당 구간의 행과 열 이름을 포함한다. 행의 `index`는 전체 배치 기준이다.
 - `batch.runNext`의 `delta: true`는 배치 요약, `done`, 진행된 행이 있으면 `rowIndex`와 `row`의 상태·시도 횟수·오류·감사 ID를 반환한다. 행의 `values`는 다시 보내지 않는다. 화면은 현재 표시 중인 배치 ID와 `revision`을 비교해 늦게 도착한 변경분을 버린다.
 - 실행 직전에 행의 `running`을 진행 파일에 기록하고 동기화한다. 브라우저가 입력 중단·복구 필요·대화상자 대기를 보고하면 플레이북과 감사에는 `execution_unknown`, 행에는 `needs_review`를 기록한다. 중단된 실행을 복구할 때 `needs_review`로 전환한다. `batch.control`의 `reviewSkip`·`reviewRetry`는 `rowIndex`에 지정한 행 하나에만 적용한다. `retryFailed`는 `failed`만 대상으로 한다. `cancelled`는 종료 상태다.
-- `handoff.resume`은 저장된 인계 `id`로 요청한다. 실행 전에 재개 상태를 저장하고 확인한 브라우저·탭·플레이북 버전 및 승인 문서를 점검한다. 배치 인계는 해당 행에서 대기 중인 인계 ID도 확인한다. `handoff.resolve`의 `review: true`는 추가 브라우저 동작 없이 인계를 닫는다. 아직 실행 중인 인계는 닫을 수 없다.
+- `handoff.resume`은 저장된 인계 `id`만 받는다. 실행 전에 재개 상태를 기록한다. 배치는 저장된 작업에서 플레이북·행·인계 ID를 확인한 뒤 해당 작업의 `allowUnattendedWrite`를 읽는다. 다른 작업에 전파하지 않는다. `handoff.resolve`의 `review: true`는 추가 동작 없이 인계를 종료하고 배치 행을 `needs_review`로 옮긴다.
+- **v0.14.1**에서 Bridge는 클릭·키 입력 전 최신 스냅샷으로 요소를 찾고 내부 읽기 명령 `browser.replayCheck`로 노드 식별자·실제 위험 분류·클릭 확인 설정을 조회한다. 인증이 필요하면 `approveStep: false`로 인계한다. 인증 안내 문구나 현재 URL의 결제 관련 단어만으로 인계하지 않는다. 인증 후에도 활성 입력란이 남아 있으면 기존 인계를 유지한다.
+- 승인이 필요한 동작은 `paused_handoff`로 반환한다. 브라우저·탭·문서·플레이북 버전·단계와 `targetId`가 다시 일치해야 한다. 요소 식별자는 해당 문서의 실제 노드와 폼·행·목적지에 묶인다. `repeatOffset`은 `repeatNext`에서 다음 클릭과 조회를 구분한다. `manual`과 `closeTabOnDone`은 실행 방식과 자동 생성 탭 정리 여부를 보존한다. 누락된 새 필드는 미지정 또는 거짓으로 읽는다. 이전 승인에 대상 식별자가 없으면 새 요소에 적용하지 않는다.
+- `replayTargetId`와 `replayApproved`는 Bridge가 내부 명령 한 건에만 전달한다. 모델이 공개 도구 인수로 지정할 수 없다. 승인이 끝났거나 대상을 더는 검증할 수 없으면 인계를 종료한다. 처리 여부가 불확실하면 재실행하지 않는다. 취소·삭제된 배치의 인계도 함께 종료한다. 완료 후 자동 생성 탭을 닫지 못하면 `tabId`와 사유를 `summary`에 남긴다.
+- 녹화·저장·치환·감사는 `protocol/sensitive-fields.json`의 필드명 판정을 공유한다. `protocol/action-risk.json`의 동작 분류와 기존 플레이북의 명시적 `highRisk`를 함께 사용한다. 기존 주의 표시는 자동 해제하지 않는다.
 - `schedule.list`의 `includePlaybooks: true`는 플레이북 선택용 `choices`에 ID와 이름만 추가한다. 예약 상태 `dispatched`는 지시 전달, `partial_failure`는 후속 단계 실패, `execution_unknown`은 확인이 필요한 실행이다. 감시의 `watch.reportChange`는 기준 화면에서 파생한 `eventId`로 같은 변경 보고의 중복 실행을 막는다.
 - `inbox.list`의 `summary: true`는 미열람 항목 수 `unread`와 미해결 인계 수 `pending`을 반환한다. `audit.list`의 `summary: true`는 실행별 메타데이터와 `stepCount`만 반환한다. 단계와 썸네일은 `audit.get`에서 읽는다.
 - 페이지가 응답하지 않으면 확장은 오류 세부 정보에 `reason`과 `waitedMs`를 기록한다. 읽기와 이미 전달된 쓰기의 결과가 불확실한 경우를 구분하며, 후자는 자동 재시도하지 않는다.
@@ -122,6 +126,7 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 | `profile.discover` | `{harness,kind,distribution?,user?}` | Windows 또는 명시한 WSL 배포판에서 해당 CLI 경로 목록 `{executables:string[]}`. 사용자가 검색을 눌렀을 때만 요청한다. 후보를 실행하거나 설정을 저장하지 않는다. |
 | `profile.list` | `{}` | `{profiles:[프로필 요약...], defaultProfileId}` |
 | `profile.save` | `{profile:프로필, makeDefault?:boolean}` | `{profile:프로필 요약}` |
+| `profile.updateMetadata` | `{profileId:string, name:string, makeDefault?:boolean}` | 기존 프로필에서 이름을 바꾸고 `true`일 때 기본 지정. `{profile:프로필 요약}` |
 | `profile.delete` | `{profileId:string}` | `{deleted:true}` |
 
 프로필은 `id`, `name`, `kind`, `directory`가 필수다. `id`는 영문·숫자·`_`·`-`로 된 1–64자이며 `kind`는 `windows`, `wsl`, `external` 중 하나다.
@@ -137,7 +142,7 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 | `baseUrl` | 외부 OpenCode의 HTTP(S) origin. 원격 HTTP와 URL 내 인증정보는 거부 |
 | `username`, `password` | 외부 서버의 선택적 Basic 인증정보 |
 
-목록과 저장 응답은 `password`, `env` 값을 제외하고 `hasPassword`, `envKeys`로 저장 여부를 나타낸다. 기존 프로필 저장 시 `password` 또는 `env`를 생략하면 해당 저장값을 유지한다. 관리 런타임 기록이 있으면 먼저 `runtime.stop`을 수행해야 프로필을 수정할 수 있다. 프로필 삭제는 관리 런타임 종료에 성공한 뒤 저장된 프로필을 지우며 외부 서버를 종료하지 않는다.
+목록과 저장 응답은 `password`, `env` 값을 제외하고 `hasPassword`, `envKeys`로 저장 여부를 나타낸다. 기존 프로필 저장 시 `password` 또는 `env`를 생략하면 해당 저장값을 유지한다. 실행 설정을 수정하는 `profile.save`는 관리 런타임을 먼저 중지해야 한다. 확장 전용 `profile.updateMetadata`는 저장된 레코드에서 이름과 기본 지정만 갱신한다. 알 수 없는 필드와 존재하지 않는 ID를 거절한다. 비밀번호·환경변수·서버·워커·진행 중인 요청을 유지한다. 패널은 `profiles-changed`의 `metadataOnly: true`를 받으면 목록만 다시 읽는다. 프로필 삭제는 관리 런타임 종료에 성공한 뒤 저장된 프로필을 지우며 외부 서버를 종료하지 않는다.
 
 ## 런타임과 진단
 
@@ -163,6 +168,8 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 제품 제거용 `runtime stop-all --json`과 복구용 `runtime start --profile`은 로컬 CLI 명령이며 WebSocket 메서드가 아니다. 전자는 `stoppedProfiles`, `skippedExternal`, `errors`를 출력하고 실패 항목이 있으면 비정상 종료한다. 설치 스크립트는 실제 중지된 프로필만 rollback 대상으로 사용한다.
 
 ## Pi·OMP 관리 연결 (v0.10.0)
+
+OMP에는 각 세션의 `agentbrowser` 서버를 ACP로 전달한다. [OMP의 도구 그룹화](https://github.com/can1357/oh-my-pi/blob/v19.8.11/docs/mcp-config.md#large-servers-as-namespaces)로 개별 호출 이름이 사라지지 않도록 Bridge가 만드는 임시 설정에 `mcp.namespaceThreshold: 0`을 둔다. 사용자의 전역 설정과 도구 승인 정책은 변경하지 않는다.
 
 `runtime.ensure`와 연결을 요청한 `runtime.status`는 Pi·OMP에 `profileId`, `harness`, `directory`, `version`, `state`, `owned`, 실행마다 새로 만든 `instance`를 반환한다. 서버 URL·HTTP 인증·OpenCode API 버전은 없다. 외부 서버나 HTTP 필드는 허용하지 않는다. 기존 OpenCode 프로필은 읽을 때 기본값을 적용하고 프로필 목록에는 종류를 표시한다.
 
@@ -264,15 +271,16 @@ background는 활성 worker에서 15초 주기, suspended worker에서는 1분 a
 
 ### 사용자 확인 후 다시 실행 (OpenCode v2)
 
-확인 대상은 편집한 입력이 있는 탭 닫기, 이 요청의 신뢰 입력이 띄운 나가기 경고(`beforeunload`) 수락, 선택 설정 `confirmHighRisk`를 켠 상태에서 제출·삭제로 분류한 `browser_click` 단일 클릭이다. 이 설정은 확장의 `chrome.storage.local`에 저장하며 기본값은 꺼짐이다. 위험한 더블클릭은 이 설정을 켜면 차단한다.
+확인 대상은 편집한 입력이 있는 탭 닫기, 이 요청의 신뢰 입력이 띄운 나가기 경고(`beforeunload`) 수락, 결제·송금·주문 확정으로 분류한 단일 클릭이다. `chrome.storage.local`의 `confirmHighRisk`를 켜면 제출·삭제 클릭도 확인한다. 기본값은 꺼짐이다. 결제로 판정한 더블클릭과 승인 없는 결제 키 입력은 차단한다. 편집 이력이 없는 빈 편집창은 닫을 수 있고, 편집 후 비웠거나 저장 여부를 판단할 수 없는 영역은 보호한다.
 
 - 조건: MCP 클라이언트가 2026-07-28 세대이고 폼 질문을 알린다(`clientCapabilities.elicitation`에 `form`이 있거나, `url` 없이 elicitation만 알림). 호출은 패널 요청과 그 작업에 묶여 있어야 하며, 명시한 `operationId`는 그 작업과 같아야 한다. v1·`initialize` 세대·폼을 못 묻는 클라이언트·패널 요청 밖 호출은 이전과 같은 거절을 받는다.
-- 프록시는 `tool.call`에 `elicit:true`를 싣고, serve는 그 호출을 확장에 `mayConfirm:true`로 보낸다. 확장은 확인할 수 있는 거절에만 `details.confirm` 표지를 붙인다. 닫기는 `{kind:"closeUnsaved", url, documents}`(검사한 모든 문서 ID), 나가기 경고는 `{kind:"leavePage", url, dialogId}`다. 검사할 수 없는 frame이 하나라도 있으면 표지를 붙이지 않는다. 콘텐츠의 닫기 검사는 편집된 입력을 `details.unsavedInput`으로 구분해 알린다. 클릭은 `{kind:"highRiskClick", risk, name, ref, url}`이며 `risk`는 `submit` 또는 `delete`다.
+- 프록시는 `tool.call`에 `elicit:true`를 싣고, serve는 그 호출을 확장에 `mayConfirm:true`로 보낸다. 확장은 확인할 수 있는 거절에만 `details.confirm` 표지를 붙인다. 닫기는 `{kind:"closeUnsaved", url, documents}`(검사한 모든 문서 ID), 나가기 경고는 `{kind:"leavePage", url, dialogId}`다. 검사할 수 없는 frame이 하나라도 있으면 표지를 붙이지 않는다. 콘텐츠의 닫기 검사는 편집된 입력을 `details.unsavedInput`으로 구분해 알린다. 클릭은 `{kind:"highRiskClick", risk, name, ref, url}`이며 `risk`는 `submit`, `delete`, `payment` 중 하나다.
 - serve는 표지를 모델 결과에서 지우고, 일회용 처리 번호(`cfm_…`, 10분, 최대 64개)에 거절 결과·표지·호출 키(runtime·세션·요청·작업·generation·현재 탭·도구·정규화한 인수)를 묶는다. 프록시는 `resultType:"input_required"`와 필수 boolean `confirm` 하나뿐인 폼 질문을 돌려준다. 질문 문장은 Bridge가 만들며 사이트의 호스트(ASCII HTTP(S))만 넣는다. 페이지 제목·대화상자 문구는 넣지 않는다. 클릭에는 길이와 제어문자를 제한한 버튼 이름을 함께 표시한다. 사용자가 답하기 전에는 모델에게 아무것도 전달하지 않는다.
-- 다시 온 호출의 `inputResponses.confirm`이 `{action:"accept", content:{confirm:true}}`이고 처리 번호의 키가 지금 호출과 같을 때만, serve는 저장한 표지를 `userConfirmed`로 확장에 보낸다. 확장은 그 검사 하나만 넘긴다. 닫기는 같은 문서 집합에서만 편집된 입력을 허용하며 검사할 수 없는 frame과 문서 변경은 그대로 거절한다. 나가기 경고는 같은 `dialogId`의 대화상자만 수락한다. 클릭은 설정이 여전히 켜져 있고 원래 ref·제출 또는 삭제 분류·이름·문서 URL이 모두 같은 경우만 허용한다. 위치와 대상도 다시 검증한다. 그 밖의 답(false, cancel, decline, 답 없음)이나 만료·재사용된 번호는 처음 거절을 그대로 돌려주고 아무것도 실행하지 않는다.
+- 다시 온 호출의 `inputResponses.confirm`이 `{action:"accept", content:{confirm:true}}`이고 처리 번호의 키가 지금 호출과 같을 때만, serve는 저장한 표지를 `userConfirmed`로 확장에 보낸다. 확장은 그 검사 하나만 넘긴다. 닫기는 같은 문서 집합에서만 편집된 입력을 허용하며 검사할 수 없는 frame과 문서 변경은 그대로 거절한다. 나가기 경고는 같은 `dialogId`의 대화상자만 수락한다. 클릭은 확인 대상인 상태에서 원래 ref·위험 분류·이름·문서 URL이 모두 같은 경우만 허용한다. 위치와 대상도 다시 검증한다. 그 밖의 답(false, cancel, decline, 답 없음)이나 만료·재사용된 번호는 처음 거절을 그대로 돌려주고 아무것도 실행하지 않는다.
 - 모델이 인수에 넣은 `userConfirmed`·`mayConfirm`·`confirmation`은 스키마 밖 키라 버려지며 브라우저에 닿지 않는다. 처리 번호는 MCP `requestState`로만 오간다.
-- 패널: OpenCode v2는 이 질문을 대화에 묶이지 않은 전역 폼(`sessionID:"global"`, `metadata.server:"browser"`, Code Mode 런타임은 `"agentbrowser"`)으로 띄운다. 패널은 폼이 생긴 프로젝트(`location.directory`)를 기록하고, 같은 프로젝트에서 패널 요청이 진행 중이며 **질문 종류에 맞는 탭 닫기·대화상자 수락·클릭 호출이 실행 중인 대화**(Code Mode에서는 실행 중인 `execute`의 중첩 호출)에만 "브라우저 작업 확인" 카드(진행 허용·거부)로 보인다. 다른 전역 폼은 이전처럼 표시하지 않는다. 사이드 패널이 닫혀 있어도 확장 아이콘의 대기 표시가 켜진다.
-- 폼에는 어느 대화의 질문인지가 실리지 않는다. 같은 프로젝트의 두 대화가 동시에 같은 종류의 확인을 기다리는 드문 경우에는 두 대화 모두에 두 카드가 보이며, 문장이 사이트를 밝히고 각 카드는 한 번만 적용된다.
+- OpenCode v2는 이 질문을 프로젝트 전역 폼(`sessionID:"global"`, `metadata.server:"browser"` 또는 Code Mode의 `"agentbrowser"`)으로 제공한다. 페어링한 확장만 `confirmation.pending`으로 자기 브라우저의 유효한 대기 목록 `{pending:[{requestId,tool,message}]}`을 조회할 수 있다. `message`는 이미 화면에 보인 질문이다. 처리 번호·호출 인수·원문 URL·인증정보는 응답에 포함하지 않는다. MCP의 `status.get`에도 추가하지 않는다.
+- 확장은 실행 프로필·디렉터리·세션의 요청과 질문 문구·도구를 대조한다. 해당 대화의 실행 중인 도구(Code Mode 중첩 호출 포함)까지 맞을 때만 답변 카드를 표시한다. 후보가 없거나 여럿이면 공통 알림을 한 번 표시한다. 세션 저장소에는 대기 이유만 남긴다. 다른 권한 요청이나 Pi·OMP 세션별 폼은 그대로 처리한다.
+- `browser_batch`에서 확인을 기다리는 미실행 단일 클릭을 만나면 앞 단계의 결과를 보존하고 멈춘다. `data.note`에 해당 단계 번호와 `browser_click` 단독 호출을 안내한다. 전체 묶음이나 완료한 단계는 자동으로 반복하지 않는다.
 - 제품이 등록하는 `mcp.servers.browser`에는 실행 시간 제한이 없어, 호출은 사용자가 답할 때까지 기다린다. 처리 번호가 만료된 뒤(10분)나 Bridge가 다시 시작된 뒤에 온 답은 아무것도 실행하지 않고 "확인이 더 이상 열려 있지 않다"는 거절로 끝난다. 답이 온 사이 호출 키가 달라졌으면(현재 탭 변경 등) 허용이어도 실행하지 않고 처음 거절을 돌려준다. **응답 중단**으로 세션을 중단하면 OpenCode가 폼을 취소해 카드가 사라진다(2.4.5·2.5.1 실측).
 - `browser_dialog` 설명은 "나가기 경고 수락에는 사용자 확인이 필요하다"고 알린다. 확인을 물을 수 없는 클라이언트에서는 같은 시도가 이전과 같은 거절로 끝난다.
 - Chrome 자체의 beforeunload 경고는 계속 사용자 몫이다. 확인 후 닫기에서 페이지가 경고를 띄우면 Chrome에서 사용자가 답한다.

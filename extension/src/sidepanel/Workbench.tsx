@@ -11,7 +11,7 @@ import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { AssistantTurnView } from "./TurnActivityGroup";
-import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
+import { awaitsConfirmation, confirmationHere, confirmationOwner, pendingConfirmations, type PendingConfirmation } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
@@ -514,7 +514,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const activity = useMemo(() => sessionActivity(activityMessages ?? [],wb.sessionId),[activityMessages,wb.sessionId]);
   const tableData = useMemo(() => drawer === "tools" ? tableReport(messages,wb.sessionId,operation) : undefined,
     [drawer,messages,wb.sessionId,operation]);
-  const reviewKey = JSON.stringify([draftKey,wb.connectionRevision,target,activity.issue?.key,activity.issue?.code]);
+  const reviewScope = JSON.stringify([draftKey,wb.connectionRevision,activity.issue?.key,activity.issue?.code]);
+  const reviewKey = JSON.stringify([reviewScope,target]);
   const activeReview = useRef<string | undefined>(undefined);
   useEffect(() => {
     const previous = previousDraft.current;
@@ -776,7 +777,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         throw new Error("현재 응답이 끝난 뒤 보내거나 먼저 세션을 중단하세요.");
       }
       // Started before any wait: the automatic target is the tab in focus when the person pressed send.
-      const targetPromise = resume ? reviewedTarget(target,resume.review) : resolveRequestTarget(target);
+      const targetPromise = resume ? reviewedTarget(target,resume.review,page=>{if (canSubmit()) resume.refresh(page);}) : resolveRequestTarget(target);
       targetPromise.catch(()=>{});
       const selectedApi=api(),activeSessionId=requireSessionId(),messageID="msg_"+crypto.randomUUID().replaceAll("-", "");
       const scope={profileId:wb.profileId,directory:wb.directory,sessionId:activeSessionId,...(native ? {instance:wb.runtime?.instance} : {})};
@@ -852,7 +853,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         ];
         // The tab may navigate while the Bridge allocates the new request or v2 updates its instructions.
         if (resume) {
-          try { await reviewedTarget(target,resume.review); }
+          try { await reviewedTarget(target,resume.review,page=>{if (canSubmit()) resume.refresh(page);}); }
           catch (error) { await discard(); throw error; }
         }
         if(!canSubmit()){await discard();throw Error('요청 전송을 취소했습니다.');}
@@ -1049,9 +1050,22 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return !Object.entries(wb.state.statuses).some(([id, status]) => id !== wb.sessionId && ["busy", "retry"].includes(status?.type));
   };
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
-  // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
-  // request is live and the confirmable call is waiting.
-  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (requestHeld && confirmationHere(request, wb.directory) && awaitsConfirmation(messages, request))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  const globals = wb.state.questions.filter(q => confirmationHere(q, wb.directory));
+  const currentRequest = leaseOf(requests, scopeNow)?.requestId;
+  const query = currentRequest && globals.length ? JSON.stringify([currentRequest, globals.map(q => q.id), requests.map(r => r.requestId)]) : "";
+  const [correlation, setCorrelation] = useState<{query:string; pending:PendingConfirmation[]}>();
+  useEffect(() => {
+    if (!query) { setCorrelation(undefined); return; }
+    let active = true;
+    void bridgeRequest("confirmation.pending").then(pendingConfirmations).catch(() => []).then(pending => {
+      if (active) setCorrelation({query, pending});
+    });
+    return () => { active = false; };
+  }, [query]);
+  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId ||
+    (currentRequest && correlation?.query === query && awaitsConfirmation(messages, request)
+      && confirmationOwner(request, scopeNow, requests, correlation.pending, globals) === currentRequest));
+  const permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const canReview = activity.issue && wb.connected && model && !running && !stopping && !questions.length && !permissions.length;
   activeReview.current = canReview ? reviewKey : undefined;
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });
@@ -1333,8 +1347,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
               />}
           {!turn.user && <TurnCopy messages={turn.messages} bookmarked={bookmarkedMsgIds.includes(turn.key)} onToggleBookmark={wb.sessionId ? () => toggleBookmark(turn.key) : undefined} />}
         </div>)}
-      {activity.issue && canReview && <RecoveryCard key={reviewKey} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
-        onResume={(text,review)=>send(text,{resume:{key:reviewKey,review}})} />}
+      {activity.issue && canReview && <RecoveryCard key={reviewScope} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
+        onResume={(text,review,refresh)=>send(text,{resume:{key:reviewKey,review,refresh}})} />}
       {selfHealProposal && <Suspense fallback={null}><LazySelfHealPatchCard proposal={selfHealProposal} onDismiss={() => { setSelfHealProposal(null); void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} onApplied={() => { void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} /></Suspense>}
       {sending && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && !sending && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
