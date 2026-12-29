@@ -313,8 +313,22 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     await resume.click();
     await expect(panel.getByText(/확인한 탭 또는 화면이 바뀌었습니다/).first()).toBeVisible();
     expect(prompts()).toHaveLength(0);
+    await page.evaluate(()=>{
+      document.title="(1) 주문 현황";
+      document.body.innerHTML='<span role="timer">03:15</span> 현재 시각 <time>11:17:10</time><p>주문 A-34 금액 5,000원</p>';
+    });
     await read.click();
     await expect(resume).toBeEnabled();
+    await page.locator("p").evaluate(p=>p.textContent="주문 A-34 금액 6,000원");
+    await resume.click();
+    await expect(card).toContainText("6,000원");
+    await expect(card.getByLabel("이어갈 작업")).toHaveValue("남은 수량만 읽어줘");
+    expect(prompts()).toHaveLength(0);
+    await page.evaluate(()=>{
+      document.title="(2) 주문 현황";
+      document.querySelector('[role="timer"]')!.textContent="03:14";
+      document.querySelector("time")!.textContent="11:17:11";
+    });
     await resume.scrollIntoViewIfNeeded();
     expect(await fit(320,".resume-card, .resume-card :is(button, label, textarea, p, strong, div)")).toEqual({overflow:0,bad:[]});
     await resume.scrollIntoViewIfNeeded();

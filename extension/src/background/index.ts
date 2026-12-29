@@ -223,7 +223,7 @@ function recorderError() {
   return { ok: false, error: { message } };
 }
 
-async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
+function mergeRecording(st: RecorderSessionState, ev: RecordedEvent) {
   if (st.overflow) return;
   const last = st.events.at(-1);
   if (last && ev.kind === "fill" && last.kind === "fill" && ev.fieldKey && last.fieldKey === ev.fieldKey && last.url === ev.url) {
@@ -233,6 +233,11 @@ async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
   } else {
     st.events.push(ev);
   }
+}
+
+async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
+  if (st.overflow) return;
+  mergeRecording(st,ev);
   await writeRecorderState(st);
 }
 
@@ -688,7 +693,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.kind === "recorder-stop") {
     void serializeRecorder(async () => {
       const st = await readRecorderState();
-      if (st.tabId) await chrome.tabs.sendMessage(st.tabId, { kind: "recorder-stop" }).catch(() => {});
+      if (st.active && st.tabId) {
+        const stopped = await chrome.tabs.sendMessage(st.tabId, { kind: "recorder-stop" }).catch(() => null);
+        if (stopped?.finalInput?.kind === "fill") mergeRecording(st, stopped.finalInput);
+      }
       const next: RecorderSessionState = { ...st, active: false };
       await writeRecorderState(next);
       return next;

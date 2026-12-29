@@ -286,3 +286,72 @@ test("A141 a later step failing to resolve variables cannot reopen a consumed ap
     await admin("batch.delete",{id:first.batch.id});
   } finally {await page.close();}
 });
+
+test("A141 active login, CAPTCHA and OTP need direct handling, while a hidden form does not",async()=>{
+  const {page,run}=await scenario("active-challenge",'<button>목록 열기</button>',[click("목록 열기")]);
+  try {
+    for(const body of [
+      '<form><input type="password"><button>로그인</button></form>',
+      '<form><input autocomplete="username"><button>로그인</button></form>',
+      '<div class="h-captcha" data-sitekey="fixture">직접 확인</div>',
+      '<input autocomplete="one-time-code">',
+    ]) {
+      await page.evaluate(body=>document.body.insertAdjacentHTML("afterbegin",body),body);
+      const out=await run();
+      expect(out.status).toBe("paused_handoff");
+      expect(["login_redirect","captcha2fa"]).toContain(out.handoff.reason);
+      expect(out.handoff.approveStep).toBe(false);
+      await expect(resume(out.handoff.id)).rejects.toThrow();
+      expect(await hits(page)).toHaveLength(0);
+      await closeHandoff(out.handoff.id);
+      await page.evaluate(()=>document.body.firstElementChild!.remove());
+    }
+    await page.evaluate(()=>document.body.insertAdjacentHTML("afterbegin",'<p>2단계 인증 도움말</p><form hidden><input type="password"><input name="otp"></form>'));
+    expect((await run()).status).toBe("ok");
+    expect(await hits(page)).toEqual(["목록 열기"]);
+  } finally {await page.close();}
+});
+
+test("A141 record, save and replay ordinary defaults without recording protected fields",async()=>{
+  const labels=["Shipping address","Shopping list","Grouping"];
+  const page=await world.open("quality.html?record");
+  const tabId=await world.tabId(page);
+  const send=(kind:string)=>world.adminPage.evaluate(msg=>(globalThis as any).chrome.runtime.sendMessage(msg),{kind,tabId});
+  const panel=await world.context.newPage();
+  try {
+    await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);
+    await panel.getByRole("tab",{name:"자동화",exact:true}).click();
+    await expect(panel.getByRole("button",{name:"시연 녹화 시작"})).toBeVisible();
+    await page.evaluate(labels=>{
+      document.body.innerHTML=labels.map(name=>'<label>'+name+'<input></label>').join("");
+    },labels);
+    await page.bringToFront();
+    expect((await send("recorder-start")).ok).toBe(true);
+    for(const [i,name] of labels.entries()) await page.getByLabel(name).fill("example-"+i);
+    await expect.poll(async()=>(await send("recorder-status")).result.events.length).toBeGreaterThanOrEqual(2);
+    await panel.getByRole("button",{name:/녹화 중지/}).click();
+    const review=panel.getByRole("dialog",{name:"녹화 플레이북 검토 및 저장"});
+    await review.getByLabel("플레이북 이름").fill("Default fields");
+    await review.getByRole("button",{name:"플레이북 저장"}).click();
+    await expect(review).toHaveCount(0);
+    const saved=(await admin("playbook.list")).playbooks.find((p:any)=>p.name==="Default fields");
+    expect(saved.variables.map((v:any)=>v.defaultValue)).toEqual(["example-0","example-1","example-2"]);
+    await page.evaluate(()=>document.querySelectorAll("input").forEach(el=>el.value=""));
+    expect((await admin("playbook.run",{tabId,playbookId:saved.id,unattended:true})).status).toBe("ok");
+    for(const [i,name] of labels.entries()) await expect(page.getByLabel(name)).toHaveValue("example-"+i);
+    await page.evaluate(()=>{
+      document.body.innerHTML='<input aria-label="PIN"><input aria-label="Code" autocomplete="one-time-code"><input aria-label="Card" autocomplete="cc-number"><input type="password" aria-label="Login"><input aria-label="Private" style="-webkit-text-security:disc">';
+    });
+    expect((await send("recorder-start")).ok).toBe(true);
+    for(const el of await page.locator("input").all()) await el.fill("synthetic-private");
+    await expect.poll(async()=>(await send("recorder-status")).result.events.length).toBeGreaterThanOrEqual(4);
+    const events=(await send("recorder-stop")).result.events;
+    expect(events).toHaveLength(5);
+    expect(events.every((e:any)=>e.sensitive&&e.value==="")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("synthetic-private");
+  } finally {
+    await send("recorder-stop").catch(()=>{});
+    await panel.close();
+    await page.close();
+  }
+});

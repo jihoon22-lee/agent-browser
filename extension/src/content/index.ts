@@ -29,7 +29,7 @@ if (!window.__agentBrowserContent) {
   // Commands that only read the page; any other is the agent's input, which no element pick may sit under.
   const READS = new Set(["replayCheck", "snapshot", "conditions", "extract", "wait", "link", "close-check", "webmcp.list"]);
   let acting = 0;
-  let stopDomRecorder: (() => void) | null = null;
+  let stopDomRecorder: ReturnType<typeof attachDomRecorder> | null = null;
   let removeSomOverlay: (() => void) | null = null;
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
@@ -60,9 +60,9 @@ if (!window.__agentBrowserContent) {
       return;
     }
     if (msg?.kind === "recorder-stop") {
-      stopDomRecorder?.();
+      const finalInput = stopDomRecorder?.();
       stopDomRecorder = null;
-      sendResponse({ ok: true, recording: false });
+      sendResponse({ ok: true, recording: false, finalInput });
       return;
     }
     if (msg?.kind === "hitl-check") {

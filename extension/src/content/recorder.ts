@@ -214,11 +214,11 @@ export function createRecorderSession(initialUrl: string, onEvent?: (event: Reco
         ...(inIframe ? { inIframe: true } : {}),
       });
     },
-    recordInput(el: Element, url = currentUrl) {
+    recordInput(el: Element, url = currentUrl, protectedEdit = false) {
       currentUrl = url;
       const desc = captureElementDescriptor(el);
       if (!desc.name) return;
-      const sensitive = isSensitiveField(el);
+      const sensitive = protectedEdit || isSensitiveField(el);
       const rawValue =
         el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
           ? el.value
@@ -479,8 +479,11 @@ function realEventTarget(ev: Event): Element | null {
 export function attachDomRecorder(
   win: Window,
   emit: (event: RecordedEvent) => void,
-): () => void {
+): () => RecordedEvent | undefined {
   const session = createRecorderSession(win.location.href, emit);
+  // The final field can remain focused until Stop. Track only its identity
+  // and sensitivity while typing. The value is read once at commit or stop.
+  let dirty: { element: Element; sensitive: boolean } | undefined;
   const cleanups: Array<() => void> = [];
   const attachedDocs = new WeakSet<Document>();
   let lastHover: { el: Element; at: number; url: string; inIframe: boolean } | null = null;
@@ -491,8 +494,15 @@ export function attachDomRecorder(
     const currentHref = () => {
       try { return win.location.href; } catch { return ""; }
     };
+    const onInput = (event: Event) => {
+      const element = realEventTarget(event);
+      if (element && isEditableElement(element) && dirty?.element !== element)
+        dirty = {element, sensitive:isSensitiveField(element)};
+    };
     const recordFieldIfEditable = (target: Element | null) => {
-      if (target && isEditableElement(target)) session.recordInput(target, currentHref());
+      if (!target || !isEditableElement(target)) return;
+      session.recordInput(target, currentHref(), dirty?.element === target && dirty.sensitive);
+      if (dirty?.element === target) dirty = undefined;
     };
     const onPointerOver = (ev: Event) => {
       const raw = realEventTarget(ev);
@@ -557,12 +567,14 @@ export function attachDomRecorder(
 
     doc.addEventListener("pointerover", onPointerOver, true);
     doc.addEventListener("click", onClick, true);
+    doc.addEventListener("input", onInput, true);
     doc.addEventListener("change", onChange, true);
     doc.addEventListener("blur", onBlur, true);
     doc.addEventListener("keydown", onKeyDown, true);
     cleanups.push(() => {
       doc.removeEventListener("pointerover", onPointerOver, true);
       doc.removeEventListener("click", onClick, true);
+      doc.removeEventListener("input", onInput, true);
       doc.removeEventListener("change", onChange, true);
       doc.removeEventListener("blur", onBlur, true);
       doc.removeEventListener("keydown", onKeyDown, true);
@@ -581,5 +593,13 @@ export function attachDomRecorder(
   attachToDocument(win.document, false);
   return () => {
     for (const off of cleanups) off();
+    const last = dirty;
+    dirty = undefined;
+    if (!last?.element.isConnected || !isEditableElement(last.element)) return;
+    // Return this event directly to the serialized Stop command. An async
+    // recorder-event posted during Stop would arrive after it closed.
+    const final = createRecorderSession(win.location.href);
+    final.recordInput(last.element, win.location.href, last.sensitive);
+    return final.events()[0];
   };
 }
