@@ -671,11 +671,12 @@ export function useWorkbench() {
   }, [connect, resync, readVcs]);
   useEffect(() => {
     let active = true, loadRevision = 0;
-    const load = async (changedId?: string) => {
+    const load = async (changedId?: string, metadataOnly = false) => {
       const rev = ++loadRevision;
       try {
         const result = await bridgeRequest("profile.list"); if (!active || rev !== loadRevision) return;
         const list = result.profiles ?? []; setProfiles(list); setProfilesLoaded(true);
+        if (metadataOnly) return;
         const saved = await chrome.storage.local.get("lastProfileId");
         if (!active || rev !== loadRevision) return;
         const id = list.some((p: Data) => p.id === saved.lastProfileId) ? saved.lastProfileId : result.defaultProfileId;
@@ -698,7 +699,7 @@ export function useWorkbench() {
         } else if (!streamOnline.current) void connect(currentProfile.current, client.current.directory, selected.current || undefined);
         return;
       }
-      if (message.kind === "profiles-changed") void load(message.profileId);
+      if (message.kind === "profiles-changed") void load(message.profileId, message.metadataOnly === true);
     };
     chrome.runtime.onMessage.addListener(listener);
     return () => { active = false; epoch.current++; stream.current?.abort(); clearDeltas(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearTimeout(offlineTimer.current); clearTimeout(vcsTimer.current); chrome.runtime.onMessage.removeListener(listener); };

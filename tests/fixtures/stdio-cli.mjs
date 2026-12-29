@@ -116,6 +116,13 @@ try {
           break;
         }
         if (pi) reply({});
+        if (fault === "rename") {
+          writeFileSync("turn-active", "test");
+          const deadline = Date.now() + 30000;
+          while (!existsSync("turn-continue") && Date.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve, 50));
+          if (!existsSync("turn-continue")) throw Error("Timed out during profile update");
+        }
         const text = (await operate()) ? "입력 확인 완료" : "입력 실패";
         if (pi) {
           emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text } });

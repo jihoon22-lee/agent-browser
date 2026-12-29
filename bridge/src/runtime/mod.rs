@@ -256,6 +256,36 @@ impl Manager {
         })?;
         self.settings()
     }
+    /// The store lock serializes edits with save/delete. Reading the current record
+    /// under this lock avoids replacing launch fields from a stale options page.
+    /// This path never needs the live worker's lifetime lock.
+    pub fn update_metadata(&self, params: &Value) -> Result<Value, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Metadata {
+            profile_id: String,
+            name: String,
+            #[serde(default)]
+            make_default: bool,
+        }
+        let edit: Metadata = serde_json::from_value(params.clone()).map_err(|_| {
+            invalid("Expected only profileId, name and an optional makeDefault flag")
+        })?;
+        let name = edit.name.trim();
+        Profile::validate_name(name)?;
+        self.store.update(|config| {
+            let profile = config
+                .profiles
+                .get_mut(&edit.profile_id)
+                .ok_or_else(|| invalid("Unknown runtime profile"))?;
+            profile.name = name.to_owned();
+            if edit.make_default {
+                config.default_profile_id = Some(edit.profile_id);
+            }
+            Ok(json!({"profile":profile.summary()}))
+        })
+    }
+
     pub fn save(&self, profile: Profile, make_default: bool) -> Result<Value, RpcError> {
         self.save_mode(profile, make_default, false)
     }

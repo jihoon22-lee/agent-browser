@@ -42,7 +42,7 @@ for (const name of ["pi", "omp"] as const) {
   test("stdio " + name + " flows through the panel, session-specific proxy and live Chrome tab", async () => {
     const world = await startWorld();
     try {
-      const { scope, panel } = await fixture(world, name);
+      const { scope, panel, directory } = await fixture(world, name, "rename");
       const page = await world.open("quality.html");
       const catalog = await world.admin("agent.catalog", scope);
       expect(catalog.models[0].modelID).toBe("fixture");
@@ -65,6 +65,20 @@ for (const name of ["pi", "omp"] as const) {
       await panel
         .getByRole("button", { name: "보내기", exact: true })
         .evaluate((b: HTMLButtonElement) => b.click());
+      // Hold the reply while the profile is edited through the real Options page.
+      await expect.poll(() => readFile(join(directory,"turn-active"),"utf8").catch(()=>"")).toBe("test");
+      const lease = () => panel.evaluate(async() => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest);
+      const activeRequest = await lease();
+      expect(activeRequest.instance).toBe(scope.instance);
+      await world.adminPage.reload();
+      await world.adminPage.getByRole("button",{name:"편집",exact:true}).click();
+      await world.adminPage.getByLabel("이름",{exact:true}).fill("Live "+name);
+      await world.adminPage.getByRole("button",{name:"프로필 저장",exact:true}).click();
+      await expect(world.adminPage.locator(".profiles strong")).toHaveText("Live "+name);
+      expect(await lease()).toEqual(activeRequest);
+      expect((await world.admin("runtime.status",{profileId:scope.profileId})).instance).toBe(scope.instance);
+      await expect(world.admin("profile.updateMetadata",{profileId:scope.profileId,name:"wrong",executable:"other"})).rejects.toThrow();
+      await writeFile(join(directory,"turn-continue"),"test");
       await expect(page.locator("#name")).toHaveValue("도구 호출 성공");
       await expect(panel.locator(".turn.assistant")).toContainText("입력 확인 완료");
       const sessionId = (await world.admin("agent.sessions", scope))[0].id;

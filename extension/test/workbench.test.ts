@@ -958,6 +958,19 @@ describe("start screen", () => {
     expect(host.textContent).toContain("기존 질문");
   });
 
+  it("refreshes profile metadata without reconnecting or discarding an active draft",async()=>{
+    await render();
+    const send = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>;
+    send.mockClear();
+    await act(async()=>{
+      for (const listener of [...listeners]) listener({kind:"profiles-changed",profileId:"native",metadataOnly:true});
+      await new Promise(resolve=>setTimeout(resolve,0));
+    });
+    expect(send.mock.calls.some(([msg])=>msg.method==="profile.list")).toBe(true);
+    expect(send.mock.calls.some(([msg])=>msg.method==="runtime.ensure")).toBe(false);
+    expect(host.textContent).toContain("기존 질문");
+  });
+
   it("drops a Bridge-down error once the Bridge is connected again", async () => {
     await render();
     expect(host.textContent).toContain("기존 질문");

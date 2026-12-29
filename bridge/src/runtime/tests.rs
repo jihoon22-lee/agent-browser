@@ -1300,3 +1300,49 @@ async fn unified_v2_probe_and_doctor_emit_compatibility_report() {
     );
     server.abort();
 }
+
+#[test]
+fn metadata_only_edits_preserve_live_instances_secrets_and_launch_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let manager = Manager::new(home.path().into(), 4317);
+    let profile: Profile = serde_json::from_value(json!({"id":"p","name":"P","kind":"windows",
+        "directory":home.path(),"executable":std::env::current_exe().unwrap(),"port":5812,
+        "password":"fixture-value","username":"fixture","env":{"EXAMPLE":"fixture-env"}}))
+    .unwrap();
+    manager.save(profile.clone(), false).unwrap();
+    let mut other = profile.clone();
+    other.id = "other".into();
+    manager.save(other, true).unwrap();
+    manager
+        .persist(&native_record(
+            process::identity(std::process::id()).unwrap(),
+        ))
+        .unwrap();
+    let _worker = manager.agent_lock("p").unwrap();
+    let edit = |changes: Value| manager.update_metadata(&changes);
+    for invalid in [
+        json!({"profileId":"missing","name":"X"}),
+        json!({"profileId":"p","name":" "}),
+        json!({"profileId":"p","name":"a".repeat(201)}),
+        json!({"profileId":"p","name":"X","port":4444}),
+        json!({"profileId":"p","name":"X","password":"changed"}),
+        json!({"profileId":"p","name":"X","makeDefault":"true"}),
+    ] {
+        assert!(edit(invalid).is_err());
+    }
+    assert_eq!(manager.profile("p").unwrap().name, "P");
+    let response = edit(json!({"profileId":"p","name":" 표시 이름 "})).unwrap();
+    assert_eq!(response["profile"]["name"], "표시 이름");
+    assert!(!response.to_string().contains("fixture-value"));
+    assert!(!response.to_string().contains("fixture-env"));
+    assert_eq!(manager.list().unwrap()["defaultProfileId"], "other");
+    edit(json!({"profileId":"p","name":"표시 이름","makeDefault":true})).unwrap();
+    assert_eq!(manager.list().unwrap()["defaultProfileId"], "p");
+    let mut expected = profile;
+    expected.name = "표시 이름".into();
+    assert_eq!(
+        serde_json::to_value(manager.profile("p").unwrap()).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    assert_eq!(manager.store.read().unwrap().runtimes["p"].instance, "rid");
+}

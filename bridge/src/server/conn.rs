@@ -64,6 +64,7 @@ impl Role {
                         | "profile.list"
                         | "profile.discover"
                         | "profile.save"
+                        | "profile.updateMetadata"
                         | "profile.delete"
                         | "runtime.ensure"
                         | "runtime.status"
@@ -1540,6 +1541,7 @@ async fn management_request(
         "settings.get" => state.runtime.settings(),
         "settings.set" => state.runtime.save_settings(params),
         "profile.list" => state.runtime.list(),
+        "profile.updateMetadata" => state.runtime.update_metadata(params),
         "profile.discover" => crate::runtime::discovery::discover(params).await,
         "profile.save" => {
             let profile =

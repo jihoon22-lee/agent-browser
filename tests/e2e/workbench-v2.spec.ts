@@ -578,3 +578,29 @@ test("V2-08 unified Form when/external, native skill activation, instructions/en
   ).toBe(true);
   await expect(panel.locator(".a2ui-action-chip")).toContainText("confirm_plan");
 });
+
+test("V2-14 renaming the live profile keeps its stream, session and in-flight request", async () => {
+  const id = await createSession();
+  const composer = panel.getByRole("textbox", { name: "메시지", exact: true });
+  await composer.fill("이름 변경 검증 [HOLD_TOOL]");
+  await panel.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(panel.getByLabel("실시간 작업 상태")).toContainText("45%");
+  const streams = () => api.state.requests.filter(r => r.path === "/api/event").length;
+  const previous = streams();
+  expect(previous).toBeGreaterThan(0);
+  const active = () => panel.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest);
+  const before = await active();
+  expect(before.sessionId).toBe(id);
+  await composer.fill("작성 중이던 다음 지시");
+  await world.adminPage.reload();
+  await world.adminPage.getByRole("button", { name:"편집", exact:true }).click();
+  await world.adminPage.getByLabel("이름", { exact:true }).fill("실시간 이름 변경");
+  await world.adminPage.getByRole("button", { name:"프로필 저장", exact:true }).click();
+  await expect(panel.locator(".workspace-identity .control-chip > strong")).toHaveText("실시간 이름 변경");
+  expect(await active()).toEqual(before);
+  await expect(composer).toHaveValue("작성 중이던 다음 지시");
+  api.answer(id, "기존 스트림에서 계속");
+  await expect(panel.locator(".turn.assistant").last()).toContainText("기존 스트림에서 계속");
+  expect(streams()).toBe(previous);
+  expect(api.state.requests.filter(r => r.path === "/api/session/"+id+"/interrupt")).toHaveLength(0);
+});
