@@ -399,6 +399,11 @@ if (["opencode", "pi", "omp"].every((n) => harnesses.includes(n))) {
         expect((await states(omp))[a.sessionId].type).toBe("busy");
         expect((await states(pi.h))[pi.sessionId].type).toBe("busy");
         expect((await a.turn.call("browser_snapshot", { operationId: a.operationId })).ok).toBe(true);
+        // Restarting the extension worker must not move all mounted panels
+        // to the last profile selected in the OpenCode panel.
+        for (const h of active) {
+          await expect(h.panel.getByRole("button", { name: "실행 설정" })).toContainText(h.profileId);
+        }
         await oc.turn.finish("OpenCode done");
         await world.admin("operation.abort");
         for (const item of [pi, a]) {

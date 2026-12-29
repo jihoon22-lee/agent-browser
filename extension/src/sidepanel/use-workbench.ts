@@ -84,6 +84,7 @@ export function useWorkbench() {
   const childQueue = useRef<string[]>([]), childRequested = useRef(new Set<string>()), childActive = useRef(0);
   const lastMessageEvent = useRef(new Map<string, number>()), rerunDetails = useRef(false), previousStatus = useRef({ id: "", type: undefined as string | undefined });
   const currentProfile = useRef(""), selectionRevision = useRef(0);
+  const opening = useRef<{active:boolean; workdir?:string}>({active:false});
   // A failed event stream gets one automatic runtime.ensure; a second failure before the stream is back waits for the user.
   const autoRecovered = useRef(false), offlineTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), streamOnline = useRef(false);
   const reconnect = useRef<(id: string, workdir?: string, restoreId?: string, automatic?: boolean) => Promise<void>>(async () => {});
@@ -400,6 +401,7 @@ export function useWorkbench() {
     let restored = restoreId ?? (id !== currentProfile.current ? recentSessions.current.get(id) : undefined) ?? "";
     if (currentProfile.current && selected.current) recentSessions.current.set(currentProfile.current, selected.current);
     const revision = ++epoch.current; stream.current?.abort(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); clearTimeout(vcsTimer.current); clearDeltas(); syncing.current = false; buffered.current = [];
+    opening.current = { active: true, workdir };
     bindings.current.clear();
     clearTimeout(offlineTimer.current); offlineTimer.current = undefined; streamOnline.current = false; if (!automatic) autoRecovered.current = false;
     setLoading(true); setConnected(false); setError(""); setProfileId(id); currentProfile.current = id;
@@ -647,11 +649,11 @@ export function useWorkbench() {
       if (commandsRes?.status === "fulfilled") setCommands(commandsRes.value as Data[]); else if (commandsRes) fail(commandsRes.reason);
       if (skillsRes?.status === "fulfilled") setSkills(skillsRes.value as Data[]); else if (skillsRes) fail(skillsRes.reason);
       if (mcpRes?.status === "fulfilled") setMcp(mcpRes.value as Data); else if (mcpRes) fail(mcpRes.reason);
-      await chrome.storage.local.set({ lastProfileId: id, [`recentSession:${id}`]: selected.current });
+      if (!automatic) await chrome.storage.local.set({ lastProfileId: id, [`recentSession:${id}`]: selected.current });
       if (revision !== epoch.current) return;
       if (!syncedOnOnline) await resync();
     } catch (value) { if (revision === epoch.current) fail(value); }
-    finally { if (revision === epoch.current) setLoading(false); }
+    finally { if (revision === epoch.current) { opening.current.active = false; setLoading(false); } }
   }, [resync, refreshSessions, refreshJobs, updateSession, patchSession, removeSession, invalidateChildren, clearDeltas, readVcs]);
   reconnect.current = connect;
   const selectSession = useCallback(async (session: Data) => {
@@ -677,15 +679,27 @@ export function useWorkbench() {
         const result = await bridgeRequest("profile.list"); if (!active || rev !== loadRevision) return;
         const list = result.profiles ?? []; setProfiles(list); setProfilesLoaded(true);
         if (metadataOnly) return;
-        const saved = await chrome.storage.local.get("lastProfileId");
-        if (!active || rev !== loadRevision) return;
-        const id = list.some((p: Data) => p.id === saved.lastProfileId) ? saved.lastProfileId : result.defaultProfileId;
-        if (client.current && !list.some((profile: Data) => profile.id === currentProfile.current)) {
+        // A worker reconnect can interrupt the stdio event stream while this
+        // panel still has a selected session. Another panel owns its own choice.
+        const panelId = currentProfile.current;
+        if (panelId && list.some((profile: Data) => profile.id === panelId)) {
+          if (changedId === panelId && client.current) await connect(panelId);
+          else if (!client.current && !opening.current.active)
+            await connect(panelId, opening.current.workdir, selected.current || undefined, true);
+          return;
+        }
+        if (panelId) {
           epoch.current++; stream.current?.abort(); clearDeltas(); clearTimeout(refreshTimer.current); clearTimeout(listTimer.current); client.current = undefined; selected.current = ""; currentProfile.current = "";
+          opening.current = { active: false }; setLoading(false);
           setConnected(false); setRuntime(undefined); setCompatibility(null); setProfileId(""); setSessionId(""); setSessions([]); setCatalog({ all: [], connected: [], default: {} }); dispatch({ type: "reset" });
         }
-        if (changedId && changedId === currentProfile.current && client.current) { await connect(changedId); return; }
-        if (!client.current && id && active && rev === loadRevision) { const recent = await chrome.storage.local.get(`recentSession:${id}`); if (active && rev === loadRevision) await connect(id, undefined, typeof recent[`recentSession:${id}`] === "string" ? recent[`recentSession:${id}`] as string : undefined); }
+        const saved = await chrome.storage.local.get("lastProfileId");
+        if (!active || rev !== loadRevision || currentProfile.current) return;
+        const id = list.some((p: Data) => p.id === saved.lastProfileId) ? saved.lastProfileId : result.defaultProfileId;
+        if (!id) return;
+        const recent = await chrome.storage.local.get(`recentSession:${id}`);
+        if (active && rev === loadRevision && !currentProfile.current)
+          await connect(id, undefined, typeof recent[`recentSession:${id}`] === "string" ? recent[`recentSession:${id}`] as string : undefined);
       } catch (value) { if (active && rev === loadRevision) fail(value); }
     };
     void load();

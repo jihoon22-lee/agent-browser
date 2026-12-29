@@ -971,6 +971,54 @@ describe("start screen", () => {
     expect(host.textContent).toContain("기존 질문");
   });
 
+  it("recovers this panel's profile and session when another panel was used last", async () => {
+    twoProfiles();
+    await render();
+    // Another panel has selected a different runtime and opened another conversation.
+    await chrome.storage.local.set({ lastProfileId: "second", "recentSession:native": "ses-other" });
+    let down = true;
+    const attempts: string[] = [];
+    override(async (message, original) => {
+      if (message.method !== "runtime.ensure") return original(message);
+      attempts.push(message.params.profileId);
+      return down ? offline : original(message);
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { test.online(false); await vi.advanceTimersByTimeAsync(5001); });
+      expect(attempts).toEqual(["native"]);
+      down = false;
+      await act(async () => {
+        for (const listener of [...listeners]) listener({kind:"conn-status",status:{state:"connected"}});
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(attempts).toEqual(["native", "native"]);
+      expect(host.textContent).toContain("기존 질문");
+      expect((await chrome.storage.local.get("lastProfileId")).lastProfileId).toBe("second");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not replace an in-flight profile selection when the Bridge reconnects", async () => {
+    twoProfiles();
+    await render();
+    const pending = deferred<void>();
+    const attempts: string[] = [];
+    override(async (message, original) => {
+      if (message.method === "runtime.ensure") {
+        attempts.push(message.params.profileId);
+        await pending.promise;
+      }
+      return original(message);
+    });
+    await selectProfile("second");
+    await act(async () => {
+      for (const listener of [...listeners]) listener({kind:"conn-status",status:{state:"connected"}});
+    });
+    await act(async () => pending.resolve());
+    expect(attempts).toEqual(["second"]);
+    expect(host.querySelector(".workspace-identity .control-chip > strong")?.textContent).toBe("둘째 환경");
+  });
+
   it("drops a Bridge-down error once the Bridge is connected again", async () => {
     await render();
     expect(host.textContent).toContain("기존 질문");
