@@ -149,3 +149,25 @@ test("U04 three concurrent conversations share one alert only when its owner is 
   await expect.poll(attention).toEqual({second:"permission"});
   expect(page.isClosed()).toBe(false);
 });
+
+test("U05 each payment confirmation is independent of the optional submit setting",async()=>{
+  const {page,session,operationId}=await start("quality.html");
+  await set({confirmHighRisk:false, trustedInput:false,advancedBrowser:false});
+  await page.evaluate(()=>{
+    document.body.innerHTML="<button>제출</button><button>결제 내역</button><button>주문 확정</button>";
+    (window as any).hits=[];
+    document.body.addEventListener("click",event=>(window as any).hits.push((event.target as HTMLElement).innerText));
+  });
+  const hit=(find:string,extra:Record<string,unknown>={})=>modern.request("tools/call", {
+    name:"browser_click",arguments:{operationId,find},_meta:meta(session),...extra,
+  });
+  const hits=()=>page.evaluate(()=>(window as any).hits);
+  for(const label of ["제출","결제 내역"]) expect(outcome(await hit(label)).ok).toBe(true);
+  for(const yes of [true,false]){
+    const offer=await hit("주문 확정");
+    expect(offer.resultType).toBe("input_required");
+    const result=await hit("주문 확정",{inputResponses:answer(yes),requestState:offer.requestState});
+    expect(outcome(result).ok).toBe(yes);
+    expect(await hits()).toEqual(["제출","결제 내역","주문 확정"]);
+  }
+});

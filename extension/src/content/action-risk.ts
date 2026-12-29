@@ -39,6 +39,10 @@ function destinationRisk(url: string | null, writes: boolean, navigationLabel: b
   return null;
 }
 
+export function implicitFormRisk(form: HTMLFormElement): ActionRisk | null {
+  return destinationRisk(form.getAttribute("action"), form.method === "post", false);
+}
+
 /** Never treat a field as a submit button just because of its label. */
 export function controlRisk(el: Element): ActionRisk | null {
   const input = el instanceof HTMLInputElement;

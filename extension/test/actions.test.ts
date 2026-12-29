@@ -245,7 +245,8 @@ it("uses another visible point when the center of a control is covered", async (
   let clicked: number[] = [];
   button.addEventListener("click", e => { clicked = [e.clientX, e.clientY]; });
   try {
-    await runAction("click", { ref, generation: 10 });
+    await runAction("click", { ref, generation: 10,
+      userConfirmed:{kind:"highRiskClick",ref,risk:"payment",url:location.href,name:"결제"} });
     expect(clicked).toEqual([25, 20]);
   } finally { delete (document as any).elementFromPoint; vi.restoreAllMocks(); }
 });
@@ -727,4 +728,19 @@ it("distinguishes blank rich editors from draft text, embeds and unknown editor 
     if(dirty)await expect(check).rejects.toMatchObject({details:{unsavedInput:true}});
     else await expect(check).resolves.toMatchObject({executed:false});
   }
+});
+
+it("requires payment approval for a click and blocks implicit payment by Enter, including a key alias",async()=>{
+  document.body.innerHTML='<form action="/payment" method="post"><input aria-label="이름"><button>진행</button></form>';
+  const form=document.querySelector("form")!;
+  const submit=vi.fn((e:Event)=>e.preventDefault());
+  form.addEventListener("submit",submit);
+  const ref=refOf("진행");
+  await expect(runAction("click",{ref,mayConfirm:true,generation:10})).rejects.toMatchObject({
+    code:"ELEMENT_NOT_INTERACTABLE",details:{executed:false,confirm:{kind:"highRiskClick",risk:"payment"}}
+  });
+  for(const key of ["Enter","return"])await expect(runAction("press",{ref:refOf("이름"),generation:10,key})).rejects.toMatchObject({
+    code:"ELEMENT_NOT_INTERACTABLE",details:{executed:false}
+  });
+  expect(submit).not.toHaveBeenCalled();
 });

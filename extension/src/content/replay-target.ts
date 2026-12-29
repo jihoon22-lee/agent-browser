@@ -1,5 +1,6 @@
 import { ProtocolError } from "../protocol/errors";
-import { controlRisk } from "./action-risk";
+import { defaultSubmitter, INPUT_TEXT, keyOf } from "./keyboard";
+import { controlRisk, implicitFormRisk } from "./action-risk";
 import { deepActiveElement } from "./dom";
 import { bindTarget, resolveRef } from "./refs";
 
@@ -15,15 +16,19 @@ function targetFor(params: Record<string,unknown>) {
   return node;
 }
 
-function inspect(node: Element, params: Record<string,unknown>) {
-  const pressing = typeof params.key === "string";
-  const enter = pressing && params.key === "Enter";
-  const activates = pressing ? enter || params.key === "Space" || params.key === " "
+function activation(node: Element, params: Record<string,unknown>) {
+  const key = typeof params.key === "string" ? keyOf(params) : undefined;
+  const enter = key?.key === "Enter";
+  const activates = key ? !key.modifiers.length && (enter || key.key === "Space")
     : !params.mode || params.mode === "click" || params.mode === "double";
-  const submitter = enter && node instanceof HTMLInputElement && node.form
-    ? Array.from(node.form.elements).find(e => (e instanceof HTMLButtonElement || e instanceof HTMLInputElement) && e.type === "submit")
-    : undefined;
-  const risk = activates ? controlRisk(submitter ?? node) : null;
+  const form = enter && node instanceof HTMLInputElement && INPUT_TEXT.has(node.type) ? node.form : null;
+  const submitter = form ? defaultSubmitter(form) : undefined;
+  const risk = !activates ? null : form && !submitter ? implicitFormRisk(form) : controlRisk(submitter ?? node);
+  return {risk, submitter};
+}
+
+function inspect(node: Element, params: Record<string,unknown>) {
+  const {risk,submitter} = activation(node,params);
   const old = targets.get(node);
   if (old && old.url === location.href && old.risk === risk && old.submitter === submitter) {
     try { old.check(); return old; } catch { /* the node was repurposed */ }
@@ -52,5 +57,8 @@ export function checkReplayTarget(params: Record<string,unknown>, node: Element)
 }
 
 export function checkReplayPress(params: Record<string,unknown>) {
-  if (params.replayTargetId) checkReplayTarget(params, targetFor(params));
+  const node = targetFor(params);
+  if (checkReplayTarget(params, node)) return;
+  if (activation(node,params).risk === "payment")
+    throw new ProtocolError("ELEMENT_NOT_INTERACTABLE","Payment requires individual confirmation. Use browser_click on the payment button or ask the user to proceed directly.","never",{executed:false});
 }

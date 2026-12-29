@@ -733,13 +733,16 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
       const replayApproved = checkReplayTarget(p, el);
       const confirmed = p.userConfirmed as {kind?: unknown; ref?: unknown; risk?: unknown; url?: unknown; name?: unknown} | undefined;
-      if ((p.confirmHighRisk === true && !replayApproved) || confirmed?.kind === "highRiskClick") {
-        const risk = mode === "click" || mode === "double" ? isHighRiskClick(el) : null;
+      const risk = mode === "click" || mode === "double" ? controlRisk(el) : null;
+      if (risk === "payment" && mode === "double")
+        throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "Use one confirmed click for a payment.", "never", {executed:false});
+      const needsConfirmation = risk === "payment" || p.confirmHighRisk === true;
+      if ((needsConfirmation && !replayApproved) || confirmed?.kind === "highRiskClick") {
         const name = risk ? accessibleName(el) : "";
         if (confirmed?.kind === "highRiskClick") {
           // A client may accept much later. Revalidate even if the setting has since changed.
           if (mode !== "click" || !risk || confirmed.risk !== risk || confirmed.ref !== p.ref
-            || confirmed.url !== location.href || confirmed.name !== name || !p.confirmHighRisk)
+            || confirmed.url !== location.href || confirmed.name !== name || !needsConfirmation)
             throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The confirmed target or page changed. Inspect it again.", "never", { executed: false });
         } else if (risk) {
           const details: Record<string, unknown> = { highRisk: risk, executed: false };
