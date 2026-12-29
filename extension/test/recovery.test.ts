@@ -37,3 +37,21 @@ it("compares the rendered status past the preview limit without retaining full c
     await expect(reviewedTarget(2,refresh.mock.calls[0]![0])).resolves.toMatchObject({tabId:2});
   } finally {Reflect.deleteProperty(document.body,"innerText");}
 });
+
+it("ignores a standalone seconds clock at the start of the page but preserves scheduled times",async()=>{
+  const tab={id:2,windowId:1,url:location.href};
+  vi.stubGlobal("chrome",{tabs:{get:async()=>tab},scripting:{executeScript:async({func}:any)=>[{documentId:"doc",frameId:0,result:await func()}]}});
+  document.body.innerHTML="<main><time>11:03:00</time> 작업이 완료되었습니다.</main><p>배송 예정 <time>13:20:00</time></p>";
+  const times=document.querySelectorAll("time");
+  for(const el of [document.body,...document.querySelectorAll("main,p,time")]){
+    Object.defineProperty(el,"innerText",{get:()=>el.textContent,configurable:true});
+    vi.spyOn(el,"getClientRects").mockReturnValue([{width:80,height:20}] as unknown as DOMRectList);
+  }
+  try{
+    const before=await reviewPage(2);
+    times[0]!.textContent="11:03:01";
+    await expect(reviewedTarget(2,before)).resolves.toMatchObject({tabId:2});
+    times[1]!.textContent="13:21:00";
+    await expect(reviewedTarget(2,before)).rejects.toThrow(/바뀌/);
+  }finally{Reflect.deleteProperty(document.body,"innerText");vi.restoreAllMocks();document.body.replaceChildren();}
+});

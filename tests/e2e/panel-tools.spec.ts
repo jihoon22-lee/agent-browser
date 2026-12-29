@@ -315,7 +315,7 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     expect(prompts()).toHaveLength(0);
     await page.evaluate(()=>{
       document.title="(1) 주문 현황";
-      document.body.innerHTML='<span role="timer">03:15</span> 현재 시각 <time>11:17:10</time><p>주문 A-34 금액 5,000원</p>';
+      document.body.innerHTML='<main><time>11:17:10</time> <span role="timer">03:15</span><p>주문 A-34 금액 5,000원</p></main>';
     });
     await read.click();
     await expect(resume).toBeEnabled();

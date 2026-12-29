@@ -28,8 +28,16 @@ export async function reviewPage(chosen:number|null, previous?:PageReview, refre
     func:() => ({
       url: location.href,
       title: document.title,
-      timers: Array.from(document.querySelectorAll<HTMLElement>('[role="timer"]')).slice(0,8)
-        .filter(el=>el.getClientRects().length>0).map(el=>el.innerText.trim().slice(0,12)),
+      timers: Array.from(document.querySelectorAll<HTMLElement>('[role="timer"],time')).filter(el => {
+        if (!el.getClientRects().length) return false;
+        if (el.getAttribute("role") === "timer" || /^(?:현재\s*(?:시각|시간)|current time|clock)$/i.test(el.getAttribute("aria-label") ?? "")) return true;
+        // An unlabelled clock at the beginning of the page is distinct from
+        // a dated event, a scheduled time in a table or a delivery estimate.
+        const value = el.innerText.trim();
+        return el.matches(":is(body,header,main) > time:first-child:not([datetime],[aria-label])")
+          && /^([01]?\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value)
+          && document.body.innerText.trimStart().startsWith(value);
+      }).slice(0,8).map(el=>el.innerText.trim().slice(0,12)),
       excerpt: (document.body?.innerText ?? "").trim(),
     }),
   }).catch(() => { throw new Error(TARGET_UNAVAILABLE); });
