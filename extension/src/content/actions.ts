@@ -1,3 +1,4 @@
+import { reviewReplayTarget, checkReplayTarget, checkReplayPress } from "./replay-target";
 import { controlRisk, labelRisk } from "./action-risk";
 import { ariaChecked, ariaChoice, ariaLabel, ariaOptions, checkableRole, optionLabel, selectOption } from "./choices";
 import { highlight } from "./highlight";
@@ -681,6 +682,7 @@ async function dragOnto(el: Element, target: Element, p: P, signal: AbortSignal)
 
 async function executeAction(method: string, p: P, signal: AbortSignal): Promise<Record<string, unknown>> {
   switch (method) {
+    case "replayCheck": return reviewReplayTarget(p);
     case "link": {
       const el=resolveRef(String(p.ref));
       if (!(el instanceof HTMLAnchorElement) || !el.hasAttribute('href') || el.hasAttribute('download'))
@@ -728,8 +730,9 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const modeNote = mode === "click" ? {} : { mode };
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
+      const replayApproved = checkReplayTarget(p, el);
       const confirmed = p.userConfirmed as {kind?: unknown; ref?: unknown; risk?: unknown; url?: unknown; name?: unknown} | undefined;
-      if (p.confirmHighRisk === true || confirmed?.kind === "highRiskClick") {
+      if ((p.confirmHighRisk === true && !replayApproved) || confirmed?.kind === "highRiskClick") {
         const risk = mode === "click" || mode === "double" ? isHighRiskClick(el) : null;
         const name = risk ? accessibleName(el) : "";
         if (confirmed?.kind === "highRiskClick") {
@@ -1029,6 +1032,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       // A key on another element acts on what the typed field holds: its owed change goes first. A page
       // that is not focused gets no blur when this press moves focus.
       if (p.ref) commitTypedUnless(resolveRef(String(p.ref)));
+      checkReplayPress(p);
       if (p.trusted === true && (trustedFrame() || p.trustedFrames === true)) {
         // The same checks as a DOM key press run first: a real key must not reach another element.
         preparePress(p, assertInteractable);

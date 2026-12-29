@@ -489,7 +489,7 @@ pub(super) async fn run_protected(
             "플레이북 단계 또는 버전이 변경됐습니다. 실행 전 다시 확인하세요.",
         ));
     }
-    let planned = plan_replay_segment_with_policy(
+    let mut planned = plan_replay_segment_with_policy(
         &pb,
         &req.variables,
         req.resume_from_step,
@@ -576,11 +576,18 @@ pub(super) async fn run_protected(
     if let Some(claim) = claim {
         claim.bind(&op_id)?;
     }
+    // Resolve even the first statically blocked step. We need the real
+    // element (not just its name) for a single approval shared with Chrome.
+    let blocked = planned.blocked_at.take();
+    if let Some((idx, _, step)) = &blocked {
+        planned.batch_steps.push((*idx, step.clone(), Value::Null));
+    }
+    let mut approval_target = None;
     let mut remaining = planned.batch_steps.as_slice();
     let mut runtime_vars = planned.resolved_vars.clone();
     let mut screen_id = None;
     let mut stopped = None;
-    while !remaining.is_empty() || planned.blocked_at.is_some() {
+    while !remaining.is_empty() {
         state.ops.check_active(&op_id)?;
         let first = completed == req.resume_from_step;
         // Read-only steps can share a batch unless one needs runtime step-var substitution, optional skip,
@@ -594,7 +601,9 @@ pub(super) async fn run_protected(
                 !is_control_step(s) && matches!(s.tool.as_str(), "snapshot" | "extract" | "wait")
             })
             .count();
-        if req.unattended && (first || reads == 0) {
+        let (step_index, current, _) = &remaining[0];
+        let input = matches!(current.tool.as_str(), "click" | "press");
+        if (first || reads == 0) && (req.unattended || input || resume.is_some()) {
             let screen = match probe_live_hitl(state, tab_id, &pb.start_url).await {
                 Ok(s) => s,
                 Err(e) if first => return Err(e),
@@ -618,36 +627,18 @@ pub(super) async fn run_protected(
                 ));
             }
             screen_id = Some(screen.document_id);
-            if let Some(mut signal) = screen.blocker {
-                let payment = signal.reason == HandoffReason::Payment;
-                let approved = payment
-                    && first
-                    && resume.is_some_and(|h| h.reason == HandoffReason::Payment && h.approve_step);
-                if !approved {
-                    if first && resume.is_some() {
-                        return Err(invalid(signal.detail));
-                    }
-                    signal.approve_step = payment;
-                    stopped = Some(signal);
-                    break;
+            // A checkout can contain a perfectly ordinary read or "next"
+            // button. Payment is decided against the activated control below.
+            if let Some(signal) = screen
+                .blocker
+                .filter(|s| s.reason != HandoffReason::Payment)
+            {
+                if first && resume.is_some() {
+                    return Err(invalid(signal.detail));
                 }
+                stopped = Some(signal);
+                break;
             }
-        }
-        if remaining.is_empty() {
-            if let Some((idx, kind, step)) = &planned.blocked_at {
-                let target = step.find.as_deref().unwrap_or(&step.tool);
-                stopped = Some(Blocker {
-                    reason: if *kind == "payment" {
-                        HandoffReason::Payment
-                    } else {
-                        HandoffReason::UnapprovedWrite
-                    },
-                    title: format!("{}단계 확인 필요", idx + 1),
-                    detail: format!("‘{target}’ 동작 하나를 승인하면 해당 단계만 실행됩니다."),
-                    approve_step: true,
-                });
-            }
-            break;
         }
         let len = reads.clamp(1, BATCH_CHUNK);
         let (chunk, rest) = remaining.split_at(len);
@@ -655,7 +646,7 @@ pub(super) async fn run_protected(
         state.ops.check_active(&op_id)?;
         let mut step_values: Vec<Value> = Vec::with_capacity(chunk.len());
         for (_, pb_step, planned_val) in chunk {
-            if step_uses_runtime_var(pb_step) {
+            if planned_val.is_null() || step_uses_runtime_var(pb_step) {
                 step_values.push(step_to_batch_json(pb_step, &runtime_vars)?);
             } else {
                 step_values.push(planned_val.clone());
@@ -664,7 +655,7 @@ pub(super) async fn run_protected(
         let mut lookup_error = None;
         if let (Some((_, step, _)), Some(value)) = (chunk.first(), step_values.first_mut())
             && let Some(find) = value["find"].as_str()
-            && (step.role.is_some() || step.context.is_some() || screen_id.is_some())
+            && (input || step.role.is_some() || step.context.is_some() || screen_id.is_some())
         {
             match router::recorded_target(
                 state,
@@ -686,12 +677,71 @@ pub(super) async fn run_protected(
                 Err(error) => lookup_error = Some(*error),
             }
         }
+        let approved = first && resume.is_some_and(|h| h.approve_step);
+        if approved && lookup_error.is_some() {
+            return Err(invalid(
+                "승인한 대상을 찾을 수 없습니다. 작업 탭을 다시 확인하세요.",
+            ));
+        }
+        let mut step_caller = caller.clone();
+        let static_block = blocked
+            .as_ref()
+            .is_some_and(|(idx, _, _)| idx == step_index);
+        if lookup_error.is_none() && (input || static_block || approved) {
+            let mut payment = is_high_risk_step(current) == Some("payment");
+            let mut ask = static_block;
+            let mut target_id = None;
+            if input {
+                let target = router::replay_target(state, &op_id, &step_values[0]).await?;
+                let id = target["targetId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        invalid("작업 대상을 확인할 수 없습니다. 확장 프로그램을 새로고침하세요.")
+                    })?;
+                let live = target["risk"].as_str();
+                payment |= live == Some("payment");
+                let auto_write = pb.allow_unattended_write || req.allow_unattended_write;
+                ask |= target["confirmClick"] == true
+                    || (req.unattended && !auto_write && live.is_some());
+                target_id = Some(id.to_owned());
+                step_caller.replay_target = Some((id.to_owned(), approved));
+            }
+            if approved {
+                let prior = resume.expect("approval requires a handoff");
+                if prior.target_id != target_id
+                    || (payment && prior.reason != HandoffReason::Payment)
+                {
+                    return Err(invalid(
+                        "승인한 요소나 동작이 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
+                    ));
+                }
+            } else if payment || ask {
+                approval_target = target_id;
+                let target = current.find.as_deref().unwrap_or(&current.tool);
+                stopped = Some(Blocker {
+                    reason: if payment {
+                        HandoffReason::Payment
+                    } else {
+                        HandoffReason::UnapprovedWrite
+                    },
+                    title: format!(
+                        "{}단계 {} 확인 필요",
+                        step_index + 1,
+                        if payment { "결제·송금" } else { "실행" }
+                    ),
+                    detail: format!("‘{target}’ 동작 하나를 승인하면 해당 단계만 실행됩니다."),
+                    approve_step: true,
+                });
+                break;
+            }
+        }
         let batch_out = match lookup_error {
             Some(error) => error,
             None => {
                 router::call_tool_as(
                     state,
-                    &caller,
+                    &step_caller,
                     "browser_batch",
                     json!({"operationId": op_id, "steps": step_values}),
                 )
@@ -992,6 +1042,8 @@ pub(super) async fn run_protected(
             document_id: screen_id,
             browser_id: Some(op.client_id),
             approve_step: blocker.approve_step,
+            target_id: approval_target,
+            manual: !req.unattended,
             resuming: false,
         })?;
         audit_steps.push(AuditStep {

@@ -479,3 +479,18 @@ it("shows recorder and list errors and ignores refreshes after disconnect", asyn
   expect(badge).toHaveBeenLastCalledWith(0);
   expect(button("새로 고침")!.disabled).toBe(true);
 });
+
+it("keeps a rejected handoff explanation across the automatic list refresh", async () => {
+  reply.mockImplementation(async msg => {
+    if (msg.method === "handoff.list") return {handoffs:[{id:"hold",playbookId:"pb",resumeStep:0,title:"인계"}]};
+    if (msg.method === "handoff.resume") throw Error("문서가 변경됐습니다.");
+    return {};
+  });
+  await act(async () => root.render(hub(true)));
+  await tab("인박스");
+  await click("확인 완료 · 이어서 진행");
+  expect(host.textContent).toContain("문서가 변경됐습니다.");
+  for (const fn of listeners) fn({ kind: "bridge-event", event: "automation.event", data: {kind: "handoff.updated"} });
+  await flush();
+  expect(host.textContent).toContain("문서가 변경됐습니다.");
+});

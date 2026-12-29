@@ -139,6 +139,8 @@ pub struct Caller {
     pub may_confirm: bool,
     /// Set by serve: the user confirmed; the browser's marker goes back so it lifts only that check.
     pub confirmed: Option<Value>,
+    /// Sent only by the internal replay runner on a single inspected input.
+    pub(crate) replay_target: Option<(String, bool)>,
     /// Set by a batch for its steps: a snapshot step is the model's look at the page only once the
     /// batch delivers it, so the step itself does not lift the observation gate.
     pub defer_observation: bool,
@@ -1136,6 +1138,12 @@ async fn run_operation_tool(
     if matches!(name, "browser_dialog" | "browser_click") {
         confirm_params(caller, &mut params);
     }
+    if matches!(name, "browser_click" | "browser_press")
+        && let Some((target_id, approved)) = &caller.replay_target
+    {
+        params.insert("replayTargetId".into(), json!(target_id));
+        params.insert("replayApproved".into(), json!(approved));
+    }
     let class = tools::class_of(name, args);
     let method = operation_method(name, args);
     let mut resolved = resolved;
@@ -1332,6 +1340,41 @@ fn queue_operation_tool<'a>(
             timeout,
         })
     })
+}
+
+/// Inspect an actual element through the operation gate. Its identity never
+/// becomes an MCP argument, even when replay executes a one-step browser_batch.
+pub(crate) async fn replay_target(
+    state: &ServerState,
+    op_id: &str,
+    step: &Value,
+) -> Result<Value, RpcError> {
+    let params = ["ref", "mode", "key"]
+        .into_iter()
+        .filter_map(|k| step.get(k).map(|v| (k.to_string(), v.clone())))
+        .collect();
+    let cmd = queue_operation_tool(
+        state,
+        op_id,
+        "browser.replayCheck",
+        params,
+        CommandClass::Read,
+        FOLLOW_UP_TIMEOUT,
+    )?;
+    let origin = cmd.origin.clone();
+    let out = finish(
+        state,
+        "browser.replayCheck",
+        op_id,
+        CommandClass::Read,
+        &origin,
+        cmd.wait().await,
+        false,
+    );
+    match out.error {
+        Some(err) => Err(err),
+        None => Ok(out.data),
+    }
 }
 
 /// Turns the browser's reply into an outcome, re-checking the gate so a stopped operation's late result

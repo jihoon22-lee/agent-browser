@@ -17,7 +17,7 @@ import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol
 import { readSnapshot, type LastSnapshotCache } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
-const CONTENT = new Set(['browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
+const CONTENT = new Set(['browser.replayCheck', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
 /** How long a page's own WebMCP tool may run before its outcome is reported as unknown. */
 const PAGE_TOOL_MS = 20_000;
 /** How long a click or key press that changed nothing is watched for a script navigation. */
@@ -725,7 +725,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const baseParams = file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl }
                 : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS }
                 : p;
-            const clickParams = req.method === 'browser.click' && confirmHighRisk?.() ? { ...baseParams, confirmHighRisk: true } : baseParams;
+            const clickParams = (req.method === 'browser.click' || req.method === 'browser.replayCheck') && confirmHighRisk?.() ? { ...baseParams, confirmHighRisk: true } : baseParams;
             const result = await send(tabId, frame, req.method.slice('browser.'.length), clickParams, run);
             if(result?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;

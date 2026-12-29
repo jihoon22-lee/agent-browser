@@ -138,12 +138,12 @@ impl Claim {
         index: usize,
         playbook: &str,
         handoff: &str,
-    ) -> Result<Self, RpcError> {
+    ) -> Result<(Self, bool), RpcError> {
         let mut slot = handle.lock_or_recover();
         if slot.active.is_some() {
             return Err(busy());
         }
-        slot.update(|job| {
+        let allowed = slot.update(|job| {
             if job.status == "cancelled"
                 || job.playbook_id != playbook
                 || job.pending_handoff_id.as_deref() != Some(handoff)
@@ -155,16 +155,19 @@ impl Claim {
                 return Err(invalid("더 이상 이 행을 재개할 수 없습니다."));
             }
             job.rows[index].status = Status::Running;
-            Ok(((), vec![index]))
+            Ok((job.allow_unattended_write, vec![index]))
         })?;
         let generation = slot.read()?.revision;
         slot.active = Some(generation);
         drop(slot);
-        Ok(Self {
-            handle,
-            generation,
-            index,
-        })
+        Ok((
+            Self {
+                handle,
+                generation,
+                index,
+            },
+            allowed,
+        ))
     }
     pub fn finish_resume(&self, out: &Result<ReplayOutcome, RpcError>) -> Result<(), RpcError> {
         self.finish(out, &json!({"delta":true}), true).map(|_| ())
@@ -227,9 +230,10 @@ pub(super) fn control(state: &ServerState, id: &str, params: &Value) -> Result<V
             "pause" => job.status = "paused".into(),
             "cancel" => {
                 job.status = "cancelled".into();
+                job.pending_handoff_id = None;
                 job.active_operation_id = None;
                 for r in &mut job.rows {
-                    if r.status == Status::Running {
+                    if matches!(r.status, Status::Running | Status::PausedHandoff) {
                         r.status = Status::NeedsReview;
                         r.error = Some("중단됨. 이미 처리된 내용이 있는지 확인하세요.".into());
                         changed.push(r.index);

@@ -410,7 +410,19 @@ impl AutomationManager {
 
     // --- Inbox ---
     pub fn list_inbox(&self) -> Result<Vec<InboxItem>, RpcError> {
-        Ok(read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default())
+        let mut items = read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default();
+        // A resolved handoff remains in history, but no longer needs attention.
+        if items.iter().any(|i| !i.read && i.kind == "handoff") {
+            let pauses = self.list_handoffs()?;
+            for item in &mut items {
+                if item.kind == "handoff"
+                    && let Some(id) = &item.handoff_id
+                {
+                    item.read |= !pauses.iter().any(|h| h.id == *id && !h.resolved);
+                }
+            }
+        }
+        Ok(items)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1054,7 +1066,9 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_batch(id)? }))
+            let deleted = mgr.delete_batch(id)?;
+            handoff::retire_batch(state, id)?;
+            Ok(json!({ "deleted": deleted }))
         }
         "batch.control" => {
             ensure_selected_browser(state, client_id)?;
@@ -1063,6 +1077,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let reply = batch_runner::control(state, id, params)?;
             if params["action"] == "cancel" {
+                handoff::retire_batch(state, id)?;
                 state.broadcast_status();
             }
             Ok(reply)

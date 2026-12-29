@@ -223,6 +223,8 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             document_id: None,
             browser_id: None,
             approve_step: false,
+            target_id: None,
+            manual: false,
             resuming: false,
             created_at: 1000,
             resolved: false,
