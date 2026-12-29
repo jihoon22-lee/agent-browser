@@ -588,9 +588,15 @@ test("V2-14 renaming the live profile keeps its stream, session and in-flight re
   const streams = () => api.state.requests.filter(r => r.path === "/api/event").length;
   const previous = streams();
   expect(previous).toBeGreaterThan(0);
-  const active = () => panel.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest);
+  // Earlier tool fixtures can still hold requests in the same project. Chrome
+  // stores one lease as an object, multiple leases as an array.
+  const active = () => panel.evaluate(async sessionId => {
+    const {panelBrowserRequest} = await (globalThis as any).chrome.storage.local.get("panelBrowserRequest");
+    return [panelBrowserRequest ?? []].flat().filter(lease =>
+      lease.profileId === "v2-fixture" && lease.sessionId === sessionId);
+  }, id);
   const before = await active();
-  expect(before.sessionId).toBe(id);
+  expect(before).toEqual([expect.objectContaining({sessionId:id,requestId:expect.any(String)})]);
   await composer.fill("작성 중이던 다음 지시");
   await world.adminPage.reload();
   await world.adminPage.getByRole("button", { name:"편집", exact:true }).click();
