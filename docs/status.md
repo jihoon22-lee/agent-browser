@@ -2,9 +2,19 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.14.1 승인 절차와 오탐 개선 (2026-12-29)
+## v0.14.1 — 승인 절차와 오탐 개선, 게시 완료 (2026-12-29)
 
 [승인된 작업](plans/0141.md)은 `main` `7d6042c`와 v0.14.0 게시본을 기준으로 진행했다. 합성 페이지·응답, 별도 브라우저 프로필과 임시 설치 경로를 사용했다. 실제 계정, 결제, 외부 제출과 실모델 평가는 포함하지 않는다. 운영 설치와 전역 하네스 설정은 변경하지 않았다.
+
+### 게시 및 검증
+
+- [PR #111](https://github.com/jihoon22-lee/agent-browser/pull/111)의 [최종 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/52464477569)와 병합 후 [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/52466574626)에서 Linux·Windows 작업이 각각 13개 모두 통과했다. PR의 마지막 커밋 `df66e5f`와 병합 커밋 `084cc70`의 Git 트리가 같다. 한국 시각 2026-12-29 16:14:18에 병합 커밋에 연결된 주석 태그 [v0.14.1](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.14.1)을 최신 릴리스로 게시했다.
+- main CI의 `agent-browser-0.14.1-windows-x64.zip`(6,043,318B)과 `SHA256SUMS`(103B)를 게시했다. ZIP의 SHA-256은 `98dfda0a83401d3c6196c2f0ea3f2ad49a4468673f9c88b00dafb2bf8536b619`이고 체크섬 파일의 SHA-256은 `096c4e7b59bdf3e59eb2e1b750f6eba14e4c2cfd6d990dfcf42cf297631acc51`이다. GitHub CLI와 로그인하지 않은 공개 다운로드 링크로 각각 받은 두 파일이 CI 원본과 바이트 단위로 일치했고 GitHub의 해시와도 일치했다. 패키지 매니페스트 61개 파일과 로컬 빌드의 확장 37개 파일에서 불일치가 없었다. 제3자 고지는 191개 패키지다. 설치기와 Bridge에 Authenticode 서명은 없다.
+- 실제 Windows에서 PowerShell 5.1로 같은 ZIP을 풀고 파일별 체크섬과 Bridge 버전을 대조했다. 첫 업데이트 검사는 격리된 v0.14.0 설치를 준비하던 중 명령 실행 시간이 초과됐다. 같은 배포 파일로 다시 실행해 기존 설치 진단, 자동 시작 충돌, 페어링, 업데이트, 설치 ID와 타사 바로 가기 보존, 재시작·진단·제거를 모두 확인했다.
+- main CI에서 Linux Chromium 기본 403건과 다운로드 3건, Windows Chrome 기본 407건과 다운로드 3건·북마크 2건이 통과했다. Windows 설치 엔진 85건과 설치 마법사 37건도 통과했다.
+- 게시 ZIP의 Bridge와 확장으로 Windows Chrome의 주요 시나리오 25건을 다시 통과했다. 중복 재개·문서 교체·인증 후 재개·임시 탭 정리와 일반 클릭 승인을 각 100회 반복했으며 오동작은 없었다.
+- 게시 ZIP으로 실제 하네스의 요청 처리 중 이름 변경을 추가 검사했다. Windows의 OpenCode·Pi·OMP와 WSL의 OMP가 첫 시도에 통과했다. WSL의 Pi는 세 번째 시도에 통과했다. WSL의 OpenCode 2.6.7은 첫 네 번의 시작에 실패했고, 같은 해시의 Bridge를 짧은 시험 경로에 복사한 다섯 번째 시도에서 통과했다. 원래 경로에서 추가로 두 번 실행했을 때는 WSL 사전 검사에서 멈췄다. 이름 변경에 도달한 여섯 조합에서는 실행 인스턴스와 요청이 유지됐고 이어서 탭 읽기와 입력까지 완료했다.
+- 병합한 작업 브랜치를 로컬과 원격에서 삭제했다. Windows의 시험 전용 설치·프로필과 로컬 임시 패키지·시험 산출물을 정리했다. 이 PC의 운영 설치는 그대로 유지했다.
 
 ### 확인과 인계
 
@@ -29,6 +39,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - OMP 19.8.11과 실제 Bridge를 연결했을 때 모델에 개별 도구 이름이 보이지 않았다. 같은 합성 MCP 서버에서 도구를 하나와 14개로 바꿔 재현했다. [OMP의 기본 그룹화](https://github.com/can1357/oh-my-pi/blob/v19.8.11/docs/mcp-config.md#large-servers-as-namespaces)를 AgentBrowser의 임시 설정에서만 끄고 19.8.0과 19.8.11의 합성 모델 요청에서 `mcp__agentbrowser_browser_tabs`를 확인했다. 기존 승인 정책과 전역 설정은 그대로다.
 - Windows Chrome에서 `native-harness.config.ts`의 탭·이름 변경, 거절·승인·기록, 취소 후 늦은 승인 거절, 네 대화의 탭 소유권, 질문·권한 전달 10개 사례를 실행했다. Windows의 OpenCode 2.6.3, Pi 1.10.0, OMP 19.8.0에서 10건 모두 통과했다. 이름 변경 전후 대화 ID와 요청 ID, OpenCode 시험용 실행 기록의 실행 ID, Pi·OMP의 워커 인스턴스가 같았다.
 - Ubuntu의 OpenCode 2.6.7, Pi 1.11.0, OMP 19.8.11에서도 같은 10건을 통과했다. 최신 Bridge로 6건은 첫 실행에, 4건은 재실행에 통과했다. Windows에서 실행한 Bridge와 Chrome을 사용하고 하네스만 WSL에서 실행했다. OpenCode 2.6.3과 OMP 19.8.0의 탭 읽기·입력도 별도 확인했다. WSL의 Windows 실행 파일 호출, 버전 확인, 합성 서버 준비, OpenCode의 MCP 연결이 간헐적으로 실패했다. OpenCode의 새 세션 버튼이 활성화되기 전에 검사 제한 시간이 끝난 경우도 있었다. 합성 시험에서만 버튼 준비를 명시적으로 기다리고 실패한 사례를 격리해 다시 실행했다. Windows에서 Ubuntu 호출과 Ubuntu에서 같은 Windows Bridge의 버전 확인을 번갈아 총 12회 실행해 통과했다. 제품의 시간 제한과 호스트의 WSL 설정은 바꾸지 않았다.
+- WSL 연동은 실행마다 결과가 달랐다. 위 10건을 별도로 연속 실행했을 때 4건이 통과했고 6건은 실행 준비, 버전 검사, 하네스나 합성 서버와의 연결 중에 실패했다. 이때 Windows에서 Ubuntu의 `/bin/echo` 호출은 6회 중 5회, Ubuntu에서 Windows Bridge의 `--version` 호출은 6회 중 1회 성공했다. Windows `cmd.exe`와 v0.14.0·v0.14.1 Bridge를 번갈아 호출했을 때 세 명령 모두 4회 중 3회 성공했다. main 패키지로 추가 확인한 Ubuntu 호출은 6회 중 6회, Windows Bridge 버전 호출은 6회 중 4회 성공했다. 같은 게시용 실행 파일을 원래 시험 경로와 짧은 경로에서 번갈아 호출한 결과는 각각 6회 중 5회, 6회 중 4회 성공이었다. 두 경로 모두 연결 오류가 나타났고 원인은 확정하지 못했다.
 
 [PR #111](https://github.com/jihoon22-lee/agent-browser/pull/111)의 첫 실행에서 V2-14가 다른 대화에서 실행 중인 요청도 하나의 객체에 들어 있다고 가정해 실패했다. 해당 대화의 요청만 대조하도록 고친 뒤 [재검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/52454568399)에서 13개 작업을 통과했다. 패널 복구를 수정한 [중간 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/52460125152)도 13개 작업을 통과했다.
 
