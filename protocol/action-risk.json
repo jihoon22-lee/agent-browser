@@ -1,0 +1,26 @@
+{
+  "navigation": [
+    "게시판", "게시판 목록", "게시글", "게시글 보기", "게시글 목록", "게시물 보기", "삭제된 항목", "삭제 내역",
+    "승인 내역", "승인 이력", "승인 목록", "결제 내역", "결제 이력", "결제 목록", "결제 상세", "결제 정보",
+    "주문 내역", "주문 이력", "주문 목록", "주문 상세", "주문 정보", "주문 조회", "주문 상태",
+    "구매 이력", "구매 내역", "구매 목록", "구매 상세", "송금 내역", "이체 내역", "거래 상세",
+    "영수증", "영수증 열기", "다음 페이지", "이전 페이지",
+    "payment history", "payment details", "order history", "order details", "purchase history",
+    "purchase details", "transfer history", "deleted items", "approval history", "view post", "post list"
+  ],
+  "payment": [
+    "결제", "송금", "이체", "구매", "주문 확정", "주문하기", "주문 완료",
+    "pay", "checkout", "check out", "purchase", "buy", "place order", "complete order", "confirm order",
+    "confirm payment", "wire transfer", "transfer money", "send money"
+  ],
+  "delete": [
+    "삭제", "제거", "탈퇴", "해지", "폐기", "초기화", "비우기", "구독 취소", "주문 취소",
+    "delete", "remove", "destroy", "erase", "purge", "deactivate", "terminate", "revoke",
+    "unsubscribe", "close account", "clear all", "wipe", "drop"
+  ],
+  "submit": [
+    "제출", "승인", "발송", "전송", "확정", "게시", "주문", "등록 완료", "신청 완료",
+    "submit", "approve", "send", "confirm", "publish", "post", "transfer", "wire", "authorize",
+    "commit", "finalize", "apply now"
+  ]
+}

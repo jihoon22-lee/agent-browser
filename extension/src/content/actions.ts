@@ -1,3 +1,4 @@
+import { controlRisk, labelRisk } from "./action-risk";
 import { ariaChecked, ariaChoice, ariaLabel, ariaOptions, checkableRole, optionLabel, selectOption } from "./choices";
 import { highlight } from "./highlight";
 import { clipText } from "./text";
@@ -15,32 +16,10 @@ import { cancellationError, cancelCommands, checkCancelled, withCommandCancellat
 
 export function cancelUpTo(generation: number) { cancelCommands({ generation }); }
 
-const DELETE_RISK_RE = /(?:\b(?:delete|remove|destroy|erase|purge|deactivate|terminate|revoke|unsubscribe|close\s+account|clear\s+all|wipe|drop)\b|영구\s*삭제|삭제|제거|탈퇴|해지|폐기|초기화|비우기|구독\s*취소|주문\s*취소)/i;
-const SUBMIT_RISK_RE = /(?:\b(?:submit|pay(?:\s+now)?|purchase|buy(?:\s+now)?|place\s+order|check\s*out|confirm\s+order|complete\s+order|send|publish|post|transfer|wire|authorize|approve|commit|finalize|apply\s+now)\b|제출|결제|구매|주문|송금|이체|승인|확정|발송|전송|게시|등록\s*완료|신청\s*완료)/i;
-const SAFE_SUBMIT_RE = /^(?:search|find|filter|sort|next|prev(?:ious)?|back|cancel|close|ok|검색|조회|필터|정렬|다음|이전|취소|닫기)$/i;
-
-/** Classifies a clickable control as a high-risk delete or submit action for optional pre-confirmation. */
+/** The public click confirmation distinguishes deletes from all other submissions. */
 export function isHighRiskClick(el: Element): "delete" | "submit" | null {
-  if (el instanceof HTMLInputElement && !["submit", "button", "image"].includes(el.type)) return null;
-  const role = roleOf(el);
-  if (role === "textbox" || role === "searchbox" || role === "checkbox" || role === "radio" || role === "switch" || role === "combobox") return null;
-  const actionLike = el instanceof HTMLButtonElement || el instanceof HTMLAnchorElement
-    || (el instanceof HTMLInputElement && ["submit", "button", "image"].includes(el.type))
-    || role === "button" || role === "link" || role === "menuitem";
-  if (!actionLike) return null;
-  if (el.getAttribute("data-destructive") === "true" || el.getAttribute("data-danger") === "true") return "delete";
-  const label = (accessibleName(el) || el.getAttribute("value") || el.textContent || "").replace(/\s+/g, " ").trim();
-  if (label && DELETE_RISK_RE.test(label)) return "delete";
-  if (label && !SAFE_SUBMIT_RE.test(label) && SUBMIT_RISK_RE.test(label)) return "submit";
-  const formAction = (el.getAttribute("formaction") ?? "").toLowerCase();
-  if (formAction && /(?:delete|remove|destroy|revoke)/.test(formAction)) return "delete";
-  if (formAction && /(?:checkout|pay|order|submit|purchase)/.test(formAction)) return "submit";
-  if ((el instanceof HTMLInputElement && el.type === "submit")
-    || (el instanceof HTMLButtonElement && el.type === "submit" && el.form !== null)) {
-    if (label && SAFE_SUBMIT_RE.test(label)) return null;
-    if (!el.form?.querySelector('input[type="search"],[role="searchbox"]')) return "submit";
-  }
-  return null;
+  const risk = controlRisk(el);
+  return risk === "payment" ? "submit" : risk;
 }
 
 type P = Record<string, unknown> & CommandScope;
@@ -49,7 +28,7 @@ const SAFE_DISMISS_NAME_RE = /^(?:닫기|close|dismiss|×|✕|✖|x|나중에|�
 const SAFE_DISMISS_HINT_RE = /(?:^|[\s_-])(?:close|dismiss|cancel|modal-close|dialog-close|btn-close)(?:$|[\s_-])/i;
 
 function pickSuggestedDismiss(listed: Array<{ ref: string; role: string; name: string; hint?: string }>) {
-  const safe = listed.filter(item => !DELETE_RISK_RE.test(item.name) && !SUBMIT_RISK_RE.test(item.name));
+  const safe = listed.filter(item => !labelRisk(item.name));
   const byName = safe.find(item => item.name && SAFE_DISMISS_NAME_RE.test(item.name.trim()));
   if (byName) return byName;
   const byHint = safe.find(item => item.hint && SAFE_DISMISS_HINT_RE.test(item.hint));

@@ -104,3 +104,33 @@ describe("auto-handoff HITL detector", () => {
     ).toBeNull();
   });
 });
+
+describe("active authentication and payment screens", () => {
+  const detect = (html: string, path = "/help") => {
+    document.body.innerHTML = html;
+    return detectHitlBlocker(document, {currentUrl: "https://portal.example" + path, expectedUrl: "https://portal.example/"})?.reason;
+  };
+  it.each([
+    ["<p>인증번호가 오지 않는 경우</p>", "/faq"],
+    ["<a>2단계 인증 설정 방법</a><input type=search>", "/help"],
+    ["<p>인증번호</p><input hidden autocomplete=one-time-code>", "/faq"],
+    ["<p>인증번호</p><input disabled autocomplete=one-time-code>", "/faq"],
+    ["<p>인증번호</p><input readonly name=otp>", "/faq"],
+    ["<p>로그인 방법 안내</p>", "/login/help"],
+    ["<p>계정 안내</p>", "/faq?next=/login"],
+    ["<main data-sitekey=x>공지</main>", "/faq"],
+    ["<input name=hotpot>", "/restaurant"],
+    ["<button>다음 페이지</button>", "/payment/history"],
+    ["<button>영수증 열기</button>", "/checkout/orders"],
+    ["<a>거래 상세</a>", "/pay/receipts"],
+  ])("does not interrupt %s on %s", (html, path) => expect(detect(html,path)).toBeUndefined());
+  it.each([
+    ["<input name=otpCode>", "/verify","captcha_2fa"],
+    ["<label>인증번호<input inputmode=numeric></label>", "/verify","captcha_2fa"],
+    ["<form>Verification code<input maxlength=6></form>", "/verify","captcha_2fa"],
+    ["<div class=h-captcha data-sitekey=x></div>", "/verify","captcha_2fa"],
+    ["<form><input type=password></form>", "/home","login_redirect"],
+    ["<input type=email>", "/login?return=/dashboard","login_redirect"],
+    ["<main>결제 금액<button>결제하기</button></main>", "/checkout","payment"],
+  ])("still detects %s", (html,path,reason) => expect(detect(html,path)).toBe(reason));
+});

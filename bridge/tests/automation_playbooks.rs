@@ -298,3 +298,29 @@ fn replay_policy_secret_redaction_and_untrusted_skill_import() {
     assert_eq!(listed.len(), 1);
     assert!(listed[0].steps[0].thumbnail_data_url.is_none());
 }
+
+#[test]
+fn click_risk_matches_recording_and_active_controls() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/approval-cases.json")).unwrap();
+    for item in cases {
+        let step = PlaybookStep {
+            tool: "click".into(),
+            find: Some(item["label"].as_str().unwrap().into()),
+            ..Default::default()
+        };
+        let expected = match item["risk"].as_str() {
+            Some("payment") => Some("payment"),
+            Some(_) => Some("unapproved_write"),
+            None => None,
+        };
+        assert_eq!(is_high_risk_step(&step), expected, "{item}");
+    }
+    let explicit = PlaybookStep {
+        tool: "click".into(),
+        find: Some("승인 내역".into()),
+        high_risk: true,
+        ..Default::default()
+    };
+    assert_eq!(is_high_risk_step(&explicit), Some("unapproved_write"));
+}

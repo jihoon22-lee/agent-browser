@@ -246,61 +246,77 @@ pub fn substitute_text(template: &str, values: &BTreeMap<String, String>) -> (St
     (out, missing)
 }
 
-/// Classifies a step for unattended execution safety. Returns `Some("payment")` or `Some("unapproved_write")`.
+#[derive(Deserialize)]
+struct ActionWords {
+    navigation: Vec<String>,
+    payment: Vec<String>,
+    delete: Vec<String>,
+    submit: Vec<String>,
+}
+
+/// The DOM and replay classifiers use the same vocabulary. Only whole navigation
+/// labels are exempt. A suffix such as "삭제" changes the action.
+fn label_risk(label: &str) -> Option<&'static str> {
+    static WORDS: std::sync::LazyLock<ActionWords> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../protocol/action-risk.json"))
+            .expect("bundled action vocabulary")
+    });
+    let lower = label.to_ascii_lowercase();
+    let compact: String = lower.split_whitespace().collect();
+    if compact.is_empty() {
+        return None;
+    }
+    let base = compact
+        .strip_suffix("조회")
+        .or_else(|| compact.strip_suffix("보기"));
+    if WORDS.navigation.iter().any(|name| {
+        let value = name.replace(' ', "");
+        value == compact || base == Some(&value)
+    }) {
+        return None;
+    }
+    let english = format!(
+        " {} ",
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let matches = |words: &[String]| {
+        words.iter().any(|term| {
+            if term.is_ascii() {
+                english.contains(&format!(" {term} "))
+            } else {
+                compact.contains(&term.replace(' ', ""))
+            }
+        })
+    };
+    if matches(&WORDS.delete) {
+        Some("unapproved_write")
+    } else if matches(&WORDS.payment) {
+        Some("payment")
+    } else {
+        matches(&WORDS.submit).then_some("unapproved_write")
+    }
+}
+
 pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
     let tool = step.tool.trim().trim_start_matches("browser_");
-    let target = step.find.as_deref().unwrap_or("").to_ascii_lowercase();
-    let note = step.note.as_deref().unwrap_or("").to_ascii_lowercase();
-    let combined = format!("{target} {note}");
-
-    let is_payment = [
-        "결제",
-        "송금",
-        "이체",
-        "주문 확정",
-        "구매 확정",
-        "pay now",
-        "checkout",
-        "purchase",
-        "place order",
-        "wire transfer",
-    ]
-    .iter()
-    .any(|kw| combined.contains(kw));
-    if is_payment && matches!(tool, "click" | "press") {
-        return Some("payment");
-    }
-
-    if step.high_risk {
-        return Some("unapproved_write");
-    }
-
+    let mut write = step.high_risk;
     if matches!(tool, "click" | "press") {
-        let risky = [
-            "제출",
-            "삭제",
-            "제거",
-            "승인",
-            "발송",
-            "전송",
-            "확정",
-            "등록 완료",
-            "submit",
-            "delete",
-            "remove",
-            "approve",
-            "send",
-            "confirm",
-            "publish",
-            "transfer",
-        ]
-        .iter()
-        .any(|kw| combined.contains(kw));
-        if risky {
-            return Some("unapproved_write");
+        for label in [step.find.as_deref(), step.note.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            match label_risk(label) {
+                Some("payment") => return Some("payment"),
+                Some(_) => write = true,
+                None => {}
+            }
         }
     }
-    None
+    write.then_some("unapproved_write")
 }
 
 pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcError> {
