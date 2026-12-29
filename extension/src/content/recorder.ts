@@ -1,3 +1,4 @@
+import sensitiveFields from "../../../protocol/sensitive-fields.json";
 import { accessibleName, composedClosest, roleOf } from "./dom";
 import { classifyStepRisk } from "./hitl-detect";
 import { recordText } from "./record-context";
@@ -64,8 +65,14 @@ export type PlaybookDraft = {
   allowUnattendedWrite: boolean;
 };
 
-const SENSITIVE_RE =
-  /(?:password|passwd|pwd|secret|token|otp|pin|cvv|cvc|passcode|비밀번호|패스워드|인증번호|인증코드|보안코드)/i;
+/** Short names are identifier components, not letters inside shipping or grouping. */
+function sensitiveName(value: string | null) {
+  if (!value) return false;
+  const compact = value.toLowerCase().replace(/[\s_-]+/g, "");
+  if (sensitiveFields.phrases.some(phrase => compact.includes(phrase))) return true;
+  return value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase().split(/[^a-z]+/).some(part => sensitiveFields.tokens.includes(part));
+}
 
 function stripUrlQuery(raw: string): string {
   try {
@@ -122,10 +129,8 @@ export function isSensitiveField(el: Element): boolean {
     el.getAttribute("aria-label"),
     el.getAttribute("placeholder"),
     accessibleName(el, true),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return SENSITIVE_RE.test(attrs);
+  ];
+  return attrs.some(sensitiveName);
 }
 
 export function captureElementDescriptor(el: Element): ElementDescriptor {

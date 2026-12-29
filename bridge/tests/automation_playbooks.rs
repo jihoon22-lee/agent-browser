@@ -324,3 +324,50 @@ fn click_risk_matches_recording_and_active_controls() {
     };
     assert_eq!(is_high_risk_step(&explicit), Some("unapproved_write"));
 }
+
+#[test]
+fn field_boundaries_apply_to_defaults_replay_and_audit() {
+    use agent_browser_bridge::automation::{
+        audit::redact_params,
+        playbook::{is_sensitive_name, sanitize_playbook},
+        replay::plan_replay_segment,
+    };
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/field-sensitivity.json")).unwrap();
+    for (group, sensitive) in [("ordinary", false), ("protected", true)] {
+        for case in cases[group].as_array().unwrap() {
+            let label = case.as_str().unwrap();
+            assert_eq!(is_sensitive_name(label), sensitive, "{label}");
+            let step = PlaybookStep {
+                tool: "fill".into(),
+                find: Some(label.into()),
+                text: Some("{{field}}".into()),
+                ..Default::default()
+            };
+            let var = PlaybookVariable {
+                name: "field".into(),
+                label: label.into(),
+                default_value: "demo".into(),
+                required: true,
+                ..Default::default()
+            };
+            let pb = sanitize_playbook(
+                Playbook {
+                    variables: vec![var],
+                    steps: vec![step],
+                    ..sample_playbook()
+                },
+                5,
+            )
+            .unwrap();
+            assert_eq!(pb.variables[0].default_value.is_empty(), sensitive);
+            let plan = plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false);
+            assert_eq!(plan.is_err(), sensitive);
+            if !sensitive {
+                assert_eq!(plan.unwrap().batch_steps[0].2["text"], "demo");
+            }
+            let redacted = redact_params(&serde_json::json!({"find":label,"text":"demo"}));
+            assert_eq!(redacted["text"] == "[REDACTED]", sensitive);
+        }
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "tokens": ["pwd", "pin", "otp", "totp", "hotp", "cvv", "cvc"],
+  "phrases": [
+    "password", "passwd", "secret", "token", "passcode", "pincode", "otpcode",
+    "verificationcode", "onetimecode", "securitycode", "cardnumber", "cardno",
+    "ccnumber", "ccexp", "cccsc", "cardexpiry", "creditcard",
+    "비밀번호", "패스워드", "인증번호", "인증코드", "보안코드", "카드번호", "카드유효기간"
+  ]
+}

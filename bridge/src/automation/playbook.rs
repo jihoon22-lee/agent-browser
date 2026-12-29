@@ -194,27 +194,45 @@ pub fn matches_url_pattern(url: &str, pattern: &str) -> bool {
     glob_match(p.path, u.path)
 }
 
+#[derive(Deserialize)]
+struct SensitiveNames {
+    tokens: Vec<String>,
+    phrases: Vec<String>,
+}
+
+/// Same identifier boundaries as the recorder, including userPIN and OTPCode.
 pub fn is_sensitive_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "pwd",
-        "secret",
-        "token",
-        "otp",
-        "pin",
-        "cvv",
-        "cvc",
-        "passcode",
-        "비밀번호",
-        "패스워드",
-        "인증번호",
-        "인증코드",
-        "보안코드",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    static WORDS: std::sync::LazyLock<SensitiveNames> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../protocol/sensitive-fields.json"))
+            .expect("bundled field vocabulary")
+    });
+    let compact: String = name
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if WORDS.phrases.iter().any(|p| compact.contains(p)) {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    let mut part = String::new();
+    for (i, &c) in bytes.iter().enumerate() {
+        if !c.is_ascii_alphabetic()
+            || (i > 0
+                && c.is_ascii_uppercase()
+                && (bytes[i - 1].is_ascii_lowercase()
+                    || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase)))
+        {
+            if WORDS.tokens.contains(&part) {
+                return true;
+            }
+            part.clear();
+        }
+        if c.is_ascii_alphabetic() {
+            part.push(char::from(c.to_ascii_lowercase()));
+        }
+    }
+    WORDS.tokens.contains(&part)
 }
 
 /// Replaces `{{var}}` placeholders using `values`. Returns rendered text and any unresolved names.
