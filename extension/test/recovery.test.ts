@@ -19,3 +19,21 @@ it.each([
   if(allowed) await expect(checking).resolves.toEqual({tabId:2,windowId:1});
   else await expect(checking).rejects.toThrow(/바뀌/);
 });
+
+it("compares the rendered status past the preview limit without retaining full content",async()=>{
+  const {webcrypto}=await import("node:crypto");
+  vi.stubGlobal("crypto",webcrypto);
+  const tab={id:2,windowId:1,url:location.href};
+  Object.defineProperty(document.body,"innerText",{configurable:true,writable:true,value:"공지 ".repeat(150)+"배송 준비"});
+  vi.stubGlobal("chrome",{tabs:{get:async()=>tab},scripting:{executeScript:async({func}:any)=>[{documentId:"doc",frameId:0,result:await func()}]}});
+  try {
+    const first=await reviewPage(2);
+    expect(first.excerpt.length).toBeLessThanOrEqual(320);
+    expect(JSON.stringify(first)).not.toContain("배송 준비");
+    document.body.innerText="공지 ".repeat(150)+"배송 중";
+    const refresh=vi.fn();
+    await expect(reviewedTarget(2,first,refresh)).rejects.toThrow(/바뀌/);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await expect(reviewedTarget(2,refresh.mock.calls[0]![0])).resolves.toMatchObject({tabId:2});
+  } finally {Reflect.deleteProperty(document.body,"innerText");}
+});
