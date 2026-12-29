@@ -2,6 +2,16 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.14.1 승인 절차와 오탐 개선 (2026-12-29)
+
+[실행 계획](plans/0141.md)에 따라 `7d6042c`에서 작업했다. 합성 페이지, 독립 Chrome 프로필과 임시 설치 경로를 사용한다. 기존 운영 설치와 사용자의 전역 설정은 변경하지 않았다.
+
+- Linux Chromium 156.0.8078.4와 Windows Chrome 159.0.8154.113에서 확인 절차·인계·녹화·재개·프로필 사례를 실행했다. Windows Node 24.18.1이 MSVC x64 release Bridge를 실제 Windows 프로세스로 시작했다. 첫 Windows 대상 검사 25건이 통과했다.
+- Windows에서 중복 재개, 승인 후 문서 교체, OTP 처리 후 배치 재개, 빈 편집창 임시 탭 정리를 각각 100회 실행했다. 이중 제출·이전 문서 승인 적용·동일 배치의 일반 제출 재승인·잔여 임시 탭은 각각 0건이다. 일반 클릭 확인 U03에서도 승인 100회에 의도하지 않은 실행이 없었다.
+- OpenCode v2 합성 서버와 Pi·OMP 프로토콜 대역에서 요청 중 이름을 변경했다. OpenCode 이벤트 스트림을 다시 연결하지 않았고 Pi·OMP의 인스턴스와 요청 ID가 유지됐다. 요청은 모두 완료됐다.
+- 첫 Rust 회귀에서 같은 밀리초에 수정한 플레이북의 백업 순서가 뒤바뀌는 실패를 확인했다. 수정 버전으로 정렬하고 시계가 앞선 상황을 고정해 직전 3개 버전 유지와 순차 복구를 검증했다. WSL 설정 보존 검사는 첫 실행의 프로세스 시간 초과 후 재실행에서 통과했다. 실제 Ubuntu에서 OpenCode 2.6.7, Pi 1.11.0, OMP 19.8.11 실행 파일 검색과 명시적 버전 확인을 통과했다.
+- 전체 검사와 배포 결과는 완료 후 기록한다.
+
 ## v0.14.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-28)
 
 [PR #110](https://github.com/jihoon22-lee/agent-browser/pull/110)을 [main a9efad7](https://github.com/jihoon22-lee/agent-browser/commit/a9efad7033bf6a11474b04c6d213a09e99571302)에 스쿼시 병합했다. [PR CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/52184779170)와 [main CI](https://github.com/jihoon22-lee/agent-browser/actions/runs/52186772372) 모두 첫 시도에 Linux·Windows 13개 작업을 전량 통과했고, PR 검증 트리(`a2c7655`)와 병합 트리(`a9efad7`)가 0바이트 차이로 일치했다. 이 커밋에 주석 태그 `v0.14.0`을 붙여 한국 시각 2026-12-28 08:31:49(`2026-12-27T23:31:49Z`)에 [최신 릴리스](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.14.0)로 게시했다.

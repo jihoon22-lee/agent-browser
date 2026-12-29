@@ -5,6 +5,23 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.14.1 승인·녹화·재개 회귀
+
+합성 페이지와 격리된 프로필만 사용한다. `approval-usability.spec.ts`가 인계·배치·페이지 반복·빈 편집창·녹화 기본값과 인증을, `user-confirmation.spec.ts`가 일반 클릭과 동시 대화 알림을 검사한다. `panel-tools.spec.ts` T07은 실제 문서·금액·시각·타이머 변경을 대조한다. `stdio.spec.ts`와 `workbench-v2.spec.ts` V2-14는 합성 요청 도중 프로필을 편집하고 워커 인스턴스, 스트림 연결 수, 응답 완료를 확인한다.
+
+Linux에서는 빌드 후 `pnpm --filter agent-browser-e2e exec playwright test approval-usability.spec.ts user-confirmation.spec.ts panel-tools.spec.ts stdio.spec.ts workbench-v2.spec.ts`를 실행한다. Windows는 `bash scripts/test-windows.sh --prepare-only`로 준비한 격리 폴더의 `tests/e2e`에서 Windows Node로 실행한다.
+
+```powershell
+$env:AB_APPROVAL_SAMPLES = '100'
+$env:AB_GUARD_SAMPLES = '100'
+node .\windows-run.ts -- approval-usability.spec.ts user-confirmation.spec.ts panel-tools.spec.ts stdio.spec.ts workbench-v2.spec.ts -g 'A141|U0[1-5]|T07|T08|V2-14|flows through'
+$code = $LASTEXITCODE
+Remove-Item Env:AB_APPROVAL_SAMPLES, Env:AB_GUARD_SAMPLES
+if ($code -ne 0) { throw 'Approval regression failed' }
+```
+
+`AB_APPROVAL_SAMPLES`는 중복 재개·문서 교체·인증 뒤 배치 재개·자동 생성 탭 정리 횟수다. `AB_GUARD_SAMPLES`는 일반 클릭 승인 재사용 검사의 반복 횟수다. 기본은 각각 1회다. 브라우저와 버전, 횟수 및 각 시나리오의 성공 여부를 실행 로그에서 확인한다.
+
 ## v0.14.0 실무 웹앱 20과제 · 내구성 · Edge · 자가복구 검증
 
 - **실무 웹앱 20과제 (`tests/fixtures/site/workplace/`, `tests/agent/workplace-bench/`)**: 스티키 헤더 가림, 배너/모달 닫기, ProseMirror/리치 에디터, 한글 IME, 비동기 ARIA combobox, 날짜/시간 입력, 가상 스크롤 표, 열린 Shadow DOM, 동일 출처 iframe 결재, 스테일 ref 재조회, 안정화 대기, 다단계 페이지네이션을 포함하는 20개 합성 과제(`wp-01`~`wp-20`)를 `node tests/agent/run-suite.mjs --label wp-v0140 --tasks workplace --runs 3 --parallel 4`로 격리 실행합니다.
