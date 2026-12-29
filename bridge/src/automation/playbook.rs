@@ -3,7 +3,7 @@ use super::store::{invalid, truncate_utf8, validate_id};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_PLAYBOOK_STEPS: usize = 100;
 pub const MAX_PLAYBOOK_VARS: usize = 50;
@@ -322,7 +322,18 @@ fn label_risk(label: &str) -> Option<&'static str> {
 pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
     let tool = step.tool.trim().trim_start_matches("browser_");
     let mut write = step.high_risk;
-    if matches!(tool, "click" | "press") {
+    let focuses_field = matches!(
+        step.role.as_deref(),
+        Some("textbox" | "searchbox" | "checkbox" | "radio" | "switch" | "combobox")
+    );
+    let activates = match tool {
+        "click" => {
+            !focuses_field && matches!(step.mode.as_deref(), None | Some("click" | "double"))
+        }
+        "press" => matches!(step.key.as_deref(), None | Some("Enter" | "Space" | " ")),
+        _ => false,
+    };
+    if activates {
         for label in [step.find.as_deref(), step.note.as_deref()]
             .into_iter()
             .flatten()
@@ -335,6 +346,38 @@ pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
         }
     }
     write.then_some("unapproved_write")
+}
+
+/// A generic variable name can still be bound to a sensitive input. Apply
+/// the same rule to legacy data at read time and to newly saved playbooks.
+pub(super) fn sensitive_variables(pb: &Playbook) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = pb
+        .variables
+        .iter()
+        .filter(|v| v.sensitive || is_sensitive_name(&v.name) || is_sensitive_name(&v.label))
+        .map(|v| v.name.trim().to_owned())
+        .collect();
+    for step in &pb.steps {
+        if step.find.as_deref().is_some_and(is_sensitive_name) {
+            for text in [step.text.as_deref(), step.option.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                names.extend(substitute_text(text, &BTreeMap::new()).1);
+            }
+        }
+    }
+    names
+}
+
+pub(super) fn protect_defaults(pb: &mut Playbook) {
+    let sensitive = sensitive_variables(pb);
+    for var in &mut pb.variables {
+        if sensitive.contains(var.name.trim()) {
+            var.sensitive = true;
+            var.default_value.clear();
+        }
+    }
 }
 
 pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcError> {
@@ -364,6 +407,7 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             "플레이북은 최대 100단계와 50개 변수, URL 패턴 20개까지 지원합니다.",
         ));
     }
+    protect_defaults(&mut pb);
     let mut names = std::collections::HashSet::new();
     for var in &mut pb.variables {
         var.name = var.name.trim().to_string();
@@ -371,16 +415,8 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             return Err(invalid("변수 이름은 중복 없이 1~64바이트로 지정하세요."));
         }
         var.label = truncate_utf8(var.label.trim(), 120).to_string();
-        if is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
-            var.sensitive = true;
-        }
-        if var.sensitive {
-            // Never persist raw password/OTP defaults on disk.
-            var.default_value.clear();
-        } else {
-            if var.default_value.len() > 1000 {
-                return Err(invalid("변수 기본값이 1,000바이트를 초과합니다."));
-            }
+        if var.default_value.len() > 1000 {
+            return Err(invalid("변수 기본값이 1,000바이트를 초과합니다."));
         }
     }
 

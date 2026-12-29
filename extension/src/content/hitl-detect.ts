@@ -29,7 +29,10 @@ export function classifyStepRisk(step: {
   [key: string]: unknown;
 }): "payment" | "unapproved_write" | null {
   const tool = step.tool.trim().replace(/^browser_/, "");
-  if (tool === "click" || tool === "press") {
+  const focusesField = ["textbox","searchbox","checkbox","radio","switch","combobox"].includes(String(step.role));
+  const activates = (tool === "click" && !focusesField && (!step.mode || step.mode === "click" || step.mode === "double"))
+    || (tool === "press" && (!step.key || step.key === "Enter" || step.key === "Space" || step.key === " "));
+  if (activates) {
     const risks = [labelRisk(step.find ?? ""), labelRisk(step.note ?? "")];
     if (risks.includes("payment")) return "payment";
     if (risks.some(Boolean)) return "unapproved_write";
@@ -42,7 +45,7 @@ function isLoginUrl(url: string) {
   catch { return false; }
 }
 
-function isOtpField(input: HTMLInputElement): boolean {
+export function isOtpField(input: HTMLInputElement): boolean {
   if (!["text","tel","number","password"].includes(input.type)) return false;
   if (input.autocomplete.split(/\s+/).includes("one-time-code")) return true;
   const identity = (input.name + " " + input.id).replace(/([a-z])([A-Z])/g, "$1 $2");
@@ -51,7 +54,18 @@ function isOtpField(input: HTMLInputElement): boolean {
   // A one-digit grid often has only a common form label.
   const codeLike = input.inputMode === "numeric" || input.type === "number"
     || (input.maxLength > 0 && input.maxLength <= 8);
-  return codeLike && !!input.form && OTP_LABEL.test(input.form.innerText ?? input.form.textContent ?? "");
+  if (!codeLike || !input.form) return false;
+  // A form may also have a postcode field and an unrelated help paragraph.
+  // Use a field group's actual prompt, excluding hidden descendants and help text.
+  const group = input.closest("fieldset") ?? input.form;
+  const prompt = Array.from(group.childNodes).map(node => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+    if (node instanceof Element && node.matches("legend,h1,h2,h3,[role=heading]")
+      && !node.closest('[hidden],[aria-hidden="true"]') && isRendered(node,{checkLayout:false})) return node.textContent;
+    return "";
+  }).join(" ");
+  return OTP_LABEL.test(prompt) && (input.maxLength === 1 || !accessibleName(input,true));
+
 }
 
 /** Evaluate live controls. Help text and URL segments alone cannot identify a payment or OTP prompt. */
@@ -61,17 +75,26 @@ export function detectHitlBlocker(
 ): HitlSignal | null {
   const cache = createStyleCache();
   let challenge = false, password = false, payment = false;
+  const loginFields = new Set<HTMLFormElement>(), loginActions = new Set<HTMLFormElement>();
+  const checkLayout = doc.documentElement.getClientRects().length > 0;
   const redirect = isLoginUrl(opts.currentUrl) && !isLoginUrl(opts.expectedUrl ?? "");
   walkDeep(doc, el => {
     if (challenge || isDisabled(el)) return;
+    if (checkLayout && el.matches("input,button,iframe,[role=button]") && !isRendered(el,{checkLayout,cache})) return;
     if (el instanceof HTMLIFrameElement && CAPTCHA_IFRAME.test(el.src + " " + el.title)
       || el.matches(".g-recaptcha, .h-captcha, .cf-turnstile, altcha-widget, [data-sitekey][data-callback]")) {
       challenge = true;
     } else if (el instanceof HTMLInputElement && !el.readOnly && el.type !== "hidden") {
       if (isOtpField(el)) challenge = true;
       if (el.type === "password") password = true;
+      if (el.form && (el.autocomplete.split(/\s+/).includes("username") || el.type === "email"
+        || /^(?:user_?name|user_?id|email|login)$/i.test(el.name))) loginFields.add(el.form);
     }
-    if (el.matches("button,input[type=submit],input[type=button],[role=button]") && controlRisk(el) === "payment") payment = true;
+    if (el.matches("button,input[type=submit],input[type=button],[role=button]")) {
+      const form = el.closest("form");
+      if (form && /^(?:로그인|sign in|log in|login)$/i.test(accessibleName(el))) loginActions.add(form);
+      if (controlRisk(el) === "payment") payment = true;
+    }
   }, false, el => NON_VISIBLE_TAGS.has(el.tagName) || el.hasAttribute("hidden") ||
     el.getAttribute("aria-hidden") === "true" || !isRendered(el, {checkLayout: false, cache}));
 
@@ -79,7 +102,7 @@ export function detectHitlBlocker(
     reason: "captcha_2fa", title: "CAPTCHA 또는 2단계 인증 감지",
     detail: "Chrome 탭에서 직접 인증을 마친 뒤 [이어서 진행]을 누르세요.", blocking: true,
   };
-  if (password || redirect) return {
+  if (password || redirect || [...loginFields].some(form => loginActions.has(form))) return {
     reason: "login_redirect", title: "로그인 화면 감지",
     detail: "직접 로그인한 뒤 [이어서 진행]을 누르세요.", blocking: true,
   };

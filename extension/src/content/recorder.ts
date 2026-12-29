@@ -1,6 +1,7 @@
 import sensitiveFields from "../../../protocol/sensitive-fields.json";
 import { accessibleName, composedClosest, roleOf } from "./dom";
-import { classifyStepRisk } from "./hitl-detect";
+import { controlRisk } from "./action-risk";
+import { classifyStepRisk, isOtpField } from "./hitl-detect";
 import { recordText } from "./record-context";
 import { clipText } from "./text";
 
@@ -23,6 +24,7 @@ export type RecordedEvent = {
   checked?: boolean;
   key?: string;
   sensitive?: boolean;
+  highRisk?: boolean;
   fieldKey?: string;
   inIframe?: boolean;
 };
@@ -108,7 +110,7 @@ function slugVariable(raw: string, fallbackIdx: number): string {
 export function isSensitiveField(el: Element): boolean {
   if (el instanceof HTMLInputElement) {
     const type = (el.type || "").toLowerCase();
-    if (type === "password") return true;
+    if (type === "password" || isOtpField(el)) return true;
   }
   const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
   if (ac) {
@@ -188,6 +190,7 @@ export function createRecorderSession(initialUrl: string, onEvent?: (event: Reco
       push({
         at: Date.now(),
         kind: "click",
+        ...(controlRisk(el) ? { highRisk: true } : {}),
         url,
         role: desc.role,
         name: desc.name,
@@ -360,12 +363,13 @@ export function buildPlaybookDraftFromEvents(
         varName = `${baseName}_${suffix++}`;
       }
       usedVars.add(varName);
+      const sensitive = ev.sensitive === true || sensitiveName(ev.name ?? "") || sensitiveName(varName);
       variables.push({
         name: varName,
         label: ev.name || varName,
-        defaultValue: ev.sensitive ? "" : (ev.value ?? ""),
+        defaultValue: sensitive ? "" : (ev.value ?? ""),
         required: true,
-        sensitive: ev.sensitive === true,
+        sensitive,
       });
       steps.push({
         id: stepId,
@@ -393,7 +397,7 @@ export function buildPlaybookDraftFromEvents(
       continue;
     }
     if (ev.kind === "press") {
-      const risk = classifyStepRisk({ tool: "press", find: ev.name });
+      const risk = classifyStepRisk({ tool: "press", find: ev.name, key: ev.key, role: ev.role });
       steps.push({
         id: stepId,
         tool: "press",
@@ -420,7 +424,7 @@ export function buildPlaybookDraftFromEvents(
     }
     if (ev.kind === "click") {
       if (!ev.name) continue;
-      const risk = classifyStepRisk({ tool: "click", find: ev.name });
+      const risk = classifyStepRisk({ tool: "click", find: ev.name, role: ev.role, highRisk: ev.highRisk });
       steps.push({
         id: stepId,
         tool: "click",

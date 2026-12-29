@@ -371,3 +371,56 @@ fn field_boundaries_apply_to_defaults_replay_and_audit() {
         }
     }
 }
+
+#[test]
+fn nonactivating_controls_keep_only_explicit_warnings() {
+    for (tool, mode, key, role) in [
+        ("click", Some("hover"), None, None),
+        ("press", None, Some("Tab"), None),
+        ("click", None, None, Some("textbox")),
+    ] {
+        let mut step = PlaybookStep {
+            tool: tool.into(),
+            find: Some("결제하기".into()),
+            mode: mode.map(String::from),
+            key: key.map(String::from),
+            role: role.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(is_high_risk_step(&step), None);
+        step.high_risk = true;
+        assert_eq!(is_high_risk_step(&step), Some("unapproved_write"));
+    }
+}
+
+#[test]
+fn field_aliases_and_old_unmarked_defaults_cannot_save_or_replay_a_protected_value() {
+    use agent_browser_bridge::automation::{
+        playbook::sanitize_playbook, replay::plan_replay_segment,
+    };
+    let step = PlaybookStep {
+        tool: "fill".into(),
+        find: Some("인증번호".into()),
+        text: Some("{{answer}}".into()),
+        ..Default::default()
+    };
+    let var = PlaybookVariable {
+        name: "answer".into(),
+        label: "Code".into(),
+        default_value: "fixture".into(),
+        required: true,
+        ..Default::default()
+    };
+    let mut pb = Playbook {
+        steps: vec![step],
+        variables: vec![var],
+        ..sample_playbook()
+    };
+    let saved = sanitize_playbook(pb.clone(), 100).unwrap();
+    assert!(saved.variables[0].sensitive);
+    assert!(saved.variables[0].default_value.is_empty());
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+    pb.steps[0].find = Some("Code".into());
+    pb.variables[0].label = "otpCode".into();
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+}

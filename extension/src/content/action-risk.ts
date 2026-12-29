@@ -25,15 +25,17 @@ export function labelRisk(label: string): ActionRisk | null {
   return null;
 }
 
-function destinationRisk(url: string | null, submits: boolean): ActionRisk | null {
+function destinationRisk(url: string | null, writes: boolean, navigationLabel: boolean): ActionRisk | null {
   if (!url) return null;
   let path: string;
   try { path = new URL(url, document.baseURI).pathname; } catch { return null; }
   // The noun in a collection URL (such as /payment/history) isn't the action.
   const tail = path.replace(/\/+$/, "").split("/").at(-1)?.toLowerCase() ?? "";
   if (/^(?:delete|remove|destroy|revoke)$/.test(tail)) return "delete";
-  if (/^(?:pay|checkout|purchase|place-order|transfer)$/.test(tail) || /\/(?:order|payment)\/confirm$/i.test(path)) return "payment";
-  if (tail === "submit" || (submits && /^(?:order|payment)$/.test(tail))) return "submit";
+  if (/\/(?:order|payment)\/confirm\/?$/i.test(path) || tail === "place-order") return "payment";
+  if (tail === "submit") return "submit";
+  if (writes && /^(?:order|payment|pay|checkout|purchase|transfer)$/.test(tail)) return "payment";
+  if (!navigationLabel && /^(?:pay|purchase|transfer)$/.test(tail)) return "payment";
   return null;
 }
 
@@ -49,14 +51,15 @@ export function controlRisk(el: Element): ActionRisk | null {
   const label = normalize(accessibleName(el) || el.getAttribute("value") || el.textContent || "");
   const submits = (input && ["submit","image"].includes(el.type)) || (button && el.type === "submit" && !!el.form);
   const form = (input || button) && submits ? el.form : null;
+  const writes = submits && (el.getAttribute("formmethod") ?? form?.method ?? "get").toLowerCase() === "post";
   const destination = destinationRisk(link ? el.getAttribute("href")
-    : el.getAttribute("formaction") ?? form?.getAttribute("action") ?? null, submits);
+    : el.getAttribute("formaction") ?? form?.getAttribute("action") ?? null, writes, isNavigation(label));
   const risk = labelRisk(label);
   if (risk === "payment" || destination === "payment") return "payment";
   if (el.getAttribute("data-destructive") === "true" || el.getAttribute("data-danger") === "true"
     || destination === "delete") return "delete";
   if (risk || destination) return risk ?? destination;
   if (!submits || safeSubmit.test(label)) return null;
-  if (isNavigation(label) && (el.getAttribute("formmethod") ?? form?.method ?? "get").toLowerCase() === "get") return null;
+  if (isNavigation(label) && !writes) return null;
   return form?.querySelector('input[type="search"],[role="searchbox"]') ? null : "submit";
 }

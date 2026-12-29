@@ -103,13 +103,19 @@ impl AutomationManager {
     // --- Playbooks ---
     pub fn list_playbooks(&self) -> Result<Vec<Playbook>, RpcError> {
         let mut list: Vec<Playbook> = list_json_dir(&self.playbooks_dir(), MAX_STORE_ITEMS)?;
+        list.iter_mut().for_each(playbook::protect_defaults);
         list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         Ok(list)
     }
 
     pub fn get_playbook(&self, id: &str) -> Result<Option<Playbook>, RpcError> {
         let id = validate_id(id)?;
-        read_json(&self.playbooks_dir().join(format!("{id}.json")))
+        let mut saved: Option<Playbook> =
+            read_json(&self.playbooks_dir().join(format!("{id}.json")))?;
+        if let Some(pb) = &mut saved {
+            playbook::protect_defaults(pb);
+        }
+        Ok(saved)
     }
 
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {

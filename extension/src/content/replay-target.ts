@@ -37,7 +37,7 @@ function inspect(node: Element, params: Record<string,unknown>) {
 
 export function reviewReplayTarget(params: Record<string,unknown>) {
   const {id, risk} = inspect(targetFor(params), params);
-  return {targetId:id, risk, confirmClick:params.confirmHighRisk === true && !!risk};
+  return {targetId:id, risk, confirmClick:!params.key && params.confirmHighRisk === true && !!risk};
 }
 
 /** No token in public tool arguments grants permission. Only the Bridge sends

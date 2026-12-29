@@ -139,16 +139,13 @@ fn effective_variables(
         }
     }
     let mut resolved = BTreeMap::new();
-    let mut sensitive_vars = BTreeSet::new();
+    let mut sensitive_vars = super::playbook::sensitive_variables(pb);
     for var in &pb.variables {
-        if var.sensitive || is_sensitive_name(&var.name) || is_sensitive_name(&var.label) {
-            sensitive_vars.insert(var.name.clone());
-        }
         if let Some(val) = provided.get(&var.name)
             && !val.is_empty()
         {
             resolved.insert(var.name.clone(), val.clone());
-        } else if !var.sensitive && !var.default_value.is_empty() {
+        } else if !sensitive_vars.contains(&var.name) && !var.default_value.is_empty() {
             resolved.insert(var.name.clone(), var.default_value.clone());
         } else if var.required && (start_index == 0 || needed_in_remaining.contains(&var.name)) {
             return Err(invalid(format!(
