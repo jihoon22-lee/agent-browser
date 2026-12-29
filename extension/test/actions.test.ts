@@ -718,3 +718,13 @@ it("acknowledges an immediate text result early but keeps the full window for at
     expect((await pending).verified).toMatchObject({domChanged:true});
   } finally { vi.useRealTimers(); }
 });
+
+it("distinguishes blank rich editors from draft text, embeds and unknown editor content", async()=>{
+  for(const [markup,dirty] of [["",false],["<p><br></p>",false],["초안",true],["<img>",true],["<custom-editor></custom-editor>",true]] as const){
+    document.body.innerHTML='<div contenteditable="true">'+markup+'</div>';
+    Object.defineProperty(document.querySelector("div")!,"isContentEditable",{value:true});
+    const check=runAction("close-check",{});
+    if(dirty)await expect(check).rejects.toMatchObject({details:{unsavedInput:true}});
+    else await expect(check).resolves.toMatchObject({executed:false});
+  }
+});

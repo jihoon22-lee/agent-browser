@@ -573,6 +573,9 @@ pub(super) async fn run_protected(
         (op, new_tab, guard)
     };
 
+    // Only a tab this replay opened can be cleaned up, even after a handoff.
+    let close_on_done = req.close_tab_on_done
+        && (created_new_tab || resume.is_some_and(|h| h.close_tab_on_done && h.tab_id == tab_id));
     if let Some(claim) = claim {
         claim.bind(&op_id)?;
     }
@@ -1044,6 +1047,7 @@ pub(super) async fn run_protected(
             approve_step: blocker.approve_step,
             target_id: approval_target,
             manual: !req.unattended,
+            close_tab_on_done: close_on_done,
             resuming: false,
         })?;
         audit_steps.push(AuditStep {
@@ -1109,19 +1113,34 @@ pub(super) async fn run_protected(
         last_step.thumbnail_data_url = capture_audit_thumbnail(state, tab_id).await;
     }
 
-    // Close newly opened background tab on clean unattended completion when requested.
-    if req.close_tab_on_done && created_new_tab {
-        let _ = router::call_tool_as(
+    let mut summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
+    let mut remaining_tab = tab_id;
+    if close_on_done && let Some(tid) = tab_id {
+        let result = router::call_tool_as(
             state,
             &caller,
             "browser_tabs",
-            json!({"operationId": op_id, "action": "close"}),
+            json!({"operationId": op_id, "action": "close", "tabId":tid}),
         )
         .await;
+        if result.ok && result.verified["closed"] == true {
+            remaining_tab = None;
+        } else {
+            let reason = match result.error.as_ref().map(|e| e.code) {
+                Some(ErrorCode::ElementNotInteractable) => {
+                    "미저장 편집 내용 또는 검사할 수 없는 영역이 있습니다"
+                }
+                Some(ErrorCode::StaleElement | ErrorCode::FrameUnavailable) => {
+                    "문서가 바뀌었거나 검사할 수 없습니다"
+                }
+                Some(ErrorCode::Cancelled) => "닫기가 중단되었습니다",
+                _ => "탭이 닫혔는지 확인할 수 없습니다",
+            };
+            summary.push_str(&format!(" · 임시 탭 {tid} 확인 필요 — {reason}."));
+        }
     }
     op_guard.release_now();
 
-    let summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
     let (audit_id, alert) = save_run_audit(
         state,
         &pb,
@@ -1137,11 +1156,7 @@ pub(super) async fn run_protected(
         completed_steps: completed,
         total_steps,
         operation_id: None,
-        tab_id: if req.close_tab_on_done && created_new_tab {
-            None
-        } else {
-            tab_id
-        },
+        tab_id: remaining_tab,
         audit_id,
         handoff: None,
         self_heal: None,

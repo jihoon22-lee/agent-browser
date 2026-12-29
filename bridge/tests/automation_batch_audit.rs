@@ -225,6 +225,7 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             approve_step: false,
             target_id: None,
             manual: false,
+            close_tab_on_done: false,
             resuming: false,
             created_at: 1000,
             resolved: false,

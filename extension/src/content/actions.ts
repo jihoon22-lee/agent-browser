@@ -1,3 +1,4 @@
+import { editorMayHaveDraft } from "./editor-state";
 import { reviewReplayTarget, checkReplayTarget, checkReplayPress } from "./replay-target";
 import { controlRisk, labelRisk } from "./action-risk";
 import { ariaChecked, ariaChoice, ariaLabel, ariaOptions, checkableRole, optionLabel, selectOption } from "./choices";
@@ -715,7 +716,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
           if (index < 0 && el.size <= 1) index = options.findIndex(o => !o.disabled && !o.closest('optgroup[disabled]'));
           return el.selectedIndex !== index;
         }
-        return (el as HTMLElement).isContentEditable;
+        return editorMayHaveDraft(el as HTMLElement);
       });
       // Marked, so the background can tell edited input (the user may still confirm closing)
       // from a frame that could not be checked at all (never closed).

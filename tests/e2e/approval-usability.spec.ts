@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import { listenLocal } from "../fixtures/loopback.mjs";
 import { test, expect, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
 
@@ -172,4 +174,53 @@ test("A141 cancelling or deleting a paused batch retires the approval",async()=>
       expect(await hits(page)).toHaveLength(0);
     }
   } finally {await page.close();}
+});
+
+test("A141 close untouched temporary tabs and report a protected editor",async()=>{
+  const server=createServer((req,res)=>{
+    const markup = req.url==="/draft" ? '<div contenteditable="true">작성 중</div>' :
+      '<div hidden contenteditable="true"></div><div contenteditable="true"><p><br></p></div>';
+    res.writeHead(200,{"Content-Type":"text/html; charset=UTF-8"});
+    res.end('<!doctype html><title>공지</title><main>공지 목록</main>'+markup);
+  });
+  const port=await listenLocal(server);
+  try {
+    const url="http://127.0.0.1:"+port;
+    for(const id of ["empty","draft"]){
+      await admin("playbook.save",{playbook:{id,name:id,startUrl:url+"/"+id,steps:[{tool:"snapshot"}]}});
+      for(let i=0;i<(id==="empty"?samples:1);i++){
+        const out=await admin("playbook.run",{playbookId:id,unattended:true,closeTabOnDone:true});
+        expect(out.status).toBe("ok");
+        expect(JSON.stringify(out.extracted)).toContain("공지 목록");
+        const tabs=await world.adminPage.evaluate(async base=>{
+          const ext=(globalThis as any).chrome;
+          return (await ext.tabs.query({})).filter((tab:any)=>tab.url?.startsWith(base)).map((tab:any)=>tab.id);
+        },url+"/");
+        if(id==="empty"){
+          expect(tabs).toEqual([]);
+          expect(out.tabId).toBeUndefined();
+        }else{
+          expect(out.tabId).toBeTruthy();
+          expect(tabs).toEqual([out.tabId]);
+          expect(out.summary).toContain(String(out.tabId));
+          expect(out.summary).toMatch(/저장|편집/);
+        }
+      }
+    }
+  } finally { server.closeAllConnections();server.close(); }
+});
+
+test("A141 emptying a previously edited rich text field still protects the tab",async()=>{
+  const {page}=await scenario("edited","<div contenteditable='true'></div>",[{tool:"snapshot"}]);
+  const operationId=await world.attach(page);
+  try {
+    await page.locator("[contenteditable]").fill("초안");
+    await page.locator("[contenteditable]").fill("");
+    const close=await world.mcp.call("browser_tabs",{action:"close",operationId});
+    expect(close.ok).toBe(false);
+    expect(page.isClosed()).toBe(false);
+  } finally {
+    await world.mcp.call("browser_tabs",{action:"release",operationId});
+    await page.close();
+  }
 });

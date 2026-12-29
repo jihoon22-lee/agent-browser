@@ -2,12 +2,24 @@ import { isWeb } from "../background/tabs";
 import type { Issue } from "./browser-activity";
 import { resolveRequestTarget, TARGET_UNAVAILABLE, type RequestTarget } from "./request-target";
 
-export type PageReview = RequestTarget & { documentId:string; url:string; title:string; excerpt:string };
-export type Resume = { key: string; review: PageReview };
+export type PageReview = RequestTarget & { documentId:string; url:string; title:string; excerpt:string; timers?:string[] };
+export type Resume = { key: string; review: PageReview; refresh: (page: PageReview) => void };
 const CHANGED = "확인한 탭 또는 화면이 바뀌었습니다. 현재 화면을 다시 확인하세요.";
 
+// Ignore only badges and clearly identified clocks. A delivery time, amount,
+// record number or status in ordinary prose remains part of the comparison.
+const titleWithoutBadge = (title:string) => title.replace(/^\(\d{1,5}\+?\)\s*(?=\S)/, "");
+function stableExcerpt(page:PageReview) {
+  let text = page.excerpt;
+  for (const timer of page.timers ?? []) {
+    if (/^\d{1,3}:\d{2}(?::\d{2})?$/.test(timer) && text.split(timer).length === 2)
+      text = text.replace(timer, "<timer>");
+  }
+  return text.replace(/((?:현재\s*(?:시간|시각)|타이머|current time|timer)\s*[:：]?\s*)\d{1,3}:\d{2}(?::\d{2})?(?![\d:])/gi, "$1<clock>");
+}
+
 /** Only a deliberate preview reads a tab. Keep its text in the mounted card, never in the new prompt. */
-export async function reviewPage(chosen:number|null, previous?:PageReview):Promise<PageReview> {
+export async function reviewPage(chosen:number|null, previous?:PageReview, refresh?:(page:PageReview)=>void):Promise<PageReview> {
   const target = await resolveRequestTarget(chosen);
   if (!target) throw new Error(TARGET_UNAVAILABLE);
   if (previous && (target.tabId !== previous.tabId || target.windowId !== previous.windowId)) throw new Error(CHANGED);
@@ -16,18 +28,23 @@ export async function reviewPage(chosen:number|null, previous?:PageReview):Promi
     func:() => ({
       url: location.href,
       title: document.title.slice(0,120),
+      timers: Array.from(document.querySelectorAll<HTMLElement>('[role="timer"]')).slice(0,8)
+        .filter(el=>el.getClientRects().length>0).map(el=>el.innerText.trim().slice(0,12)),
       excerpt: (document.body?.innerText ?? "").trim().slice(0,320),
     }),
   }).catch(() => { throw new Error(TARGET_UNAVAILABLE); });
   if (frame?.frameId !== 0 || !frame.documentId || !frame.result || !isWeb(frame.result.url)) throw new Error(TARGET_UNAVAILABLE);
   const page = {...target,documentId:frame.documentId,...frame.result};
   if (previous && (page.documentId !== previous.documentId || page.url !== previous.url ||
-      page.title !== previous.title || page.excerpt !== previous.excerpt)) throw new Error(CHANGED);
+      titleWithoutBadge(page.title) !== titleWithoutBadge(previous.title) || stableExcerpt(page) !== stableExcerpt(previous))) {
+    refresh?.(page);
+    throw new Error(CHANGED);
+  }
   return page;
 }
 
-export async function reviewedTarget(chosen:number|null, previous:PageReview):Promise<RequestTarget> {
-  const {tabId,windowId} = await reviewPage(chosen,previous);
+export async function reviewedTarget(chosen:number|null, previous:PageReview, refresh?:(page:PageReview)=>void):Promise<RequestTarget> {
+  const {tabId,windowId} = await reviewPage(chosen,previous,refresh);
   return {tabId,windowId};
 }
 

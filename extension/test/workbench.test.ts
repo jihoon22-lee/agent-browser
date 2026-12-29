@@ -1481,3 +1481,14 @@ it("opens another running conversation and stops only a specific saved request",
   await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="열기"]')!.click());
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({method:"runtime.ensure",params:{profileId:"second"}}));
 });
+
+it("keeps the instruction and shows the new business content when a review goes stale",async()=>{
+  const {view,runtime}=await openRecovery();
+  view.result.excerpt="주문 A-20 결제 금액 2,500원";
+  await act(async()=>button("새 요청으로 이어가기").click());
+  expect(runtime.mock.calls.some(([m])=>m.kind==="request-prepare")).toBe(false);
+  expect(host.querySelector(".resume-preview")?.textContent).toContain("2,500원");
+  expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="이어갈 작업"]')?.value).toBe("주문 번호만 읽어줘");
+  await act(async()=>button("새 요청으로 이어가기").click());
+  expect(runtime.mock.calls.filter(([m])=>m.kind==="request-prepare")).toHaveLength(1);
+});

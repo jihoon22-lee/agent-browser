@@ -62,6 +62,8 @@ pub struct HandoffPause {
     #[serde(default)]
     pub manual: bool,
     #[serde(default)]
+    pub close_tab_on_done: bool,
+    #[serde(default)]
     pub resuming: bool,
     pub created_at: u64,
     #[serde(default)]
@@ -243,6 +245,7 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
                 .ok_or_else(|| invalid("Missing playbook"))?,
             tab_id: h.tab_id,
             unattended: !h.manual,
+            close_tab_on_done: h.close_tab_on_done,
             allow_write_once: h.approve_step,
             resume_from_step: h.resume_step.ok_or_else(|| invalid("Missing step"))?,
             batch_id: h.batch_id.clone(),
