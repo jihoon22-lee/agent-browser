@@ -47,7 +47,7 @@ export function RunningSessions({ leases, current, profiles, sessions, disabled,
       chrome.storage.onChanged?.removeListener(changed);
     };
   }, []);
-  if (!leases.some((lease) => !sameLeaseScope(lease, current))) return null;
+  if (!pending.$global && !leases.some((lease) => !sameLeaseScope(lease, current))) return null;
   async function act(lease: RequestLease, stop: boolean) {
     setWorking(lease.requestId);
     try {
@@ -68,6 +68,9 @@ export function RunningSessions({ leases, current, profiles, sessions, disabled,
       <h3>
         진행 중인 대화 <span>{leases.length}</span>
       </h3>
+      {pending.$global && <p role="status" className="notice" aria-label="공통 브라우저 확인">
+        대화를 구분할 수 없는 브라우저 확인 요청이 있습니다. OpenCode에서 요청을 확인하세요.
+      </p>}
       {leases.map((lease) => {
         const profile = profiles.find((p) => p.id === lease.profileId);
         const selected = sameLeaseScope(lease, current);

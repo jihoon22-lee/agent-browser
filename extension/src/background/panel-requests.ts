@@ -1,5 +1,5 @@
 import { visionEvidence } from './vision-evidence';
-import { isBrowserConfirmation } from '../sidepanel/confirmation-request';
+import { confirmationHere, confirmationOwner, pendingConfirmations, type PendingConfirmation } from '../sidepanel/confirmation-request';
 import { advancedAvailable } from '../agents/capabilities';
 import { OpenCodeApiError } from '../agents/errors';
 import { createAgentClient } from '../agents/factory';
@@ -256,15 +256,24 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
           try {
             const reasons: Record<string,"permission"|"question"> = {};
             const open = await leases();
+            let pending: Promise<PendingConfirmation[]> | undefined;
             const hints = await Promise.all(open.map(async saved=>{
               try {
                 const api = await client(saved);
                 if (!api) return;
                 const [questions,permissions] = await Promise.all([api.listPendingQuestions(),api.listPendingPermissions()]);
                 const mine=(items:Data[])=>Array.isArray(items)&&items.some(item=>item?.sessionID===saved.sessionId);
-                const global = Array.isArray(questions) && questions.some(q=>q?.sessionID==="global"&&isBrowserConfirmation(q));
-                if (mine(questions) || global) return "question" as const;
+                let ownsForm = false;
+                for (const form of Array.isArray(questions) ? questions : []) {
+                  if (!confirmationHere(form,saved.directory)) continue;
+                  pending ??= call("confirmation.pending",{}).then(pendingConfirmations).catch(()=>[]);
+                  const owner = confirmationOwner(form,saved,open,await pending,questions);
+                  if (!owner) reasons.$global = "question";
+                  else if (owner === saved.requestId) ownsForm = true;
+                }
+                if (mine(questions)) return "question" as const;
                 if (mine(permissions)) return "permission" as const;
+                if (ownsForm) return "question" as const;
               } catch { /* Another profile may still need an answer. */ }
             }));
             for (const [index,item] of open.entries()) {
@@ -272,7 +281,7 @@ export function panelRequests(call:Call,concurrent:()=>boolean|Promise<boolean>=
               if (reason) reasons[item.requestId]=reason;
             }
             publish?.(reasons);
-            const kind=hints.find(Boolean);
+            const kind=hints.find(Boolean) ?? reasons.$global;
             return kind?{waiting:true,kind}:{waiting:false};
           } catch { return {waiting:false}; }
         })().finally(()=>{ if(inflight===run)inflight=null; });

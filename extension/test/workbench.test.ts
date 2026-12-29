@@ -1472,10 +1472,12 @@ it("opens another running conversation and stops only a specific saved request",
   const changed=new Set<(changes:any,area:string)=>void>();
   (chrome.storage as any).onChanged={addListener:(fn:any)=>changed.add(fn),removeListener:(fn:any)=>changed.delete(fn)};
   await render();
-  await act(async()=>{for(const fn of changed)fn({panelRequestAttention:{newValue:{"held-by-second":"permission"}}},"session");});
+  await act(async()=>{for(const fn of changed)fn({panelRequestAttention:{newValue:{"held-by-second":"permission",$global:"question"}}},"session");});
   const running=host.querySelector<HTMLElement>('[aria-label="진행 중인 대화"]')!;
   expect(running?.textContent).toContain("둘째 환경");
   expect(running.textContent).toContain("권한 확인");
+  expect(running.querySelectorAll('[aria-label="공통 브라우저 확인"]')).toHaveLength(1);
+  expect(running.textContent).not.toContain("답변 대기");
   await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="중단"]')!.click());
   expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({kind:"request-cancel",scope:expect.objectContaining({requestId:other.requestId,profileId:"second",sessionId:other.sessionId})});
   await act(async()=>running.querySelector<HTMLButtonElement>('button[aria-label$="열기"]')!.click());

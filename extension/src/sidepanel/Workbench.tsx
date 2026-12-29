@@ -11,7 +11,7 @@ import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { AssistantTurnView } from "./TurnActivityGroup";
-import { awaitsConfirmation, confirmationHere } from "./confirmation-request";
+import { awaitsConfirmation, confirmationHere, confirmationOwner, pendingConfirmations, type PendingConfirmation } from "./confirmation-request";
 import { RenameField, SessionMenu, type SessionAction } from "./SessionActions";
 import { useTheme } from "../theme/themes";
 import { SavedPermissionsPanel, ThemeDrawerPanel, UsagePanel } from "./WorkbenchPanels";
@@ -1050,9 +1050,22 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return !Object.entries(wb.state.statuses).some(([id, status]) => id !== wb.sessionId && ["busy", "retry"].includes(status?.type));
   };
   const sessionError = wb.state.errors[wb.sessionId] ?? wb.state.errors.global;
-  // The Bridge's question about a browser action belongs to no conversation; it is asked where this project's
-  // request is live and the confirmable call is waiting.
-  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId || (requestHeld && confirmationHere(request, wb.directory) && awaitsConfirmation(messages, request))), permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
+  const globals = wb.state.questions.filter(q => confirmationHere(q, wb.directory));
+  const currentRequest = leaseOf(requests, scopeNow)?.requestId;
+  const query = currentRequest && globals.length ? JSON.stringify([currentRequest, globals.map(q => q.id), requests.map(r => r.requestId)]) : "";
+  const [correlation, setCorrelation] = useState<{query:string; pending:PendingConfirmation[]}>();
+  useEffect(() => {
+    if (!query) { setCorrelation(undefined); return; }
+    let active = true;
+    void bridgeRequest("confirmation.pending").then(pendingConfirmations).catch(() => []).then(pending => {
+      if (active) setCorrelation({query, pending});
+    });
+    return () => { active = false; };
+  }, [query]);
+  const questions = wb.state.questions.filter(request => request.sessionID === wb.sessionId ||
+    (currentRequest && correlation?.query === query && awaitsConfirmation(messages, request)
+      && confirmationOwner(request, scopeNow, requests, correlation.pending, globals) === currentRequest));
+  const permissions = wb.state.permissions.filter(request => request.sessionID === wb.sessionId);
   const canReview = activity.issue && wb.connected && model && !running && !stopping && !questions.length && !permissions.length;
   activeReview.current = canReview ? reviewKey : undefined;
   const sessionHandlers = useRef({ select: (_: Data) => {}, actions: (_: Data): SessionAction[] => [], rename: (_: Data, __: string) => {} });

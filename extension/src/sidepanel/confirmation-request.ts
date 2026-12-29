@@ -1,5 +1,6 @@
 import type { Data } from "./workbench-state";
 
+import type { RequestLease } from "./request-target";
 import { nestedToolCalls } from "./tool-names";
 
 /**
@@ -35,18 +36,43 @@ export function confirmationHere(request: Data, directory: string): boolean {
   return request?.sessionID === "global" && isBrowserConfirmation(request) && (typeof at !== "string" || place(at) === place(directory));
 }
 
+function requestedTool(form?: Data): string | undefined {
+  // OpenCode forwards the Bridge message, but drops the call and session IDs.
+  // Match the fixed question at the end, never a substring of a page-controlled name.
+  const message = String(form?.metadata?.message ?? "").trim();
+  return message.endsWith("이 클릭을 한 번 허용할까요?") ? "browser_click"
+    : message.endsWith("탭을 닫을까요?") ? "browser_tabs"
+    : message.endsWith("페이지를 나갈까요?") ? "browser_dialog" : undefined;
+}
+
+export type PendingConfirmation = { requestId: string; tool: string; message: string };
+
+export function pendingConfirmations(value: unknown): PendingConfirmation[] {
+  const list = (value as Data | undefined)?.pending;
+  return Array.isArray(list) ? list.filter(p => typeof p?.requestId === "string"
+    && typeof p.tool === "string" && typeof p.message === "string") : [];
+}
+
+/** Correlate only a unique live request. Identical questions can occur on the same site. */
+export function confirmationOwner(form: Data, scope: Pick<RequestLease, "profileId" | "directory">,
+    leases: RequestLease[], pending: PendingConfirmation[], questions: Data[]): string | undefined {
+  const tool = requestedTool(form);
+  if (!tool || !confirmationHere(form, scope.directory)) return;
+  const message = form.metadata.message;
+  if (questions.some(other => other.id !== form.id && confirmationHere(other, scope.directory)
+    && other.metadata.message === message)) return;
+  const ids = pending.filter(p => p.tool === tool && p.message === message && leases.some(l =>
+    l.requestId === p.requestId && l.profileId === scope.profileId && place(l.directory) === place(scope.directory)));
+  return ids.length === 1 ? ids[0]!.requestId : undefined;
+}
+
 /**
  * Whether this conversation has the kind of call the Bridge asks about still in flight: closing a tab,
  * accepting a dialog or clicking a button. The form itself names no conversation, so several running in one project are told apart
  * by whose call is waiting.
  */
 export function awaitsConfirmation(messages: Data[], form?: Data): boolean {
-  // OpenCode forwards the Bridge message, but drops the call and session IDs.
-  // Match the fixed question at the end, never a substring of a page-controlled name.
-  const message = String(form?.metadata?.message ?? "").trim();
-  const requested = message.endsWith("이 클릭을 한 번 허용할까요?") ? "browser_click"
-    : message.endsWith("탭을 닫을까요?") ? "browser_tabs"
-    : message.endsWith("페이지를 나갈까요?") ? "browser_dialog" : undefined;
+  const requested = requestedTool(form);
   const matches = (tool: string, input?: Data) => (!form || requested === tool) && asksFirst(tool, input);
   return messages.some(message => Array.isArray(message?.parts) && message.parts.some((part: Data) => {
     if (part?.type !== "tool" || !["pending", "running"].includes(part.state?.status)) return false;

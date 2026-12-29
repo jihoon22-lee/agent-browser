@@ -47,6 +47,9 @@ beforeEach(() => {
   vi.stubGlobal("chrome", {
     runtime: { id: "extension", openOptionsPage: vi.fn(), onMessage: { addListener: vi.fn(), removeListener: vi.fn() }, sendMessage: vi.fn(async (message: any) => {
       if (message.kind === "get-conn-status") return { state: "connected" };
+      if (message.method === "confirmation.pending") return {ok:true,result:{pending:pending.map(form => ({
+        requestId:lease.requestId, message:form.metadata.message, tool:form.id==="frm_click"?"browser_click":"browser_tabs",
+      }))}};
       if (message.method === "profile.list") return { ok: true, result: { profiles: [{ id: "v2", name: "v2 환경", kind: "external", directory: "/fixture" }], defaultProfileId: "v2" } };
       if (message.method === "runtime.ensure") return { ok: true, result: { profileId: "v2", state: "ready", baseUrl: "http://127.0.0.1:7788", directory: "/fixture", version: "2.5.1", apiVersion: "v2", capabilities: {} } };
       return { ok: true, result: { operation: null, browsers: [], timeline: [] } };
@@ -143,4 +146,22 @@ it("shows a high-risk click question only for a running click, never for a pendi
   await act(async () => button("거부")!.click());
   await settle();
   expect(posts).toContainEqual({path:"/api/session/global/form/frm_click/reply",body:{answer:{confirm:false}}});
+});
+
+it("does not duplicate the same pending close across two conversations running that tool",async()=>{
+  storage.panelBrowserRequest=[lease,{...lease,sessionId:"other",requestId:"req-2"}];
+  const send=chrome.runtime.sendMessage as ReturnType<typeof vi.fn>;
+  const original=send.getMockImplementation() as (message:any)=>Promise<any>;
+  let owner="req-2";
+  send.mockImplementation(async m=>m.method==="confirmation.pending"?{ok:true,result:{pending:[{requestId:owner,message:MESSAGE,tool:"browser_tabs"}]}}:original(m));
+  await render();
+  await closeInFlight();
+  pending=[browserForm()];
+  await emit("form.created",{form:browserForm()});
+  expect(card()).toBeNull();
+  await emit("form.replied",{id:"frm_browser",sessionID:"global",answer:{confirm:false}});
+  owner="req-1";
+  pending=[browserForm("frm_new")];
+  await emit("form.created",{form:browserForm("frm_new")});
+  expect(card()?.textContent).toContain(MESSAGE);
 });
