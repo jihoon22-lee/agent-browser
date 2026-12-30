@@ -3,7 +3,8 @@
   :root { --surface: #1e1e2e; --canvas: #181825; --raised: #313244; --text: #cdd6f4; --line: #45475a; --muted: #bac2de; --control-border: #9399b2; --accent: #89b4fa; --accent-on: #11111b; --danger: #f38ba8; --danger-on: #11111b; --warning: #fab387; --success: #a6e3a1; --focus: #cba6f7; --hover: #45475a; }
 }
 * { box-sizing: border-box; }
-body { margin: 0; }
+/* Chrome gives the body of every extension page its own font family and font-size: 75%. */
+body { margin: 0; font: inherit; }
 .options { max-width: 880px; margin: 28px auto; padding: 0 24px 48px; }
 .options-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
 .options-header > label { min-width: 170px; margin: 0; }

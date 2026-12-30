@@ -400,6 +400,42 @@ test("W15 short panels keep a usable message area and the Send button on screen"
   await info.attach("short-panel-layout", { path, contentType: "application/json" });
 });
 
+test("W22 body text keeps the product's size on every extension page, never Chrome's smaller extension default", async () => {
+  const id = await createSession(), now = Date.now();
+  api.saveMessage(id, { id: `msg_type_${id}`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: now, completed: now }, content: [{ type: "text", text: "합성 본문 글자 크기" }] });
+  api.emit("session.inbox.delivered", { sessionID: id }, id);
+  const size = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+  await expect(panel.getByText("합성 본문 글자 크기", { exact: true })).toBeVisible();
+  // Chrome styles the body of every extension page with font-size: 75%, which had shrunk messages to 9.75px.
+  expect(await size(panel, ".message .markdown p")).toBe(13);
+  const canvas = "src/canvas/index.html";
+  for (const [path, expected] of [[world.manifest.options_page, 14], [`${canvas}?mode=batch`, 13], [`${canvas}?mode=audit`, 13]] as const) {
+    const page = await world.context.newPage();
+    try {
+      await page.goto(`chrome-extension://${world.extensionId}/${path}`);
+      expect(await size(page, "body"), path).toBe(expected);
+    } finally { await page.close(); }
+  }
+});
+
+test("W23 hidden message actions leave no empty line in a narrow panel and still open on hover", async () => {
+  const id = await createSession();
+  api.saveMessage(id, { id: `msg_narrow_${id}`, type: "user", text: "좁은 패널 합성 요청", time: { created: Date.now() } });
+  api.emit("session.inbox.delivered", { sessionID: id }, id);
+  const message = panel.locator("article.message.user").first(), actions = message.locator(".message-actions");
+  await expect(message.getByText("좁은 패널 합성 요청", { exact: true })).toBeVisible();
+  for (const width of [320, 400]) {
+    await panel.setViewportSize({ width, height: 700 });
+    await panel.mouse.move(0, 0); await expect(actions).toHaveCSS("opacity", "0");
+    const gap = await message.evaluate(element => element.querySelector("header")!.nextElementSibling!.getBoundingClientRect().top - element.querySelector("header strong")!.getBoundingClientRect().bottom);
+    expect(gap, `${width}px gap between the name and the text`).toBeLessThan(16);
+    await message.hover(); await expect(actions).toHaveCSS("opacity", "1");
+    await expect(actions).toBeInViewport({ ratio: 1 });
+    await actions.getByRole("button", { name: "여기서 분기" }).click({ trial: true });
+    await actions.getByRole("button", { name: "이전으로 되돌리기" }).click({ trial: true });
+  }
+});
+
 test("W16 an empty conversation offers example requests that only fill the composer", async ({}, info) => {
   const id = await createSession(), before = api.state.requests.filter(request => request.path.endsWith("/prompt")).length;
   const example = panel.locator(".example-prompts").getByRole("button", { name: "지금 보는 페이지를 요약해줘", exact: true });
