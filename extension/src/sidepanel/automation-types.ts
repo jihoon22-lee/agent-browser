@@ -247,6 +247,19 @@ export function formatSelfHealPrompt(out: ReplayOutcome): string {
   return parts.join("\n");
 }
 
+export type SelfHealOffer = { prompt: string; context: SelfHealContext };
+
+/** What a failed replay offers: a prompt for the agent, and the failed step the chat needs to propose a playbook fix afterwards. */
+export function selfHealOffer(out: ReplayOutcome): SelfHealOffer | null {
+  return out.status === "needs_self_heal" && out.selfHeal?.prompt
+    ? { prompt: formatSelfHealPrompt(out), context: out.selfHeal } : null;
+}
+
+/** Leaves the failed step where the chat looks once the agent has finished. Call it whenever the user accepts an offer. */
+export function rememberSelfHeal(offer: SelfHealOffer): void {
+  void chrome.storage?.session?.set?.({ pendingSelfHeal: offer.context }).catch(() => {});
+}
+
 export async function callAutomationBridge<T = Record<string, unknown>>(
   method: string,
   params: Record<string, unknown> = {},

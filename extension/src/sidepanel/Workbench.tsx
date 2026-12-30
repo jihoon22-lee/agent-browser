@@ -9,6 +9,7 @@ import { useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, codeOf, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
+import { focusTab } from "./focus-tab";
 import { MessageCard, PermissionCard, QuestionCard, hasVisibleContent, messageText, permissionOrigin } from "./MessageCards";
 import { AssistantTurnView } from "./TurnActivityGroup";
 import { awaitsConfirmation, confirmationHere, confirmationOwner, pendingConfirmations, type PendingConfirmation } from "./confirmation-request";
@@ -1018,12 +1019,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     },
   };
   const onFork = useCallback((id: string) => messageHandlers.current.fork(id), []), onRevert = useCallback((id: string) => messageHandlers.current.revert(id), []), onOpenFile = useCallback((part: Data) => messageHandlers.current.open(part), []), onRetry = useCallback((text: string) => messageHandlers.current.retry(text), []), onA2uiAction = useCallback((action: A2uiActionEvent): A2uiActionResult => messageHandlers.current.a2uiAction(action), []), onSendPromptText = useCallback((text: string) => messageHandlers.current.sendPrompt(text), []), onDraftPromptText = useCallback((text: string) => messageHandlers.current.draftPrompt(text), []);
-  const focusTab = useCallback((tabId: number) => {
-    void chrome.tabs?.get?.(tabId).then(tab => {
-      if (tab.windowId !== undefined) void chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
-      return chrome.tabs.update(tabId, { active: true });
-    }).catch(() => {});
-  }, []);
   const turns = useMemo(() => {
     const result: Array<{ key: string; user: boolean; messages: UiMessage[]; retryText: string }> = [];
     let lastUserText = "";

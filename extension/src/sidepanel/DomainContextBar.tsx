@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   callAutomationBridge,
-  formatSelfHealPrompt,
   missingRequiredVariables,
+  rememberSelfHeal,
+  selfHealOffer,
   type Playbook,
   type ReplayOutcome,
+  type SelfHealOffer,
   type SiteNote,
 } from "./automation-types";
 
@@ -46,7 +48,7 @@ export function DomainContextBar({
   const [notesOpen, setNotesOpen] = useState(false);
   const [runningId, setRunningId] = useState("");
   const [savingNote, setSavingNote] = useState(false);
-  const [selfHealPrompt, setSelfHealPrompt] = useState("");
+  const [selfHeal, setSelfHeal] = useState<SelfHealOffer | null>(null);
   const [varPromptPb, setVarPromptPb] = useState<Playbook | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
 
@@ -75,7 +77,7 @@ export function DomainContextBar({
     setNotes([]);
     setVarValues({});
     onSiteContextChange?.("");
-    setSelfHealPrompt("");
+    setSelfHeal(null);
     setVarPromptPb(null);
     void refreshMatches();
     return () => { generation.current++; };
@@ -100,7 +102,7 @@ export function DomainContextBar({
     if (runningId) return;
     const request = generation.current;
     setRunningId(pb.id);
-    setSelfHealPrompt("");
+    setSelfHeal(null);
     try {
       const res = await callAutomationBridge<ReplayOutcome>("playbook.run", {
         playbookId: pb.id,
@@ -109,9 +111,7 @@ export function DomainContextBar({
         variables,
       });
       onNotice?.(res.summary);
-      if (request === generation.current && res.status === "needs_self_heal" && res.selfHeal?.prompt) {
-        setSelfHealPrompt(formatSelfHealPrompt(res));
-      }
+      if (request === generation.current) setSelfHeal(selfHealOffer(res));
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : String(err));
     } finally {
@@ -157,7 +157,7 @@ export function DomainContextBar({
     }
   };
 
-  if (!playbooks.length && !notes.length && !pendingSuggestion && !selfHealPrompt && !varPromptPb) {
+  if (!playbooks.length && !notes.length && !pendingSuggestion && !selfHeal && !varPromptPb) {
     return null;
   }
 
@@ -233,7 +233,7 @@ export function DomainContextBar({
         </div>
       )}
 
-      {selfHealPrompt && (
+      {selfHeal && (
         <div className="notice domain-inline-card" role="status">
           <p>고속 재실행이 UI 변경으로 중단되었습니다. 현재 스냅샷과 함께 AI 자가복구를 대화로 요청할 수 있습니다.</p>
           <div className="domain-card-actions">
@@ -241,13 +241,14 @@ export function DomainContextBar({
               type="button"
               className="primary"
               onClick={() => {
-                onSelfHealPrompt?.(selfHealPrompt);
-                setSelfHealPrompt("");
+                rememberSelfHeal(selfHeal);
+                onSelfHealPrompt?.(selfHeal.prompt);
+                setSelfHeal(null);
               }}
             >
               AI 자가복구 요청
             </button>
-            <button type="button" className="quiet" onClick={() => setSelfHealPrompt("")}>닫기</button>
+            <button type="button" className="quiet" onClick={() => setSelfHeal(null)}>닫기</button>
           </div>
         </div>
       )}

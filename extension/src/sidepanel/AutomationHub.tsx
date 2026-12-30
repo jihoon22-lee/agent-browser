@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { buildPlaybookDraftFromEvents, type PlaybookDraft, type RecordedEvent } from "../content/recorder";
 import {
   callAutomationBridge,
-  formatSelfHealPrompt,
   missingRequiredVariables,
   openAutomationCanvas,
+  rememberSelfHeal,
+  selfHealOffer,
   type AuditSummary,
   type BatchSummary,
   type HandoffPause,
@@ -13,8 +14,10 @@ import {
   type Playbook,
   type ReplayOutcome,
   type ScheduleJob,
+  type SelfHealOffer,
   type SiteNote,
 } from "./automation-types";
+import { focusTab } from "./focus-tab";
 import { RecorderReviewModal } from "./RecorderReviewModal";
 import { QaLoopPanel } from "./QaLoopPanel";
 
@@ -82,8 +85,7 @@ export function AutomationHub({
   const [recordedCount, setRecordedCount] = useState(0);
   const [reviewDraft, setReviewDraft] = useState<PlaybookDraft | null>(null);
   const [skillImportText, setSkillImportText] = useState("");
-  const [selfHealOffer, setSelfHealOffer] = useState("");
-  const [selfHealCtx, setSelfHealCtx] = useState<ReplayOutcome["selfHeal"] | null>(null);
+  const [selfHeal, setSelfHeal] = useState<SelfHealOffer | null>(null);
   const [varPromptPb, setVarPromptPb] = useState<Playbook | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
 
@@ -285,17 +287,14 @@ export function AutomationHub({
   const executePlaybook = async (pb: Playbook, variables: Record<string, string>) => {
     await runSafe(async () => {
       setNotice("");
-      setSelfHealOffer("");
+      setSelfHeal(null);
       const out = await callAutomationBridge<ReplayOutcome>("playbook.run", {
         playbookId: pb.id,
         unattended: false,
         variables,
       });
       setNotice(out.summary);
-      if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
-        setSelfHealOffer(formatSelfHealPrompt(out));
-        setSelfHealCtx(out.selfHeal);
-      }
+      setSelfHeal(selfHealOffer(out));
       await refresh();
     });
   };
@@ -412,17 +411,12 @@ export function AutomationHub({
 
   const focusAndResumeHandoff = async (h: HandoffPause) => {
     await runSafe(async () => {
-      setSelfHealOffer("");
-      setSelfHealCtx(null);
-      if (h.tabId) {
-        await chrome.tabs.update(h.tabId, { active: true }).catch(() => {});
-      }
+      setSelfHeal(null);
+      if (h.tabId) await focusTab(h.tabId);
       if (h.playbookId && h.resumeStep !== undefined) {
         const out = await callAutomationBridge<ReplayOutcome>("handoff.resume", { id: h.id });
         setNotice(out.summary);
-        if (out.status === "needs_self_heal" && out.selfHeal?.prompt) {
-          setSelfHealOffer(formatSelfHealPrompt(out));
-        }
+        setSelfHeal(selfHealOffer(out));
       } else {
         await callAutomationBridge("handoff.resolve", { id: h.id });
         setNotice("인계 확인 완료 처리했습니다.");
@@ -458,21 +452,18 @@ export function AutomationHub({
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
 
-      {selfHealOffer && (
+      {selfHeal && (
         <div className="notice">
           <p>고속 재실행이 실패했습니다. 현재 스냅샷과 함께 AI 자가복구를 실행할까요?</p>
           <div className="domain-card-actions">
             <button type="button" className="primary" onClick={() => {
-              if (selfHealCtx) {
-                void chrome.storage?.session?.set?.({ pendingSelfHeal: selfHealCtx }).catch(() => {});
-              }
-              onSendPromptToChat(selfHealOffer);
-              setSelfHealOffer("");
-              setSelfHealCtx(null);
+              rememberSelfHeal(selfHeal);
+              onSendPromptToChat(selfHeal.prompt);
+              setSelfHeal(null);
             }}>
               AI 자가복구 시작
             </button>
-            <button type="button" className="quiet" onClick={() => { setSelfHealOffer(""); setSelfHealCtx(null); }}>닫기</button>
+            <button type="button" className="quiet" onClick={() => setSelfHeal(null)}>닫기</button>
           </div>
         </div>
       )}
@@ -780,7 +771,7 @@ export function AutomationHub({
                   </div>
                   <div className="auto-row-actions">
                     {h.tabId && (
-                      <button type="button" onClick={() => void chrome.tabs.update(h.tabId!, { active: true }).catch(() => {})}>탭 보기</button>
+                      <button type="button" onClick={() => void focusTab(h.tabId!)}>탭 보기</button>
                     )}
                     <button type="button" className="primary" disabled={h.resuming} onClick={() => void focusAndResumeHandoff(h)}>
                       {h.resuming ? "처리 여부 확인 필요" : "확인 완료 · 이어서 진행"}

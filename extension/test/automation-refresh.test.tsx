@@ -335,6 +335,43 @@ it("opens only the chosen batch or audit and resumes a pending handoff once from
   expect(opened).toHaveBeenCalledTimes(5);
 });
 
+it("keeps the recovery context when a resumed handoff needs repair, as a direct run does", async () => {
+  reply.mockImplementation(async msg => {
+    switch (msg.method) {
+      case "playbook.list": return { playbooks: [routine] };
+      case "playbook.run": case "handoff.resume": return recovery;
+      case "handoff.list": return { handoffs: [{ id: "h", title: "인계", playbookId: "p", resumeStep: 0 }] };
+      default: return {};
+    }
+  });
+  await renderHub();
+  const saved = vi.fn(async () => {});
+  Object.assign(chrome, { storage: { session: { set: saved } } });
+  await click("고속 실행");
+  await click("AI 자가복구 시작");
+  expect(saved).toHaveBeenLastCalledWith({ pendingSelfHeal: recovery.selfHeal });
+  saved.mockClear();
+  await tab("인박스");
+  await click("확인 완료 · 이어서 진행");
+  await click("AI 자가복구 시작");
+  expect(saved).toHaveBeenLastCalledWith({ pendingSelfHeal: recovery.selfHeal });
+});
+
+it("brings a handoff tab forward even when it is in another Chrome window", async () => {
+  reply.mockImplementation(async msg => msg.method === "handoff.list" ? { handoffs: [{ id: "h", title: "인계", tabId: 17 }] } : {});
+  await renderHub();
+  const focused = vi.fn(async () => ({}));
+  Object.assign(chrome.tabs, { get: vi.fn(async () => ({ id: 17, windowId: 9 })) });
+  Object.assign(chrome, { windows: { update: focused } });
+  await tab("인박스");
+  await click("탭 보기");
+  expect(focused).toHaveBeenLastCalledWith(9, { focused: true });
+  expect(chrome.tabs.update).toHaveBeenLastCalledWith(17, { active: true });
+  focused.mockClear();
+  await click("확인 완료 · 이어서 진행");
+  expect(focused).toHaveBeenLastCalledWith(9, { focused: true });
+});
+
 it("refreshes approved notes and QA choices on entry and drops late list failures", async () => {
   let reject!: (e: unknown) => void;
   const old = new Promise((_, fail) => { reject = fail; });
@@ -387,8 +424,11 @@ it("limits actions to the active tab and asks before sending a recovery prompt o
   await click("실행");
   expect(params("playbook.run")).toMatchObject({ playbookId: "input", tabId: 17, variables: { field: "fixture" } });
   expect(recover).not.toHaveBeenCalled();
+  const saved = vi.fn(async () => {});
+  Object.assign(chrome, { storage: { session: { set: saved } } });
   await click("AI 자가복구 요청");
   expect(recover).toHaveBeenCalledOnce();
+  expect(saved).toHaveBeenCalledWith({ pendingSelfHeal: recovery.selfHeal });
   await click("▶ 정기 조회");
   await click("닫기");
   reply.mockRejectedValueOnce(new Error("대상 없음"));
