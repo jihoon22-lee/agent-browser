@@ -130,6 +130,8 @@ async function placeQuestions(list: Question[]): Promise<boolean> {
   askWindow = (await chrome.windows.create({ url: "src/ask/index.html", type: "popup", width: 440, height: 300, focused: true }))?.id;
   return askWindow !== undefined;
 }
+/** Commands that leave a page different from the one a question was asked about. */
+const ACTS = new Set(["browser.click", "browser.fill", "browser.select", "browser.press", "browser.pointer", "browser.upload", "browser.navigate", "browser.webmcp.call"]);
 const asking = questions(list => {
   refreshBadge();
   const placed = placing.then(() => placeQuestions(list));
@@ -160,7 +162,12 @@ const conn = new BridgeConnection({
   onRequest: (req) => {
     if (req.method === "browser.confirm") return asking.ask(req);
     if (req.method === "browser.cancel") asking.cancel(req.params);
-    return handleBridgeRequest(req);
+    const reply = handleBridgeRequest(req);
+    if (ACTS.has(req.method) && req.params.mode !== "hover") {
+      const changed = () => asking.changed(String(req.params.operationId));
+      void reply.then(changed, error => { if ((error?.details as { executed?: unknown } | undefined)?.executed !== false) changed(); });
+    }
+    return reply;
   },
   onDisconnect: () => { handleBridgeRequest.disconnect(); asking.disconnect(); },
   onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; for (const queued of pendingTabEvents.splice(0)) conn.sendEvent(queued.event, queued.data); void requests.resume().catch(() => {}); reportTools(); syncAllWatches(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },

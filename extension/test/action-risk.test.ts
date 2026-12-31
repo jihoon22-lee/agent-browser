@@ -36,8 +36,8 @@ it("lets a menu name pass only on a link that just opens a page",async()=>{
 
 it("treats a lookup name on a post form as a lookup, but not an entry form",async()=>{
   const {controlRisk}=await import("../src/content/action-risk");
-  document.body.innerHTML='<form method="post" action="/page.aspx"><button>결제 내역 조회</button><button>승인 대기 문서</button><button>게시글 등록</button><button>결제 수단 변경</button><button>로그인</button></form>';
-  expect([...document.querySelectorAll("button")].map(controlRisk)).toEqual([null,null,"submit","submit","submit"]);
+  document.body.innerHTML='<form method="post" action="/page.aspx"><button>결제 내역 조회</button><button>승인 대기 문서</button><button>게시글 등록</button><button>결제 수단 변경</button><button>로그인</button><button>구매 신청</button><button>구매 요청 조회</button></form><form><button>구매 신청</button></form><button>구매 신청</button>';
+  expect([...document.querySelectorAll("button")].map(controlRisk)).toEqual([null,null,"submit","submit","submit","submit",null,null,null]);
 });
 
 it("records actual destination and destructive evidence even for an ordinary label",async()=>{

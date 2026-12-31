@@ -25,7 +25,9 @@ function activation(node: Element, params: Record<string,unknown>) {
   const form = enter && node instanceof HTMLInputElement && INPUT_TEXT.has(node.type) ? node.form : null;
   const submitter = form ? defaultSubmitter(form) : undefined;
   const risk = !activates ? null : form && !submitter ? implicitFormRisk(form) : controlRisk(submitter ?? node);
-  return {risk, submitter, activates};
+  // Enter in a text box sends a search, a note or a login all the time: that is asked about only when it pays.
+  const level = form && risk === "submit" && params.confirmClicks === "all" ? "payment" : params.confirmClicks ?? "payment";
+  return {risk, submitter, activates, level};
 }
 
 function inspect(node: Element, params: Record<string,unknown>) {
@@ -43,10 +45,10 @@ function inspect(node: Element, params: Record<string,unknown>) {
 
 export function reviewReplayTarget(params: Record<string,unknown>) {
   const node = targetFor(params);
-  const {id, risk} = inspect(node, params);
+  const {id, risk} = inspect(node, params), {activates, level} = activation(node, params);
   // A playbook can name an element that only its script makes a button. Its name is all there is to go by.
-  const named = risk || !activation(node, params).activates || isControl(node) ? risk : labelRisk(accessibleName(node) || node.textContent || "");
-  return {targetId:id, risk:named, confirmClicks:pressLevel(params)};
+  const named = risk || !activates || isControl(node) ? risk : labelRisk(accessibleName(node) || node.textContent || "");
+  return {targetId:id, risk:named, confirmClicks:level};
 }
 
 /** No token in public tool arguments grants permission. Only the Bridge sends
@@ -60,15 +62,12 @@ export function checkReplayTarget(params: Record<string,unknown>, node: Element)
   return params.replayApproved === true;
 }
 
-/** Enter is asked about only when it pays: a search or a login box is submitted with it all the time. */
-const pressLevel = (params: Record<string,unknown>) => params.key && params.confirmClicks === "all" ? "payment" : params.confirmClicks ?? "payment";
-
 /** Asks once before a click or key press the user wants to confirm. Their answer comes back as
  * `userConfirmed` and counts only for this very element, unchanged, on this page. */
 export function confirmFirst(params: Record<string,unknown>, node: Element) {
   const confirmed = params.userConfirmed as Record<string, unknown> | undefined;
-  const {risk} = activation(node, params);
-  if (confirmed?.kind !== "highRiskClick" && !asksBefore(pressLevel(params), risk)) return;
+  const {risk, level} = activation(node, params);
+  if (confirmed?.kind !== "highRiskClick" && !asksBefore(level, risk)) return;
   const {id, submitter} = inspect(node, params);
   const facts = {kind:"highRiskClick", risk, name:risk ? accessibleName(submitter ?? node) : "", target:id, url:location.href,
     ...(params.key ? {key:keyOf(params).key} : params.mode === "double" ? {mode:"double"} : {})};

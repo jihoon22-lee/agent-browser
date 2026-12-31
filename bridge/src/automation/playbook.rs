@@ -96,6 +96,9 @@ pub struct Playbook {
     pub markdown: String,
     #[serde(default)]
     pub allow_unattended_write: bool,
+    /// 1 since 0.15. Before, `highRisk` was also set for a name that merely contained a listed word.
+    #[serde(default)]
+    pub risk_rules: u8,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -297,22 +300,18 @@ fn named_risk(step: &PlaybookStep) -> Option<&'static str> {
     risks.into_iter().flatten().next()
 }
 
-/// Marked by the recorder (a form's own button) or by whoever wrote the step, not derived from its name.
-fn is_marked(step: &PlaybookStep) -> bool {
-    let by_name = |label: &Option<String>| label.as_deref().is_some_and(marked_by_old_names);
-    step.high_risk && !(activates(step) && (by_name(&step.find) || by_name(&step.note)))
-}
-
-/// What the step's author said about it. This stays, whatever the page makes of its control.
+/// What the recorder (a form's own button) or the step's author said about it. This stays, whatever
+/// the page makes of its control. A name that says so itself is left to the page.
 pub(super) fn declared_risk(step: &PlaybookStep) -> Option<&'static str> {
     let note = step.note.as_deref().filter(|_| activates(step));
+    let marked = step.high_risk && named_risk(step).is_none();
     note.and_then(label_risk)
-        .or(is_marked(step).then_some("unapproved_write"))
+        .or(marked.then_some("unapproved_write"))
 }
 
 /// What is known without the page. During a run the live control decides (see `replay`).
 pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
-    named_risk(step).or(is_marked(step).then_some("unapproved_write"))
+    named_risk(step).or(step.high_risk.then_some("unapproved_write"))
 }
 
 /// A generic variable name can still be bound to a sensitive input. Apply
@@ -341,8 +340,13 @@ pub(super) fn sensitive_variables(pb: &Playbook) -> BTreeSet<String> {
 /// and which steps are marked high-risk.
 pub(super) fn apply_current_rules(pb: &mut Playbook) {
     for step in &mut pb.steps {
+        let by_name = |label: &Option<String>| label.as_deref().is_some_and(marked_by_old_names);
+        if pb.risk_rules == 0 && activates(step) && (by_name(&step.find) || by_name(&step.note)) {
+            step.high_risk = false;
+        }
         step.high_risk = is_high_risk_step(step).is_some();
     }
+    pb.risk_rules = 1;
     let sensitive = sensitive_variables(pb);
     for var in &mut pb.variables {
         if sensitive.contains(var.name.trim()) {
@@ -354,6 +358,8 @@ pub(super) fn apply_current_rules(pb: &mut Playbook) {
 
 pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcError> {
     pb.id = validate_id(&pb.id)?.to_string();
+    // What is being saved was read or written under today's rules: its marks are meant.
+    pb.risk_rules = 1;
     pb.name = truncate_utf8(pb.name.trim(), 160).to_string();
     if pb.name.is_empty() {
         return Err(invalid("playbook name is required"));
@@ -536,6 +542,7 @@ pub fn from_skill_markdown(md: &str) -> Result<Playbook, RpcError> {
             if let Ok(mut pb) = serde_json::from_str::<Playbook>(raw_json) {
                 // Imported skills must never silently enable unattended writes/payments.
                 pb.allow_unattended_write = false;
+                apply_current_rules(&mut pb);
                 return Ok(pb);
             }
         }
@@ -597,6 +604,7 @@ pub fn from_skill_markdown(md: &str) -> Result<Playbook, RpcError> {
         steps: Vec::new(),
         markdown: body.to_string(),
         allow_unattended_write: false,
+        risk_rules: 1,
         created_at: 0,
         updated_at: 0,
     })

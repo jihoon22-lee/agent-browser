@@ -88,11 +88,12 @@ describe("F5 high-risk click pre-confirmation", () => {
 
   it("asks once before a payment, by click, double-click or Enter, unless the user turned that off", async () => {
     document.body.innerHTML = `<form method="post" action="/checkout"><input name="amount" aria-label="금액"><button>결제하기</button></form>
-      <form><input name="q" aria-label="검색어"><button>검색</button></form>`;
+      <form><input name="q" aria-label="검색어"><button>검색</button></form>
+      <form method="post"><input aria-label="메모"><button>저장</button></form><button type="button">삭제</button>`;
     const paid: string[] = [];
     document.querySelector("button")!.addEventListener("click", () => { paid.push("click"); });
     for (const form of document.forms) form.addEventListener("submit", e => { e.preventDefault(); paid.push("submit"); });
-    const [pay, amount, query] = refs("결제하기", "금액", "검색어");
+    const [pay, amount, query, note, save, drop] = refs("결제하기", "금액", "검색어", "메모", "저장", "삭제");
     for (const [method, params] of [
       ["click", { ref: pay }], ["click", { ref: pay, mode: "double" }], ["press", { ref: amount, key: "Enter" }], ["press", { ref: pay, key: "Space" }],
     ] as Array<[string, Record<string, unknown>]>) {
@@ -106,8 +107,13 @@ describe("F5 high-risk click pre-confirmation", () => {
       expect(paid.length).toBeGreaterThan(0);
       paid.length = 0;
     }
-    // Enter submits searches all day; asking about it is not what "submits too" means.
-    expect((await runAction("press", { ref: query, key: "Enter", confirmClicks: "all" })).executed).toBe(true);
+    // Enter submits searches and notes all day; asking about it is not what "submits too" means.
+    for (const ref of [query, note]) expect((await runAction("press", { ref, key: "Enter", confirmClicks: "all" })).executed).toBe(true);
+    // A focused button does what it says, whether a key or a click presses it.
+    for (const [ref, risk] of [[save, "submit"], [drop, "delete"]]) {
+      expect((await refusal("press", { ref, key: "Enter", confirmClicks: "all" })).highRisk).toBe(risk);
+      expect((await runAction("press", { ref, key: "Enter" })).executed).toBe(true);
+    }
   });
 
   it("keeps the chosen range and reads the switch of earlier versions", async () => {

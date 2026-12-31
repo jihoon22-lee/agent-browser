@@ -112,6 +112,24 @@ describe("questions for clients that cannot ask their own user", () => {
     expect(await box.ask(ask("b"))).toEqual({ answer: "accepted" });
   });
 
+  it("lets go of a late answer once the page was acted on again", async () => {
+    const wait = async (id: string, params = {}) => { const call = box.ask(ask(id, { waitMs: 1_000, ...params })); await vi.advanceTimersByTimeAsync(1_000); await call; };
+    await wait("a");
+    box.answer(shown[0]!.id, true);
+    await wait("b", { key: "delete" });
+    await wait("c", { operationId: "other" });
+    const waiting = box.ask(ask("d", { key: "close" }));
+    await settle();
+    box.changed("op");
+    // The yes, and the question whose call had returned, were about the page as it was. A call that still waits blocks the others.
+    expect(shown.map(question => question.waiting)).toEqual([false, true]);
+    const again = box.ask(ask("e"));
+    await settle();
+    expect(shown).toHaveLength(3);
+    for (const question of shown) box.answer(question.id, false);
+    expect([await waiting, await again]).toEqual([{ answer: "declined" }, { answer: "declined" }]);
+  });
+
   it("asks separately for another button, tab or operation", async () => {
     for (const [id, params] of [["a", {}], ["b", { key: "delete" }], ["c", { tabId: 12 }], ["d", { operationId: "op-2" }]] as const) void box.ask(ask(id, params)).catch(() => {});
     await settle();

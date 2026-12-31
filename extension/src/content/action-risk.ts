@@ -4,6 +4,8 @@ import { accessibleName, roleOf } from "./dom";
 export type ActionRisk = "delete" | "payment" | "submit";
 const KINDS = ["delete", "payment", "submit"] as const;
 const safeSubmit = /^(?:search|find|filter|sort|next|prev(?:ious)?|back|cancel|close|ok|검색|조회|필터|정렬|다음|이전|취소|닫기)$/i;
+/** "구매 신청" opens a list as a menu, but the button of an entry form sends the request. */
+const REQUEST = /(?:요청|신청|의뢰|품의|requests?)$/i;
 const LETTER = "[\\p{Alphabetic}\\p{N}]";
 const isLetter = new RegExp(LETTER, "u");
 const letter = (text: string, at: number) => isLetter.test(text[at] ?? "");
@@ -131,6 +133,6 @@ export function controlRisk(el: Element): ActionRisk | null {
   if (el.getAttribute("data-destructive") === "true" || el.getAttribute("data-danger") === "true"
     || destination === "delete") return "delete";
   if (risk || destination) return risk ?? destination;
-  if (!submits || menu || safeSubmit.test(label.trim())) return null;
+  if (!submits || (menu && !(writes && REQUEST.test(label.trim()))) || safeSubmit.test(label.trim())) return null;
   return form?.querySelector('input[type="search"],[role="searchbox"]') ? null : "submit";
 }

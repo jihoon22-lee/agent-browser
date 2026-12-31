@@ -90,6 +90,12 @@ export function questions(show: (list: Question[]) => Promise<boolean>) {
         if (typeof requestId === "string" && entry.waiters.has(requestId)) { entry.waiters.get(requestId)!.stop(); left(entry, requestId); }
       }
     },
+    /** The operation acted on its page again. What was asked before, and a yes nobody took yet, were about the page as it was. */
+    changed(operationId: string) {
+      const over = [...entries.values()].filter(entry => entry.operationId === operationId && !entry.waiters.size);
+      over.forEach(remove);
+      if (over.some(entry => entry.accepted === undefined)) refresh();
+    },
     /** The Bridge is gone, and every call with it. */
     disconnect() {
       for (const entry of [...entries.values()])
