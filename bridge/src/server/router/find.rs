@@ -303,6 +303,21 @@ pub(crate) async fn on_page(state: &ServerState, op_id: &str, tool: &str, name: 
     })
 }
 
+/// Until v0.14 the name of a list inside its label went on with its choices, cut at 80 characters, and
+/// so do the steps recorded of it.
+fn formerly_named(element: &Value, wanted: &str) -> bool {
+    let bare = |text: &str| fold(text).replace(' ', "");
+    let name = bare(element["name"].as_str().unwrap_or_default());
+    let choices = element["options"].as_array().into_iter().flatten();
+    let left = choices
+        .filter_map(Value::as_str)
+        .fold(bare(wanted), |left, choice| {
+            left.replacen(&bare(choice), "", 1)
+        });
+    let cut = wanted.chars().count() >= 79;
+    !name.is_empty() && (left == name || (cut && left.starts_with(&name)))
+}
+
 /// Replay constraints are private to the extension. Never fall back to a
 /// different row (even a unique name) after the recorded row disappears.
 pub(crate) async fn recorded_target(
@@ -333,14 +348,26 @@ pub(crate) async fn recorded_target(
             )));
         }
         let wanted = fold(name);
-        listing.elements.retain(|e| {
+        let there = |e: &Value| {
             let row = fold(e["context"].as_str().unwrap_or_default());
-            fold(e["name"].as_str().unwrap_or_default()) == wanted
-                && role.as_ref().is_none_or(|v| e["role"] == v.as_str())
+            role.as_ref().is_none_or(|v| e["role"] == v.as_str())
                 && context.as_ref().is_none_or(|v| {
                     *v == row || (!row.is_empty() && *v == format!("{row} {wanted}"))
                 })
-        });
+        };
+        listing
+            .elements
+            .retain(|e| fold(e["name"].as_str().unwrap_or_default()) == wanted && there(e));
+        if listing.elements.is_empty() && role.as_deref() == Some("combobox") {
+            let all = read(state, op_id, tool, None, super::FOLLOW_UP_TIMEOUT).await?;
+            let mut lists = all
+                .elements
+                .iter()
+                .filter(|e| e["disabled"] != true && there(e) && formerly_named(e, &wanted));
+            if let (Some(list), None) = (lists.next(), lists.next()) {
+                return Ok(list["ref"].clone());
+            }
+        }
     }
     let candidate = pick(&listing, tool, name).map_err(reject)?;
     Ok(candidate["ref"].clone())
@@ -480,6 +507,33 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn a_list_recorded_with_its_choices_in_the_name_is_still_known() {
+        let list = |name: &str, options: Value| json!({"name": name, "role": "combobox", "options": options});
+        let year = list("연도 기준", json!(["2025", "2026"]));
+        assert!(formerly_named(&year, "연도 2025 2026 기준"));
+        assert!(formerly_named(&year, "연도 20252026 기준"));
+        // Another control, or a list that has changed since.
+        assert!(!formerly_named(&year, "연도 기준별 합계"));
+        assert!(!formerly_named(&year, "연도 2024 2025 기준"));
+        assert!(!formerly_named(
+            &json!({"name": "연도", "role": "textbox"}),
+            "연도 2025"
+        ));
+        assert!(!formerly_named(&list("", json!(["2025"])), "2025"));
+
+        let teams: Vec<String> = (0..20).map(|n| format!("총무 {n}팀")).collect();
+        let long: String = format!("부서 {}", teams.join(" "))
+            .chars()
+            .take(80)
+            .collect();
+        assert!(formerly_named(&list("부서", json!(teams)), &long));
+        assert!(!formerly_named(
+            &list("부서", json!(teams)),
+            "부서 총무 0팀 총무"
+        ));
     }
 
     #[test]

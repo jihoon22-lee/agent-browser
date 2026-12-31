@@ -225,6 +225,16 @@ function nestedLabel(el: Element): string {
   return "";
 }
 
+/** A label's own words. What a control inside it holds (its choices, its text) is not part of the name. */
+function labelText(label: Element): string {
+  if (!label.querySelector("select, textarea, datalist")) return clean(label.textContent);
+  const words = label.ownerDocument.createTreeWalker(label, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node =>
+    !(node instanceof Element) ? NodeFilter.FILTER_ACCEPT : node.matches("select, textarea, datalist") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP);
+  let text = "";
+  while (words.nextNode()) text += words.currentNode.nodeValue;
+  return clean(text);
+}
+
 export type NameCache = WeakMap<Node,Map<Element,string>>;
 export function accessibleName(el: Element, excludeEditableValue = false, maxLength = 80, labels?: NameCache): string {
   return clipText(nameOf(el, excludeEditableValue, new Set(), labels), maxLength);
@@ -253,14 +263,14 @@ function nameOf(el: Element, excludeEditableValue: boolean, visiting: Set<Elemen
         names=new Map();cache.set(root,names);
         for(const label of root.querySelectorAll('label')){
           const control=label.control;
-          if(control)names.set(control,clean((names.get(control)??'')+' '+label.textContent));
+          if(control)names.set(control,clean((names.get(control)??'')+' '+labelText(label)));
         }
       }
       const name=names.get(el);if(name)return name;
     }else{
       const labels = (el as HTMLInputElement).labels;
       if (labels && labels.length) {
-        const t = clean([...labels].map((l) => l.textContent).join(" "));
+        const t = clean([...labels].map(labelText).join(" "));
         if (t) return t;
       }
     }
