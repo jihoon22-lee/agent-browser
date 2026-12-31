@@ -168,7 +168,9 @@ test("H05 a page is checked for errors after a reload", async () => {
   const page = await world.context.newPage();
   await page.goto(`${base}/board`);
   await page.bringToFront();
+  const reloaded = page.waitForEvent("load");
   await panel.getByRole("button", { name: "화면 점검", exact: true }).evaluate((button: HTMLElement) => button.click());
+  await reloaded;
   await panel.bringToFront();
   await expect(panel.getByRole("region", { name: "화면 점검" }).getByRole("status")).toContainText("확인하지 못함", { timeout: 20_000 });
   await page.close();
