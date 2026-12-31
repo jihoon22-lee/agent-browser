@@ -1,4 +1,5 @@
 import type { MouseEvent } from "react";
+import "./compatibility.css";
 import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
