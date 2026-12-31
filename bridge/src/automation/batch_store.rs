@@ -379,6 +379,20 @@ impl BatchStore {
     pub fn list<T>(&self, f: impl Fn(&BatchJob) -> T) -> Result<Vec<T>, RpcError> {
         self.scan(|id, _| self.get(id, |job| (job.updated_at, f(job))))
     }
+    /// Jobs with rows a playbook could still run. One that cannot be read cannot run either.
+    pub fn unfinished(&self, playbook_id: &str) -> Result<Vec<String>, RpcError> {
+        self.scan(|id, _| {
+            let open = self.get(id, |job| {
+                let over = match job.status.as_str() {
+                    "cancelled" => true,
+                    "completed" => !job.rows.iter().any(|r| r.status == BatchRowStatus::Failed),
+                    _ => false,
+                };
+                job.playbook_id == playbook_id && !over
+            });
+            Ok(matches!(open, Ok(Some(true))).then(|| (0, id.to_owned())))
+        })
+    }
     pub fn summaries(&self) -> Result<Vec<Value>, RpcError> {
         self.scan(|id, path| {
             let key = cache_key(validate_id(id)?);

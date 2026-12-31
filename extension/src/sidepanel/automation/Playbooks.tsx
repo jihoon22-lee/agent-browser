@@ -43,10 +43,13 @@ function facts({ lists: { audits, handoffs, schedules, batches }, busy }: Hub, {
   ];
 }
 
+const unfinished = ({ status }: { status: string }) => !["completed", "cancelled"].includes(status);
+
 function PlaybookMenu({ hub, playbook: { id, name, variables, steps }, page }: { hub: Hub; playbook: Playbook; page?: boolean }) {
-  const count = (list?: Array<{ playbookId?: string }>) => list?.filter(job => job.playbookId === id).length ?? 0;
-  const plans = count(hub.lists.schedules), watching = count(hub.lists.watches), notice = watching && `페이지 감시 ${watching}개는 알림만 보냅니다.`;
-  const jobs = plans ? `예약 ${plans}개는 멈${notice ? `추고, ${notice}` : "춥니다."}` : notice;
+  const { schedules, watches, batches } = hub.lists, count = (list?: Array<{ playbookId?: string }>) => list?.filter(job => job.playbookId === id).length ?? 0;
+  const plans = count(schedules), tables = count(batches?.filter(unfinished)), watching = count(watches), notice = watching && `페이지 감시 ${watching}개는 알림만 보냅니다.`;
+  const stops = [plans && `예약 ${plans}개`, tables && `표 작업 ${tables}개`].filter(Boolean).join("와 ");
+  const jobs = stops ? `${stops}는 멈${notice ? `추고, ${notice}` : "춥니다."}` : notice;
   return <SessionMenu label={`${name} 메뉴`} actions={[
     ...(variables.length && steps.length ? [{ label: "값 바꿔서 실행", run: () => hub.open({ name: "run", id }) }] : []),
     ...(page ? [] : [{ label: "수정", run: () => hub.open({ name: "edit", id }) }]),
@@ -75,7 +78,7 @@ export function PlaybookPage({ hub, playbook }: { hub: Hub; playbook: Playbook }
   const task = prose ? { name, prompt: proseRequest(playbook) } : { name, playbookId: id };
   const runs = audits?.filter(run => run.playbookId === id).slice(0, 5);
   const plans = schedules?.filter(job => job.playbookId === id), watching = watches?.filter(watch => watch.playbookId === id);
-  const tables = batches?.filter(batch => batch.playbookId === id && !["completed", "cancelled"].includes(batch.status));
+  const tables = batches?.filter(batch => batch.playbookId === id && unfinished(batch));
   return <>
     <PageHead hub={hub} title={name} menu={<PlaybookMenu hub={hub} playbook={playbook} page />} />
     {playbook.description && <p className="hub-lead">{playbook.description}</p>}

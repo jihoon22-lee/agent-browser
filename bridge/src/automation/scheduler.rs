@@ -1145,9 +1145,9 @@ pub(super) fn retire_runs(state: &ServerState, kind: &str, id: &str) -> Result<(
     Ok(())
 }
 
-/// A playbook is gone. Its schedules would only fail from now on, so they stop; its watches go on telling
-/// the user, and a run that waits for an answer ends. Nothing keeps leave to write for another playbook
-/// that comes with the same id.
+/// Before a playbook is deleted. Its schedules and table jobs would only fail from now on, so they stop; its
+/// watches go on telling the user, and a run that waits for an answer ends. Nothing keeps leave to write for
+/// another playbook that comes with the same id.
 pub(super) fn release_playbook(state: &ServerState, id: &str) -> Result<(), RpcError> {
     let mgr = &state.automation;
     let mine = |playbook: &Option<String>| playbook.as_deref() == Some(id);
@@ -1155,6 +1155,9 @@ pub(super) fn release_playbook(state: &ServerState, id: &str) -> Result<(), RpcE
         if !pause.resolved && mine(&pause.playbook_id) {
             retire(state, &pause.id);
         }
+    }
+    for id in mgr.batches.unfinished(id)? {
+        super::control_batch(state, &id, &json!({"action": "cancel"}))?;
     }
     for job in mgr.list_schedules()? {
         if !mine(&job.playbook_id) {
@@ -1175,6 +1178,7 @@ pub(super) fn release_playbook(state: &ServerState, id: &str) -> Result<(), RpcE
         mgr.update_watch_if_exists(&watch.id, |watch| {
             watch.playbook_id = None;
             watch.variables.clear();
+            watch.prompt.clear();
             watch.allow_unattended_write = false;
             watch.updated_at = now_ms().max(watch.updated_at.saturating_add(1));
         })?;
@@ -1334,14 +1338,32 @@ mod tests {
                 "trigger": {"type": "every", "minutes": 60}});
             call("schedule.save", json!({ "schedule": job })).await;
             let watch = json!({"id": id, "name": id, "playbookId": id, "allowUnattendedWrite": true,
-                "variables": {"부서": "총무"}, "url": "https://app.example.test/"});
+                "variables": {"부서": "총무"}, "prompt": "결과를 정리해 줘",
+                "url": "https://app.example.test/"});
             call("watch.save", json!({ "watch": watch })).await;
+            let table = json!({"name": id, "playbookId": id, "allowUnattendedWrite": true,
+                "data": {"columns": ["부서"], "rows": [{"부서": "총무"}, {"부서": "인사"}]}});
+            call("batch.create", table).await;
             let pause = json!({"id": id, "reason": "unapproved_write", "title": id, "detail": "",
                 "playbookId": id, "resumeVariables": {"부서": "총무"}, "createdAt": 1});
             mgr.record_handoff(serde_json::from_value(pause).unwrap())
                 .unwrap();
         }
-        call("playbook.delete", json!({"id": "weekly"})).await;
+        // What ran it stops first, so nothing is left with the right to submit if the file stays.
+        let file = mgr.playbooks_dir().join("weekly.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let delete = json!({"id": "weekly"});
+        let failed = super::super::handle_rpc(&state, "playbook.delete", &delete, None).await;
+        assert!(failed.is_err());
+        assert!(!mgr.get_schedule("weekly").unwrap().unwrap().enabled);
+        std::fs::remove_dir(&file).unwrap();
+        call(
+            "playbook.save",
+            json!({ "playbook": {"id": "weekly", "name": "weekly", "steps": steps} }),
+        )
+        .await;
+        call("playbook.delete", delete).await;
 
         // Its schedule would fail every time, and a file imported later may bring the same id.
         let job = mgr.get_schedule("weekly").unwrap().unwrap();
@@ -1350,6 +1372,16 @@ mod tests {
         let watch = mgr.get_watch("weekly").unwrap().unwrap();
         assert!(watch.enabled && watch.playbook_id.is_none());
         assert!(watch.variables.is_empty() && !watch.allow_unattended_write);
+        // The follow-up was about what the playbook read, not about the page.
+        assert_eq!(watch.prompt, "");
+        let tables = call("batch.list", json!({"summary": true})).await;
+        let state_of = |name: &str| {
+            let tables = tables["batches"].as_array().unwrap();
+            let table = tables.iter().find(|table| table["name"] == name).unwrap();
+            table["status"].clone()
+        };
+        assert_eq!(state_of("weekly"), "cancelled");
+        assert_eq!(state_of("other"), "idle");
         let waiting: Vec<String> = mgr
             .list_handoffs()
             .unwrap()

@@ -618,6 +618,16 @@ pub(crate) fn emit_automation_event(state: &ServerState, data: Value) {
         .broadcast(&crate::rpc::Envelope::evt("automation.event", data).to_text());
 }
 
+fn control_batch(state: &ServerState, id: &str, params: &Value) -> Result<Value, RpcError> {
+    let reply = batch_runner::control(state, id, params)?;
+    if params["action"] == "cancel" {
+        handoff::retire_batch(state, id)?;
+        state.broadcast_status();
+    }
+    batch_changed(state, id);
+    Ok(reply)
+}
+
 fn batch_changed(state: &ServerState, id: &str) {
     emit_automation_event(state, json!({"kind": "batch.changed", "id": id}));
 }
@@ -734,9 +744,10 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
+            // What runs it stops first: if that or the deletion fails, the user can try again.
+            scheduler::release_playbook(state, validate_id(id)?)?;
             let deleted = mgr.delete_playbook(id)?;
             if deleted {
-                scheduler::release_playbook(state, id.trim())?;
                 emit_automation_event(state, json!({ "kind": "playbook.deleted", "id": id }));
             }
             Ok(json!({ "deleted": deleted }))
@@ -1187,13 +1198,7 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let reply = batch_runner::control(state, id, params)?;
-            if params["action"] == "cancel" {
-                handoff::retire_batch(state, id)?;
-                state.broadcast_status();
-            }
-            batch_changed(state, id);
-            Ok(reply)
+            control_batch(state, id, params)
         }
         "batch.runNext" => {
             ensure_selected_browser(state, client_id)?;
