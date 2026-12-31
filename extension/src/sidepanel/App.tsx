@@ -175,7 +175,7 @@ export function App() {
     <div id="view-automation" className="view-scroll" role="tabpanel" aria-labelledby="tab-automation" hidden={view !== "automation"}>
       {automationSeen.current && <Suspense fallback={null}>
         <LazyAutomationHub connected={connected} visible={view === "automation"} unread={attention.unread} request={hubRequest}
-          onSendPromptToChat={text => toChat({ text, send: true })} onDraftToChat={text => toChat({ text })} onOpenSession={sessionId => toChat({ sessionId })} />
+          onSendPromptToChat={text => toChat({ text, send: true })} onDraftToChat={text => toChat({ text })} onOpenSession={(sessionId, profileId) => toChat({ sessionId, profileId })} />
       </Suspense>}
     </div>
     <div id="view-browser" className="browser-view view-scroll" role="tabpanel" aria-labelledby="tab-browser" hidden={view !== "browser"}>

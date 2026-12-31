@@ -74,7 +74,9 @@ export function ModelPicker({ models, modelKey, variant, agent, agents, native, 
         {variants.length > 0 && <><span aria-hidden="true">추론</span><select aria-label="모델 variant·추론 옵션" value={variant} onChange={event => onChoose({ variant: event.target.value })}><option value="">기본</option>{variants.map(name => <option key={name} value={name}>{effortName(name)}</option>)}</select></>}
         {(!native || agents.length > 0) && <><span aria-hidden="true">{native ? "모드" : "에이전트"}</span><select aria-label={native ? "OMP 모드" : "에이전트"} value={agent} onChange={event => onChoose({ agent: event.target.value })}>{!native && <option value="">기본 에이전트</option>}{choices.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select></>}
       </div>
-      {searching && <div className="model-search"><input aria-label="모델 검색" placeholder="모델 이름으로 찾기" value={search} onChange={event => setSearch(event.target.value)} /><button type="button" disabled={!modelKey} onClick={star}>{starred ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button></div>}
+      {searching && <div className="model-search"><input aria-label="모델 검색" placeholder="모델 이름으로 찾기" value={search} onChange={event => setSearch(event.target.value)}
+        // The picker is part of the message's form, which Enter would send.
+        onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} /><button type="button" disabled={!modelKey} onClick={star}>{starred ? "즐겨찾기 해제" : "즐겨찾기 추가"}</button></div>}
       <p className="composer-capability">{capability}</p>
     </div>
   </div>;

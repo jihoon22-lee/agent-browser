@@ -59,6 +59,21 @@ it("shows one group at a time and opens the one a link names", async () => {
   expect(shown()).toEqual(["연결"]);
 });
 
+it("leaves the cursor where the user types while a new environment is filled in", async () => {
+  sent.mockImplementation(async (message: { kind: string; method?: string }) => message.kind === "get-conn-status" ? { state: "connected" }
+    : { ok: true, result: message.method === "profile.list" ? { profiles: [{ id: "work", name: "업무 PC", harness: "opencode", kind: "windows", directory: "C:\\Work", envKeys: [] }], defaultProfileId: "work" } : {} });
+  await render();
+  const input = (label: string) => [...host.querySelectorAll("label")].find(el => el.textContent?.startsWith(label))!.querySelector("input")!;
+  await press(named("button", "프로필 추가"));
+  expect(document.activeElement).toBe(input("이름"));
+  const id = input("ID");
+  id.focus();
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(id, "h"); id.dispatchEvent(new Event("input", { bubbles: true })); await settle(); });
+  expect([id.value, document.activeElement]).toEqual(["h", id]);
+  await press(named("button", "편집"));
+  expect([input("이름").value, document.activeElement]).toEqual(["업무 PC", input("이름")]);
+});
+
 it("turns precise input on and off as one switch", async () => {
   await render();
   expect(toggle("정밀 조작").checked).toBe(false);

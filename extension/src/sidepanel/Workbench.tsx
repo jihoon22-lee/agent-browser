@@ -1,4 +1,4 @@
-import { LocalPromptError } from "../agents/stdio";
+import { LocalPromptError, SessionNotFound } from "../agents/stdio";
 import { harnessName, kindName, stdioHarness } from "../agents/harness";
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -6,7 +6,7 @@ import { advancedAvailable, imageSupport, requestModelCapability } from "../agen
 import { selectAttachments } from "../background/uploads";
 import { computeUsage, sessionTokenTotals } from "../agents/usage";
 import type { MessageRecord, ModelInfo } from "../agents/model-types";
-import { useWorkbench } from "./use-workbench";
+import { sessionGone, useWorkbench } from "./use-workbench";
 import { availableModels, activeMention, commandAnchor, commandBaseline, commandMessageLabels, type SentCommand, type UiMessage, replaceMention, bridgeRequest, codeOf, dataUrlBytes, download, filePart, formatBytes, respondOnce, shouldSubmit, textFilePart, type Data } from "./workbench-state";
 import { RunningSessions } from "./RunningSessions";
 import { SessionTree } from "./SessionTree";
@@ -102,7 +102,8 @@ const MAX_STORED_DRAFT = 20_000;
 type Drawer = "environment" | "tools" | "compatibility";
 type StartAction = { label: string; run: (trigger: HTMLButtonElement) => void; primary?: boolean };
 /** What another view asks of the chat: to put a text into the input, to send it at once, or to show a conversation. */
-export type ChatRequest = { id: number; text?: string; send?: boolean; sessionId?: string };
+/** `profileId`: the environment of the conversation `sessionId`, when it may be another than the one shown. */
+export type ChatRequest = { id: number; text?: string; send?: boolean; sessionId?: string; profileId?: string };
 type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus; request?: ChatRequest;
   /** Opens a page of the automation tab, with a word on it. */
   onAutomation: (page: Page, message?: Message) => void;
@@ -153,8 +154,8 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     if (!request || request.id === lastRequest.current) return;
     lastRequest.current = request.id;
     setDrawer(null);
-    const { text = "", send, sessionId } = request;
-    if (sessionId) messageHandlers.current.openSession(sessionId);
+    const { text = "", send, sessionId, profileId } = request;
+    if (sessionId) messageHandlers.current.openSession(sessionId, profileId);
     else if (send) messageHandlers.current.sendPrompt(text);
     else {
       setDraft(prev => prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text);
@@ -980,12 +981,17 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.listPendingPermissions(), () => current.replyPermission(request, reply)); if (!active()) return; setNotice(done ? "권한 응답을 전달했습니다." : "이 권한 요청은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
   }
   // Stable handlers let memoized message cards skip re-rendering while the user types or a reply streams.
-  const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked", sendPrompt: (_: string) => {}, draftPrompt: (_: string) => {}, openSession: (_: string) => {} });
+  const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked", sendPrompt: (_: string) => {}, draftPrompt: (_: string) => {}, openSession: (_: string, _profileId?: string) => {} });
   messageHandlers.current = {
-    openSession: id => void perform(async () => {
-      const session = wb.knownSessions[id] ?? await api().getSession(id);
-      if (session?.id) await selectSession(session);
-    }),
+    openSession: (id, profileId) => void (async () => {
+      // A schedule may work in another environment than the one shown here. Connecting there opens the conversation too, unless it is gone.
+      const away = !!profileId && profileId !== wb.profileId && wb.profiles.some(profile => profile.id === profileId), before = wb.client.current;
+      if (away) { await wb.connect(profileId, undefined, id); if (wb.client.current === before) return; }
+      await perform(async () => {
+        const session = (!away && wb.knownSessions[id]) || await api().getSession(id).catch(error => { throw sessionGone(error) ? new SessionNotFound() : error; });
+        if (!away) await selectSession(session);
+      });
+    })(),
     fork: messageID => void perform(() => forkSession(messageID)),
     // MessageCard has already asked for confirmation inside the message.
     revert: messageID => void perform(async () => { await api().revertSession(requireSessionId(), messageID); await wb.resync(); }),
@@ -1169,7 +1175,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     { label: "작업 도구", run: () => openDrawer("tools", titleMenu.current ?? undefined) },
     ...(wb.sessionId ? [
       { label: contextRatio >= .01 ? `사용량 · 컨텍스트 ${Math.round(contextRatio * 100)}%` : "사용량", run: () => { setUsageOpen(true); openDrawer("tools", titleMenu.current ?? undefined); } },
-      { label: "새 대화", run: () => { if (wb.connected) void perform(async () => { await createSession(); }); } },
+      { label: "새 대화", run: () => void perform(async () => { await createSession(); }) },
     ] : []),
     ...(currentSession?.id ? sessionActions(currentSession, "header") : []),
   ];
@@ -1366,7 +1372,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           activeUrl={target === null || target === activeTabMeta.id ? activeTabMeta.url : undefined}
           onSelfHealPrompt={onSendPromptText}
           onNotice={setNotice}
-          onOpenAutomation={() => onViewChange("automation")}
+          onOpenAutomation={id => onAutomation({ name: "playbook", id })}
           onDraft={onDraftPromptText}
         />
         <form className="composer-form" onSubmit={event => { event.preventDefault(); void send(); }}>

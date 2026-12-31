@@ -94,7 +94,8 @@ function Profiles({ status, profiles, defaultId, busy, run, refresh }: Props) {
     if (!mode) return;
     nameInput.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
     nameInput.current?.focus();
-  }, [mode, form.id]);
+    // The user can also write the id of a new one: only opening another profile moves the cursor.
+  }, [mode, editing && form.id]);
   const open = (next: "new" | "edit", values = blank, isDefault = true) => { setForm(values); setMakeDefault(isDefault); setMode(next); };
   const close = () => { setForm(blank); setMakeDefault(true); setMode(undefined); };
   const field = (key: keyof ProfileForm, value: string) => setForm(previous => ({ ...previous, [key]: value }));
@@ -177,7 +178,7 @@ function Profiles({ status, profiles, defaultId, busy, run, refresh }: Props) {
       {native && <p>{harnessName(form.harness)}에 설정한 모델과 인증을 그대로 씁니다. 이 환경에서 만든 대화만 보이고, 실행하면 작업 디렉터리의 설정과 플러그인이 로드될 수 있습니다.</p>}
       {form.kind !== "external" ? <label>{harnessName(form.harness) + " 실행 파일의 절대 경로"}<input value={form.executable} onChange={e => field("executable", e.target.value)} placeholder={native ? (form.kind === "wsl" ? "/home/user/.local/bin/" + form.harness : "C:\\Tools\\" + form.harness + ".exe") : form.kind === "wsl" ? "/home/user/.opencode/bin/opencode" : "C:\\Tools\\opencode.exe"} /></label> : <label>서버 주소<input value={form.baseUrl} onChange={e => field("baseUrl", e.target.value)} /></label>}
       {form.kind !== "external" && <HarnessSearch
-        key={JSON.stringify([form.id, form.harness, form.kind, form.distribution, form.user, editing])}
+        key={JSON.stringify([editing && form.id, form.harness, form.kind, form.distribution, form.user])}
         form={form}
         disabled={!idle}
         choose={path => field("executable", path)}

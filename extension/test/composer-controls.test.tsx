@@ -61,6 +61,10 @@ it("keeps favorites in their own group and finds a model by name", async () => {
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "없는 이름"); search.dispatchEvent(new Event("input", { bubbles: true })); });
   // The model in use stays listed, so the closed select never shows an empty name.
   expect([...host.querySelectorAll("optgroup option")].map(option => option.textContent)).toEqual(["모델 하나 · 공급자 A"]);
+  // The picker sits in the message's form: Enter here must not send the message.
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  await act(async () => { search.dispatchEvent(enter); });
+  expect(enter.defaultPrevented).toBe(true);
 });
 
 const conn = (state: string): ConnStatus => ({ state }) as ConnStatus;
