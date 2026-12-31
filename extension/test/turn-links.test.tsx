@@ -5,7 +5,7 @@ import { button, changed, click, host, methods, params, render, serve, text } fr
 import { answer, call, page, read } from "./turn-fixture";
 
 const go = vi.fn<(page: Page, message?: Message) => void>();
-const links = (request: string, turn: ReturnType<typeof answer>[], props = {}) => <TurnLinks request={request} turn={turn} messages={turn} acts onAutomation={go} {...props} />;
+const links = (request: string, turn: ReturnType<typeof answer>[], { key, ...props }: { key?: string; acts?: boolean; profileId?: string } = {}) => <TurnLinks key={key} request={request} turn={turn} messages={turn} acts onAutomation={go} {...props} />;
 const names = () => [...host.querySelectorAll("button")].map(el => el.textContent);
 beforeEach(() => go.mockClear());
 
