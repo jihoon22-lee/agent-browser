@@ -133,8 +133,11 @@ test("T04 the environment drawer's branch reads an empty first GET /api/vcs agai
 test("T05 closing the real side panel keeps a running reply's browser reservation and ends a finished one at once", async () => {
   const worker = world.context.serviceWorkers().find(candidate => new URL(candidate.url()).host === world.extensionId)!;
   const events = await worker.evaluate(() => {
-    const sidePanel = (globalThis as any).chrome.sidePanel;
-    return { supported: typeof sidePanel.onClosed?.addListener === "function", opened: !!sidePanel.onOpened?.hasListeners(), closed: !!sidePanel.onClosed?.hasListeners() };
+    const scope = globalThis as any, sidePanel = scope.chrome.sidePanel;
+    const found = { supported: typeof sidePanel.onClosed?.addListener === "function", opened: !!sidePanel.onOpened?.hasListeners(), closed: !!sidePanel.onClosed?.hasListeners() };
+    scope.panelsShown = 0;
+    sidePanel.onOpened?.addListener(() => { scope.panelsShown++; });
+    return found;
   });
   test.skip(!events.supported, `Chromium ${world.runtime.browserVersion} has no sidePanel.onClosed (Chrome 142+); the periodic cleanup covers it`);
   expect(events).toEqual({ supported: true, opened: true, closed: true });
@@ -150,6 +153,10 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   const held = () => world.adminPage.evaluate(async id => [(await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? []].flat().some((saved: any) => saved?.requestId === id), lease.requestId);
   // page.evaluate counts as a user gesture, which sidePanel.open() needs (measured on Chromium 151+).
   const sidePanel = (action: "open" | "close") => world.adminPage.evaluate(async action => { const chrome = (globalThis as any).chrome; const { id } = await chrome.windows.getCurrent(); await chrome.sidePanel[action]({ windowId: id }); }, action);
+  // The panel's page exists about 25 ms before Chrome says the panel is open. Without a closing animation (CI's Windows),
+  // a close in between leaves neither event, and only the poll would look.
+  const shown = () => worker.evaluate(() => (globalThis as any).panelsShown as number);
+  const openPanelShown = async () => { const before = await shown(); await sidePanel("open"); await expect.poll(shown).toBe(before + 1); };
   const panels = () => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length);
   const reads = (from: number) => v2.state.requests.slice(from).filter(request => request.path === `/api/session/${session.id}/message`).length;
   v2.state.active.add(session.id);
@@ -158,8 +165,8 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   expect(await held()).toBe(true);
 
   // A reply still running keeps its reservation through open and close; nothing is interrupted.
-  await sidePanel("open");
-  await expect.poll(panels).toBe(1);
+  await openPanelShown();
+  expect(await panels()).toBe(1);
   let from = v2.state.requests.length;
   await sidePanel("close");
   await expect.poll(panels).toBe(0);
@@ -170,8 +177,8 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   expect(v2.state.requests.some(request => request.path.endsWith("/interrupt"))).toBe(false);
 
   // Finished while the panel was open: closing it lets the reservation go right away, not at the next poll.
-  await sidePanel("open");
-  await expect.poll(panels).toBe(1);
+  await openPanelShown();
+  expect(await panels()).toBe(1);
   v2.saveMessage(session.id, { id: lease.messageId, type: "user", text: "요청", time: { created: Date.now() } });
   v2.saveMessage(session.id, { id: `msg_panel_close_reply_${run}`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: Date.now(), completed: Date.now() }, finish: "stop", content: [{ type: "text", text: "완료" }] });
   v2.state.active.delete(session.id);
