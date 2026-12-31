@@ -137,13 +137,16 @@ export type Hub = {
   from: string;
   /** Without `values`, a playbook that needs some asks for them first. */
   run: (playbook: Playbook, values?: Record<string, string>) => void;
+  /** Starts a recording, or ends the one that is running and shows its steps. */
   record: () => void;
+  recording: boolean;
   showTab: (tabId: number) => void;
   /** Puts text into the chat's input for the user to finish. */
   draft: (text: string) => void;
-  openSession?: (sessionId: string) => void;
+  /** `profileId`: the environment the conversation belongs to, if it is known. */
+  openSession?: (sessionId: string, profileId?: string) => void;
 };
 /** What another part of the panel wants to see here, with what it has to say about it. */
 export type HubRequest = { id: number; page: Page; message?: Message };
 /** A replay's result, or that of a schedule, which may have handed an instruction to a chat. */
-export type RunReport = Partial<ReplayOutcome> & { sessionId?: string };
+export type RunReport = Partial<ReplayOutcome> & { sessionId?: string; profileId?: string; batchId?: string };

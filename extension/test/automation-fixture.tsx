@@ -18,9 +18,12 @@ export const updated = vi.fn(async (..._tab: unknown[]) => ({}));
 export const focused = vi.fn(async (..._window: unknown[]) => ({}));
 export const session: Record<string, unknown> = {};
 export const local: Record<string, unknown> = {};
-/** The page the user looks at, and the tabs that are open. */
-export const browser = { active: { id: 5, windowId: 1, url: "https://demo.test/board?page=2", title: "게시판" } as any, tabs: new Map<number, any>() };
+/** The page the user looks at, the tabs that are open, and pages of the extension among them. */
+export const browser = { active: { id: 5, windowId: 1, url: "https://demo.test/board?page=2", title: "게시판" } as any, tabs: new Map<number, any>(), open: [] as any[] };
 
+const activated = new Set<() => void>();
+/** The user turns to another tab. */
+export const turn = () => act(async () => { for (const fn of activated) fn(); });
 const listeners = new Set<(message: unknown) => void>(), storage = new Set<(changes: unknown, area: string) => void>();
 export let host: HTMLDivElement;
 let root: Root;
@@ -41,6 +44,7 @@ beforeEach(() => {
   calls.length = 0;
   for (const store of [session, local]) for (const key of Object.keys(store)) delete store[key];
   browser.tabs = new Map([[17, { id: 17, windowId: 9 }]]);
+  browser.open = [];
   for (const mock of [opened, updated, focused]) mock.mockClear();
   reply.mockReset();
   reply.mockImplementation(async () => ({}));
@@ -61,8 +65,9 @@ beforeEach(() => {
     },
     tabs: {
       create: opened, update: updated,
-      get: async (id: number) => { const tab = browser.tabs.get(id); if (!tab) throw Error("No tab"); return tab; },
-      query: async () => [browser.active],
+      get: async (id: number) => { const tab = browser.tabs.get(id) ?? browser.open.find(page => page.id === id); if (!tab) throw Error("No tab"); return tab; },
+      query: async ({ url }: { url?: string }) => url ? browser.open.filter(tab => tab.url === url) : [browser.active],
+      onActivated: { addListener: (fn: any) => activated.add(fn), removeListener: (fn: any) => activated.delete(fn) },
     },
     windows: { update: focused },
   });
@@ -70,7 +75,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
-  listeners.clear(); storage.clear();
+  listeners.clear(); storage.clear(); activated.clear();
   vi.unstubAllGlobals();
 });
 

@@ -21,7 +21,14 @@ export function SiteCheck({ hub }: { hub: Hub }) {
   const [logs, setLogs] = useState<DebugSummary>(), [result, setResult] = useState<CheckResult>(), [id, setId] = useState(""), [values, setValues] = useState<Values>({});
   // One without steps has nothing to replay.
   const playbooks = hub.lists.playbooks?.filter(playbook => playbook.steps.length) ?? [], playbook = playbooks.find(item => item.id === id), variables = playbook?.variables ?? [];
-  useEffect(() => { void ask({ kind: "debug-summary" }).then(setLogs, () => {}); }, []);
+  /** What the page in front has reported so far. Of one that cannot be read any more, what was seen of it stays. */
+  const read = () => ask({ kind: "debug-summary" }).then(now => { setLogs(now); return now; }, () => undefined);
+  useEffect(() => {
+    const follow = () => void read();
+    follow();
+    chrome.tabs.onActivated?.addListener(follow);
+    return () => chrome.tabs.onActivated?.removeListener(follow);
+  }, []);
 
   const check = async () => {
     setResult(undefined);
@@ -59,7 +66,11 @@ export function SiteCheck({ hub }: { hub: Hub }) {
     </>}
     {!result && logs && <p className="muted">{logs.attached ? `지금까지 콘솔 오류 ${logs.errors.length}건, 실패한 요청 ${logs.failedRequests.length}건을 모았습니다.` : "설정에서 정밀 조작을 켜면 이 페이지의 오류를 모읍니다."}</p>}
     {(result || logs?.attached) && <div className="hub-actions">
-      <button type="button" onClick={() => hub.draft(result ? reportMarkdown(result) : `${formatErrorLogContext(logs!)}\n\n${formatFailedRequestsContext(logs!)}`)}>오류 기록을 대화에 넣기</button>
+      <button type="button" onClick={() => void hub.act(async () => {
+        if (result) { hub.draft(reportMarkdown(result)); return; }
+        const now = await read() ?? logs!;
+        hub.draft(`${formatErrorLogContext(now)}\n\n${formatFailedRequestsContext(now)}`);
+      })}>오류 기록을 대화에 넣기</button>
       {result && <button type="button" onClick={() => download("page-check.html", reportHtml(result), "text/html;charset=utf-8")}>보고서 저장</button>}
     </div>}
   </section>;

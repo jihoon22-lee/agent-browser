@@ -78,6 +78,20 @@ describe("under an answer that went on with a stopped run", () => {
     expect(message).toEqual({ text: "답변에서 한 일을 단계에 반영했습니다.", detail: "확인하고 저장하세요. 저장하기 전에는 바뀌지 않습니다." });
   });
 
+  it("a step whose target has no name is never saved as it is", async () => {
+    serve({ "playbook.get": { playbook: saved } });
+    await render(links(REPAIR, [answer(call("click", { ref: "s4f0e4" }))]));
+    expect(names()).toEqual(["‘문서 찾기’에 반영"]);
+    await click("‘문서 찾기’에 반영");
+    expect(go.mock.lastCall![1]!.detail).toContain("2단계의 항목 이름을 알 수 없어 비워 두었습니다.");
+  });
+
+  it("a step that may be skipped already is not offered as skippable again", async () => {
+    serve({ "playbook.get": { playbook: { ...saved, steps: [saved.steps[0], { ...saved.steps[1], optional: true }, saved.steps[2]] } } });
+    await render(links(REPAIR, [answer(call("extract", { kind: "table" }))]));
+    expect(host.innerHTML).toBe("");
+  });
+
   it("nothing is offered when there is nothing to change, or no playbook any more", async () => {
     serve({ "playbook.get": { playbook: saved } });
     await render(links(REPAIR, [answer(pressed("조회"))]));

@@ -26,7 +26,7 @@ type Props = {
   onSendPromptToChat: (text: string) => void;
   /** Leaves the text in the chat's input. */
   onDraftToChat: (text: string) => void;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, profileId?: string) => void;
 };
 
 /** The automation tab: five lists, with a page over them for whatever is opened from one. */
@@ -74,28 +74,14 @@ export function AutomationHub({ connected, visible, unread, request, onSendPromp
   const tell: Hub["tell"] = out => {
     // The card at the top says that it waits, and for what.
     if (out.status === "paused_handoff") { scroller()?.scrollTo?.({ top: 0 }); return; }
-    const repair = formatSelfHealPrompt(out), { auditId, sessionId, summary = "실행했습니다." } = out;
-    setMessage({ ...explain(summary), bad: outcome(out.status).tone === "bad", actions: [
+    const repair = formatSelfHealPrompt(out), { auditId, sessionId, profileId, batchId, summary = "실행했습니다." } = out;
+    setMessage({ ...(batchId && out.status === "ok" ? { text: "이 행을 마쳤습니다.", detail: "표를 실행하던 탭이 열려 있으면 남은 행도 이어서 합니다." } : explain(summary)), bad: outcome(out.status).tone === "bad", actions: [
+      ...(batchId ? [{ label: "표 열기", run: () => openAutomationCanvas("batch", batchId) }] : []),
       ...(repair ? [{ label: "대화에서 고치기", primary: true, run: () => { setMessage(undefined); onSendPromptToChat(repair); } }] : []),
       ...(auditId ? [{ label: "기록 보기", run: () => openAutomationCanvas("audit", auditId) }] : []),
-      ...(sessionId && onOpenSession ? [{ label: "대화 열기", run: () => onOpenSession(sessionId) }] : []),
+      ...(sessionId && onOpenSession ? [{ label: "대화 열기", run: () => onOpenSession(sessionId, profileId) }] : []),
     ] });
   };
-  const hub: Hub = {
-    lists, reload, act, busy, say: setMessage, tell, open, back, draft: onDraftToChat, openSession: onOpenSession,
-    from: pages.length > 1 ? "이전 화면" : SUB_TABS.find(([id]) => id === sub)![1],
-    run: (playbook, values) => {
-      if (!playbook.steps.length) { onDraftToChat(proseRequest(playbook)); return; }
-      if (!values && missingRequiredVariables(playbook).length) { open({ name: "run", id: playbook.id }); return; }
-      void act(async () => {
-        tell(await callAutomationBridge("playbook.run", { playbookId: playbook.id, unattended: false, variables: values ?? {} }));
-        await reload("handoffs", "audits");
-      }, playbook.id);
-    },
-    record: () => void act(async () => { await recorder("recorder-start"); setRecorded(old => old ?? 0); }),
-    showTab: tabId => void act(async () => { if (!await focusTab(tabId)) throw Error("탭이 닫혀 있습니다."); }),
-  };
-
   // --- Recording -------------------------------------------------------------------------------
   /** How many steps the running recording has; nothing while there is none. */
   const [recorded, setRecorded] = useState<number>();
@@ -116,6 +102,23 @@ export function AutomationHub({ connected, visible, unread, request, onSendPromp
     open({ name: "draft", draft: { ...draft, name: "", description: "" } });
     if (overflow) setMessage({ text: "녹화는 처음 200단계까지만 담았습니다.", detail: "그 뒤에 한 일은 들어 있지 않습니다." });
   });
+
+  const hub: Hub = {
+    lists, reload, act, busy, say: setMessage, tell, open, back, draft: onDraftToChat, openSession: onOpenSession,
+    from: pages.length > 1 ? "이전 화면" : SUB_TABS.find(([id]) => id === sub)![1],
+    run: (playbook, values) => {
+      if (!playbook.steps.length) { onDraftToChat(proseRequest(playbook)); return; }
+      if (!values && missingRequiredVariables(playbook).length) { open({ name: "run", id: playbook.id }); return; }
+      void act(async () => {
+        tell(await callAutomationBridge("playbook.run", { playbookId: playbook.id, unattended: false, variables: values ?? {} }));
+        await reload("handoffs", "audits");
+      }, playbook.id);
+    },
+    recording: recorded !== undefined,
+    record: () => void (recorded !== undefined ? finish() : act(async () => { setRecorded((await recorder("recorder-start")).events?.length ?? 0); })),
+    showTab: tabId => void act(async () => { if (!await focusTab(tabId)) throw Error("탭이 닫혀 있습니다."); }),
+  };
+
   useEffect(() => onAutomationChange((_, kind) => { if (kind === "audit.failed") setMessage({ text: "실행 기록을 남기지 못했습니다.", detail: "저장 공간이 남아 있는지 확인하세요.", bad: true }); }), []);
 
   if (!met.current) return <p className="hub-empty">Bridge에 연결되면 플레이북과 예약을 만들고 실행할 수 있습니다.</p>;

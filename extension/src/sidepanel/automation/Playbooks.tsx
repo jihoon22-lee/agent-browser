@@ -16,7 +16,7 @@ export function PlaybookList({ hub }: { hub: Hub }) {
   const { playbooks } = hub.lists;
   return <>
     <ListHead count={playbooks?.length}><NewMenu actions={[
-      { label: "녹화로 만들기", detail: "Chrome 탭에서 한 번 해 보이면 단계로 적습니다", run: hub.record },
+      hub.recording ? { label: "녹화 중지", detail: "지금까지 한 일을 단계로 적습니다", run: hub.record } : { label: "녹화로 만들기", detail: "Chrome 탭에서 한 번 해 보이면 단계로 적습니다", run: hub.record },
       { label: "SKILL.md 가져오기", detail: "파일로 받은 작업을 불러옵니다", run: () => hub.open({ name: "import" }) },
     ]} /></ListHead>
     {playbooks?.length === 0 && <p className="hub-empty">저장한 플레이북이 없습니다. 자주 하는 일을 한 번 해 보이면 다음부터는 버튼 하나로 실행합니다.</p>}

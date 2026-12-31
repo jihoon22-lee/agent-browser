@@ -28,7 +28,7 @@ function Card({ hub, pause }: { hub: Waiting; pause: HandoffPause }) {
       // The page may still hold keys back from an input that was cut off.
       await letInputGoOn(tabId);
     }
-    if (playbookId && pause.resumeStep !== undefined) hub.tell(await callAutomationBridge<RunReport>("handoff.resume", { id }));
+    if (playbookId && pause.resumeStep !== undefined) hub.tell({ ...await callAutomationBridge<RunReport>("handoff.resume", { id }), batchId });
     else await callAutomationBridge("handoff.resolve", { id });
     await hub.reload("handoffs", "audits", "schedules", "watches", "batches");
   }, id, ...(playbookId ? [playbookId] : []));

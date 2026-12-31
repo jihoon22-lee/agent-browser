@@ -1,7 +1,7 @@
 import { act } from "react";
 import { AutomationHub } from "../src/sidepanel/AutomationHub";
 import { reportHtml, reportMarkdown } from "../src/sidepanel/automation/site-report";
-import { browser, button, calls, changed, click, field, host, methods, opened, params, pick, render, serve, setField, text, updated } from "./automation-fixture";
+import { browser, button, calls, changed, click, field, host, methods, opened, params, pick, render, serve, setField, text, turn, updated } from "./automation-fixture";
 
 const now = Date.now(), minutes = (n: number) => now - n * 60_000;
 const drafted = vi.fn(), asked = vi.fn();
@@ -36,7 +36,7 @@ it("tells each run once, newest first, whether it came as news, as a record, or 
 
 it("leads from a record to its screens, chat, tab, table and playbook", async () => {
   serve({
-    "inbox.list": { items: [news({ sessionId: "ses-1", tabId: 17 })] },
+    "inbox.list": { items: [news({ sessionId: "ses-1", profileId: "work", tabId: 17 })] },
     "audit.list": { runs: [run(), run({ id: "a0", batchId: "table", finishedAt: minutes(30) })] },
     "playbook.list": { playbooks: [{ id: "notice", name: "사내 공지 확인", description: "", startUrl: "", urlPatterns: [], variables: [], steps: [], markdown: "" }] },
   });
@@ -45,7 +45,7 @@ it("leads from a record to its screens, chat, tab, table and playbook", async ()
   expect(opened).toHaveBeenLastCalledWith({ url: expect.stringContaining("mode=audit&auditId=a1") });
   await click("사내 공지 확인 메뉴");
   await click("대화 열기");
-  expect(asked).toHaveBeenCalledWith("ses-1");
+  expect(asked).toHaveBeenCalledWith("ses-1", "work");
   await click("사내 공지 확인 메뉴");
   await click("탭 열기");
   expect(updated).toHaveBeenLastCalledWith(17, { active: true });
@@ -153,6 +153,24 @@ describe("a site", () => {
     const seen = { attached: true, tabId: 8, errors: [], failedRequests: [], totalConsole: 0, totalNetwork: 0, title: "QA", url: "https://demo.test" };
     const shot = "data:image/png;base64,YQ==";
     const verdict = () => host.querySelector("[aria-label='화면 점검'] [role='status']")?.textContent;
+
+    it("hands over what the page has reported by now, not what it had when the list was opened", async () => {
+      const failing = (...texts: string[]) => ({ ...seen, errors: texts.map(text => ({ level: "error", text, at: "t" })) });
+      serve({ "debug-summary": failing("처음 오류") });
+      await show("사이트");
+      expect(text()).toContain("지금까지 콘솔 오류 1건");
+      serve({ "debug-summary": failing("처음 오류", "다음 오류") });
+      await turn();
+      expect(text()).toContain("지금까지 콘솔 오류 2건");
+      serve({ "debug-summary": failing("처음 오류", "다음 오류", "방금 오류") });
+      await click("오류 기록을 대화에 넣기");
+      expect(drafted).toHaveBeenLastCalledWith(expect.stringContaining("방금 오류"));
+      expect(text()).toContain("지금까지 콘솔 오류 3건");
+      // A page that cannot be read any more still leaves what was seen of it.
+      serve({ "debug-summary": () => { throw Error("No tab"); } });
+      await click("오류 기록을 대화에 넣기");
+      expect(drafted).toHaveBeenCalledTimes(2);
+    });
 
     it("never calls a page fine when what it reported could not be read", async () => {
       serve({ "debug-summary": seen, "qa-before-reload": seen, "qa-after-capture": seen });

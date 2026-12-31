@@ -32,8 +32,8 @@ type Props = {
   onSiteContextChange?: (context: string) => void;
   onSelfHealPrompt?: (prompt: string) => void;
   onNotice?: (text: string) => void;
-  /** Where a run that waits for the user goes on. */
-  onOpenAutomation?: () => void;
+  /** Where a run of this playbook that waits for the user goes on. */
+  onOpenAutomation?: (playbookId: string) => void;
   /** Leaves a text in the input for the user to send. */
   onDraft?: (text: string) => void;
 };
@@ -61,7 +61,7 @@ export function DomainContextBar({
   const [runningId, setRunningId] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const [selfHeal, setSelfHeal] = useState("");
-  const [waiting, setWaiting] = useState("");
+  const [waiting, setWaiting] = useState<{ id: string; text: string }>();
   const [asking, setAsking] = useState<Playbook | null>(null);
   const [values, setValues] = useState<Values>({});
   const asked = asking ? missingRequiredVariables(asking) : [], ask = (pb: Playbook | null) => { setAsking(pb); setValues({}); };
@@ -105,7 +105,7 @@ export function DomainContextBar({
     if (runningId) return;
     setRunningId(pb.id);
     setSelfHeal("");
-    setWaiting("");
+    setWaiting(undefined);
     try {
       const res = await callAutomationBridge<ReplayOutcome>("playbook.run", {
         playbookId: pb.id,
@@ -117,7 +117,7 @@ export function DomainContextBar({
       // Most runs leave the page they were started on. What came of one is told wherever the user is by then.
       if (res.handoff) {
         const { name, why, detail } = stopText(res.handoff);
-        setWaiting(`‘${name}’ · ${why}. ${detail ?? ""}`.trim());
+        setWaiting({ id: pb.id, text: `‘${name}’ · ${why}. ${detail ?? ""}`.trim() });
         return;
       }
       onNotice?.(runText(res.summary));
@@ -199,10 +199,10 @@ export function DomainContextBar({
 
       {waiting && (
         <div className="notice domain-inline-card" role="status">
-          <p>{waiting}</p>
+          <p>{waiting.text}</p>
           <div className="domain-card-actions">
-            <button type="button" className="primary" onClick={() => { setWaiting(""); onOpenAutomation?.(); }}>자동화에서 이어가기</button>
-            <button type="button" className="quiet" onClick={() => setWaiting("")}>닫기</button>
+            <button type="button" className="primary" onClick={() => { setWaiting(undefined); onOpenAutomation?.(waiting.id); }}>자동화에서 이어가기</button>
+            <button type="button" className="quiet" onClick={() => setWaiting(undefined)}>닫기</button>
           </div>
         </div>
       )}

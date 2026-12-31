@@ -17,6 +17,7 @@ import { ACCEPT, cleanPath, readTable } from "./table-file";
 const PAGE = 50;
 /** The table shows what a row is about; the rest of a wide one is only used by the playbook. */
 const COLUMNS = 6;
+const WAITS: Message = { text: "다른 작업이 브라우저를 쓰고 있어 기다립니다." };
 
 /** Runs a playbook once for each row of a table. */
 export function BatchRunnerView({ batchId = "", playbookId = "" }: { batchId?: string; playbookId?: string }) {
@@ -149,18 +150,21 @@ const pageOf = (index: number) => Math.floor(index / PAGE) * PAGE;
 function Job({ id, running, setRunning }: { id: string; running: boolean; setRunning: (on: boolean) => void }) {
   const [job, setJob] = useState<BatchPage | null>(), [offset, setOffset] = useState(0), [only, setOnly] = useState(false), [version, setVersion] = useState(0);
   const [message, setMessage] = useState<Message>(), [handoffs, setHandoffs] = useState<HandoffPause[]>([]), [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  /** `turn`: the run that may still change this page. `last`: the row it finished last. `follow`: the table shows the row that is running. */
-  const turn = useRef(0), last = useRef<Row>(undefined), follow = useRef(false), met = useRef(false), reading = useRef(0), going = useRef(false);
+  /** `turn`: the run that may still change this page. `last`: the row it finished last. `follow`: the table shows the row that is running.
+   * `held`: a row waits for the user, and the rest is to follow once it is done. */
+  const turn = useRef(0), last = useRef<Row>(undefined), follow = useRef(false), met = useRef(false), reading = useRef(0), going = useRef(false), held = useRef(false);
+  const goOn = useRef((_: BatchSummary) => {}), filtered = useRef(false);
+  filtered.current = only;
 
   const load = useCallback(async () => {
     const mine = ++reading.current;
     const { batch } = await callAutomationBridge<{ batch: BatchPage | null }>("batch.get", { id, offset, limit: PAGE, ...(only && { only: "trouble" }) });
-    if (mine !== reading.current) return batch;
+    if (mine !== reading.current) return;
     // A row may have finished while this page was on its way.
     setJob(old => old && batch && old.revision > batch.revision ? { ...old, rows: batch.rows.map(row => row.index === last.current?.index ? { ...last.current, values: row.values } : row) } : batch);
     if (batch && !met.current && batch.status !== "completed") setOffset(pageOf(batch.currentRow));
     met.current = true;
-    return batch;
+    if (batch) goOn.current(batch);
   }, [id, offset, only]);
   useEffect(() => { void load().catch(error => setMessage(trouble(error))); }, [load, version]);
   useEffect(() => onAutomationChange(what => { if (!going.current && ["", "batch", "handoff"].includes(what)) setVersion(n => n + 1); }), []);
@@ -177,7 +181,7 @@ function Job({ id, running, setRunning }: { id: string; running: boolean; setRun
     const { batch } = await callAutomationBridge<{ batch: BatchSummary }>("batch.control", { id, action, rowIndex, summary: true });
     return batch;
   };
-  const halt = () => { turn.current++; going.current = false; setRunning(false); };
+  const halt = () => { turn.current++; going.current = held.current = false; setRunning(false); };
   /** Does what a button says and reads the job again; what the Bridge has against it is shown. */
   const act = async (action: () => Promise<unknown>, ...ids: string[]) => {
     setMessage(undefined); setBusy(new Set(ids));
@@ -187,46 +191,53 @@ function Job({ id, running, setRunning }: { id: string; running: boolean; setRun
   const run = async (first = "resume") => {
     if (going.current) return;
     const mine = ++turn.current;
+    let waiting = false;
     going.current = follow.current = true;
     setRunning(true); setOnly(false); setMessage(undefined);
     try {
       if (first !== "resume") await control(first);
       await control("resume");
       while (mine === turn.current) {
-        const { batch, row, done } = await callAutomationBridge<{ batch: BatchSummary; row?: Row; done?: boolean }>("batch.runNext", { id, delta: true });
+        const { batch, row, done, busy: taken } = await callAutomationBridge<{ batch: BatchSummary; row?: Row; done?: boolean; busy?: boolean }>("batch.runNext", { id, delta: true });
         if (mine !== turn.current) return;
         last.current = row;
         setJob(old => !old || batch.revision < old.revision ? old : { ...old, ...batch, rows: row ? old.rows.map(own => own.index === row.index ? { ...row, values: own.values } : own) : old.rows });
         const on = !done && batch.status === "running";
         // It may belong among the rows that are listed as wrong.
         if (row && row.status !== "succeeded") setVersion(n => n + 1);
-        if (row && (follow.current || !on)) setOffset(pageOf(on ? Math.min(row.index + 1, batch.total - 1) : row.index));
+        if (row && (follow.current || (!on && !filtered.current))) setOffset(pageOf(on ? Math.min(row.index + 1, batch.total - 1) : row.index));
+        setMessage(old => taken ? WAITS : old === WAITS ? undefined : old);
         if (done) setMessage({ text: batch.failed ? `끝까지 했습니다. ${count(batch.failed)}행은 실패했습니다.` : "모든 행을 마쳤습니다.", bad: !!batch.failed });
+        waiting = batch.paused > 0;
         if (!on) break;
       }
     } catch (error) { if (mine === turn.current) setMessage(trouble(error)); }
-    if (mine === turn.current) { halt(); setVersion(n => n + 1); }
+    if (mine === turn.current) { halt(); held.current = waiting; setVersion(n => n + 1); }
+  };
+  // Whoever settles the row, here or in the side panel, the job goes on where it was started.
+  goOn.current = ({ status, paused, needsReview }) => {
+    if (!held.current || paused) return;
+    held.current = false;
+    if (!needsReview && !["completed", "cancelled"].includes(status)) void run();
   };
   useEffect(() => {
     const leave = () => { if (going.current) { halt(); void control("pause").catch(() => {}); } };
     addEventListener("pagehide", leave);
-    return () => { removeEventListener("pagehide", leave); leave(); };
+    return () => {
+      removeEventListener("pagehide", leave); leave();
+      // A row may still be on its way: nothing follows it where nobody sees it.
+      goOn.current = () => {};
+    };
   }, [id]);
 
-  const resumed = useRef(false);
   const hub: Waiting = {
     lists: { handoffs }, busy, act,
     say: said => setMessage(said && { text: said.text, detail: said.detail, bad: said.bad }),
     tell: ({ status, summary = "" }) => {
-      resumed.current = status === "ok";
+      held.current = true;
       if (outcome(status).tone === "bad" && status !== "paused_handoff") setMessage({ ...explain(summary), bad: true });
     },
-    reload: async () => {
-      const now = await load(), on = resumed.current && now && !now.paused && !now.needsReview && now.status !== "completed";
-      resumed.current = false;
-      // The row that waited is done, so the rest can follow.
-      if (on) void run();
-    },
+    reload: load,
     showTab: tabId => void focusTab(tabId).then(shown => { if (!shown) setMessage({ text: "탭이 닫혀 있습니다.", bad: true }); }),
   };
 

@@ -1,3 +1,5 @@
+import { focusTab } from "./focus-tab";
+
 export type PlaybookVariable = {
   name: string;
   label: string;
@@ -76,7 +78,9 @@ export type ScheduleJob = {
   lastRunAt?: number;
   lastStatus: string;
   lastSummary: string;
+  /** The conversation it keeps to, and the environment that holds it. */
   dedicatedSessionId?: string;
+  dedicatedProfileId?: string;
   runCount: number;
   createdAt: number;
   updatedAt: number;
@@ -95,6 +99,8 @@ export type PageWatchRecord = {
   variables: Record<string, string>;
   allowUnattendedWrite: boolean;
   sessionIsolation: "per_run" | "dedicated";
+  dedicatedSessionId?: string;
+  dedicatedProfileId?: string;
   lastCheckedAt?: number;
   lastChangedAt?: number;
   lastStatus: string;
@@ -118,6 +124,8 @@ export type InboxItem = {
   handoffId?: string;
   playbookId?: string;
   sessionId?: string;
+  /** The environment of that conversation. */
+  profileId?: string;
 };
 
 export type HandoffPause = {
@@ -254,12 +262,14 @@ export async function callAutomationBridge<T = Record<string, unknown>>(
   return response.result as T;
 }
 
-/** Opens a record or a table job in a full tab; `playbookId` starts a new table job with that playbook. */
-export function openAutomationCanvas(mode: "audit" | "batch", id?: string, playbookId?: string): void {
+/** Shows a record or a table job in a full tab; `playbookId` starts a new table job with that playbook.
+ * The tab that has it already comes to the front: a table only runs in one. */
+export async function openAutomationCanvas(mode: "audit" | "batch", id?: string, playbookId?: string): Promise<void> {
   if (typeof chrome === "undefined" || !chrome.tabs?.create || !chrome.runtime?.getURL) return;
   const qp = new URLSearchParams({ mode });
   if (id) qp.set(mode === "audit" ? "auditId" : "batchId", id);
   if (playbookId) qp.set("playbookId", playbookId);
   const url = chrome.runtime.getURL(`src/canvas/index.html?${qp.toString()}`);
-  void chrome.tabs.create({ url });
+  const [there] = id ? await chrome.tabs.query({ url }).catch(() => []) : [];
+  if (there?.id === undefined || !await focusTab(there.id)) await chrome.tabs.create({ url });
 }

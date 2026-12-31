@@ -14,8 +14,8 @@ export const EDITABLE: Readonly<Record<string, ReadonlyArray<readonly ["find" | 
 /** What is still missing before a step can run: where it goes, or which key it presses. A text may be left empty on purpose. */
 export const missingIn = (step: PlaybookStep) => EDITABLE[step.tool]?.find(([field]) => field !== "text" && field !== "option" && !step[field]?.trim())?.[1];
 
-/** The values the steps ask for, written as {{name}}. */
-export const valuesIn = (steps: PlaybookStep[]) => new Set(steps.flatMap(step => [step.find, step.text, step.option, step.url].flatMap(text => [...(text ?? "").matchAll(/\{\{\s*([^}]+?)\s*\}\}/g)].map(found => found[1]!))));
+/** The values the steps ask for, written as {{name}}. What an earlier step has read, {{steps.name}}, is not asked of anyone. */
+export const valuesIn = (steps: PlaybookStep[]) => new Set(steps.flatMap(step => [step.find, step.text, step.option, step.url].flatMap(text => [...(text ?? "").matchAll(/\{\{\s*([^}]+?)\s*\}\}/g)].map(found => found[1]!))).filter(name => !name.startsWith("steps.")));
 
 /** A new name can mean another risk, but a control the recorder saw submit a form still does. */
 export function rejudged(step: PlaybookStep, was: PlaybookStep): PlaybookStep {

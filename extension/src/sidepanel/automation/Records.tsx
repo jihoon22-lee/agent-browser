@@ -50,9 +50,9 @@ export function RecordList({ hub }: { hub: Hub }) {
 
 /** Where a record leads: the chat that took over, the page it was about, the table it belongs to. */
 function nextSteps(hub: Hub, { news, run }: Entry): SessionAction[] {
-  const playbookId = run?.playbookId ?? news?.playbookId, { sessionId, tabId, url } = news ?? {}, batchId = run?.batchId;
+  const playbookId = run?.playbookId ?? news?.playbookId, { sessionId, profileId, tabId, url } = news ?? {}, batchId = run?.batchId;
   return [
-    ...(sessionId && hub.openSession ? [{ label: "대화 열기", run: () => hub.openSession!(sessionId) }] : []),
+    ...(sessionId && hub.openSession ? [{ label: "대화 열기", run: () => hub.openSession!(sessionId, profileId) }] : []),
     ...(tabId !== undefined ? [{ label: "탭 열기", run: () => hub.showTab(tabId) }] : url ? [{ label: "페이지 열기", run: () => void chrome.tabs.create({ url }) }] : []),
     ...(batchId ? [{ label: "표 열기", run: () => openAutomationCanvas("batch", batchId) }] : []),
     ...(playbookId ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),

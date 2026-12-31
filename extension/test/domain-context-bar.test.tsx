@@ -91,7 +91,8 @@ it("leads a run that waits to where it can go on, and an unreadable failure to w
   expect(text()).toContain("‘정기 조회’ · 로그인 화면에서 멈췄습니다.");
   expect(notice).not.toHaveBeenCalled();
   await click("자동화에서 이어가기");
-  expect(automation).toHaveBeenCalledOnce();
+  // The card that goes on is on the playbook's own page, whatever the automation tab showed last.
+  expect(automation).toHaveBeenCalledExactlyOnceWith("check");
   expect(button("자동화에서 이어가기")).toBeUndefined();
   // Without steps there is nothing to replay; the agent does the work.
   await click("글로 된 것");

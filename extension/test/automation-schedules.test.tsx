@@ -58,6 +58,17 @@ it("runs, stops, restarts and deletes from the row, asking only before it delete
   expect(params("watch.delete")).toEqual({ id: "inbox" });
 });
 
+it("leads to the conversation in the environment where it was held", async () => {
+  const held = { dedicatedSessionId: "ses-9", dedicatedProfileId: "home" }, asked = vi.fn();
+  lists({ "schedule.list": { schedules: [{ ...daily, ...held }], choices }, "watch.list": { watches: [{ ...inbox, ...held, dedicatedProfileId: undefined, profileId: "work" }] } });
+  await render(<AutomationHub connected visible unread={0} onDraftToChat={vi.fn()} onSendPromptToChat={vi.fn()} onOpenSession={asked} />);
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(el => el.textContent === "예약·감시")!.click());
+  await pick("아침 공지 메뉴", "대화 열기");
+  expect(asked).toHaveBeenLastCalledWith("ses-9", "home");
+  await pick("결재함 메뉴", "대화 열기");
+  expect(asked).toHaveBeenLastCalledWith("ses-9", "work");
+});
+
 it("says that the playbook is gone, and asks for another instead of running nothing", async () => {
   lists({ "schedule.list": { schedules: [off], choices: [choices[0]] }, "watch.list": { watches: [inbox] } });
   await show();
@@ -74,6 +85,46 @@ it("says that the playbook is gone, and asks for another instead of running noth
   await setField("할 일", "notice");
   await click("저장");
   expect(params("schedule.save")!.schedule).toMatchObject({ id: "off", playbookId: "notice" });
+});
+
+it("turns a one-time schedule whose time has passed on again once it gets a new time, and not before", async () => {
+  const once = { ...off, id: "once", name: "한 번 점검", trigger: { type: "at", atMs: now - 6e4 }, playbookId: "notice", variables: {}, prompt: "", profileId: undefined, lastStatus: "ok", lastRunAt: now - 6e4, runCount: 1 };
+  // It was skipped while Chrome was off, or paused until its time had passed: there is nothing left to turn on either.
+  lists({ "schedule.list": { schedules: [once, { ...once, id: "late", name: "놓친 점검", lastStatus: "skipped", runCount: 0 }, { ...once, id: "later", name: "멈춘 점검", trigger: { type: "at", atMs: now + 864e5 }, runCount: 1 }], choices },
+    "schedule.save": ({ schedule }: any) => ({ schedule: { ...schedule, nextDueAt: schedule.enabled ? now + 864e5 : undefined } }) });
+  await show();
+  const states = rows("예약").map(row => /끝남|멈춤/.exec(row)?.[0]);
+  expect(states).toEqual(["끝남", "끝남", "멈춤"]);
+  await click("놓친 점검 메뉴");
+  expect(host.querySelector(".session-menu-popover")!.textContent).not.toContain("다시 켜기");
+  await click("놓친 점검 메뉴");
+  await click("멈춘 점검 메뉴");
+  expect(host.querySelector(".session-menu-popover")!.textContent).toContain("다시 켜기");
+  await click("멈춘 점검 메뉴");
+  await open("예약");
+  await setField("이름", "다시 점검");
+  await click("저장");
+  expect(params("schedule.save")!.schedule).toMatchObject({ id: "once", enabled: false, trigger: once.trigger });
+  expect(host.querySelector('[role="status"]')!.textContent).toContain("이미 지난 시각이라 실행하지 않습니다. 다시 실행하려면 날짜와 시각을 새로 고르세요.");
+  await open("예약");
+  await setField("날짜와 시각", "2032-05-01T12:00");
+  await click("저장");
+  expect(params("schedule.save")!.schedule).toMatchObject({ id: "once", enabled: true, trigger: { type: "at", atMs: new Date(2032, 4, 1, 12).getTime() } });
+  expect(host.querySelector('[role="status"]')!.textContent).toContain("다음 실행은");
+});
+
+it("says that the environment is gone instead of naming another one", async () => {
+  lists({ "schedule.list": { schedules: [{ ...daily, profileId: "sold" }], choices } });
+  await show();
+  await open("예약");
+  const environment = field("실행 환경") as HTMLSelectElement;
+  expect([...environment.options].map(option => option.text)).toEqual(["기본 환경", "업무 PC", "집", "없는 환경"]);
+  expect(environment.value).toBe("sold");
+  await click("저장");
+  expect(alert()).toContain("실행 환경을 고르세요.");
+  await setField("실행 환경", "home");
+  await click("저장");
+  expect(params("schedule.save")!.schedule).toMatchObject({ id: "daily", profileId: "home" });
 });
 
 it.each([

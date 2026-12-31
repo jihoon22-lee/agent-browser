@@ -30,12 +30,18 @@ export function ScheduleList({ hub }: { hub: Hub }) {
   </>;
 }
 
+/** A one-time schedule switches itself off with its run. Whatever became of it, only a new time brings it back. */
+const isOver = ({ enabled, trigger }: ScheduleJob) => !enabled && trigger.type === "at" && trigger.atMs <= Date.now();
+/** The conversation a job keeps to, in the environment where it was begun. */
+const talk = (hub: Hub, { dedicatedSessionId: id, dedicatedProfileId, profileId }: Pick<ScheduleJob, "dedicatedSessionId" | "dedicatedProfileId" | "profileId">) =>
+  id && hub.openSession ? [{ label: "대화 열기", run: () => hub.openSession!(id, dedicatedProfileId ?? profileId) }] : [];
+
 /** Its playbook is gone: nothing runs until the user picks another. */
 const lost = ({ lists: { choices } }: Hub, playbookId?: string) => !!playbookId && !!choices && !choices.some(({ id }) => id === playbookId) && "실행할 플레이북 없음";
 
 function ScheduleRow({ hub, job }: { hub: Hub; job: ScheduleJob }) {
-  const { id, name, enabled, trigger, nextDueAt, lastStatus, lastRunAt, lastSummary, dedicatedSessionId, playbookId } = job, call = callAutomationBridge<RunReport>;
-  const over = trigger.type === "at" && !nextDueAt && job.runCount > 0, gone = lost(hub, playbookId);
+  const { id, name, enabled, trigger, nextDueAt, lastStatus, lastRunAt, lastSummary, playbookId } = job, call = callAutomationBridge<RunReport>;
+  const over = isOver(job), gone = lost(hub, playbookId);
   return <Row title={name} onOpen={() => hub.open({ name: "schedule", id })} lines={[
     <Facts of={[triggerText(trigger), gone || (over ? "끝남" : !enabled ? "멈춤" : nextDueAt && `다음 ${when(nextDueAt)}`)]} />,
     lastStatus ? <Facts of={[<Result status={lastStatus} />, lastRunAt && when(lastRunAt), outcome(lastStatus).tone !== "ok" && lastStatus !== "running" && runText(lastSummary)]} /> : "아직 실행 안 함",
@@ -46,7 +52,7 @@ function ScheduleRow({ hub, job }: { hub: Hub; job: ScheduleJob }) {
     }, id)}><PlayIcon size={15} /></RunButton>}
     <SessionMenu label={`${name} 메뉴`} actions={[
       ...(over || gone ? [] : [{ label: enabled ? "멈추기" : "다시 켜기", run: () => void hub.act(async () => { await call("schedule.toggle", { id, enabled: !enabled }); await hub.reload("schedules"); }) }]),
-      ...(dedicatedSessionId && hub.openSession ? [{ label: "대화 열기", run: () => hub.openSession!(dedicatedSessionId) }] : []),
+      ...talk(hub, job),
       ...(playbookId && !gone ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),
       { label: "삭제", confirm: `‘${name}’ 예약을 삭제할까요?`, run: () => void hub.act(async () => { await call("schedule.delete", { id }); await hub.reload("schedules"); }) },
     ]} />
@@ -71,6 +77,7 @@ function WatchRow({ hub, watch, check }: { hub: Hub; watch: PageWatchRecord; che
     <SessionMenu label={`${name} 메뉴`} actions={[
       { label: enabled ? "멈추기" : "다시 켜기", run: () => void hub.act(async () => { await callAutomationBridge("watch.save", { watch: { ...watch, enabled: !enabled } }); await hub.reload("watches"); }) },
       { label: "페이지 열기", run: () => void chrome.tabs.create({ url: watch.url }) },
+      ...talk(hub, watch),
       ...(playbookId && !gone ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),
       { label: "삭제", confirm: `‘${name}’ 감시를 삭제할까요?`, run: () => void hub.act(async () => { await callAutomationBridge("watch.delete", { id }); await hub.reload("watches"); }) },
     ]} />
@@ -104,6 +111,10 @@ const workOf = (job: Partial<Job>, otherwise: string): Work => ({
 });
 const chosen = (hub: Hub, { todo }: Work) => hub.lists.choices?.find(choice => choice.id === todo);
 const isPlaybook = ({ todo }: Work) => todo !== PROMPT && todo !== NOTIFY;
+/** An agent has its part in it, so it matters in which environment. */
+const asksAgent = (work: Work) => work.todo === PROMPT || (isPlaybook(work) && !!work.prompt.trim());
+/** The environment that was chosen is not there any more, or not read yet. */
+const unknown = ({ lists: { profiles } }: Hub, { profileId }: Work) => !!profileId && !profiles?.some(({ id }) => id === profileId);
 
 /** What is saved of it. Throws what is still missing. */
 function jobOf(hub: Hub, work: Work): Job {
@@ -111,6 +122,7 @@ function jobOf(hub: Hub, work: Work): Job {
   if (work.todo === PROMPT && !work.prompt.trim()) throw Error("지시를 적으세요.");
   if (lost(hub, isPlaybook(work) ? work.todo : "")) throw Error("실행할 플레이북을 고르세요.");
   if (missing) throw Error(missing);
+  if (hub.lists.profiles && asksAgent(work) && unknown(hub, work)) throw Error("실행 환경을 고르세요.");
   return {
     playbookId: isPlaybook(work) ? work.todo : undefined, prompt: work.todo === NOTIFY ? "" : work.prompt.trim(),
     variables: choice ? given(Object.fromEntries(asked.map(v => [v.name, work.values[v.name] ?? ""]))) : isPlaybook(work) ? work.values : {},
@@ -131,8 +143,9 @@ function WorkFields({ hub, label, work, change, options }: { hub: Hub; label: st
     {work.todo !== NOTIFY && <Field label={playbook ? "끝난 뒤 맡길 일" : "지시"} hint={playbook && "적어 두면 결과와 함께 에이전트에게 보냅니다."}>
       <textarea rows={3} value={work.prompt} onChange={event => change({ prompt: event.target.value })} />
     </Field>}
-    {(work.todo === PROMPT || (playbook && work.prompt.trim())) && <>
-      {(profiles.length > 1 || work.profileId) && <Choose label="실행 환경" value={work.profileId} change={profileId => change({ profileId })} options={[["", "기본 환경"], ...profiles.map(({ id, name }) => [id, name] as const)]} />}
+    {asksAgent(work) && <>
+      {(profiles.length > 1 || work.profileId) && <Choose label="실행 환경" value={work.profileId} change={profileId => change({ profileId })} options={[["", "기본 환경"], ...profiles.map(({ id, name }) => [id, name] as const),
+        ...(unknown(hub, work) ? [[work.profileId, hub.lists.profiles ? "없는 환경" : "불러오는 중…"] as const] : [])]} />}
       <Choose label="대화" value={work.isolation} change={isolation => change({ isolation: isolation as Work["isolation"] })} options={[["per_run", "실행할 때마다 새 대화"], ["dedicated", "한 대화에 이어서"]]} />
     </>}
   </>;
@@ -156,14 +169,16 @@ export function ScheduleForm({ hub, record, preset }: { hub: Hub; record?: Sched
     if (!name.trim()) throw Error("이름을 입력하세요.");
     if (plan !== start && plan.kind === "once" && !(Date.parse(plan.at) > Date.now())) throw Error("지금보다 뒤의 날짜와 시각을 고르세요.");
     if (plan.kind === "weekly" && !plan.days.length) throw Error("요일을 고르세요.");
+    const over = !!record && isOver(record);
     const { schedule } = await callAutomationBridge<{ schedule: ScheduleJob }>("schedule.save", { schedule: {
-      id: "", enabled: true, ...record, ...jobOf(hub, work), name: name.trim(), missedPolicy: missed,
+      id: "", enabled: true, ...record, ...(over && plan !== start && { enabled: true }), ...jobOf(hub, work), name: name.trim(), missedPolicy: missed,
       // A plan nobody touched also keeps the time zone it was made in.
       trigger: record && plan === start ? record.trigger : triggerOf(plan),
     } });
     await hub.reload("schedules");
     hub.back();
-    hub.say({ text: schedule.enabled && schedule.nextDueAt ? `저장했습니다. 다음 실행은 ${when(schedule.nextDueAt)}입니다.` : "저장했습니다. 멈춰 둔 예약이라 다시 켜야 실행합니다." });
+    hub.say({ text: schedule.enabled && schedule.nextDueAt ? `저장했습니다. 다음 실행은 ${when(schedule.nextDueAt)}입니다.`
+      : over ? "저장했습니다. 이미 지난 시각이라 실행하지 않습니다. 다시 실행하려면 날짜와 시각을 새로 고르세요." : "저장했습니다. 멈춰 둔 예약이라 다시 켜야 실행합니다." });
   };
 
   return <>

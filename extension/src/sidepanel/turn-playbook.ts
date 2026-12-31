@@ -229,7 +229,7 @@ export function applyTurn(playbook: Playbook, { step: stopped }: { step?: number
       const { find, role, context, option, url, key } = one!.step;
       now = [rejudged({ ...failed, find, role, context, key, url, ...(option && !failed.option?.includes("{{") ? { option } : {}) }, failed)];
     } else if (instead.length) now = instead;
-    else if (next > stopped) now = [{ ...failed, optional: true }];
+    else if (next > stopped && !failed.optional) now = [{ ...failed, optional: true }];
     list = old.flatMap((step, i) => i === stopped ? now : [...besides[i]!, step]).concat(besides[old.length]!);
     if (list.length === old.length && list.every((item, i) => (item === old[i]) !== (i === stopped))) only = stopped;
   }

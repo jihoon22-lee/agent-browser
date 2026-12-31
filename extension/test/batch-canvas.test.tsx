@@ -70,6 +70,20 @@ describe("a job", () => {
     expect(text()).toContain("item-0");
   });
 
+  it("says that it waits while something else uses the browser, and then goes on", async () => {
+    job.status = "running"; job.revision = 2;
+    const next: Array<(value: unknown) => void> = [];
+    bridge({ "batch.runNext": () => new Promise(resolve => next.push(resolve)) });
+    await show("j");
+    await click("시작");
+    await act(async () => next.shift()!({ batch: summary(), busy: true, done: false }));
+    expect(text()).toContain("다른 작업이 브라우저를 쓰고 있어 기다립니다.");
+    expect(button("잠시 멈춤")).toBeDefined();
+    await act(async () => next.shift()!({ batch: { ...summary(), succeeded: 1, revision: 3 }, row: { index: 0, status: "succeeded" } }));
+    expect(text()).not.toContain("기다립니다");
+    expect(next).toHaveLength(1);
+  });
+
   it("pauses at once, and a row that ends later no longer changes the page", async () => {
     let finish!: (value: unknown) => void;
     bridge({ "batch.runNext": () => new Promise(resolve => { finish = resolve; }), "batch.control": ({ action }: any) => { if (action === "pause") Object.assign(job, { status: "paused", revision: 3 }); return { batch: summary() }; } });
@@ -157,6 +171,89 @@ describe("a job", () => {
     expect(params("handoff.resume")).toEqual({ id: "h" });
     await vi.waitFor(() => expect(text()).toContain("모든 행을 마쳤습니다."));
     expect(left).toEqual([]);
+  });
+
+  const stopped = { id: "h", batchId: "j", batchRowIndex: 0, playbookId: "pb", resumeStep: 1, tabId: 17, reason: "login_redirect", title: "'거래처 등록' — 로그인 필요", detail: "직접 로그인하세요.", createdAt: Date.now(), resolved: false };
+  const ran = () => methods().filter(method => method === "batch.runNext").length;
+  /** A run whose first row stops for the user. */
+  const stops = () => bridge({
+    "batch.runNext": () => { Object.assign(job, { status: "paused", paused: 1, revision: job.revision + 1 }); return { batch: summary(), row: { index: 0, status: "paused_handoff" } }; },
+    "handoff.list": () => ({ handoffs: job.paused ? [stopped] : [] }),
+  });
+
+  it("goes on by itself when the row that waited was settled in the side panel", async () => {
+    stops();
+    await show("j");
+    await click("시작");
+    expect(text()).toContain("로그인 화면에서 멈췄습니다");
+    // The row is on its way again; until it is done nothing else may start.
+    await changed("handoff.updated");
+    expect(ran()).toBe(1);
+    bridge({ "batch.runNext": () => { Object.assign(job, { status: "completed", succeeded: 5000, revision: 9 }); return { batch: summary(), row: { index: 1, status: "succeeded" }, done: true }; } });
+    Object.assign(job, { paused: 0, succeeded: 1, revision: 5 });
+    await changed("handoff.updated");
+    await vi.waitFor(() => expect(text()).toContain("모든 행을 마쳤습니다."));
+    expect(ran()).toBe(2);
+  });
+
+  it.each([
+    ["the user has given the row up", { needsReview: 1 }],
+    ["the job was ended", { status: "cancelled" }],
+  ])("stays where it is when %s", async (_why, outcome) => {
+    stops();
+    await show("j");
+    await click("시작");
+    Object.assign(job, { paused: 0, revision: 5 }, outcome);
+    await changed("handoff.updated");
+    // Settling that row later is no reason to go on either.
+    Object.assign(job, { needsReview: 0, revision: 6 });
+    await changed("batch.changed");
+    expect(ran()).toBe(1);
+  });
+
+  it("does not go on with a job the user has paused, or never started here", async () => {
+    let finish!: (value: unknown) => void;
+    bridge({ "batch.runNext": () => new Promise(resolve => { finish = resolve; }), "handoff.list": { handoffs: [] } });
+    await show("j");
+    Object.assign(job, { status: "paused", paused: 1, revision: 2 });
+    await changed("handoff.paused");
+    Object.assign(job, { paused: 0, revision: 3 });
+    await changed("handoff.updated");
+    expect(ran()).toBe(0);
+    await click("시작");
+    await click("잠시 멈춤");
+    Object.assign(job, { status: "paused", paused: 1, revision: 4 });
+    await act(async () => finish({ batch: summary(), row: { index: 0, status: "paused_handoff" } }));
+    Object.assign(job, { paused: 0, revision: 5 });
+    await changed("handoff.updated");
+    expect(ran()).toBe(1);
+  });
+
+  it("does not go on out of sight when another job is opened meanwhile", async () => {
+    let finish!: (value: unknown) => void;
+    stops();
+    bridge({ "batch.list": () => ({ batches: [summary(), { ...summary(), id: "k", name: "다른 표" }] }), "handoff.resume": () => new Promise(resolve => { finish = resolve; }) });
+    await show("j");
+    await click("시작");
+    await click("로그인했어요, 계속");
+    await setField("작업", "k");
+    Object.assign(job, { paused: 0, revision: 5 });
+    await act(async () => finish({ status: "ok", summary: "마쳤습니다." }));
+    expect(actions()).toEqual(["resume"]);
+    expect(ran()).toBe(1);
+  });
+
+  it("keeps the list of rows that went wrong when a run ends", async () => {
+    const next: Array<(value: unknown) => void> = [];
+    Object.assign(job, { status: "running", failed: 2, succeeded: 200, currentRow: 202 });
+    bridge({ "batch.runNext": () => new Promise(resolve => next.push(resolve)) });
+    await show("j");
+    await click("이어서 실행");
+    await click("문제 있는 행만 보기 (2)");
+    Object.assign(job, { status: "completed", failed: 3, revision: 9 });
+    await act(async () => next.shift()!({ batch: summary(), row: { index: 202, status: "failed" }, done: true }));
+    expect(params("batch.get")).toEqual({ id: "j", offset: 0, limit: 50, only: "trouble" });
+    expect(rows().length).toBeGreaterThan(0);
   });
 
   it("can be ended for good, and says what the Bridge has against it", async () => {

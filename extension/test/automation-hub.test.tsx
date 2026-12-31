@@ -150,6 +150,16 @@ describe("what another part of the panel asks for", () => {
   });
 });
 
+it("does not ask for what an earlier step reads", async () => {
+  const steps = [{ id: "s1", tool: "extract", kind: "text", saveAs: "코드", highRisk: false }, { id: "s2", tool: "fill", find: "코드", text: "{{steps.코드}}", highRisk: false }];
+  serve({ "playbook.list": { playbooks: [{ ...notice, steps }] }, "playbook.save": ({ playbook }: any) => ({ playbook }) });
+  await render(hub());
+  await pick("사내 공지 확인 메뉴", "수정");
+  expect(host.querySelector("fieldset")).toBeNull();
+  await click("저장");
+  expect(params("playbook.save")!.playbook.variables).toEqual([]);
+});
+
 describe("a run that waits for the user", () => {
   it("is one card on every list, saying which run, why, and since when", async () => {
     serve({ "playbook.list": { playbooks: [notice] }, "handoff.list": { handoffs: [stop(), stop({ id: "old", resolved: true })] } });
@@ -177,6 +187,24 @@ describe("a run that waits for the user", () => {
     expect(host.querySelector('[role="status"]')!.textContent).toContain("3단계를 마쳤습니다");
     await click("기록 보기");
     expect(opened).toHaveBeenLastCalledWith({ url: "chrome-extension://fixture/src/canvas/index.html?mode=audit&auditId=a1" });
+  });
+
+  it("says that a table goes on with its other rows, and shows the page that runs it", async () => {
+    let waiting = [stop({ batchId: "table" })];
+    serve({ "handoff.list": () => ({ handoffs: waiting }), "handoff.resume": () => { waiting = []; return ok; } });
+    await render(hub());
+    await click("로그인했어요, 계속");
+    expect(host.querySelector('[role="status"]')!.textContent).toContain("이 행을 마쳤습니다.표를 실행하던 탭이 열려 있으면 남은 행도 이어서 합니다.");
+    // The tab that runs the table is the one to look at; a second one could only watch.
+    browser.open = [{ id: 40, windowId: 3, url: "chrome-extension://fixture/src/canvas/index.html?mode=batch&batchId=table" }];
+    opened.mockClear();
+    await click("표 열기");
+    expect(opened).not.toHaveBeenCalled();
+    expect(updated).toHaveBeenLastCalledWith(40, { active: true });
+    expect(focused).toHaveBeenLastCalledWith(3, { focused: true });
+    browser.open = [];
+    await click("표 열기");
+    expect(opened).toHaveBeenLastCalledWith({ url: "chrome-extension://fixture/src/canvas/index.html?mode=batch&batchId=table" });
   });
 
   it("shows its tab, also in another window, and says so when the tab is gone", async () => {
@@ -407,6 +435,26 @@ describe("a playbook made by showing it", () => {
     // What it can be used for next is on the page that opens.
     expect(host.querySelector("h2")!.textContent).toBe("Demo");
     expect(text()).toContain("표로 여러 번 실행");
+  });
+
+  it("offers to stop the recording that is running, not to begin another", async () => {
+    serve({ "recorder-status": { active: true, events: [{}, {}] }, "recorder-stop": { events: recorded }, "playbook.list": { playbooks: [notice] } });
+    await render(hub());
+    await click("새로 만들기");
+    const entries = [...host.querySelectorAll(".session-menu-popover button")].map(item => item.textContent);
+    expect(entries[0]).toMatch(/^녹화 중지/);
+    expect(entries.join()).not.toContain("녹화로 만들기");
+    await click("새로 만들기");
+    await pick("새로 만들기", "녹화 중지");
+    expect(calls.some(call => call.kind === "recorder-start")).toBe(false);
+    expect(host.querySelectorAll(".hub-steps > li")).toHaveLength(3);
+  });
+
+  it("shows how far a recording is that another window has begun", async () => {
+    serve({ "recorder-start": { active: true, events: [{}, {}] }, "playbook.list": { playbooks: [notice] } });
+    await render(hub());
+    await pick("새로 만들기", "녹화로 만들기");
+    expect(host.querySelector(".hub-recording")!.textContent).toContain("2단계");
   });
 
   it("says why nothing was recorded instead of opening an empty form", async () => {

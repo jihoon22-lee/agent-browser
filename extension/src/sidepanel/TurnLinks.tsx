@@ -69,7 +69,8 @@ function PlaybookChange({ request, turn, messages, onAutomation }: Props) {
 
   const change = playbook && applyTurn(playbook, about, turn, messages);
   if (!change) return null;
-  if (change.only === undefined) return <div className="turn-links">
+  // A step that still misses its target has to be finished by hand.
+  if (change.only === undefined || change.blank.length) return <div className="turn-links">
     <button type="button" onClick={() => onAutomation({ name: "draft", draft: change.playbook }, { text: "답변에서 한 일을 단계에 반영했습니다.", detail: ["확인하고 저장하세요. 저장하기 전에는 바뀌지 않습니다.", ...told(change)].join(" ") })}><PlayIcon size={13} />{title}에 반영</button>
   </div>;
   const at = change.only, was = playbook.steps[at]!, step = change.playbook.steps[at]!, words = (of: typeof step) => stepText(of, playbook.variables);
