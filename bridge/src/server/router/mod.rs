@@ -147,6 +147,8 @@ pub struct Caller {
     pub confirmed: Option<Value>,
     /// Sent only by the internal replay runner on a single inspected input.
     pub(crate) replay_target: Option<(String, bool)>,
+    /// A run of the Bridge itself: the stop of an agent a moment ago does not hold it back.
+    pub(crate) own_run: bool,
     /// Set by a batch for its steps: a snapshot step is the model's look at the page only once the
     /// batch delivers it, so the step itself does not lift the observation gate.
     pub defer_observation: bool,

@@ -94,6 +94,9 @@ pub struct ReplayOutcome {
     pub operation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<i64>,
+    /// The tab the run began in, while it is open: `tab_id` is where it went from there.
+    #[serde(skip)]
+    pub(super) home: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audit_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -540,7 +543,9 @@ async fn login_ahead(
             Ok(Screen { url, blocker, .. }) => {
                 let signal = blocker.filter(|s| s.reason != HandoffReason::Payment);
                 // Any other signal stops at the step itself.
-                if signal.as_ref().is_some_and(|s| !wants_login(s)) || shows(form.first).await {
+                if signal.as_ref().is_some_and(|s| !wants_login(s))
+                    || shows(form.shown(&pb.steps)).await
+                {
                     return Ok(Login::Ahead { url });
                 }
                 match signal {
@@ -638,17 +643,15 @@ fn leading(values: &[Value], bytes: usize) -> Vec<Value> {
     fits.cloned().collect()
 }
 
+/// The values the remaining steps need, those that earlier steps have read included.
 fn non_sensitive_resume_vars(
-    planned: &PlannedReplay,
+    mut vars: BTreeMap<String, String>,
+    sensitive: &BTreeSet<String>,
     remaining: &[PlaybookStep],
 ) -> BTreeMap<String, String> {
     let needed: BTreeSet<_> = remaining.iter().flat_map(step_referenced_vars).collect();
-    planned
-        .resolved_vars
-        .iter()
-        .filter(|(k, _)| needed.contains(*k) && !planned.sensitive_vars.contains(*k))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    vars.retain(|k, _| needed.contains(k) && !sensitive.contains(k) && !is_sensitive_name(k));
+    vars
 }
 
 /// Executes a playbook using deterministic `browser_batch` first (0 LLM tokens),
@@ -671,29 +674,98 @@ pub(super) async fn run_protected(
     let result = run_steps(state, req, claim, resume, &mut changed).await;
     // A later lookup, substitution or persistence error must never make an
     // earlier submission retryable. Returned outcomes already track progress.
-    result.map_err(|error| {
-        if changed
-            && !matches!(
-                error.code,
-                ErrorCode::Cancelled | ErrorCode::ExecutionUnknown
-            )
-        {
-            RpcError::new(
-                ErrorCode::ExecutionUnknown,
-                Retry::Unsafe,
-                format!(
-                    "앞 단계가 실행됐을 수 있습니다. 작업 결과를 확인하세요. {}",
-                    error.message
-                ),
-            )
-        } else {
-            error
+    result.map_err(|error| match error.code {
+        ErrorCode::Cancelled => {
+            let said = if changed {
+                "실행을 멈췄습니다. 이미 처리된 내용이 있는지 확인하세요."
+            } else {
+                "실행을 멈췄습니다."
+            };
+            RpcError::new(error.code, Retry::Never, said).with_details(json!({"changed": changed}))
         }
+        ErrorCode::ExecutionUnknown => error,
+        _ if changed => RpcError::new(
+            ErrorCode::ExecutionUnknown,
+            Retry::Unsafe,
+            format!(
+                "앞 단계가 실행됐을 수 있습니다. 작업 결과를 확인하세요. {}",
+                error.message
+            ),
+        ),
+        _ => error,
     })
+}
+
+/// The user stopped the run after it had done something: going on from its pause would do that again.
+pub(super) fn stopped_midway(error: &RpcError) -> bool {
+    error.code == ErrorCode::Cancelled && error.details["changed"] == true
 }
 
 fn stale_approval(message: &str) -> RpcError {
     RpcError::new(ErrorCode::StaleElement, Retry::Never, message)
+}
+
+/// Something else uses the browser, and nothing of this run has begun: it can simply be tried again.
+pub(super) fn occupied() -> RpcError {
+    let message = "다른 작업이 브라우저를 쓰고 있습니다. 끝난 뒤 다시 실행하세요.";
+    RpcError::new(ErrorCode::BrowserBusy, Retry::Safe, message)
+        .with_details(json!({"occupied": true}))
+}
+
+pub(super) fn is_occupied(error: &RpcError) -> bool {
+    error.details["occupied"] == true
+}
+
+fn run_tabs(state: &ServerState, op_id: &str) -> Vec<i64> {
+    let op = state.ops.check_active(op_id);
+    op.map(|op| op.tabs).unwrap_or_default()
+}
+
+fn still_open(state: &ServerState, op_id: &str, tab: Option<i64>) -> Option<i64> {
+    let tabs = run_tabs(state, op_id);
+    tab.filter(|tab| tabs.contains(tab))
+}
+
+/// Goes to a tab of this run and reads it. The gate and the extension want that before a step there, and
+/// before the tab is closed.
+async fn visit(state: &ServerState, caller: &Caller, op_id: &str, tab: i64) -> bool {
+    let to = json!({"operationId": op_id, "action": "switch", "tabId": tab});
+    router::call_tool_as(state, caller, "browser_tabs", to)
+        .await
+        .ok
+}
+
+/// Closes a tab of this run, or says why it stays open.
+async fn close_tab(
+    state: &ServerState,
+    caller: &Caller,
+    op_id: &str,
+    tab: i64,
+) -> Result<(), &'static str> {
+    visit(state, caller, op_id, tab).await;
+    // It may have closed itself meanwhile.
+    if state
+        .ops
+        .check_active(op_id)
+        .is_ok_and(|op| !op.tabs.contains(&tab))
+    {
+        return Ok(());
+    }
+    let close = json!({"operationId": op_id, "action": "close", "tabId": tab});
+    let result = router::call_tool_as(state, caller, "browser_tabs", close).await;
+    if result.ok && result.verified["closed"] == true {
+        return Ok(());
+    }
+    Err(match result.error.map(|e| e.code) {
+        Some(ErrorCode::ElementNotInteractable) => {
+            "미저장 편집 내용 또는 검사할 수 없는 영역이 있습니다"
+        }
+        Some(ErrorCode::StaleElement | ErrorCode::FrameUnavailable) => {
+            "문서가 바뀌었거나 검사할 수 없습니다"
+        }
+        Some(ErrorCode::Cancelled) => "닫기가 중단되었습니다",
+        _ => "탭이 닫혔는지 확인할 수 없습니다",
+    })
 }
 
 async fn run_steps(
@@ -704,7 +776,7 @@ async fn run_steps(
     changed: &mut bool,
 ) -> Result<ReplayOutcome, RpcError> {
     let started_at = now_ms();
-    let pb = state
+    let mut pb = state
         .automation
         .get_playbook(&req.playbook_id)?
         .ok_or_else(|| {
@@ -726,6 +798,14 @@ async fn run_steps(
         return Err(stale_approval(
             "기다리는 동안 플레이북이 바뀌어 이어서 실행할 수 없습니다. 처음부터 다시 실행하세요.",
         ));
+    }
+    // An empty cell of a table, and what a run that goes on had left empty, is a value like any other.
+    if req.batch_id.is_some() || resume.is_some() {
+        for var in &mut pb.variables {
+            if req.variables.contains_key(&var.name) {
+                var.default_value.clear();
+            }
+        }
     }
     let forms = password_forms(&pb.steps);
     let mut start = req.resume_from_step;
@@ -759,70 +839,60 @@ async fn run_steps(
     let mut audit_steps = Vec::new();
     let mut extracted = resume.map(|h| h.extracted.clone()).unwrap_or_default();
     let mut completed = start;
-    let caller = Caller::default();
-    let mut created_new_tab = false;
+    let caller = Caller {
+        own_run: true,
+        ..Default::default()
+    };
+    let created_new_tab = req.operation_id.is_none() && req.tab_id.is_none();
 
     // Ensure an operation exists (reuse caller operation, attach explicit tab, or open startUrl).
-    let (op_id, tab_id, mut op_guard) = if let Some(existing_op) = req.operation_id.clone() {
+    let (op_id, mut tab_id, mut op_guard) = if let Some(existing_op) = req.operation_id.clone() {
         (existing_op, req.tab_id, OwnedOpGuard::new(state, None))
-    } else if let Some(tid) = req.tab_id {
-        let res = router::call_tool_as(
-            state,
-            &caller,
-            "browser_tabs",
-            json!({"action": "attach", "tabId": tid}),
-        )
-        .await;
-        if !res.ok {
-            let err = res
-                .error
-                .unwrap_or_else(|| invalid("Failed to attach to target tab"));
-            return Err(err);
-        }
-        let op = res
-            .operation_id
-            .ok_or_else(|| invalid("browser_tabs attach returned no operationId"))?;
-        let guard = OwnedOpGuard::new(state, Some(op.clone()));
-        (op, Some(tid), guard)
     } else {
-        let start_url = if pb.start_url.trim().is_empty() {
-            "about:blank".to_string()
-        } else {
-            pb.start_url.clone()
-        };
-        let res = router::call_tool_as(
-            state,
-            &caller,
-            "browser_tabs",
-            json!({"action": "new", "url": start_url}),
-        )
-        .await;
-        if !res.ok {
-            let err = res
-                .error
-                .unwrap_or_else(|| invalid("Failed to open background tab for playbook"));
-            return Err(err);
+        if !state.ops.idle() {
+            return Err(occupied());
         }
-        let op = res
-            .operation_id
-            .ok_or_else(|| invalid("browser_tabs new returned no operationId"))?;
+        let open = match req.tab_id {
+            Some(tab) => json!({"action": "attach", "tabId": tab}),
+            None if pb.start_url.trim().is_empty() => {
+                json!({"action": "new", "url": "about:blank"})
+            }
+            None => json!({"action": "new", "url": pb.start_url}),
+        };
+        let res = router::call_tool_as(state, &caller, "browser_tabs", open).await;
+        let Some(op) = res.operation_id.filter(|_| res.ok) else {
+            // Something else was quicker.
+            return Err(match res.error {
+                Some(error) if state.ops.idle() => error,
+                Some(_) => occupied(),
+                None => invalid("작업 탭을 열지 못했습니다."),
+            });
+        };
         let guard = OwnedOpGuard::new(state, Some(op.clone()));
-        created_new_tab = true;
-        let new_tab = res.data["currentTab"]
-            .as_i64()
-            .or_else(|| res.data["tab"]["tabId"].as_i64());
-        audit_steps.push(AuditStep {
-            index: 0,
-            at_ms: now_ms(),
-            kind: "navigate".into(),
-            tool: "tabs.new".into(),
-            target: scrub_secrets(&pb.start_url, &secret_values),
-            outcome: "ok".into(),
-            url: Some(scrub_secrets(&pb.start_url, &secret_values)),
-            ..Default::default()
-        });
-        (op, new_tab, guard)
+        if created_new_tab {
+            audit_steps.push(AuditStep {
+                index: 0,
+                at_ms: now_ms(),
+                kind: "navigate".into(),
+                tool: "tabs.new".into(),
+                target: scrub_secrets(&pb.start_url, &secret_values),
+                outcome: "ok".into(),
+                url: Some(scrub_secrets(&pb.start_url, &secret_values)),
+                ..Default::default()
+            });
+        }
+        let opened = res.data["tab"]["tabId"].as_i64();
+        (op, req.tab_id.or(opened), guard)
     };
+    // The other tabs of a run that waited. Some may be closed by now.
+    let known = resume.map_or(&[][..], |h| &h.tabs);
+    let home = known.first().copied().or(tab_id);
+    if known.len() > 1 {
+        let others = known.iter().copied().filter(|tab| Some(*tab) != tab_id);
+        for tab in others.chain(tab_id) {
+            visit(state, &caller, &op_id, tab).await;
+        }
+    }
 
     // Only a tab this replay opened can be cleaned up, even after a handoff.
     let close_on_done = req.close_tab_on_done
@@ -838,13 +908,21 @@ async fn run_steps(
     let mut approval_target = None;
     let mut remaining = planned.batch_steps.as_slice();
     let mut runtime_vars = planned.resolved_vars.clone();
-    let mut screen_id = None;
+    let mut last_screen = None;
     let mut stopped = None;
     let mut first = true;
     let mut repeat_offset = resume.and_then(|h| h.repeat_offset).unwrap_or(0);
     let mut shown_by = None;
+    let mut searched = Vec::new();
     while !remaining.is_empty() {
-        state.ops.check_active(&op_id)?;
+        let op = state.ops.check_active(&op_id)?;
+        if !op.current_tab_closed {
+            tab_id = Some(op.current_tab);
+            // The tab in front of it closed itself, so the run is back here.
+            if op.needs_observation && !op.handed_back {
+                visit(state, &caller, &op_id, op.current_tab).await;
+            }
+        }
         // Pagination shares the same target check, approval and dispatch as
         // an ordinary click. Its cursor only advances after a completed action.
         let (index, original, _) = &remaining[0];
@@ -927,6 +1005,7 @@ async fn run_steps(
             }
         }
         let mut other_login = None;
+        let mut screen_id = None;
         // A login can ask for the password on a page of its own.
         let types_password = !went && form.is_some_and(|f| f.login && *index == f.password);
         if (first || reads == 0) && (req.unattended || input || resume.is_some() || types_password)
@@ -957,6 +1036,7 @@ async fn run_steps(
                 ));
             }
             screen_id = Some(screen.document_id);
+            last_screen.clone_from(&screen_id);
             if types_password && !own_page(&pb, went, &screen.url) {
                 stopped = Some(foreign_login());
                 break;
@@ -1013,11 +1093,12 @@ async fn run_steps(
                 Err(error) => lookup_error = Some(*error),
             }
         }
-        let missing = lookup_error
+        let lookup = lookup_error
             .as_ref()
             .and_then(|out| out.error.as_ref())
-            .is_some_and(|e| e.code == ErrorCode::ElementNotFound);
-        if let Some(signal) = other_login.filter(|_| missing) {
+            .map(|error| error.code);
+        let missing = lookup == Some(ErrorCode::ElementNotFound);
+        if let Some(signal) = other_login.filter(|_| missing && !current.optional) {
             stopped = Some(signal);
             break;
         }
@@ -1028,15 +1109,34 @@ async fn run_steps(
             ));
         }
         // A login that was expected here has had its time already.
-        let sought = form.is_some_and(|f| f.login && *index == f.first);
-        if missing && !current.optional && !sought {
+        let sought = form.is_some_and(|f| f.login && *index <= f.shown(&pb.steps));
+        let absent = missing && !current.optional && !sought;
+        // A page can fill itself in after loading, or load once more.
+        if absent || lookup == Some(ErrorCode::StaleElement) {
             let until = *shown_by.get_or_insert_with(|| tokio::time::Instant::now() + TARGET_WAIT);
             if tokio::time::Instant::now() < until {
                 tokio::time::sleep(LOGIN_POLL).await;
                 continue;
             }
         }
+        if absent {
+            // The step may belong to another tab of this run, which opened this one or was opened by it.
+            // Not before: both can have a button of the same name.
+            searched.extend(tab_id.filter(|tab| !searched.contains(tab)));
+            let tabs = state.ops.check_active(&op_id)?.tabs;
+            if let Some(other) = tabs.into_iter().rev().find(|tab| !searched.contains(tab)) {
+                searched.push(other);
+                visit(state, &caller, &op_id, other).await;
+                continue;
+            }
+            // It is nowhere, and the run stops where it was.
+            if let Some(back) = searched.first().copied().filter(|tab| Some(*tab) != tab_id) {
+                visit(state, &caller, &op_id, back).await;
+                tab_id = Some(back);
+            }
+        }
         shown_by = None;
+        searched.clear();
         let mut step_caller = caller.clone();
         // Logging in submits a form, but there is nothing in it to approve.
         let declared = declared_risk(current).filter(|risk| !logs_in || *risk == "payment");
@@ -1118,6 +1218,12 @@ async fn run_steps(
         };
 
         first = false;
+        // A click can open a tab, and the run goes on there.
+        if let Some(op) = state.ops.check_active(&op_id).ok()
+            && !op.current_tab_closed
+        {
+            tab_id = Some(op.current_tab);
+        }
         let step_results = batch_out.data["steps"]
             .as_array()
             .cloned()
@@ -1249,7 +1355,10 @@ async fn run_steps(
                             None
                         }
                     })
-                    .or_else(|| batch_out.error.as_ref().map(|e| format!("{:?}", e.code)))
+                    .or_else(|| {
+                        let code = json!(batch_out.error.as_ref()?.code);
+                        code.as_str().map(str::to_string)
+                    })
                     .unwrap_or_else(|| "STEP_FAILED".into());
                 let raw_err_msg = review_note
                     .or_else(|| step_res.and_then(|r| r["error"]["message"].as_str()))
@@ -1271,7 +1380,6 @@ async fn run_steps(
                     .unwrap_or(Value::Null);
                 let uncertain = unconfirmed
                     || err_code == "EXECUTION_UNKNOWN"
-                    || err_code == "ExecutionUnknown"
                     || step_res
                         .is_some_and(|s| s["executed"] == "unknown" || s["executed"] == "yes")
                     || batch_out
@@ -1281,10 +1389,7 @@ async fn run_steps(
                 // Optional step (e.g. dismiss cookie/promo banner): skip cleanly when element is absent.
                 if pb_step.optional
                     && !uncertain
-                    && matches!(
-                        err_code.as_str(),
-                        "ELEMENT_NOT_FOUND" | "ElementNotFound" | "TIMEOUT" | "Timeout"
-                    )
+                    && matches!(err_code.as_str(), "ELEMENT_NOT_FOUND" | "TIMEOUT")
                 {
                     if let Some(last_audit) = audit_steps.last_mut()
                         && last_audit.index == *global_idx + 1
@@ -1320,6 +1425,7 @@ async fn run_steps(
                     &err_msg,
                     audit_steps,
                 );
+                let home = still_open(state, &op_id, home);
                 // Release the operation BEFORE returning so AI self-heal in Chat can attach to `tab_id`!
                 op_guard.release_now();
                 return Ok(ReplayOutcome {
@@ -1333,6 +1439,7 @@ async fn run_steps(
                     total_steps,
                     operation_id: None,
                     tab_id,
+                    home,
                     audit_id,
                     handoff: None,
                     self_heal: (!uncertain).then_some(self_heal),
@@ -1375,6 +1482,11 @@ async fn run_steps(
         let thumb = capture_audit_thumbnail(state, tab_id).await;
         let op = state.ops.check_active(&op_id)?;
         let detail = blocker.detail;
+        let home = still_open(state, &op_id, home);
+        // The first tab comes first, for the next row of a table begins there.
+        let mut tabs = op.tabs;
+        tabs.sort_by_key(|tab| Some(*tab) != home);
+        tabs.truncate(if tabs.len() > 1 { usize::MAX } else { 0 });
         let mut pause = state.automation.record_handoff(HandoffPause {
             id: String::new(),
             reason: blocker.reason,
@@ -1382,18 +1494,23 @@ async fn run_steps(
             detail: detail.clone(),
             operation_id: None,
             tab_id,
+            tabs,
             url: Some(pb.start_url.clone()),
             playbook_id: Some(pb.id.clone()),
             batch_id: req.batch_id.clone(),
             batch_row_index: req.batch_row_index,
             resume_step: Some(completed),
             repeat_offset: (repeat_offset > 0).then_some(repeat_offset),
-            resume_variables: non_sensitive_resume_vars(&planned, &pb.steps[completed..]),
+            resume_variables: non_sensitive_resume_vars(
+                runtime_vars,
+                &planned.sensitive_vars,
+                &pb.steps[completed..],
+            ),
             created_at: now_ms(),
             resolved: false,
             resolved_at: None,
             playbook_revision: Some(pb.updated_at),
-            document_id: screen_id,
+            document_id: last_screen,
             browser_id: Some(op.client_id),
             approve_step: blocker.approve_step,
             target_id: approval_target,
@@ -1453,6 +1570,7 @@ async fn run_steps(
             total_steps,
             operation_id: None,
             tab_id,
+            home,
             audit_id,
             handoff: Some(pause),
             self_heal: None,
@@ -1473,31 +1591,18 @@ async fn run_steps(
     }
 
     let mut summary = format!("'{}' {}단계를 마쳤습니다.", pb.name, completed);
-    let mut remaining_tab = tab_id;
-    if close_on_done && let Some(tid) = tab_id {
-        let result = router::call_tool_as(
-            state,
-            &caller,
-            "browser_tabs",
-            json!({"operationId": op_id, "action": "close", "tabId":tid}),
-        )
-        .await;
-        if result.ok && result.verified["closed"] == true {
-            remaining_tab = None;
-        } else {
-            let reason = match result.error.as_ref().map(|e| e.code) {
-                Some(ErrorCode::ElementNotInteractable) => {
-                    "미저장 편집 내용 또는 검사할 수 없는 영역이 있습니다"
-                }
-                Some(ErrorCode::StaleElement | ErrorCode::FrameUnavailable) => {
-                    "문서가 바뀌었거나 검사할 수 없습니다"
-                }
-                Some(ErrorCode::Cancelled) => "닫기가 중단되었습니다",
-                _ => "탭이 닫혔는지 확인할 수 없습니다",
-            };
-            summary.push_str(&format!(" 작업에 쓴 탭은 닫지 못했습니다: {reason}."));
-        }
+    // A schedule or a watch leaves no tab behind. A table keeps the one its rows begin in, and a run the
+    // user started keeps them all.
+    let done_with = |tab: &i64| close_on_done || (req.batch_id.is_some() && Some(*tab) != home);
+    let mut kept = None;
+    for tab in run_tabs(state, &op_id).into_iter().rev().filter(done_with) {
+        kept = close_tab(state, &caller, &op_id, tab).await.err().or(kept);
     }
+    if let Some(reason) = kept {
+        summary.push_str(&format!(" 작업에 쓴 탭은 닫지 못했습니다: {reason}."));
+    }
+    let home = still_open(state, &op_id, home);
+    let tab_id = still_open(state, &op_id, tab_id).or(home);
     op_guard.release_now();
 
     let (audit_id, alert) = save_run_audit(
@@ -1515,7 +1620,8 @@ async fn run_steps(
         completed_steps: completed,
         total_steps,
         operation_id: None,
-        tab_id: remaining_tab,
+        tab_id,
+        home,
         audit_id,
         handoff: None,
         self_heal: None,

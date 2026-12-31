@@ -252,6 +252,7 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             detail: "인증번호 입력 후 재개".into(),
             operation_id: Some("op-1".into()),
             tab_id: Some(7),
+            tabs: vec![],
             url: Some("https://erp.example/verify".into()),
             playbook_id: None,
             batch_id: None,

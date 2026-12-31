@@ -18,6 +18,14 @@ impl PasswordForm {
     pub(super) fn contains(&self, step: usize) -> bool {
         (self.first..=self.last).contains(&step)
     }
+
+    /// The step whose field tells that the page shows this form. A banner to close first may be missing.
+    pub(super) fn shown(&self, steps: &[PlaybookStep]) -> usize {
+        let field = |i: &usize| !steps[*i].optional && steps[*i].find.is_some();
+        (self.first..self.password)
+            .find(field)
+            .unwrap_or(self.password)
+    }
 }
 
 fn tool(step: &PlaybookStep) -> &str {

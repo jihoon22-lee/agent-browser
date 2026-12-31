@@ -2,7 +2,7 @@
 use super::store::{read_json, truncate_utf8, validate_id, write_json_atomic};
 use super::{
     batch_runner::Claim,
-    replay::{ReplayOutcome, ReplayRequest, run_protected},
+    replay::{ReplayOutcome, ReplayRequest, run_protected, stopped_midway},
     scheduler::{self, RunOwner},
     store::invalid,
 };
@@ -37,6 +37,9 @@ pub struct HandoffPause {
     pub operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<i64>,
+    /// All tabs of the run when it had more than `tab_id`, the one it began in first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,7 +317,7 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
     // awaiting review) owns any remaining work. Only pre-dispatch errors
     // such as a missing login can keep the same handoff open.
     let resolved = out.is_ok()
-        || matches!(&out, Err(e) if expired(e))
+        || matches!(&out, Err(e) if expired(e) || stopped_midway(e))
         || (h.batch_id.is_some()
             && matches!(&out, Err(e) if matches!(e.code, ErrorCode::Cancelled | ErrorCode::ExecutionUnknown)));
     {
