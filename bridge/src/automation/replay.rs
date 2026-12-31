@@ -29,6 +29,8 @@ const LOGIN_WAIT: Duration = Duration::from_secs(8);
 const LOGIN_POLL: Duration = Duration::from_millis(250);
 /// How long a CAPTCHA may take to pass by itself.
 const CHECK_WAIT: Duration = Duration::from_secs(4);
+/// How long a page gets to show the element a step is about: many fill themselves in after loading.
+const TARGET_WAIT: Duration = Duration::from_secs(6);
 /// What a paused run of a schedule or watch keeps of the values it has read.
 const MAX_KEPT_RESULTS: usize = 64 * 1024;
 
@@ -821,6 +823,7 @@ async fn run_steps(
     let mut stopped = None;
     let mut first = true;
     let mut repeat_offset = resume.and_then(|h| h.repeat_offset).unwrap_or(0);
+    let mut shown_by = None;
     while !remaining.is_empty() {
         state.ops.check_active(&op_id)?;
         // Pagination shares the same target check, approval and dispatch as
@@ -967,7 +970,6 @@ async fn run_steps(
         let mut lookup_error = None;
         if let (Some((_, step, _)), Some(value)) = (chunk.first(), step_values.first_mut())
             && let Some(find) = value["find"].as_str()
-            && (input || step.role.is_some() || step.context.is_some() || screen_id.is_some())
         {
             match router::recorded_target(
                 state,
@@ -1003,6 +1005,16 @@ async fn run_steps(
                 "확인한 버튼을 찾을 수 없습니다. 작업 탭을 다시 확인하세요.",
             ));
         }
+        // A login that was expected here has had its time already.
+        let sought = form.is_some_and(|f| f.login && *index == f.first);
+        if missing && !current.optional && !sought {
+            let until = *shown_by.get_or_insert_with(|| tokio::time::Instant::now() + TARGET_WAIT);
+            if tokio::time::Instant::now() < until {
+                tokio::time::sleep(LOGIN_POLL).await;
+                continue;
+            }
+        }
+        shown_by = None;
         let mut step_caller = caller.clone();
         // Logging in submits a form, but there is nothing in it to approve.
         let declared = declared_risk(current).filter(|risk| !logs_in || *risk == "payment");

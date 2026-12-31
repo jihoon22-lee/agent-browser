@@ -208,6 +208,32 @@ test("A122 recorded role and row context identify only the matching button",asyn
   await p.close();
 });
 
+test("a step waits for what the page shows a moment later, unless it may be skipped", async () => {
+  const p = await world.open("quality.html"), tabId = await world.tabId(p);
+  await p.evaluate(() => {
+    document.body.innerHTML = "<button id=more>더 보기</button><p id=out></p>";
+    const later = (html: string) => setTimeout(() => document.body.insertAdjacentHTML("beforeend", html), 1500);
+    document.querySelector<HTMLElement>("#more")!.onclick = () => later("<label>메모<input id=memo></label>");
+    document.body.addEventListener("change", () => later("<button onclick='out.textContent = memo.value'>붙이기</button>"));
+  });
+  await save("late", [{ tool: "click", find: "더 보기" }, { tool: "fill", find: "메모", text: "확인" }, { tool: "click", find: "붙이기", role: "button" }]);
+  const run = await admin("playbook.run", { playbookId: "late", tabId });
+  expect(run.status, JSON.stringify(run)).toBe("ok");
+  await expect(p.locator("#out")).toHaveText("확인");
+
+  // Recorded when a list inside its label was still named with its choices.
+  await p.evaluate(() => { document.body.insertAdjacentHTML("beforeend", "<label>연도 <select id=year><option>2025</option><option>2026</option></select></label>"); });
+  await save("list", [{ tool: "select", find: "연도 20252026", role: "combobox", option: "2026" }]);
+  expect((await admin("playbook.run", { playbookId: "list", tabId })).status).toBe("ok");
+  await expect(p.locator("#year")).toHaveValue("2026");
+
+  const started = Date.now();
+  await save("gone", [{ tool: "click", find: "공지 닫기", optional: true }, { tool: "click", find: "더 보기" }]);
+  expect((await admin("playbook.run", { playbookId: "gone", tabId })).status).toBe("ok");
+  expect(Date.now() - started).toBeLessThan(4000);
+  await p.close();
+});
+
 test("A122 inbox counts and audit metadata omit action payloads and reflect replacements", async () => {
   const brief = await admin("inbox.list", { summary: true });
   expect(brief.items).toBeUndefined();
