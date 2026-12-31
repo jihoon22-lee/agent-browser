@@ -63,8 +63,8 @@ describe("Zero-LLM page watch condition evaluator", () => {
   });
 });
 
-import { vi, afterEach } from "vitest";
-import { cacheWatchDefinitions, loadCachedWatches, loadWatchBaseline, pruneWatchBaselines, saveWatchBaseline, syncWatchAlarms, WATCH_ALARM_PREFIX } from "../src/background/page-watch";
+import { vi, afterEach, beforeEach } from "vitest";
+import { cacheWatchDefinitions, compareWatch, loadCachedWatches, loadWatchBaseline, pruneWatchBaselines, rememberCheck, saveWatchBaseline, syncWatchAlarms, WATCH_ALARM_PREFIX, type StoredWatch, type WatchPage } from "../src/background/page-watch";
 
 afterEach(()=>vi.unstubAllGlobals());
 
@@ -146,4 +146,100 @@ it("recovers on a later write after quota rejection and behaves predictably with
   await cacheWatchDefinitions([]);
   await saveWatchBaseline("a", base({}));
   await syncWatchAlarms([]);
+});
+
+it("says what it found in the user's words", () => {
+  const before = base({ lines: ["사내 공지", "대기 티켓: 7건"] });
+  const after = base({ lines: ["사내 공지", "대기 티켓: 12건", "긴급 배포 공지"], tables: [{ columns: ["번호", "제목"], rows: [["101", "점검 안내"], ["102", "긴급 배포"]] }] });
+  const says = (condition: WatchCondition, now = after) => evaluateWatchCondition(before, now, condition).summary;
+  expect(says({ kind: "any_change" })).toBe("새 글 2줄, 지워진 글 1줄, 표에서 바뀐 행 1개 · ‘대기 티켓: 12건’");
+  expect(says({ kind: "any_change" }, base({ lines: ["사내 공지"] }))).toBe("지워진 글 1줄");
+  expect(says({ kind: "any_change" }, before)).toBe("변화 없음");
+  expect(says({ kind: "keyword_added", keyword: "긴급" })).toBe("‘긴급’ 문구가 나타났습니다: 긴급 배포 공지");
+  expect(says({ kind: "keyword_added", keyword: "완료" })).toBe("‘완료’ 문구는 새로 나타나지 않았습니다.");
+  expect(says({ kind: "keyword_removed", keyword: "7건" })).toBe("‘7건’ 문구가 사라졌습니다.");
+  expect(says({ kind: "keyword_removed", keyword: "공지" })).toBe("‘공지’ 문구는 사라지지 않았습니다.");
+  expect(says({ kind: "keyword_added", keyword: " " })).toBe("찾을 문구가 정해지지 않았습니다.");
+  expect(says({ kind: "table_row_added" })).toBe("표에 새 행 1개가 생겼습니다: 102 | 긴급 배포");
+  expect(says({ kind: "table_row_added" }, base({ lines: ["다른 글"] }))).toBe("표에 새 행은 없습니다.");
+  const tickets = (operator: ">=" | "!=", threshold: number, label = "대기 티켓") => says({ kind: "number_threshold", label, operator, threshold });
+  expect(tickets(">=", 10)).toBe("‘대기 티켓’ 숫자가 7에서 12로 바뀌었습니다.");
+  expect(tickets(">=", 20)).toBe("‘대기 티켓’ 숫자는 12입니다. 아직 20 이상이 아닙니다.");
+  expect(tickets("!=", 12)).toBe("‘대기 티켓’ 숫자는 12입니다.");
+  expect(tickets(">=", 1, "재고")).toBe("‘재고’ 숫자를 찾지 못했습니다.");
+});
+
+describe("what a look at a watched page comes to", () => {
+  const watch: StoredWatch = { id: "w", name: "결재함", enabled: true, url: "https://demo.test/inbox", intervalMinutes: 15, condition: { kind: "any_change" } };
+  const page = (more: Partial<WatchPage> = {}): WatchPage => ({ url: "https://demo.test/inbox", title: "결재함", lines: ["문서 1건"], tables: [], asksLogin: false, ...more });
+  const login = page({ url: "https://sso.test/login", lines: ["아이디", "비밀번호"], asksLogin: true });
+  const report = vi.fn(async (_event: string, summary: string): Promise<string | null> => summary);
+  let data: Record<string, any>;
+  beforeEach(() => {
+    data = {};
+    report.mockClear();
+    vi.stubGlobal("chrome", { storage: { local: {
+      get: async (key: string | null) => key === null ? data : { [key]: data[key] },
+      set: async (items: Record<string, unknown>) => { Object.assign(data, structuredClone(items)); },
+      remove: async (key: string | string[]) => { for (const k of [key].flat()) delete data[k]; },
+      getBytesInUse: async () => 0,
+    } } });
+  });
+
+  it("starts from the first look, and reports a change once", async () => {
+    expect(await compareWatch(watch, page(), report)).toEqual({ summary: "지금 화면을 기준으로 저장했습니다. 다음 확인부터 비교합니다." });
+    expect(await compareWatch(watch, page(), report)).toEqual({ summary: "변화 없음" });
+    expect(await compareWatch(watch, page({ lines: ["문서 1건", "문서 2건"] }), report)).toEqual({ changed: true, summary: "새 글 1줄 · ‘문서 2건’" });
+    expect(report).toHaveBeenCalledOnce();
+    expect((await compareWatch(watch, page({ lines: ["문서 1건", "문서 2건"] }), report)).changed).toBeUndefined();
+  });
+
+  it("reports a change again, as the same one, when the Bridge did not hear of it", async () => {
+    await compareWatch(watch, page(), report);
+    report.mockResolvedValueOnce(null);
+    const missed = await compareWatch(watch, page({ lines: ["문서 2건"] }), report);
+    expect(missed.changed).toBeUndefined();
+    expect(missed.summary).toContain("Bridge에 전하지 못했습니다");
+    expect((await compareWatch(watch, page({ lines: ["문서 2건"] }), report)).changed).toBe(true);
+    expect(report.mock.calls[0]![0]).toBe(report.mock.calls[1]![0]);
+  });
+
+  it("does not take a login page for a change, and goes on from where it was after the login", async () => {
+    await compareWatch(watch, page(), report);
+    const out = await compareWatch(watch, login, report);
+    expect(out).toMatchObject({ asksLogin: true, summary: expect.stringContaining("로그인이 풀려") });
+    // The same page can ask for a login without moving to another address.
+    expect((await compareWatch(watch, page({ lines: ["아이디"], asksLogin: true }), report)).asksLogin).toBe(true);
+    expect(report).not.toHaveBeenCalled();
+    expect((await compareWatch(watch, page({ lines: ["문서 1건", "문서 2건"] }), report)).changed).toBe(true);
+  });
+
+  it("keeps no login page as the first look, but watches a public page that has a login box", async () => {
+    expect((await compareWatch(watch, login, report)).asksLogin).toBe(true);
+    expect(Object.keys(data)).toEqual([]);
+    const boxed = (lines: string[], asksLogin = true) => page({ url: "https://demo.test/inbox?lang=ko", lines, asksLogin });
+    expect((await compareWatch(watch, boxed(["새 소식"]), report)).summary).toContain("기준으로 저장했습니다");
+    expect((await compareWatch(watch, boxed(["새 소식", "둘째 소식"]), report)).changed).toBe(true);
+    // Logging in there changes the page, but not because of news.
+    expect((await compareWatch(watch, boxed(["내 문서"], false), report)).summary).toContain("기준으로 저장했습니다");
+  });
+
+  it("starts over when the watch is given another address, and leaves looks from before this version alone", async () => {
+    await compareWatch(watch, page(), report);
+    const moved = { ...watch, url: "https://demo.test/other" };
+    expect((await compareWatch(moved, page({ url: moved.url, lines: ["다른 화면"] }), report)).summary).toContain("기준으로 저장했습니다");
+    data = { "pageWatchBaseline:w": base({ id: "w", url: watch.url, lines: ["문서 1건"], tables: [] }) };
+    expect((await compareWatch(watch, page({ lines: ["문서 2건"], asksLogin: true }), report)).changed).toBe(true);
+    data = { "pageWatchBaseline:w": base({ id: "w", url: watch.url, lines: ["문서 1건"], tables: [] }) };
+    expect((await compareWatch(watch, login, report)).asksLogin).toBe(true);
+  });
+
+  it("remembers the last look at every page until the watch is deleted", async () => {
+    expect(await rememberCheck("w", { summary: "변화 없음" })).toBeUndefined();
+    await rememberCheck("v", { summary: "로그인", asksLogin: true });
+    expect(await rememberCheck("v", { summary: "로그인", asksLogin: true })).toMatchObject({ asksLogin: true });
+    expect(data.pageWatchChecked).toEqual({ w: { at: expect.any(Number), summary: "변화 없음" }, v: { at: expect.any(Number), summary: "로그인", asksLogin: true } });
+    await pruneWatchBaselines(new Set(["v"]));
+    expect(Object.keys(data.pageWatchChecked)).toEqual(["v"]);
+  });
 });

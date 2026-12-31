@@ -42,6 +42,7 @@ export function extractLabeledNumber(lines: string[], label: string): number | n
   return null;
 }
 
+const BOUNDS = { ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" };
 function compareThreshold(
   value: number,
   operator: ">" | ">=" | "<" | "<=" | "!=",
@@ -69,17 +70,19 @@ export function evaluateWatchCondition(
   if (diff.unchanged) {
     return { triggered: false, summary: "변화 없음", diff };
   }
+  // A changed row names what happened to it and its table before its cells.
+  const cut = (text: string) => text.replace(/\s+/g, " ").slice(0, 120), rowText = (row?: string[]) => (row ?? []).slice(2).join(" | ");
 
   switch (condition.kind) {
-    case "any_change":
-      return {
-        triggered: true,
-        summary: `본문 +${diff.addedLines.length}/-${diff.removedLines.length}줄 · 표 변경 ${diff.tableChanges.length}건`,
-        diff,
-      };
+    case "any_change": {
+      const counts = ([["새 글", diff.addedLines.length, "줄"], ["지워진 글", diff.removedLines.length, "줄"], ["표에서 바뀐 행", diff.tableChanges.length, "개"]] as const)
+        .filter(([, n]) => n).map(([what, n, unit]) => `${what} ${n}${unit}`).join(", ");
+      const first = diff.addedLines[0];
+      return { triggered: true, summary: counts + (first ? ` · ‘${cut(first)}’` : ""), diff };
+    }
     case "keyword_added": {
       const kw = condition.keyword.trim().toLowerCase();
-      if (!kw) return { triggered: false, summary: "키워드 미지정", diff };
+      if (!kw) return { triggered: false, summary: "찾을 문구가 정해지지 않았습니다.", diff };
       const hitLine = diff.addedLines.find(line => line.toLowerCase().includes(kw));
       const hitRow = diff.tableChanges.find(
         row => row[0] === "추가" && row.join(" ").toLowerCase().includes(kw),
@@ -87,15 +90,15 @@ export function evaluateWatchCondition(
       if (hitLine || hitRow) {
         return {
           triggered: true,
-          summary: `키워드 '${condition.keyword}' 출현: ${(hitLine ?? hitRow?.slice(1).join(" | ") ?? "").slice(0, 120)}`,
+          summary: `‘${condition.keyword}’ 문구가 나타났습니다: ${cut(hitLine ?? rowText(hitRow))}`,
           diff,
         };
       }
-      return { triggered: false, summary: "지정 키워드 추가 없음", diff };
+      return { triggered: false, summary: `‘${condition.keyword}’ 문구는 새로 나타나지 않았습니다.`, diff };
     }
     case "keyword_removed": {
       const kw = condition.keyword.trim().toLowerCase();
-      if (!kw) return { triggered: false, summary: "키워드 미지정", diff };
+      if (!kw) return { triggered: false, summary: "찾을 문구가 정해지지 않았습니다.", diff };
       const hitLine = diff.removedLines.find(line => line.toLowerCase().includes(kw));
       const hitRow = diff.tableChanges.find(
         row => row[0] === "삭제" && row.join(" ").toLowerCase().includes(kw),
@@ -103,40 +106,40 @@ export function evaluateWatchCondition(
       if (hitLine || hitRow) {
         return {
           triggered: true,
-          summary: `키워드 '${condition.keyword}' 사라짐`,
+          summary: `‘${condition.keyword}’ 문구가 사라졌습니다.`,
           diff,
         };
       }
-      return { triggered: false, summary: "지정 키워드 삭제 없음", diff };
+      return { triggered: false, summary: `‘${condition.keyword}’ 문구는 사라지지 않았습니다.`, diff };
     }
     case "table_row_added": {
       const added = diff.tableChanges.filter(row => row[0] === "추가");
       if (added.length > 0) {
         return {
           triggered: true,
-          summary: `표에 새 행 ${added.length}건 추가됨`,
+          summary: `표에 새 행 ${added.length}개가 생겼습니다: ${cut(rowText(added[0]))}`,
           diff,
         };
       }
-      return { triggered: false, summary: "새 표 행 없음", diff };
+      return { triggered: false, summary: "표에 새 행은 없습니다.", diff };
     }
     case "number_threshold": {
       const afterNum = extractLabeledNumber(after.lines, condition.label);
       const beforeNum = extractLabeledNumber(before.lines, condition.label);
       if (afterNum === null) {
-        return { triggered: false, summary: `'${condition.label}' 수치 없음`, diff };
+        return { triggered: false, summary: `‘${condition.label}’ 숫자를 찾지 못했습니다.`, diff };
       }
       if (afterNum !== beforeNum && compareThreshold(afterNum, condition.operator, condition.threshold)) {
         return {
           triggered: true,
-          summary: `'${condition.label}' 수치 ${beforeNum ?? "?"} → ${afterNum} (조건 ${condition.operator} ${condition.threshold})`,
+          summary: beforeNum === null ? `‘${condition.label}’ 숫자가 ${afterNum}입니다.` : `‘${condition.label}’ 숫자가 ${beforeNum}에서 ${afterNum}로 바뀌었습니다.`,
           diff,
           matchedNumber: afterNum,
         };
       }
       return {
         triggered: false,
-        summary: `'${condition.label}' 수치 ${afterNum} (조건 미충족)`,
+        summary: `‘${condition.label}’ 숫자는 ${afterNum}입니다.${condition.operator === "!=" ? "" : ` 아직 ${condition.threshold} ${BOUNDS[condition.operator]}이 아닙니다.`}`,
         diff,
         matchedNumber: afterNum,
       };
@@ -188,22 +191,26 @@ export async function loadCachedWatches(): Promise<StoredWatch[]> {
   return Array.isArray(data[WATCH_DEFINITIONS_KEY]) ? (data[WATCH_DEFINITIONS_KEY] as StoredWatch[]) : [];
 }
 
+const WATCH_CHECKED_KEY = "pageWatchChecked";
 const WATCH_PREFIX = "pageWatchBaseline:";
 const keyFor = (id: string) => WATCH_PREFIX + id;
 // Reserve space for settings, pairing, drafts and other extension records.
 const WATCH_MAX_BYTES = 1024 * 1024;
 const LOCAL_BUDGET = 8 * WATCH_MAX_BYTES;
 
-export async function loadWatchBaseline(watchId: string): Promise<PageBaseline | null> {
+/** The look a later one is compared with: which address was asked for, and whether the page asked for a login even then. */
+type WatchBaseline = PageBaseline & { watchUrl?: string; asksLogin?: boolean };
+
+export async function loadWatchBaseline(watchId: string): Promise<WatchBaseline | null> {
   if (typeof chrome === "undefined" || !chrome.storage?.local) return null;
   const key = keyFor(watchId);
   const data = await chrome.storage.local.get(key);
-  if (data[key]) return data[key] as PageBaseline;
+  if (data[key]) return data[key] as WatchBaseline;
   const legacy = await chrome.storage.local.get(WATCH_BASELINES_KEY);
   return (legacy[WATCH_BASELINES_KEY] as Record<string, PageBaseline> | undefined)?.[watchId] ?? null;
 }
 
-export function saveWatchBaseline(watchId: string, baseline: PageBaseline): Promise<void> {
+export function saveWatchBaseline(watchId: string, baseline: WatchBaseline): Promise<void> {
   if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
   baselineWriteChain = baselineWriteChain.catch(() => {}).then(async () => {
     const store = chrome.storage.local;
@@ -224,6 +231,8 @@ export function pruneWatchBaselines(validIds: Set<string>): Promise<void> {
     const keys = typeof store.getKeys === "function" ? await store.getKeys() : Object.keys(await store.get(null));
     const remove = keys.filter(k => k.startsWith(WATCH_PREFIX) && !validIds.has(k.slice(WATCH_PREFIX.length)));
     if (remove.length) await store.remove(remove);
+    const checked = Object.entries(((await store.get(WATCH_CHECKED_KEY))[WATCH_CHECKED_KEY] ?? {}) as Checks), kept = checked.filter(([id]) => validIds.has(id));
+    if (kept.length < checked.length) await store.set({ [WATCH_CHECKED_KEY]: Object.fromEntries(kept) });
     const old = (await store.get(WATCH_BASELINES_KEY))[WATCH_BASELINES_KEY] as Record<string, PageBaseline> | undefined;
     if (!old) return;
     const replacements = Object.entries(old).filter(([id]) => validIds.has(id) && !keys.includes(keyFor(id)));
@@ -232,4 +241,49 @@ export function pruneWatchBaselines(validIds: Set<string>): Promise<void> {
     await store.remove(WATCH_BASELINES_KEY);
   });
   return baselineWriteChain;
+}
+
+// --- One look at a watched page ------------------------------------------------------------------
+
+export type WatchPage = Pick<PageBaseline, "url" | "title" | "lines" | "tables"> & { asksLogin: boolean };
+/** What a look came to. `changed`: it found a change and the Bridge knows; `asksLogin`: a login page stood in the way. */
+export type WatchResult = { summary: string; changed?: true; asksLogin?: true };
+type Checks = Record<string, WatchResult & { at: number }>;
+
+const place = (url: string) => { try { const { origin, pathname } = new URL(url); return origin + pathname; } catch { return url; } };
+/** Whether a login page stands in for the watched one. A public page may well have a login box of its own. */
+function loginInTheWay(watch: StoredWatch, before: WatchBaseline | null, page: WatchPage): boolean {
+  if (!page.asksLogin) return false;
+  return before?.asksLogin === undefined ? place(page.url) !== place(before?.url ?? watch.url) : !before.asksLogin;
+}
+
+/** Compares the page with the last look at it. `report` tells the Bridge of a change and answers with what to say about it, or null when it could not. */
+export async function compareWatch(watch: StoredWatch, page: WatchPage, report: (event: string, summary: string) => Promise<string | null>): Promise<WatchResult> {
+  const before = await loadWatchBaseline(watch.id);
+  if (loginInTheWay(watch, before, page)) return { asksLogin: true, summary: "로그인이 풀려 페이지를 확인하지 못했습니다. 로그인해 두면 다음 확인 때 이어서 비교합니다." };
+  const keep = () => saveWatchBaseline(watch.id, { ...page, id: watch.id, tabId: 0, capturedAt: Date.now(), persistent: true, watchUrl: watch.url });
+  // Another address, or the same page after a login, says nothing about what is new.
+  if (!before || (before.watchUrl ?? watch.url) !== watch.url || (before.asksLogin && !page.asksLogin)) {
+    await keep();
+    return { summary: "지금 화면을 기준으로 저장했습니다. 다음 확인부터 비교합니다." };
+  }
+  const { triggered, summary } = evaluateWatchCondition(before, page, watch.condition ?? { kind: "any_change" });
+  if (!triggered) { await keep(); return { summary }; }
+  // Until the Bridge has heard of it the old look stays, so the next check finds the same change under the same name.
+  const told = await report(`change-${before.capturedAt}`, summary);
+  if (told === null) return { summary: "변화를 찾았지만 Bridge에 전하지 못했습니다. 다음 확인 때 다시 알립니다." };
+  await keep();
+  return { changed: true, summary: told };
+}
+
+/** Keeps when a page was last looked at and what came of it, for the list of watches. Answers with the look before. */
+export async function rememberCheck(watchId: string, result: WatchResult): Promise<Checks[string] | undefined> {
+  let last: Checks[string] | undefined;
+  baselineWriteChain = baselineWriteChain.catch(() => {}).then(async () => {
+    const store = chrome.storage.local, checks = ((await store.get(WATCH_CHECKED_KEY))[WATCH_CHECKED_KEY] ?? {}) as Checks;
+    last = checks[watchId];
+    await store.set({ [WATCH_CHECKED_KEY]: { ...checks, [watchId]: { ...result, at: Date.now() } } });
+  });
+  await baselineWriteChain;
+  return last;
 }

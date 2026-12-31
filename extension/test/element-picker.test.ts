@@ -260,7 +260,7 @@ describe("servePicker", () => {
     const { open, pick } = setup({ id: 4, url: "chrome://settings/" } as chrome.tabs.Tab);
     const panel = open("element-picker", panelUrl);
     panel.send({ kind: "start" });
-    await vi.waitFor(() => expect(panel.port.postMessage).toHaveBeenCalledWith({ ok: false, error: { message: "일반 HTTP(S) 페이지에서만 요소를 선택할 수 있습니다. 고를 페이지의 탭을 연 채로 다시 시도하세요." } }));
+    await vi.waitFor(() => expect(panel.port.postMessage).toHaveBeenCalledWith({ ok: false, error: { message: "일반 웹페이지(http, https)에서만 요소를 고를 수 있습니다. 고를 페이지를 연 뒤 다시 하세요." } }));
     expect(pick).not.toHaveBeenCalled();
   });
 

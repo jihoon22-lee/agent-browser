@@ -8,6 +8,12 @@ export type Notice = { id: string; title: string; message: string; target?: Noti
 
 const RESULT_TITLE: Record<string, string> = { ok: "예약 실행 완료", dispatched: "예약 지시 전달" };
 
+/** What the browser reports is written for agents and may be in English; the records tell the rest. */
+function told(summary: string): string {
+  const [, step] = /^(\d+단계(?:에서 실패했습니다| 실행 결과를 직접 확인하세요)\.) (?!.*[가-힣]{2})/s.exec(summary.replace(/"[^"]*"/g, "")) ?? [];
+  return step || !/[가-힣]/.test(summary) ? `${step ?? "실행하지 못했습니다."} 자동화의 기록에서 확인하세요.` : summary;
+}
+
 /** What an automation event says to the user; nothing when they already know or another notice says it. */
 export function noticeOf(ev: Record<string, unknown>): Notice | undefined {
   if (ev.kind === "handoff.paused" && ev.handoff && typeof ev.handoff === "object") {
@@ -26,7 +32,7 @@ export function noticeOf(ev: Record<string, unknown>): Notice | undefined {
   return {
     id: `sched-${String(ev.jobId ?? Date.now())}`,
     title: `${RESULT_TITLE[String(ev.status)] ?? "예약 결과 확인"} · ${String(ev.name ?? "")}`,
-    message: String(ev.summary ?? "예약 작업이 실행되었습니다."),
+    message: ev.summary ? told(String(ev.summary)) : "예약한 일을 실행했습니다.",
     target: auditId
       ? { canvasUrl: chrome.runtime.getURL(`src/canvas/index.html?mode=audit&auditId=${encodeURIComponent(auditId)}`) }
       : tabId ? { tabId } : undefined,

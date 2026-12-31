@@ -138,10 +138,10 @@ describe("the composer's element picker", () => {
     await act(async () => { button().click(); });
     await act(async () => { ports.at(-1)!.answer({ ok: true, result: { status: "busy", tabId: 7 } }); });
     await act(async () => { button().click(); });
-    await act(async () => { ports.at(-1)!.answer({ ok: false, error: { message: "일반 HTTP(S) 페이지에서만 요소를 선택할 수 있습니다." } }); });
+    await act(async () => { ports.at(-1)!.answer({ ok: false, error: { message: "일반 웹페이지(http, https)에서만 요소를 고를 수 있습니다." } }); });
     await act(async () => { button().click(); });
     await act(async () => { ports.at(-1)!.drop(); });
-    expect(errors.map(error => (error as Error).message)).toEqual(["이 페이지에서는 요소를 선택할 수 없습니다.", "에이전트가 이 탭을 조작하는 중이라 지금은 요소를 선택할 수 없습니다. 잠시 뒤 다시 시도하세요.", "일반 HTTP(S) 페이지에서만 요소를 선택할 수 있습니다.", "요소 선택이 중단되었습니다. 다시 시도하세요."]);
+    expect(errors.map(error => (error as Error).message)).toEqual(["이 페이지에서는 요소를 선택할 수 없습니다.", "에이전트가 이 탭을 조작하는 중이라 지금은 요소를 선택할 수 없습니다. 잠시 뒤 다시 시도하세요.", "일반 웹페이지(http, https)에서만 요소를 고를 수 있습니다.", "요소 선택이 중단되었습니다. 다시 시도하세요."]);
     expect(button().textContent).toBe("요소 선택");
   });
 

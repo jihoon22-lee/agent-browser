@@ -205,7 +205,7 @@ export function servePicker(runtime: {
             void (async () => {
                 const windowId = Number.isInteger(message.windowId) ? message.windowId as number : undefined;
                 const tab = await deps.activeTab(windowId);
-                if (!tab?.id || !isWeb(tab.url)) throw new Error('일반 HTTP(S) 페이지에서만 요소를 선택할 수 있습니다. 고를 페이지의 탭을 연 채로 다시 시도하세요.');
+                if (!tab?.id || !isWeb(tab.url)) throw new Error('일반 웹페이지(http, https)에서만 요소를 고를 수 있습니다. 고를 페이지를 연 뒤 다시 하세요.');
                 const result = await deps.pick(tab.id, windowId ?? tab.windowId, gone.signal);
                 return { ...result, tabId: tab.id, ...(tab.title ? { tabTitle: tab.title } : {}), ...(tab.url ? { tabUrl: tab.url } : {}) };
             })().then(result => reply({ ok: true, result }), error => reply({ ok: false, error: { message: error instanceof Error ? error.message : '요소를 선택하지 못했습니다.' } }));
