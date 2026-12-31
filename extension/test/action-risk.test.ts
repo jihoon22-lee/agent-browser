@@ -40,6 +40,17 @@ it("treats a lookup name on a post form as a lookup, but not an entry form",asyn
   expect([...document.querySelectorAll("button")].map(controlRisk)).toEqual([null,null,"submit","submit","submit","submit",null,null,null]);
 });
 
+it("takes the button of a form that only looks something up for what it says",async()=>{
+  const {controlRisk}=await import("../src/content/action-risk");
+  const verdicts=(...labels:string[])=>{ document.body.innerHTML=`<form>${labels.map(label=>`<button>${label}</button>`).join("")}</form>`; return [...document.querySelectorAll("button")].map(controlRisk); };
+  const lookups=["조회","조회하기","문서 검색","사원 조회","상세조회","통합 검색하기","필터 적용","결과 보기","미리보기","Search","Search documents","Advanced search","Apply filters","Filter results"];
+  expect(verdicts(...lookups)).toEqual(lookups.map(()=>null));
+  // What it does besides, or a name that says nothing of a lookup, still counts.
+  const acts=["저장","적용","조회 후 저장","조회수 올리기","검색어 등록","비밀번호 찾기","확인","저장 후 조회","등록하고 보기","구독해 보기","Research","Save search","Search and replace","Find my account"];
+  expect(verdicts(...acts)).toEqual(acts.map(()=>"submit"));
+  expect(verdicts("전체 삭제 후 조회","제출 내용 보기")).toEqual(["delete",null]);
+});
+
 it("records actual destination and destructive evidence even for an ordinary label",async()=>{
   const {createRecorderSession}=await import("../src/content/recorder");
   const recorder=createRecorderSession(location.href);
