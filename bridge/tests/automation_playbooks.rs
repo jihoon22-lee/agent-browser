@@ -379,8 +379,14 @@ fn marks_an_earlier_version_took_from_a_name_follow_the_current_reading() {
     // Since then a mark is only ever set on purpose, so it stays through saving, reading and sharing.
     let saved = mgr.save_playbook(old).unwrap();
     assert_eq!(marks(saved.clone()), [true; 6]);
-    assert_eq!(marks(mgr.get_playbook("saved-by-0-14").unwrap().unwrap()), [true; 6]);
-    assert_eq!(marks(from_skill_markdown(&to_skill_markdown(&saved)).unwrap()), [true; 6]);
+    assert_eq!(
+        marks(mgr.get_playbook("saved-by-0-14").unwrap().unwrap()),
+        [true; 6]
+    );
+    assert_eq!(
+        marks(from_skill_markdown(&to_skill_markdown(&saved)).unwrap()),
+        [true; 6]
+    );
 }
 
 #[test]

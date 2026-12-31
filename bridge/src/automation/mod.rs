@@ -7,6 +7,7 @@ mod batch_runner;
 mod batch_store;
 pub mod cron;
 pub mod handoff;
+mod login;
 pub mod playbook;
 pub mod replay;
 pub mod scheduler;

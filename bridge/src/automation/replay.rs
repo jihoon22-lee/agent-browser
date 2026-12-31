@@ -4,6 +4,7 @@
 use super::{
     audit::{AuditRun, AuditStep, redact_params_with_secrets, scrub_secrets},
     handoff::{HandoffPause, HandoffReason},
+    login::{PasswordForm, password_forms},
     playbook::{Playbook, PlaybookStep, declared_risk, is_sensitive_name, substitute_text},
     store::invalid,
 };
@@ -20,6 +21,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 const BATCH_CHUNK: usize = 20;
+/// How long a page gets to show that it wants a login, or that the one just sent went through.
+const LOGIN_WAIT: Duration = Duration::from_secs(8);
+const LOGIN_POLL: Duration = Duration::from_millis(250);
+/// How long a CAPTCHA may take to pass by itself.
+const CHECK_WAIT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,10 +133,17 @@ fn effective_variables(
     pb: &Playbook,
     provided: &BTreeMap<String, String>,
     start_index: usize,
+    logs_in: impl Fn(usize) -> bool,
 ) -> Result<(BTreeMap<String, String>, BTreeSet<String>), RpcError> {
     let mut needed_in_remaining = BTreeSet::new();
-    for step in pb.steps.iter().skip(start_index) {
+    let mut only_to_log_in = BTreeSet::new();
+    for (index, step) in pb.steps.iter().enumerate().skip(start_index) {
         for name in step_referenced_vars(step) {
+            if logs_in(index) && !needed_in_remaining.contains(&name) {
+                only_to_log_in.insert(name.clone());
+            } else {
+                only_to_log_in.remove(&name);
+            }
             needed_in_remaining.insert(name);
         }
     }
@@ -143,7 +156,10 @@ fn effective_variables(
             resolved.insert(var.name.clone(), val.clone());
         } else if !sensitive_vars.contains(&var.name) && !var.default_value.is_empty() {
             resolved.insert(var.name.clone(), var.default_value.clone());
-        } else if var.required && (start_index == 0 || needed_in_remaining.contains(&var.name)) {
+        } else if var.required
+            && !only_to_log_in.contains(&var.name)
+            && (start_index == 0 || needed_in_remaining.contains(&var.name))
+        {
             return Err(invalid(format!(
                 "Missing required playbook variable: {}",
                 var.name
@@ -252,13 +268,16 @@ fn extract_saved_step_value(data: &Value) -> String {
 }
 
 /// Prepares the remaining steps as browser calls. Whether one of them must wait for the user is
-/// decided when it is reached, from the control on the page (`needs_user`).
+/// decided when it is reached, from the control on the page (`needs_user`). A login may lack its
+/// values: the page can be logged in already, or the user does it.
 pub fn plan_replay_segment(
     pb: &Playbook,
     provided: &BTreeMap<String, String>,
     start_index: usize,
 ) -> Result<PlannedReplay, RpcError> {
-    let (vars, sensitive_vars) = effective_variables(pb, provided, start_index)?;
+    let forms = password_forms(&pb.steps);
+    let logs_in = |index: usize| forms.iter().any(|f| f.login && f.contains(index));
+    let (vars, sensitive_vars) = effective_variables(pb, provided, start_index, logs_in)?;
     let mut batch_steps = Vec::new();
     let mut deferred_steps = BTreeSet::new();
     for step in pb.steps.iter().take(start_index) {
@@ -267,7 +286,10 @@ pub fn plan_replay_segment(
         }
     }
     for (idx, step) in pb.steps.iter().enumerate().skip(start_index) {
-        let payload = step_to_batch_json_with_deferred(step, &vars, &deferred_steps)?;
+        let payload = match step_to_batch_json_with_deferred(step, &vars, &deferred_steps) {
+            Err(_) if logs_in(idx) => Value::Null,
+            payload => payload?,
+        };
         if let Some(key) = step.save_as.as_deref().filter(|s| !s.is_empty()) {
             deferred_steps.insert(format!("steps.{key}"));
         }
@@ -351,6 +373,8 @@ struct Blocker {
 struct Screen {
     document_id: String,
     blocker: Option<Blocker>,
+    /// The page offers to log out, or went on from the login page it was opened with.
+    signed_in: bool,
 }
 async fn probe_live_hitl(
     state: &ServerState,
@@ -397,7 +421,109 @@ async fn probe_live_hitl(
     Ok(Screen {
         document_id,
         blocker,
+        signed_in: res["signedIn"] == true,
     })
+}
+
+fn wants_login(signal: &Blocker) -> bool {
+    signal.reason == HandoffReason::LoginRedirect
+}
+
+enum Login {
+    /// The page shows the form these steps fill in, or nothing that says otherwise.
+    Ahead,
+    Done,
+    /// The page wants a login, but not through the form these steps know.
+    Elsewhere(Blocker),
+}
+
+/// Looks at the page before the first step of a login: it may be logged in already.
+async fn login_ahead(
+    state: &ServerState,
+    op_id: &str,
+    tab_id: Option<i64>,
+    pb: &Playbook,
+    form: &PasswordForm,
+    vars: &BTreeMap<String, String>,
+) -> Result<Login, RpcError> {
+    let shows = async |index: usize| {
+        let Some((step, find)) = pb
+            .steps
+            .get(index)
+            .and_then(|step| Some((step, step.find.as_deref()?)))
+        else {
+            return false;
+        };
+        let name = substitute_text(find, vars).0;
+        router::on_page(state, op_id, &format!("browser_{}", step.tool), &name).await
+    };
+    let until = tokio::time::Instant::now() + LOGIN_WAIT;
+    loop {
+        state.ops.check_active(op_id)?;
+        let late = tokio::time::Instant::now() >= until;
+        match probe_live_hitl(state, tab_id, &pb.start_url).await {
+            Ok(screen) if screen.signed_in => return Ok(Login::Done),
+            Ok(screen) => {
+                let signal = screen
+                    .blocker
+                    .filter(|s| s.reason != HandoffReason::Payment);
+                // Any other signal stops at the step itself.
+                if signal.as_ref().is_some_and(|s| !wants_login(s)) || shows(form.first).await {
+                    return Ok(Login::Ahead);
+                }
+                match signal {
+                    None if shows(form.last + 1).await => return Ok(Login::Done),
+                    Some(signal) if late => return Ok(Login::Elsewhere(signal)),
+                    None if late => return Ok(Login::Ahead),
+                    _ => {}
+                }
+            }
+            Err(error) if late => return Err(error),
+            Err(_) => {}
+        }
+        tokio::time::sleep(LOGIN_POLL).await;
+    }
+}
+
+/// Gives a login that was just sent time to go through. True: the page still wants one.
+async fn login_refused(
+    state: &ServerState,
+    op_id: &str,
+    tab_id: Option<i64>,
+    pb: &Playbook,
+) -> Result<bool, RpcError> {
+    let until = tokio::time::Instant::now() + LOGIN_WAIT;
+    loop {
+        state.ops.check_active(op_id)?;
+        // An error here is the next document on its way.
+        let screen = probe_live_hitl(state, tab_id, &pb.start_url).await;
+        if let Ok(screen) = &screen
+            && !screen.blocker.as_ref().is_some_and(wants_login)
+        {
+            return Ok(false);
+        }
+        if tokio::time::Instant::now() >= until {
+            return Ok(screen.is_ok());
+        }
+        tokio::time::sleep(LOGIN_POLL).await;
+    }
+}
+
+/// The page before the next step. Some checks (Turnstile) pass by themselves after a moment.
+async fn settled_screen(
+    state: &ServerState,
+    tab_id: Option<i64>,
+    expected_url: &str,
+) -> Result<Screen, RpcError> {
+    let until = tokio::time::Instant::now() + CHECK_WAIT;
+    loop {
+        let screen = probe_live_hitl(state, tab_id, expected_url).await?;
+        let checking = |s: &Blocker| s.reason == HandoffReason::Captcha2fa;
+        if !screen.blocker.as_ref().is_some_and(checking) || tokio::time::Instant::now() >= until {
+            return Ok(screen);
+        }
+        tokio::time::sleep(LOGIN_POLL).await;
+    }
 }
 
 async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Option<String> {
@@ -506,7 +632,27 @@ async fn run_steps(
             "플레이북 단계 또는 버전이 변경됐습니다. 실행 전 다시 확인하세요.",
         ));
     }
-    let planned = plan_replay_segment(&pb, &req.variables, req.resume_from_step)?;
+    let forms = password_forms(&pb.steps);
+    let mut start = req.resume_from_step;
+    // The user logged in where these steps would have. They are done, whatever is left of them.
+    if let Some(form) = forms.iter().find(|f| f.login && f.contains(start))
+        && resume.is_some_and(|h| {
+            matches!(
+                h.reason,
+                HandoffReason::LoginRedirect | HandoffReason::Captcha2fa
+            )
+        })
+    {
+        let screen = settled_screen(state, req.tab_id, &pb.start_url).await?;
+        if let Some(signal) = screen
+            .blocker
+            .filter(|s| s.reason != HandoffReason::Payment)
+        {
+            return Err(invalid(signal.detail));
+        }
+        start = form.last + 1;
+    }
+    let planned = plan_replay_segment(&pb, &req.variables, start)?;
 
     let secret_values: Vec<String> = planned
         .sensitive_vars
@@ -517,7 +663,7 @@ async fn run_steps(
 
     let mut audit_steps = Vec::new();
     let mut extracted = Vec::new();
-    let mut completed = req.resume_from_step;
+    let mut completed = start;
     let caller = Caller::default();
     let mut created_new_tab = false;
 
@@ -636,8 +782,48 @@ async fn run_steps(
             .count();
         let (step_index, current, _) = &segment[0];
         let input = matches!(current.tool.as_str(), "click" | "press");
+        let form = forms.iter().find(|f| f.contains(*index));
+        let logs_in = form.is_some_and(|f| f.login);
+        if let Some(form) = form.filter(|f| f.login && *index == f.first) {
+            match login_ahead(state, &op_id, tab_id, &pb, form, &runtime_vars).await? {
+                Login::Done => {
+                    audit_steps.push(AuditStep {
+                        index: form.first + 1,
+                        at_ms: now_ms(),
+                        kind: "optional_skip".into(),
+                        tool: "login".into(),
+                        target: format!("{}~{}단계 로그인", form.first + 1, form.last + 1),
+                        outcome: "skipped".into(),
+                        diff_summary: Some("이미 로그인되어 있어 건너뛰었습니다.".into()),
+                        ..Default::default()
+                    });
+                    completed = form.last + 1;
+                    remaining = &remaining[completed - *index..];
+                    continue;
+                }
+                Login::Elsewhere(signal) => {
+                    stopped = Some(signal);
+                    break;
+                }
+                Login::Ahead => {}
+            }
+            if pb.steps[form.first..=form.last]
+                .iter()
+                .any(|step| step_to_batch_json(step, &runtime_vars).is_err())
+            {
+                stopped = Some(Blocker {
+                    reason: HandoffReason::LoginRedirect,
+                    title: "로그인 필요".into(),
+                    detail: "작업 탭에서 로그인한 뒤 [이어서 진행]을 누르세요. 로그인 단계는 건너뜁니다."
+                        .into(),
+                    approve_step: false,
+                });
+                break;
+            }
+        }
+        let mut other_login = None;
         if (first || reads == 0) && (req.unattended || input || resume.is_some()) {
-            let screen = match probe_live_hitl(state, tab_id, &pb.start_url).await {
+            let screen = match settled_screen(state, tab_id, &pb.start_url).await {
                 Ok(s) => s,
                 Err(e) if first => return Err(e),
                 Err(_) => {
@@ -666,11 +852,15 @@ async fn run_steps(
                 .blocker
                 .filter(|s| s.reason != HandoffReason::Payment)
             {
-                if first && resume.is_some() {
+                if form.is_some() && wants_login(&signal) {
+                    // These steps fill in a password themselves, unless this is not their form.
+                    other_login = Some(signal);
+                } else if first && resume.is_some() {
                     return Err(invalid(signal.detail));
+                } else {
+                    stopped = Some(signal);
+                    break;
                 }
-                stopped = Some(signal);
-                break;
             }
         }
         let len = reads.clamp(1, BATCH_CHUNK);
@@ -709,6 +899,14 @@ async fn run_steps(
                 Err(error) => lookup_error = Some(*error),
             }
         }
+        let missing = lookup_error
+            .as_ref()
+            .and_then(|out| out.error.as_ref())
+            .is_some_and(|e| e.code == ErrorCode::ElementNotFound);
+        if let Some(signal) = other_login.filter(|_| missing) {
+            stopped = Some(signal);
+            break;
+        }
         let approved = first && resume.is_some_and(|h| h.approve_step);
         if approved && lookup_error.is_some() {
             return Err(stale_approval(
@@ -716,7 +914,8 @@ async fn run_steps(
             ));
         }
         let mut step_caller = caller.clone();
-        let declared = declared_risk(current);
+        // Logging in submits a form, but there is nothing in it to approve.
+        let declared = declared_risk(current).filter(|_| !logs_in);
         if lookup_error.is_none() && (input || declared.is_some() || approved) {
             let mut risk = declared;
             let mut confirm_clicks = "payment".to_owned();
@@ -731,20 +930,17 @@ async fn run_steps(
                     .ok_or_else(|| {
                         invalid("작업 대상을 확인할 수 없습니다. 확장 프로그램을 새로고침하세요.")
                     })?;
-                if let Some(live) = target["risk"].as_str()
-                    && risk != Some("payment")
-                {
-                    risk = Some(if live == "payment" {
-                        "payment"
-                    } else {
-                        "unapproved_write"
-                    });
+                match target["risk"].as_str() {
+                    Some("payment") => risk = Some("payment"),
+                    Some(_) if !logs_in => risk = risk.or(Some("unapproved_write")),
+                    _ => {}
                 }
                 if let Some(level) = target["confirmClicks"].as_str() {
                     confirm_clicks = level.to_owned();
                 }
                 target_id = Some(id.to_owned());
-                step_caller.replay_target = Some((id.to_owned(), approved));
+                let allowed = approved || (logs_in && risk.is_none());
+                step_caller.replay_target = Some((id.to_owned(), allowed));
             }
             let payment = risk == Some("payment");
             let may_write = pb.allow_unattended_write || req.allow_unattended_write;
@@ -1031,6 +1227,19 @@ async fn run_steps(
         if completed > *index {
             remaining = &remaining[len..];
             repeat_offset = 0;
+        }
+        if let Some(form) = form.filter(|f| f.login && completed > f.last)
+            && login_refused(state, &op_id, tab_id, &pb).await?
+        {
+            // Resuming at the button that sent it skips what the user has done by then.
+            completed = form.last;
+            stopped = Some(Blocker {
+                reason: HandoffReason::LoginRedirect,
+                title: "로그인하지 못했습니다".into(),
+                detail: "로그인 화면이 그대로입니다. 작업 탭에서 직접 로그인한 뒤 [이어서 진행]을 누르면 다음 단계부터 이어집니다.".into(),
+                approve_step: false,
+            });
+            break;
         }
     }
     if let Some(blocker) = stopped {

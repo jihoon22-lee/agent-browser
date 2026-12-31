@@ -14,7 +14,10 @@ async function open(id: string, html: string) {
   await page.evaluate(html => {
     document.body.innerHTML = html;
     (window as any).clicked = [];
-    document.body.addEventListener("click", event => { event.preventDefault(); (window as any).clicked.push((event.target as HTMLElement).innerText); });
+    document.body.addEventListener("click", event => { (window as any).clicked.push((event.target as HTMLElement).innerText); });
+    // Nothing here leads to another page.
+    document.body.addEventListener("click", event => { if ((event.target as Element).closest("a")) event.preventDefault(); });
+    document.body.addEventListener("submit", event => event.preventDefault());
   }, html);
   return page;
 }
@@ -114,4 +117,87 @@ test("S04 a blank tab the agent opened can be closed again", async () => {
     const left = await world.adminPage.evaluate(id => (globalThis as any).chrome.tabs.get(id).then(() => true, () => false), tabId);
     expect(left).toBe(false);
   } finally { await release(operationId); await page.close(); }
+});
+
+const HOME = '<h1>업무 홈</h1><button>공지</button>';
+/** A login page that answers after a moment, as a script does. `accept` false: it stays as it is. */
+async function loginPage(id: string, { accept = true, field = "아이디", home = HOME } = {}) {
+  const page = await open(id, `<form><label>${field}<input name="account"></label><label>비밀번호<input type="password"></label><button>로그인</button></form>`);
+  await page.evaluate(({ accept, home }) => {
+    document.forms[0]!.addEventListener("submit", event => {
+      event.preventDefault();
+      const typed = [...document.querySelectorAll("input")].map(input => input.value).join("/");
+      if (accept && typed === "hong/synthetic") setTimeout(() => { document.body.innerHTML = home; }, 900);
+    });
+  }, { accept, home });
+  return page;
+}
+const LOGIN = [{ tool: "fill", find: "아이디", text: "{{아이디}}" }, { tool: "fill", find: "비밀번호", text: "{{비밀번호}}" }, { tool: "click", find: "로그인", highRisk: true }, { tool: "click", find: "공지" }];
+const ACCOUNT = { variables: [{ name: "아이디", required: true }, { name: "비밀번호", required: true, sensitive: true }] };
+const run = async (id: string, page: Page, params: Record<string, unknown> = {}) => world.admin("playbook.run", { playbookId: id, tabId: await world.tabId(page), unattended: true, ...params });
+
+test("S05 a playbook logs in by itself, and skips that where it is logged in already", async () => {
+  const values = { 아이디: "hong", 비밀번호: "synthetic" };
+  // The strictest setting and no permission to write: neither has a say in logging in.
+  await store({ confirmClicks: "all" });
+  try {
+    for (const [id, unattended, steps] of [
+      ["login-attended", false, LOGIN], ["login-unattended", true, LOGIN],
+      ["login-enter", true, [...LOGIN.slice(0, 2), { tool: "press", find: "비밀번호", key: "Enter", highRisk: true }, LOGIN[3]]],
+    ] as const) {
+      const page = await loginPage(id);
+      await save(id, page, [...steps], ACCOUNT);
+      const out = await run(id, page, { unattended, variables: values });
+      expect(out, id).toMatchObject({ status: "ok", completedSteps: 4 });
+      expect(await clicked(page)).toContain("공지");
+      expect(JSON.stringify(await world.admin("audit.get", { id: out.auditId }))).not.toContain("synthetic");
+      await page.close();
+    }
+    for (const [id, home] of [["home-logout", HOME + "<a href='/bye'>로그아웃</a>"], ["home-next", HOME]] as const) {
+      const page = await open(id, home);
+      await save(id, page, LOGIN, ACCOUNT);
+      expect(await run(id, page), id).toMatchObject({ status: "ok", completedSteps: 4 });
+      expect(await clicked(page)).toEqual(["공지"]);
+      await page.close();
+    }
+  } finally { await store({ confirmClicks: "payment" }); }
+});
+
+test("S06 a login the playbook cannot do waits for the user once, and goes on after it", async () => {
+  const signIn = (page: Page) => page.evaluate(home => { document.body.innerHTML = home; }, HOME);
+  const cases = [
+    { id: "no-password", options: {}, params: {}, title: "로그인 필요", done: 0 },
+    { id: "refused", options: { accept: false }, params: { variables: { 아이디: "hong", 비밀번호: "wrong-one" } }, title: "로그인하지 못했습니다", done: 2 },
+    { id: "other-form", options: { field: "Employee number" }, params: { variables: { 아이디: "hong", 비밀번호: "synthetic" } }, title: "로그인 화면 감지", done: 0 },
+  ];
+  for (const { id, options, params, title, done } of cases) {
+    const page = await loginPage(id, options);
+    await save(id, page, LOGIN, ACCOUNT);
+    const paused = await run(id, page, params);
+    expect(paused, id).toMatchObject({ status: "paused_handoff", completedSteps: done, handoff: { reason: "login_redirect" } });
+    expect(paused.handoff.title).toContain(title);
+    expect(JSON.stringify(paused.handoff)).not.toContain("wrong-one");
+    // Nothing goes on before the login, and the pause stays.
+    await expect(world.admin("handoff.resume", { id: paused.handoff.id })).rejects.toThrow(/직접 로그인/);
+    await signIn(page);
+    expect(await world.admin("handoff.resume", { id: paused.handoff.id }), id).toMatchObject({ status: "ok", completedSteps: 4 });
+    expect((await clicked(page)).filter(name => name === "공지")).toHaveLength(1);
+    await page.close();
+  }
+});
+
+test("S07 a password that is not a login still needs permission", async () => {
+  const page = await open("new-user", '<form method="post"><label>이름<input></label><label>비밀번호<input type="password"></label><button>저장</button></form>');
+  try {
+    const steps = [{ tool: "fill", find: "이름", text: "synthetic" }, { tool: "fill", find: "비밀번호", text: "{{비밀번호}}" }, { tool: "click", find: "저장" }];
+    await save("new-user", page, steps, { variables: [{ name: "비밀번호", required: true, sensitive: true }] });
+    await expect(run("new-user", page)).rejects.toThrow(/비밀번호/);
+    const variables = { 비밀번호: "synthetic" };
+    // The form is filled in by its own steps, so it is no login page; saving it changes data.
+    const paused = await run("new-user", page, { variables });
+    expect(paused).toMatchObject({ status: "paused_handoff", completedSteps: 2, handoff: { reason: "unapproved_write" } });
+    expect(await world.admin("handoff.resume", { id: paused.handoff.id })).toMatchObject({ status: "ok" });
+    expect(await run("new-user", page, { variables, unattended: false })).toMatchObject({ status: "ok" });
+    expect((await clicked(page)).filter(name => name === "저장")).toHaveLength(2);
+  } finally { await page.close(); }
 });

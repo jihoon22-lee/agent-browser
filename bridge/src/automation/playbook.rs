@@ -269,7 +269,7 @@ pub fn substitute_text(template: &str, values: &BTreeMap<String, String>) -> (St
 }
 
 /// Whether this step presses something, rather than hovering, focusing a field or moving on with Tab.
-fn activates(step: &PlaybookStep) -> bool {
+pub(super) fn activates(step: &PlaybookStep) -> bool {
     let focuses_field = matches!(
         step.role.as_deref(),
         Some("textbox" | "searchbox" | "checkbox" | "radio" | "switch" | "combobox")

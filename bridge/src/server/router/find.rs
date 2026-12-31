@@ -291,6 +291,18 @@ async fn read(
     }
 }
 
+/// Whether the page shows an enabled element of this name that `tool` acts on: one of them, or several.
+pub(crate) async fn on_page(state: &ServerState, op_id: &str, tool: &str, name: &str) -> bool {
+    let wanted = fold(name);
+    let listing = read(state, op_id, tool, Some(name), super::FOLLOW_UP_TIMEOUT).await;
+    listing.is_ok_and(|listing| {
+        listing.elements.iter().any(|e| {
+            let shown = fold(e["name"].as_str().unwrap_or_default());
+            e["disabled"] != true && acts_on(tool, e) && shown.contains(&wanted)
+        })
+    })
+}
+
 /// Replay constraints are private to the extension. Never fall back to a
 /// different row (even a unique name) after the recorded row disappears.
 pub(crate) async fn recorded_target(
