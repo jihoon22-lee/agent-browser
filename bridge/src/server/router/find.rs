@@ -318,6 +318,31 @@ fn formerly_named(element: &Value, wanted: &str) -> bool {
     !name.is_empty() && (left == name || (cut && left.starts_with(&name)))
 }
 
+/// Reads a page for a replay. `document`: the one its live check has seen.
+async fn read_checked(
+    state: &ServerState,
+    op_id: &str,
+    tool: &str,
+    query: Option<&str>,
+    document: Option<&str>,
+) -> Result<Listing, Box<ToolOutcome>> {
+    let listing = read(state, op_id, tool, query, super::FOLLOW_UP_TIMEOUT).await?;
+    if document.is_some_and(|v| listing.top_document.as_deref() != Some(v)) {
+        let changed = RpcError::new(
+            ErrorCode::StaleElement,
+            Retry::Never,
+            "The document changed after the live page check.",
+        );
+        return Err(Box::new(ToolOutcome::failure(
+            tool,
+            Some(op_id),
+            true,
+            changed,
+        )));
+    }
+    Ok(listing)
+}
+
 /// Replay constraints are private to the extension. Never fall back to a
 /// different row (even a unique name) after the recorded row disappears.
 pub(crate) async fn recorded_target(
@@ -329,24 +354,19 @@ pub(crate) async fn recorded_target(
     context: Option<&str>,
     document: Option<&str>,
 ) -> Result<Value, Box<ToolOutcome>> {
-    let mut listing = read(state, op_id, tool, Some(name), super::FOLLOW_UP_TIMEOUT).await?;
+    let mut listing = read_checked(state, op_id, tool, Some(name), document).await?;
     let reject = |err| Box::new(ToolOutcome::failure(tool, Some(op_id), true, err));
-    if document.is_some_and(|v| listing.top_document.as_deref() != Some(v)) {
-        return Err(reject(RpcError::new(
-            ErrorCode::StaleElement,
-            Retry::Never,
-            "The document changed after the live page check.",
-        )));
-    }
     let context = context.map(fold).filter(|s| !s.is_empty());
     let role = role.map(fold).filter(|s| !s.is_empty());
     if context.is_some() || role.is_some() {
-        if !listing.complete {
-            return Err(reject(not_found(
+        let whole = |listing: &Listing| match listing.complete {
+            true => Ok(()),
+            false => Err(reject(not_found(
                 "Recorded target search was incomplete.".into(),
                 &[],
-            )));
-        }
+            ))),
+        };
+        whole(&listing)?;
         let wanted = fold(name);
         let there = |e: &Value| {
             let row = fold(e["context"].as_str().unwrap_or_default());
@@ -359,11 +379,15 @@ pub(crate) async fn recorded_target(
             .elements
             .retain(|e| fold(e["name"].as_str().unwrap_or_default()) == wanted && there(e));
         if listing.elements.is_empty() && role.as_deref() == Some("combobox") {
-            let all = read(state, op_id, tool, None, super::FOLLOW_UP_TIMEOUT).await?;
-            let mut lists = all
-                .elements
-                .iter()
-                .filter(|e| e["disabled"] != true && there(e) && formerly_named(e, &wanted));
+            let all = read_checked(state, op_id, tool, None, document).await?;
+            whole(&all)?;
+            let mut lists = all.elements.iter().filter(|e| {
+                e["disabled"] != true
+                    && e["ref"].is_string()
+                    && acts_on(tool, e)
+                    && there(e)
+                    && formerly_named(e, &wanted)
+            });
             if let (Some(list), None) = (lists.next(), lists.next()) {
                 return Ok(list["ref"].clone());
             }
