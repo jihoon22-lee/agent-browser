@@ -48,8 +48,8 @@ it('routes the debugger kinds of browser_extract to the debugger, never to the p
 });
 
 it('refuses with what to turn on: advanced features first, then trusted input for the debugger', async () => {
-  await expect(setup({ advanced: false }).reads.handle(request('console'), signal)).rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/advanced browser features in Settings.*Chrome 125/) });
-  await expect(setup({ attaches: false }).reads.handle(request('network'), signal)).rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/trusted input/) });
+  await expect(setup({ advanced: false }).reads.handle(request('console'), signal)).rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/정밀 조작.*Settings.*Chrome 125/) });
+  await expect(setup({ attaches: false }).reads.handle(request('network'), signal)).rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/정밀 조작.*unavailable for this tab/) });
 });
 
 it('records console messages only from when the debugger attached, and says so in the result', async () => {

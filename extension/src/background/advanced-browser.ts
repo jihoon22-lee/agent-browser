@@ -1,4 +1,4 @@
-import { advancedAvailable } from '../agents/capabilities';
+import { advancedAvailable, NEEDS_PRECISE } from '../agents/capabilities';
 import { ProtocolError } from '../protocol/errors';
 import type { Req } from '../protocol/envelope';
 import type { ChromeApi } from './chrome-api';
@@ -29,8 +29,8 @@ export function advancedBrowser(api:ChromeApi,debug:DebuggerApi,trusted:TrustedI
  const works=new Map<string,{tabId:number;method:string;promise:Promise<unknown>}>();
  const captures=new Map<string,StoredCapture>(),pending=new Map<number,Dialog>(),observers=new Map<number,{req:Req;notify:(dialog:Dialog)=>void}>();
  const forget=(operationId?:string)=>{for(const [key,c] of captures)if(operationId===undefined||c.geometry.operationId===operationId){c.bitmap.close();captures.delete(key);}};
- const gate=()=>{if(!advancedAvailable()||!enabled())throw new ProtocolError('FORBIDDEN_METHOD','Enable advanced browser features in Settings (Chrome 125 or later).');};
- const requireDebugger=async(tabId:number)=>{gate();if(!await ensure(tabId))throw new ProtocolError('FORBIDDEN_METHOD','Trusted input is disabled or Chrome debugger is unavailable.');};
+ const gate=()=>{if(!advancedAvailable()||!enabled())throw new ProtocolError('FORBIDDEN_METHOD',NEEDS_PRECISE);};
+ const requireDebugger=async(tabId:number)=>{gate();if(!await ensure(tabId))throw new ProtocolError('FORBIDDEN_METHOD',NEEDS_PRECISE+' If it is on, the debugger is unavailable for this tab.');};
  debug.onEvent((tabId,method,p)=>{
    if(method==='Page.javascriptDialogClosed'){pending.delete(tabId);return;}
    if(method!=='Page.javascriptDialogOpening'||!enabled()||!advancedAvailable()||!trusted.isAttached(tabId))return;

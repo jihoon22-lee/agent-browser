@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useReducer, useRef, useState } from "react";
 import type { ConnStatus } from "../background/bridge-connection";
 import { initialPanelState, reduceStatus } from "./status-store";
 import "./style.css";
-import { BrowserExtras, useAdvancedNotice } from "./BrowserExtras";
+import { BrowserExtras, InterruptedInput, useAdvancedNotice } from "./BrowserExtras";
 import { Workbench, type WorkspaceView } from "./Workbench";
 import { ErrorNotice } from "./ErrorNotice";
 import { friendlyError } from "./error-text";
@@ -156,7 +156,7 @@ export function App() {
       {state.conn.detail && <p className="muted" title={state.conn.detail}>{friendlyError(state.conn.detail).text}</p>}
       {state.error && <ErrorNotice message={state.error} />}
       {state.stopped && <p className="notice" role="status">중단됨: 이후 브라우저 조작이 차단되었습니다. 이미 제출된 웹사이트 요청은 취소되지 않습니다.</p>}
-      {view !== "browser" && advancedNotice.recovery && <p className="error" role="alert">입력이 중간에 멈춰 이 페이지의 자동 조작을 중지했습니다. 페이지를 직접 확인하고 필요한 내용을 저장한 뒤 새로고침해 주세요.</p>}
+      {view !== "browser" && advancedNotice.recovery && <InterruptedInput tabId={advancedNotice.tabId} />}
       {view !== "browser" && advancedNotice.dialog && <p className="notice" role="status">웹페이지 {advancedNotice.dialog.type}: {advancedNotice.dialog.message} · 에이전트가 응답하거나 Chrome에서 직접 처리할 수 있습니다.</p>}
     </div>}
     <nav className="app-tabs" role="tablist" aria-label="작업 공간 보기" onKeyDown={event => {

@@ -356,7 +356,7 @@ test("T08 the options say what is asked before a click, and keep the choice of a
   const options = await world.context.newPage();
   try {
     await options.setViewportSize({ width: 400, height: 700 });
-    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}#work`);
     const choice = (name: string) => options.getByRole("radiogroup", { name: "누르기 전에 물어보기" }).getByRole("radio", { name });
     await expect(choice("결제·송금·주문 확정만")).toBeChecked();
     await storage({ confirmHighRisk: true });

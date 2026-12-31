@@ -17,9 +17,9 @@ it('lists a gated tool exactly when its settings and permissions allow it', () =
   expect(settingTools({ advanced: false, trustedInput: false, bookmarks: false, downloads: false, webmcp: false }, NEW))
     .toEqual({ browser_bookmarks: false, browser_pointer: false, browser_dialog: false, browser_downloads: false, browser_webmcp: false });
   expect(settingTools({ ...all, advanced: false, trustedInput: false }, NEW), 'page WebMCP tools need only their own setting').toMatchObject({ browser_webmcp: true });
-  expect(settingTools({ ...all, trustedInput: false }, NEW)).toMatchObject({ browser_pointer: false, browser_dialog: false, browser_downloads: true });
+  for (const half of [{ trustedInput: false }, { advanced: false }]) expect(settingTools({ ...all, ...half }, NEW)).toMatchObject({ browser_pointer: false, browser_dialog: false, browser_downloads: true });
   expect(settingTools({ ...all, downloads: false }, NEW)).toMatchObject({ browser_downloads: false, browser_dialog: true });
-  expect(settingTools(all, OLD), 'advanced features need Chrome 125').toEqual({ browser_bookmarks: true, browser_pointer: false, browser_dialog: false, browser_downloads: false, browser_webmcp: true });
+  expect(settingTools(all, OLD), 'precise input needs Chrome 125').toEqual({ browser_bookmarks: true, browser_pointer: false, browser_dialog: false, browser_downloads: true, browser_webmcp: true });
 });
 
 const request = (method: string, params: Record<string, unknown>): Req => ({ v: 1, type: 'req', id: crypto.randomUUID(), method, params: { operationId: 'op-1', generation: 1, tabId: 1, ...params } });
@@ -29,7 +29,7 @@ const refusal = (call: () => Promise<unknown>) => Promise.race([
   new Promise(resolve => setTimeout(() => resolve(undefined), 200)),
 ]) as Promise<{ code?: string; message?: string } | undefined>;
 const settingsRefusal = (error: { code?: string; message?: string } | undefined) =>
-  error?.code === 'FORBIDDEN_METHOD' && /Settings|setting|Trusted input is disabled/.test(String(error.message));
+  error?.code === 'FORBIDDEN_METHOD' && /Settings|setting/.test(String(error.message));
 
 // The list must match what the browser actually does, for every combination: a listed tool is not
 // refused for a settings reason, and the dialog tool can see a dialog the page opens.
@@ -55,7 +55,7 @@ it.each([NEW, OLD].flatMap(ua => Array.from({ length: 32 }, (_, bits) => [ua, bi
     // The ensure callback is trusted.ensure in the worker, which declines while trusted input is off.
     const advanced = advancedBrowser(api, debug, trusted, () => advancedOn, async () => trustedOn, async () => true, () => ({ id: 'op-1', generation: 1, tabs: [1] }));
     const signal = new AbortController().signal;
-    const tracker = downloads(() => 'op-1', () => advanced.enabled());
+    const tracker = downloads(() => 'op-1');
 
     const refused = {
       browser_bookmarks: settingsRefusal(await refusal(() => readBookmarks({ granted: () => chrome.permissions.contains({ permissions: ['bookmarks'] }), children: async () => [], search: async () => [] }, { action: 'list' }))),
@@ -65,8 +65,7 @@ it.each([NEW, OLD].flatMap(ua => Array.from({ length: 32 }, (_, bits) => [ua, bi
         const answer = await advanced.handle(request('browser.dialog', { action: 'list' }), signal, () => {}).then(value => value as { dialogs: unknown[] }, error => error);
         return settingsRefusal(answer) || !(answer as { dialogs?: unknown[] }).dialogs?.length;
       })(),
-      // The worker checks advanced features before handing a downloads call to the tracker.
-      browser_downloads: !advanced.enabled() || settingsRefusal(await refusal(() => tracker.handle({ operationId: 'op-1', action: 'list' }, signal))),
+      browser_downloads: settingsRefusal(await refusal(() => tracker.handle({ operationId: 'op-1', action: 'list' }, signal))),
       // The worker checks the setting before a page is asked for its tools.
       browser_webmcp: settingsRefusal(await refusal(() => createHandlers(api, memorySessionStore(), undefined, undefined, advanced, tracker, undefined, undefined, () => webmcpOn)(request('browser.webmcp.list', { action: 'list' })))),
     };

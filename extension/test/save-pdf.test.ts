@@ -46,17 +46,17 @@ it('names the file after the page title, safely and always as .pdf', () => {
 it('falls back to page.pdf when Chrome refuses the title as a name, and says when nothing was saved', async () => {
   const chrome = world();
   chrome.download.mockRejectedValueOnce(new Error('Invalid filename'));
-  const result: any = await downloads(() => 'op', () => true, () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('Synthetic'), signal, () => {});
+  const result: any = await downloads(() => 'op', () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('Synthetic'), signal, () => {});
   expect(chrome.download.mock.calls.map(([options]) => options.filename)).toEqual(['Synthetic.pdf', 'page.pdf']);
   expect(result).toMatchObject({ id: 7, complete: true });
   chrome.download.mockRejectedValueOnce(new Error('Invalid filename')).mockRejectedValueOnce(new Error('Download failed'));
-  await expect(downloads(() => 'op', () => true, () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('Synthetic'), signal, () => {}))
+  await expect(downloads(() => 'op', () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('Synthetic'), signal, () => {}))
     .rejects.toMatchObject({ code: 'UNSUPPORTED_PAGE', message: expect.stringMatching(/Nothing was saved/) });
 });
 
 it('prints the page and saves it as a PDF bound to this operation, returning the name and size', async () => {
   const chrome = world(), print = printer(), started = vi.fn();
-  const service = downloads(() => 'op', () => true, () => true, print);
+  const service = downloads(() => 'op', () => true, print);
   const result: any = await service.savePdf({ operationId: 'op', tabId: 3 }, page('Synthetic: page'), signal, started);
   expect(print.ensure).toHaveBeenCalledWith(3);
   expect(print.print).toHaveBeenCalledWith(3);
@@ -72,7 +72,7 @@ it('prints the page and saves it as a PDF bound to this operation, returning the
 
 it('stays bound when Chrome announces the download before the save returns', async () => {
   world({ createdFirst: true });
-  const service = downloads(() => 'op', () => true, () => true, printer());
+  const service = downloads(() => 'op', () => true, printer());
   await service.savePdf({ operationId: 'op', tabId: 3 }, page('Synthetic'), signal, () => {});
   const listed = await service.list('op');
   expect(listed.downloads).toEqual([expect.objectContaining({ id: 7, bound: true })]);
@@ -80,19 +80,19 @@ it('stays bound when Chrome announces the download before the save returns', asy
 
 it('refuses without download access or trusted input, before printing anything', async () => {
   let chrome = world({ granted: false }), print = printer();
-  await expect(downloads(() => 'op', () => true, () => true, print).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
+  await expect(downloads(() => 'op', () => true, print).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
     .rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/download access/) });
   expect(print.print).not.toHaveBeenCalled();
   chrome = world(); print = printer({ attaches: false });
-  await expect(downloads(() => 'op', () => true, () => true, print).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
-    .rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/trusted input/) });
+  await expect(downloads(() => 'op', () => true, print).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
+    .rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringMatching(/정밀 조작.*unavailable for this tab/) });
   expect(print.print).not.toHaveBeenCalled();
   expect(chrome.download).not.toHaveBeenCalled();
 });
 
 it('saves nothing when the page changed while it was printed', async () => {
   const chrome = world(), started = vi.fn();
-  await expect(downloads(() => 'op', () => true, () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('x', ['doc-1', 'doc-2']), signal, started))
+  await expect(downloads(() => 'op', () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('x', ['doc-1', 'doc-2']), signal, started))
     .rejects.toMatchObject({ code: 'STALE_ELEMENT', retry: 'safe' });
   expect(chrome.download).not.toHaveBeenCalled();
   expect(started).not.toHaveBeenCalled();
@@ -101,16 +101,16 @@ it('saves nothing when the page changed while it was printed', async () => {
 it('refuses a PDF over 12 MiB and anything that is not a PDF', async () => {
   const chrome = world();
   const big = 'JVBERi0' + 'A'.repeat(Math.ceil(12 * 1024 * 1024 * 4 / 3));
-  await expect(downloads(() => 'op', () => true, () => true, printer({ data: big })).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
+  await expect(downloads(() => 'op', () => true, printer({ data: big })).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
     .rejects.toMatchObject({ code: 'UNSUPPORTED_PAGE', message: expect.stringMatching(/12 MiB/) });
-  await expect(downloads(() => 'op', () => true, () => true, printer({ data: btoa('<html>') })).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
+  await expect(downloads(() => 'op', () => true, printer({ data: btoa('<html>') })).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}))
     .rejects.toMatchObject({ code: 'INTERNAL' });
   expect(chrome.download).not.toHaveBeenCalled();
 });
 
 it('returns a save Chrome has not finished as it is, and never saves twice', async () => {
   const chrome = world({ states: ['in_progress'] });
-  const result: any = await downloads(() => 'op', () => true, () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}, 300);
+  const result: any = await downloads(() => 'op', () => true, printer()).savePdf({ operationId: 'op', tabId: 3 }, page('x'), signal, () => {}, 300);
   expect(result).toMatchObject({ id: 7, complete: false, state: 'in_progress', bound: true, size: SIZE });
   expect(result.note).toMatch(/status\/wait/);
   expect(chrome.download).toHaveBeenCalledTimes(1);
@@ -135,10 +135,11 @@ describe('the handler', () => {
     expect(savePdf).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses savePdf like the other downloads actions when advanced features are off', async () => {
-    const savePdf = vi.fn();
-    const h = createHandlers(api, memorySessionStore(), undefined, undefined, advanced(false), { handle: vi.fn(), savePdf });
-    await expect(h(request())).rejects.toMatchObject({ code: 'FORBIDDEN_METHOD' });
+  it('refuses savePdf while precise input is off, though downloads can be checked without it', async () => {
+    const savePdf = vi.fn(), handle = vi.fn(async () => ({ downloads: [] }));
+    const h = createHandlers(api, memorySessionStore(), undefined, undefined, advanced(false), { handle, savePdf });
+    await expect(h(request())).rejects.toMatchObject({ code: 'FORBIDDEN_METHOD', message: expect.stringContaining('정밀 조작') });
     expect(savePdf).not.toHaveBeenCalled();
+    expect(await h({ ...request(), method: 'browser.downloads', params: { operationId: 'op', generation: 1, tabId: 1, action: 'list' } })).toEqual({ downloads: [] });
   });
 });

@@ -4,6 +4,35 @@ export type NotificationTarget = {
   canvasUrl?: string;
 };
 
+export type Notice = { id: string; title: string; message: string; target?: NotificationTarget };
+
+const RESULT_TITLE: Record<string, string> = { ok: "예약 실행 완료", dispatched: "예약 지시 전달" };
+
+/** What an automation event says to the user; nothing when they already know or another notice says it. */
+export function noticeOf(ev: Record<string, unknown>): Notice | undefined {
+  if (ev.kind === "handoff.paused" && ev.handoff && typeof ev.handoff === "object") {
+    const h = ev.handoff as { id?: string; title?: string; detail?: string; tabId?: number; url?: string };
+    return {
+      id: `handoff-${h.id ?? Date.now()}`,
+      title: h.title || "AgentBrowser 자동 일시정지 — 확인 필요",
+      message: h.detail || "Chrome 탭에서 직접 확인 후 이어서 진행하세요.",
+      target: { tabId: h.tabId, url: h.url },
+    };
+  }
+  // A run that waits for the user has its own notice above, and giving one up is what the user just did.
+  if (ev.kind !== "schedule.ran" || ev.status === "paused_handoff" || ev.status === "cancelled") return undefined;
+  const auditId = typeof ev.auditId === "string" && ev.auditId ? ev.auditId : undefined;
+  const tabId = typeof ev.tabId === "number" ? ev.tabId : undefined;
+  return {
+    id: `sched-${String(ev.jobId ?? Date.now())}`,
+    title: `${RESULT_TITLE[String(ev.status)] ?? "예약 결과 확인"} · ${String(ev.name ?? "")}`,
+    message: String(ev.summary ?? "예약 작업이 실행되었습니다."),
+    target: auditId
+      ? { canvasUrl: chrome.runtime.getURL(`src/canvas/index.html?mode=audit&auditId=${encodeURIComponent(auditId)}`) }
+      : tabId ? { tabId } : undefined,
+  };
+}
+
 const TARGETS_KEY = "automationNotificationTargets";
 let targetUpdates: Promise<void> = Promise.resolve();
 
@@ -29,12 +58,7 @@ export async function hasNotificationsPermission(): Promise<boolean> {
  * Emits a native OS toast via optional `chrome.notifications` permission only when granted.
  * Stores the click target in session storage so clicking the toast focuses the paused tab or canvas.
  */
-export async function notifyAutomationEvent(input: {
-  id: string;
-  title: string;
-  message: string;
-  target?: NotificationTarget;
-}): Promise<boolean> {
+export async function notifyAutomationEvent(input: Notice): Promise<boolean> {
   if (!(await hasNotificationsPermission())) return false;
   if (typeof chrome === "undefined" || !chrome.notifications?.create) return false;
   const id = `ab-auto:${input.id}`;

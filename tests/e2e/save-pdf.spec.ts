@@ -41,11 +41,11 @@ test("P01 savePdf saves the page as a PDF and returns its file name and size", a
   await set({ trustedInput: false });
   const refused = await world.mcp.call("browser_downloads", { operationId, action: "savePdf" });
   expect(refused.error?.code).toBe("FORBIDDEN_METHOD");
-  expect(refused.error?.message).toContain("trusted input");
+  expect(refused.error?.message).toContain("정밀 조작");
   expect(refused.executed).toBe("no");
 });
 
-test("P02 savePdf is refused without download access or advanced features", async () => {
+test("P02 savePdf is refused without download access or precise input", async () => {
   test.skip(process.env.AB_TEST_DOWNLOADS === "1", "the optional downloads permission is granted in this run");
   const { operationId } = await attach();
   const refused = await world.mcp.call("browser_downloads", { operationId, action: "savePdf" });

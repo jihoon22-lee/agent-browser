@@ -180,7 +180,7 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
         <div className="qa-summary-card">
           <p>
             <strong>에러 {summary.errors.length}건</strong> · <strong>실패 요청 {summary.failedRequests.length}건</strong>
-            {!summary.attached && <span className="muted"> (디버거 미연결 — 설정에서 고급 기능+신뢰 입력을 켜면 실시간 수집됩니다)</span>}
+            {!summary.attached && <span className="muted"> (디버거 미연결 — 설정에서 정밀 조작을 켜면 실시간으로 모읍니다)</span>}
           </p>
           <div className="domain-card-actions">
             <button type="button" onClick={() => onAttachToChat(formatErrorLogContext(summary))}>@에러로그 첨부</button>
@@ -208,7 +208,7 @@ export function QaLoopPanel({ playbooks, onAttachToChat }: Props) {
         <div className="qa-result-box">
           <p className={!qaResult.attached ? "notice" : qaResult.passed ? "notice" : "error"} role="status">
             {!qaResult.attached
-              ? "미수집 · 디버거가 연결되지 않아 콘솔/네트워크 에러를 검증할 수 없습니다 (설정에서 고급 기능+신뢰 입력 활성화 필요)"
+              ? "미수집 · 디버거가 연결되지 않아 콘솔/네트워크 에러를 검증할 수 없습니다 (설정에서 정밀 조작을 켜야 합니다)"
               : qaResult.passed
                 ? "PASS · 콘솔 에러 및 실패 요청 0건"
                 : `FAIL · 에러 ${qaResult.errors.length}건, 실패 요청 ${qaResult.failedRequests.length}건`}

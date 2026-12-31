@@ -29,7 +29,7 @@ import { extractMultiTabContext, type MultiTabListEntry } from './multi-tab';
 import { applyBadge, badgeFor } from './badge';
 import { questions, type Question } from './questions';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
-import { notifyAutomationEvent, registerNotificationClickHandler } from './notifications';
+import { noticeOf, notifyAutomationEvent, registerNotificationClickHandler } from './notifications';
 import { WATCH_ALARM_PREFIX, evaluateWatchCondition, loadCachedWatches, loadWatchBaseline, saveWatchBaseline, syncWatchAlarms, type StoredWatch, type WatchCondition } from './page-watch';
 import type { RecordedEvent } from '../content/recorder';
 
@@ -80,8 +80,8 @@ chrome.permissions.onAdded.addListener(perms => {
 chrome.permissions.onRemoved.addListener(() => reportTools());
 const advanced=advancedBrowser(realChromeApi,debuggerApi,trusted,()=>advancedEnabled,tabId=>trusted.ensure(tabId,trustedState()),(requestId,args)=>requests.vision(requestId,args),tabId=>ownOperations().find(op=>op.tabs?.includes(tabId))??null,tabId=>recovery.status(tabId));
 // Chrome does not say which tab started a download: new downloads are kept only while one operation runs.
-// savePdf prints through the debugger that trusted input attaches to operation tabs.
-const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},()=>advanced.enabled(),id=>ownOperations().some(op=>op.id===id),
+// savePdf prints through the debugger that precise input attaches to operation tabs.
+const downloadTracker=downloads(()=>{const mine=ownOperations();return mine.length===1?mine[0]!.id:undefined;},id=>ownOperations().some(op=>op.id===id),
   {ensure:tabId=>trusted.ensure(tabId,trustedState()),print:async tabId=>(await debuggerApi.send<{data?:string}>(tabId,'Page.printToPDF',{printBackground:true})).data??''});
 const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), {
   ensure: tabId => trusted.ensure(tabId, trustedState()),
@@ -175,30 +175,8 @@ const conn = new BridgeConnection({
   reload: () => chrome.runtime.reload(),
   onEvent: (event, data) => {
     if (event === "automation.event" && data && typeof data === "object") {
-      const ev = data as Record<string, unknown>;
-      const kind = String(ev.kind ?? "");
-      if (kind === "handoff.paused" && ev.handoff && typeof ev.handoff === "object") {
-        const h = ev.handoff as { id?: string; title?: string; detail?: string; tabId?: number; url?: string };
-        void notifyAutomationEvent({
-          id: `handoff-${h.id ?? Date.now()}`,
-          title: h.title || "AgentBrowser 자동 일시정지 — 확인 필요",
-          message: h.detail || "Chrome 탭에서 직접 확인 후 이어서 진행하세요.",
-          target: { tabId: h.tabId, url: h.url },
-        });
-      } else if (kind === "schedule.ran") {
-        const auditId = typeof ev.auditId === "string" && ev.auditId ? ev.auditId : undefined;
-        const tabId = typeof ev.tabId === "number" ? ev.tabId : undefined;
-        void notifyAutomationEvent({
-          id: `sched-${String(ev.jobId ?? Date.now())}`,
-          title: `${ev.status === "ok" ? "예약 실행 완료" : ev.status === "dispatched" ? "예약 지시 전달" : "예약 결과 확인"} · ${String(ev.name ?? "")}`,
-          message: String(ev.summary ?? "예약 작업이 실행되었습니다."),
-          target: auditId
-            ? { canvasUrl: chrome.runtime.getURL(`src/canvas/index.html?mode=audit&auditId=${encodeURIComponent(auditId)}`) }
-            : tabId
-              ? { tabId }
-              : undefined,
-        });
-      }
+      const notice = noticeOf(data as Record<string, unknown>);
+      if (notice) void notifyAutomationEvent(notice);
     }
     if (event === "status.changed") {
       const next = statusOperations(data), { ended, moved } = operationChanges(liveOperations, next);
@@ -564,8 +542,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if(!op){sendResponse({ok:false});return;}
       const tabId=op.currentTab;
       if(typeof tabId!=='number'||tabId<=0){sendResponse({ok:true,result:{dialog:null,inputRecoveryRequired:false}});return;}
-      return recovery.status(tabId).then(status=>sendResponse({ok:true,result:{dialog:advanced.pending(tabId),inputRecoveryRequired:status.required}}),()=>sendResponse({ok:false}));
+      return recovery.status(tabId).then(status=>sendResponse({ok:true,result:{tabId,dialog:advanced.pending(tabId),inputRecoveryRequired:status.required}}),()=>sendResponse({ok:false}));
     });
+    return true;
+  }
+  if(msg?.kind==='input-recovery-clear'&&Number.isInteger(msg.tabId)){
+    recovery.clear(msg.tabId).then(()=>sendResponse({ok:true}),()=>sendResponse({ok:false}));
     return true;
   }
   if(msg?.kind==='downloads-list'||msg?.kind==='download-bind'){

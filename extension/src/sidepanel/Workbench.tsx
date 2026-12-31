@@ -1128,7 +1128,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       {wb.hasMoreSessions && <button disabled={wb.sessionsLoading} onClick={() => void perform(wb.loadMoreSessions)}>{wb.sessionsLoading ? "불러오는 중…" : "더 보기"}</button>}
       {currentSession?.parentID && <div className="notice"><strong>현재 하위 세션: {currentSession.title}</strong><button onClick={() => onViewChange("chat")}>대화 열기</button></div>}
     </section>;
-  const capability = `${{ supported: "이미지 입력 지원", unsupported: "이미지 입력 미지원", unknown: "이미지 지원 정보 없음" }[imageSupport(model)]} · ${native && !wb.capabilities.pointerEvidence ? "좌표 조작 미지원" : imageSupport(model) !== "supported" ? "시각 조작: 이미지 모델 필요" : !advancedAvailable() ? "시각 조작: Chrome 125 이상 필요" : !browserFeatures.advanced || !browserFeatures.trusted ? "시각 조작: 고급 기능·신뢰 입력 설정 필요" : model?.capabilities?.toolcall !== true ? "시각 조작: 도구 호출 지원 확인 필요" : "시각 조작 사용 가능"}`;
+  const capability = `${{ supported: "이미지 입력 지원", unsupported: "이미지 입력 미지원", unknown: "이미지 지원 정보 없음" }[imageSupport(model)]} · ${native && !wb.capabilities.pointerEvidence ? "좌표 조작 미지원" : imageSupport(model) !== "supported" ? "시각 조작: 이미지 모델 필요" : !advancedAvailable() ? "시각 조작: Chrome 125 이상 필요" : !browserFeatures.advanced || !browserFeatures.trusted ? "시각 조작: 설정에서 정밀 조작을 켜면 됩니다" : model?.capabilities?.toolcall !== true ? "시각 조작: 도구 호출 지원 확인 필요" : "시각 조작 사용 가능"}`;
   // Favorites get their own group first; the rest are grouped by provider so the closed select shows only the model name.
   const modelKeyOf = (item: Data) => `${item.providerID}/${item.id}`;
   const modelGroups = useMemo(() => {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isHighRiskClick, runAction } from "../src/content/actions";
 import { resetRegistry } from "../src/content/refs";
 import { takeSnapshot } from "../src/content/snapshot";
-import { ConfirmClicksSetting } from "../src/options/ConfirmClicksSetting";
+import { ConfirmClicksSetting } from "../src/options/WorkSettings";
 import { confirmClicksOf } from "../src/protocol/confirm-clicks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -131,7 +131,7 @@ describe("F5 high-risk click pre-confirmation", () => {
     document.body.appendChild(host);
     root = createRoot(host);
     await act(async () => { root!.render(<ConfirmClicksSetting />); });
-    const choice = (label: string) => [...host.querySelectorAll("label")].find(el => el.textContent === label)!.querySelector("input")!;
+    const choice = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
     expect(choice("제출·삭제도").checked).toBe(true);
     await act(async () => { choice("묻지 않음").click(); });
     expect(store.confirmClicks).toBe("none");

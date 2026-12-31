@@ -194,7 +194,7 @@ describe("P5 RecorderReviewModal dry-run, optional step toggle, reorder, delete,
     await act(async () => dryBtn.click());
     const status = host.querySelector('[role="status"]');
     expect(status?.textContent).toContain("대상 2/3개 즉시 일치");
-    expect(status?.textContent).toContain("제출/쓰기 단계 1건");
+    expect(status?.textContent).toContain("확인받도록 표시한 단계 1건");
     expect(status?.textContent).toContain("waitFor");
 
     // Toggle optional on step 2, move step 2 up, delete step 3
@@ -266,7 +266,11 @@ describe("P5 MCP CLI snippets and mcpClients status store", () => {
     await act(async () => root.render(createElement(McpSnippets, { bridgeExecutable: exe })));
     expect(host.textContent).toContain("Claude Code");
     expect(host.textContent).toContain("Codex CLI");
-    expect(host.textContent).toContain("edge://extensions");
+    expect(host.textContent).toContain("Microsoft Edge");
+    const tab = (name: string) => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(el => el.textContent === name)!;
+    await act(async () => tab("Cursor").click());
+    expect(tab("Cursor").getAttribute("aria-selected")).toBe("true");
+    expect(host.textContent).toContain(".cursor/mcp.json");
   });
 
   it("stores mcpClients from status.changed events", () => {

@@ -62,7 +62,11 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 const settle = () => act(async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setTimeout(resolve, 0)); });
-async function render() { await act(async () => { root.render(createElement(App)); }); await settle(); }
+async function render() {
+  await act(async () => { root.render(createElement(App)); });
+  // A busy machine opens the event stream later than ten turns of the loop.
+  do await settle(); while (!sse);
+}
 let seq = 0;
 async function emit(type: string, data: unknown, location: unknown = { directory: "/fixture" }) {
   await act(async () => { sse!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: `evt_${++seq}`, type, location, data })}\n\n`)); });

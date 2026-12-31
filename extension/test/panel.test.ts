@@ -46,18 +46,31 @@ it("recovers the stop button after a failed request and shows confirmed stop", a
   expect(stopButton()).toBeUndefined();
 });
 
-it("re-reads the advanced browser setting only when that setting changes", async () => {
-  const changed: Array<(changes: Record<string, unknown>, area: string) => void> = [];
-  (chrome.storage as any).onChanged = { addListener: (f: any) => changed.push(f), removeListener: vi.fn() };
-  await render();
-  const reads = () => (chrome.storage.local.get as ReturnType<typeof vi.fn>).mock.calls.filter(([keys]) => keys === "advancedBrowser").length;
-  const before = reads();
-  expect(before).toBeGreaterThan(0);
-  // Draft saves land in session storage several times a minute while typing.
-  await act(async () => { for (const listener of changed) listener({ "draft:x": { newValue: "초안" } }, "session"); });
-  expect(reads()).toBe(before);
-  await act(async () => { for (const listener of changed) listener({ advancedBrowser: { newValue: true } }, "local"); });
-  expect(reads()).toBe(before + 1);
+it("lists the files a task downloaded by itself, once download access is on, and takes the user's word for one", async () => {
+  let granted = false;
+  const added: Array<() => void> = [], event = { addListener: (f: () => void) => added.push(f), removeListener: vi.fn() };
+  (chrome as any).permissions = { contains: async () => granted, onAdded: event, onRemoved: { ...event, addListener: vi.fn() } };
+  const file = { id: 3, filename: "보고서.xlsx", state: "in_progress", bound: false };
+  sendMessage.mockImplementation(async msg => {
+    if (msg.kind === "get-conn-status") return { state: "connected" };
+    if (msg.kind === "download-bind") { file.bound = true; return { ok: true, result: { bound: true } }; }
+    return { ok: true, result: msg.kind === "downloads-list" ? { downloads: [{ ...file }] } : status };
+  });
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    await render();
+    await act(async () => host.querySelector<HTMLElement>('[role="tab"][data-ops], [role="tab"]:last-child')!.click());
+    expect(sendMessage.mock.calls.some(([msg]) => msg.kind === "downloads-list")).toBe(false);
+    granted = true;
+    await act(async () => { for (const listener of added) listener(); });
+    expect(host.textContent).toContain("보고서.xlsx 받는 중");
+    file.state = "complete";
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(host.textContent).toContain("보고서.xlsx 다 받음");
+    await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "이 파일이에요")!.click());
+    expect(sendMessage).toHaveBeenCalledWith({ kind: "download-bind", operationId: "op-panel", downloadId: 3 });
+    expect(host.textContent).toContain("이 작업의 파일");
+  } finally { vi.useRealTimers(); }
 });
 
 it("does not look up another browser's tab IDs in the local profile", async () => {

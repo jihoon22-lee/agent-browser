@@ -185,7 +185,7 @@ fn build() -> Vec<ToolDef> {
             name: "browser_extract",
             title: "Extract content",
             read_only: true,
-            description: "Extract text, selection or table (virtualScroll=true collects virtual tables); page via nextOffset. Advanced+trusted input: console/network (since the debugger attached; cleared on detach or restart), accessibility (AX tree, not the snapshot).",
+            description: "Extract text, selection or table (virtualScroll=true collects virtual tables); page via nextOffset. Precise input (setting): console/network (since the debugger attached; cleared on detach or restart), accessibility (AX tree, not the snapshot).",
             schema: json!({"type":"object","properties":{"operationId":op(),"kind":{"type":"string","enum":["text","selection","table","console","network","accessibility"]},
                 "ref":r#ref(),"virtualScroll":{"type":"boolean"},"maxScrolls":{"type":"integer","minimum":1,"maximum":30},
                 "maxChars":{"type":"integer","minimum":200,"maximum":50000},"offset":{"type":"integer","minimum":0}},
@@ -195,7 +195,7 @@ fn build() -> Vec<ToolDef> {
             name: "browser_screenshot",
             title: "Screenshot",
             read_only: true,
-            description: "PNG. Advanced (Chrome 125+, debugger): fullPage/region, som=true numbered marks, 30s captureId for pointer. fullPage is read-only.",
+            description: "PNG. Precise input (setting, Chrome 125+): fullPage/region, som=true numbered marks, 30s captureId for pointer. fullPage is read-only.",
             schema: json!({"type":"object","properties":{"operationId":op(),"scope":{"type":"string","enum":["viewport","fullPage","region"]},"som":{"type":"boolean"},"region":{"type":"object","properties":{"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0},"width":{"type":"number","exclusiveMinimum":0},"height":{"type":"number","exclusiveMinimum":0}},"required":["x","y","width","height"],"additionalProperties":false}},"additionalProperties":false}),
         },
         ToolDef {
@@ -216,7 +216,7 @@ fn build() -> Vec<ToolDef> {
             name: "browser_downloads",
             title: "Downloads",
             read_only: false,
-            description: "list candidates (never claim an unbound one finished this task); status/wait take bound downloadId. savePdf (trusted input) saves PDF. Never reads files.",
+            description: "list candidates (never claim an unbound one finished this task); status/wait take bound downloadId. savePdf (precise input) saves PDF. Never reads files.",
             schema: json!({"type":"object","properties":{"operationId":op(),"action":{"type":"string","enum":["list","status","wait","savePdf"]},"downloadId":{"type":"integer","minimum":0},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}},"required":["action"],"additionalProperties":false}),
         },
         ToolDef {
@@ -443,7 +443,7 @@ mod tests {
             "restart",
             "accessibility",
             "not the snapshot",
-            "trusted input",
+            "Precise input",
         ] {
             assert!(extract.description.contains(phrase), "{phrase}");
         }
@@ -544,7 +544,7 @@ mod advanced_tests {
         );
         assert!(
             downloads.description.contains("savePdf")
-                && downloads.description.contains("trusted input"),
+                && downloads.description.contains("precise input"),
             "{}",
             downloads.description
         );

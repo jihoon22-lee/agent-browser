@@ -90,12 +90,12 @@ test("X03 accessibility is Chrome's own tree, labelled apart from the snapshot, 
   expect(pages.join("\n")).toBe(full.text.content);
 });
 
-test("X04 the kinds are refused without advanced features or trusted input, and a detach clears records", async () => {
+test("X04 the kinds are refused without precise input, and a detach clears records", async () => {
   const { page, operationId, ref } = await attach({ advancedBrowser: false, trustedInput: true });
   for (const kind of ["console", "network", "accessibility"]) {
     const refused = await world.mcp.call("browser_extract", { operationId, kind });
     expect(refused.error?.code).toBe("FORBIDDEN_METHOD");
-    expect(refused.error?.message).toContain("advanced browser features");
+    expect(refused.error?.message).toContain("정밀 조작");
   }
   expect((await extract(operationId, "text")).text.content).toContain("Debug reads");
 
@@ -108,7 +108,7 @@ test("X04 the kinds are refused without advanced features or trusted input, and 
   await set({ trustedInput: false });
   const refused = await world.mcp.call("browser_extract", { operationId, kind: "console" });
   expect(refused.error?.code).toBe("FORBIDDEN_METHOD");
-  expect(refused.error?.message).toContain("trusted input");
+  expect(refused.error?.message).toContain("정밀 조작");
   await set({ trustedInput: true });
   const again = await extract(operationId, "console");
   expect(texts(again)).not.toContain("synthetic warning after attach");

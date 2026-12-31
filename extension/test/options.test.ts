@@ -13,6 +13,8 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 const button = (label: string) => [...host.querySelectorAll("button")].find(element => element.textContent === label)!;
 async function render() { await act(async () => root.render(createElement(App))); }
+/** The form for another profile stays out of the way until it is asked for. */
+async function addProfile() { expect(host.querySelector(".profile-form")).toBeNull(); await act(async () => button("프로필 추가").click()); }
 it("edits a profile without exposing or replacing saved secrets", async () => {
   await render(); await act(async () => button("편집").click());
   await fill("작업 디렉터리", "C:\\changed");
@@ -57,6 +59,7 @@ it("keeps pairing folded until the status arrives and points a stopped Bridge to
 
 it("creates a profile ID when the field is left empty", async () => {
   await render();
+  await addProfile();
   await fill("이름", "새 환경"); await fill("OpenCode 실행 파일의 절대 경로", "C:\\Tools\\opencode.exe"); await fill("작업 디렉터리", "C:\\Work");
   await act(async () => button("프로필 저장").click());
   const call = send.mock.calls.find(([message]) => message.method === "profile.save")![0];
@@ -112,6 +115,7 @@ it("uses inline confirmation for profile deletion and supports canceling profile
 
 it("selects a local Pi or OMP harness without any OpenCode server credentials",async()=>{
   await render();
+  await addProfile();
   const select=host.querySelector<HTMLSelectElement>('[aria-label="하네스"]')!;
   expect(select?.value).toBe("opencode");
   for(const harness of ["omp","pi"]){
@@ -130,6 +134,7 @@ it("selects a local Pi or OMP harness without any OpenCode server credentials",a
 
 it("shows discovered harnesses for selection and never overwrites a path during a search", async()=>{
   await render();
+  await addProfile();
   const picker=host.querySelector<HTMLSelectElement>('[aria-label="하네스"]')!;
   await act(async()=>{picker.value="pi";picker.dispatchEvent(new Event("change",{bubbles:true}));});
   await fill("Pi 실행 파일의 절대 경로","C:\\Custom\\pi.exe");

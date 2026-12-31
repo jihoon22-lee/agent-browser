@@ -9,6 +9,8 @@ type Model = {
     toolcall?: boolean;
   };
 };
+/** What a tool answers when it needs Chrome's debugger and the user has not turned that on. */
+export const NEEDS_PRECISE = 'This reads or acts through Chrome\'s debugger. Ask the user to turn on "정밀 조작" (precise input) in AgentBrowser Settings; it needs Chrome 125 or later.';
 export const advancedAvailable = (ua = navigator.userAgent) =>
   Number(/(?:Chrome|Chromium)\/(\d+)/.exec(ua)?.[1] ?? 0) >= 125;
 

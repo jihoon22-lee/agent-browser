@@ -244,7 +244,7 @@ test("W08 System follows browser appearance, chosen themes persist and Options s
   const options = await world.context.newPage();
   try {
     await options.setViewportSize({ width: 400, height: 900 });
-    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}#display`);
     await expect(options.getByRole("combobox", { name: "테마", exact: true })).toHaveValue("frappe");
     await options.getByRole("combobox", { name: "테마", exact: true }).selectOption("macchiato");
     await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "macchiato");
@@ -455,6 +455,9 @@ test("W17 Options folds the paired connection and lists real diagnostics as a ch
     await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
     await expect(options.getByRole("status").filter({ hasText: "Bridge에 연결되었습니다" })).toBeVisible();
     await expect(options.getByLabel("페어링 코드", { exact: true })).toBeHidden();
+    // An environment exists, so the form for another one stays closed.
+    await expect(options.getByLabel("작업 디렉터리", { exact: true })).toHaveCount(0);
+    await options.getByRole("link", { name: "문제 해결", exact: true }).click();
     await options.getByRole("button", { name: "진단 실행", exact: true }).click();
     const checks = options.locator(".doctor-checks > li");
     await expect(checks.first()).toBeVisible({ timeout: 30_000 });

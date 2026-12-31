@@ -1,8 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QaLoopPanel } from "../src/sidepanel/QaLoopPanel";
-import { NotificationsPermission } from "../src/options/NotificationsPermission";
-import { notifyAutomationEvent, registerNotificationClickHandler, hasNotificationsPermission } from "../src/background/notifications";
+import { noticeOf, notifyAutomationEvent, registerNotificationClickHandler, hasNotificationsPermission } from "../src/background/notifications";
 import type { Playbook } from "../src/sidepanel/automation-types";
 
 let root: Root;
@@ -104,24 +103,26 @@ it("exports the actual post-reload records and distinguishes failure from an uno
   expect(host.textContent).toContain("필수/민감");
 });
 
-it("waits for explicit permission and reports permission changes or a rejected prompt", async () => {
+it("shows nothing without the permission", async () => {
   contains.mockResolvedValue(false);
-  await act(async () => root.render(<NotificationsPermission />));
-  expect(request).not.toHaveBeenCalled();
   expect(await hasNotificationsPermission()).toBe(false);
   expect(await notifyAutomationEvent({ id: "a", title: "", message: "" })).toBe(false);
   expect(notify).not.toHaveBeenCalled();
-  contains.mockResolvedValue(true);
-  await click("알림 허용");
-  expect(request).toHaveBeenCalledWith({ permissions: ["notifications"] });
-  contains.mockResolvedValue(false);
-  await click("알림 해제");
-  expect(remove).toHaveBeenCalledOnce();
-  request.mockRejectedValueOnce(new Error("정책 제한"));
-  await click("알림 허용");
-  expect(host.textContent).toContain("정책 제한");
   vi.stubGlobal("chrome", undefined);
   expect(await hasNotificationsPermission()).toBe(false);
+});
+
+it("says once what happened to a run", () => {
+  Object.assign(chrome.runtime, { getURL: (path: string) => "chrome-extension://fixture/" + path });
+  const ran = (status: string, more = {}) => noticeOf({ kind: "schedule.ran", jobId: "daily", name: "아침 보고", status, summary: "3건", ...more });
+  expect(ran("ok", { auditId: "a 1" })).toEqual({ id: "sched-daily", title: "예약 실행 완료 · 아침 보고", message: "3건", target: { canvasUrl: "chrome-extension://fixture/src/canvas/index.html?mode=audit&auditId=a%201" } });
+  expect(ran("dispatched", { tabId: 7 })).toMatchObject({ title: "예약 지시 전달 · 아침 보고", target: { tabId: 7 } });
+  expect(ran("failed")).toMatchObject({ title: "예약 결과 확인 · 아침 보고", target: undefined });
+  // A run that waits is told by its pause, and one the user gave up is no news to them.
+  expect(ran("paused_handoff")).toBeUndefined();
+  expect(ran("cancelled")).toBeUndefined();
+  expect(noticeOf({ kind: "handoff.paused", handoff: { id: "h1", title: "로그인 필요", detail: "로그인하세요", tabId: 3 } })).toEqual({ id: "handoff-h1", title: "로그인 필요", message: "로그인하세요", target: { tabId: 3, url: undefined } });
+  for (const kind of ["schedule.saved", "watch.saved", "batch.changed", "handoff.resolved"]) expect(noticeOf({ kind })).toBeUndefined();
 });
 
 it("preserves concurrent notification destinations and never reports failed delivery as success", async () => {

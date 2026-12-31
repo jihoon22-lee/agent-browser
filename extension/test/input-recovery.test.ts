@@ -38,3 +38,15 @@ it('goto after a verified clean reload is not blocked by an older reloaded docum
  f.navigate('original');
  await expect(r.assertWritable(1)).rejects.toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
 });
+it('the user can let a page go on after looking at it, in this worker and the next one',async()=>{
+ const f=fixture(),r=inputRecovery(f.storage,f.frames),d=await r.capture(1);
+ await r.begin(d,'one');await r.finish(d,'one',true);await expect(r.assertWritable(1)).rejects.toThrow('확인했어요, 계속');
+ await r.clear(1);await r.assertWritable(1);await inputRecovery(f.storage,f.frames).assertWritable(1);expect(await r.status(1)).toEqual({required:false,pending:false});
+ // An input that a stopped worker left behind.
+ await r.begin(d,'two');const next=inputRecovery(f.storage,f.frames);await expect(next.assertWritable(1)).rejects.toThrow();await next.clear(1);await next.assertWritable(1);
+});
+it('letting a page go on does not end an input that is still on its way, and a later interruption counts again',async()=>{
+ const f=fixture(),r=inputRecovery(f.storage,f.frames),d=await r.capture(1);
+ await r.begin(d,'one');await r.clear(1);await expect(r.assertWritable(1)).rejects.toMatchObject({code:'BROWSER_BUSY'});
+ await r.finish(d,'one',true);await expect(r.assertWritable(1)).rejects.toMatchObject({code:'ELEMENT_NOT_INTERACTABLE'});
+});

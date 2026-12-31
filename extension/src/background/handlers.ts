@@ -1,3 +1,4 @@
+import { NEEDS_PRECISE } from '../agents/capabilities';
 import { frameSource } from '../protocol/overlay';
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
@@ -426,8 +427,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if(req.method==='browser.wait'&&p.match==='all'&&p.refGone!==undefined)
             throw new ProtocolError('INVALID_PARAMS','match=all supports text, textGone and urlIncludes. Wait for refGone separately.');
         if(req.method==='browser.downloads'){
-            if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced features require Chrome 125+ and Settings activation.');
-            return download!.handle(p,signal);
+            if(!download)throw new ProtocolError('FORBIDDEN_METHOD','Downloads are not available here.');
+            return download.handle(p,signal);
         }
         if (req.method.startsWith('browser.webmcp.') && !webmcp?.())
             throw new ProtocolError('FORBIDDEN_METHOD', 'Page WebMCP tools are an experimental setting that is off. Turn on page WebMCP tools in Settings.');
@@ -504,13 +505,13 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         // savePdf prints this page through Chrome's debugger and saves it with Chrome's downloads.
         if (req.method === 'browser.downloads.savePdf') {
-            if (!advanced?.enabled() || !download?.savePdf) throw new ProtocolError('FORBIDDEN_METHOD', 'Advanced features require Chrome 125+ and Settings activation.');
+            if (!advanced?.enabled() || !download?.savePdf) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_PRECISE);
             const topDocument = async () => (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0)?.documentId;
             return download.savePdf(p, { title: tab.title, topDocument }, signal, () => { run.started = true; });
         }
         const advancedCapture=advanced?.enabled()&&req.method==='browser.screenshot'&&await trusted?.ensure(tabId).catch(()=>false);
         if(advancedMethod(req.method,p,!!advancedCapture)) {
-          if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced browser features require Chrome 125+ and Settings activation.');
+          if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD',NEEDS_PRECISE);
           return advanced.handle(req,signal,()=>{run.started=true;});
         }
         // Console, network and accessibility come from Chrome's debugger, not from the page.

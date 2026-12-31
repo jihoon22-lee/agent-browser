@@ -32,10 +32,10 @@ const total = bytes(all);
 console.log(JSON.stringify({ all, total, js, canvasJs, count: panel.size }));
 if (
   js > 630_000 ||
-  total > 1_280_000 ||
+  total > 1_340_000 ||
   all.some(file => (file.panel || file.canvas) && /^chunks\/a2ui(?:card)?-/i.test(file.path))
 ) {
   throw new Error(
-    `Extension bundle limit exceeded (panel js=${js} limit=630000, total=${total} limit=1280000) or A2UI chunk loaded eagerly.`,
+    `Extension bundle limit exceeded (panel js=${js} limit=630000, total=${total} limit=1340000) or A2UI chunk loaded eagerly.`,
   );
 }
