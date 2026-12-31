@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApiVersion } from "../agents/types";
-import { callText, nestedToolCalls } from "./tool-names";
+import { callText, nestedToolCalls, toolLabel } from "./tool-names";
 import { ChecklistIcon, CheckIcon, ChevronIcon, SparkleIcon, TabIcon } from "./Icons";
 import type { Operation } from "./status-store";
 import type { CompactionState, Data, UiMessage } from "./workbench-state";
@@ -115,9 +115,11 @@ export function deriveLivePhase(
 
   const activeTool = [...tools].reverse().find(t => t.state?.status === "running" || t.state?.status === "pending");
   if (activeTool) {
-    const does = callText(activeTool.tool, activeTool.state?.input, 64), name = activeTool.state?.title || (activeTool.tool ? does.title : "도구 실행");
+    // A record's title reads as something done ("탭 닫기"), so while it runs the tool is named and the title says which part.
+    const tool = toolLabel(activeTool.tool) ?? activeTool.tool, name = activeTool.state?.title || tool || "도구 실행";
+    const call = callText(activeTool.tool, activeTool.state?.input, 64), what = call.hint || (tool && call.title !== tool ? call.title : "");
     if (activeTool.state?.streaming === true || activeTool.state?.status === "pending") {
-      const hint = does.hint || (typeof activeTool.state?.raw === "string" ? activeTool.state.raw.trim().slice(0, 64) : "");
+      const hint = what || (typeof activeTool.state?.raw === "string" ? activeTool.state.raw.trim().slice(0, 64) : "");
       return {
         kind: "tool-preparing",
         label: `${name} 인자 준비 중`,
@@ -130,12 +132,12 @@ export function deriveLivePhase(
     }
     if (activeTool.tool === "execute") {
       const nested = nestedToolCalls(activeTool.state);
-      const call = [...nested].reverse().find(c => c.status === "running") ?? nested.at(-1);
-      const inner = call && callText(call.tool, call.input, 64);
+      const inner = [...nested].reverse().find(c => c.status === "running") ?? nested.at(-1);
+      const does = inner && callText(inner.tool, inner.input, 64);
       return {
         kind: "tool",
         label: "코드 실행 중",
-        detail: [inner?.title, inner?.hint].filter(Boolean).join(" · ") || undefined,
+        detail: [does?.title, does?.hint].filter(Boolean).join(" · ") || undefined,
         toolCount,
         completedTools,
         startedAt,
@@ -144,7 +146,7 @@ export function deriveLivePhase(
       };
     }
     const progress = extractProgress(activeTool.state);
-    const hint = progress?.message || does.hint;
+    const hint = progress?.message || what;
     return {
       kind: "tool",
       label: name.endsWith("실행") ? `${name} 중` : `${name} 실행 중`,
