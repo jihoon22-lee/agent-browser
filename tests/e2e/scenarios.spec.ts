@@ -276,6 +276,7 @@ test('R25 saving the same correct pairing token repairs a halted connection',asy
   const config=JSON.parse(await readFile(path,'utf8'));config.pairedExtensionId='a'.repeat(32);
   await writeFile(path,JSON.stringify(config));await world.startBridge();
   await expect.poll(()=>world.adminPage.evaluate(()=> (globalThis as any).chrome.runtime.sendMessage({kind:'get-conn-status'}))).toMatchObject({state:'not_paired'});
+  await world.adminPage.getByText('코드가 없으면 토큰으로 연결하기').click();
   await world.adminPage.getByLabel('페어링 토큰', { exact: true }).fill(world.bridge.token);
   await world.adminPage.getByRole('button',{name:'저장 후 연결'}).click();
   await expect.poll(()=>world.adminPage.evaluate(()=> (globalThis as any).chrome.runtime.sendMessage({kind:'get-conn-status'}))).toMatchObject({state:'connected'});
@@ -286,8 +287,9 @@ test('R25 saving the same correct pairing token repairs a halted connection',asy
 test('the Code Mode setting on the options page is kept by the Bridge and starts off',async()=>{
   const { readFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
+  await world.adminPage.getByRole('link',{name:'작업 방식'}).click();
   await world.adminPage.reload();
-  const box=world.adminPage.getByLabel('코드 모드 사용');
+  const box=world.adminPage.getByRole('switch',{name:'코드 모드',exact:true});
   await expect(box).toBeEnabled();
   await expect(box).not.toBeChecked();
   expect(await world.admin('settings.get')).toMatchObject({codeMode:false,codeModeChosen:false});
@@ -296,11 +298,11 @@ test('the Code Mode setting on the options page is kept by the Bridge and starts
   await expect(box).toBeChecked();
   await expect.poll(()=>world.admin('settings.get')).toMatchObject({codeMode:true,codeModeChosen:true});
   expect(JSON.parse(await readFile(join(world.bridge.home,'runtime.json'),'utf8')).codeMode).toBe(true);
-  await world.adminPage.getByRole('heading',{name:'코드 모드'}).scrollIntoViewIfNeeded();
+  await box.scrollIntoViewIfNeeded();
   await world.adminPage.screenshot({path:test.info().outputPath('code-mode-setting.png')});
   await world.adminPage.reload();
-  await expect(world.adminPage.getByLabel('코드 모드 사용')).toBeChecked();
-  await world.adminPage.getByLabel('코드 모드 사용').click();
+  await expect(box).toBeChecked();
+  await box.click();
   await expect.poll(()=>world.admin('settings.get')).toMatchObject({codeMode:false,codeModeChosen:true});
 });
 

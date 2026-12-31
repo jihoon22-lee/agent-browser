@@ -89,7 +89,7 @@ test('C06 bookmarks permission is optional and a denied read does not prompt or 
  expect(await state()).toEqual(before);
 });
 
-test('C07 empty tab permission boundary is explicit and never bypassed',async()=>{
+test('C07 an empty tab cannot be read, but it can be closed',async()=>{
  const created=await world.ok('browser_tabs',{action:'new'});
  const probe=await world.adminPage.evaluate(async(id)=>{
   try{return await chrome.scripting.executeScript({target:{tabId:id},func:()=>({url:location.href,empty:document.body?.textContent===''})});}
@@ -97,8 +97,9 @@ test('C07 empty tab permission boundary is explicit and never bypassed',async()=
  },created.data.tab.tabId);
  console.log('EMPTY TAB probe '+JSON.stringify(probe));expect(probe.error).toContain('about:blank');
  expect((await world.mcp.call('browser_snapshot',{operationId:created.operationId})).error?.code).toBe('UNSUPPORTED_PAGE');
- expect((await world.mcp.call('browser_tabs',{action:'close',operationId:created.operationId})).error).toMatchObject({code:'UNSUPPORTED_PAGE',message:expect.stringContaining('Blank tabs cannot be safely checked')});
- const listed=await world.ok('browser_tabs',{action:'list'});expect(listed.data.tabs.some((tab:any)=>tab.tabId===created.data.tab.tabId)).toBe(true);
+ // It holds nothing that closing could lose.
+ await world.ok('browser_tabs',{action:'close',operationId:created.operationId});
+ const listed=await world.ok('browser_tabs',{action:'list'});expect(listed.data.tabs.some((tab:any)=>tab.tabId===created.data.tab.tabId)).toBe(false);
 });
 test('C41 scroll moves the page when the body is its scroller, not a carousel with a sliver of overflow',async()=>{
  const page=await world.open('scroll-body.html'),operationId=await world.attach(page);

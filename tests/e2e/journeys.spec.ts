@@ -135,9 +135,9 @@ test('J14 two new tabs in one request use the existing operation; a repeated boo
  const duplicate=await call('browser_tabs',{action:'new',requestId:lease,url:url('journey-detail.html?id=B')});expect(duplicate.error?.code).toBe('BROWSER_BUSY');expect((await tabs()).length).toBe(before);
  const second=await create(first.operationId,'journey-detail.html?id=B');await select(first.operationId,first.id);await editAndSave(first.operationId,'상세 메모','A 유지');await select(first.operationId,second.id);await close(first.operationId);
 });
-test('J15 blank tab -> snapshot/close rejected -> navigate -> edit/save -> close',async()=>{
+test('J15 blank tab -> snapshot rejected -> navigate -> edit/save -> close',async()=>{
  await begin(null);const blank=await ok('browser_tabs',{action:'new',requestId:lease}),operationId=blank.operationId!;
- expect((await call('browser_snapshot',{operationId})).error?.code).toBe('UNSUPPORTED_PAGE');expect((await call('browser_tabs',{action:'close',operationId})).error?.code).toBe('UNSUPPORTED_PAGE');
+ expect((await call('browser_snapshot',{operationId})).error?.code).toBe('UNSUPPORTED_PAGE');
  await ok('browser_navigate',{operationId,url:url('journey-detail.html?id=A')});await editAndSave(operationId,'상세 메모','이동 후 사용');await close(operationId);
 });
 test('J16 navigation history: A -> B -> back A -> forward B -> reload -> saved note',async()=>{

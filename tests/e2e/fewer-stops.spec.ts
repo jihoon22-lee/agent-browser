@@ -361,7 +361,7 @@ test("S09 a watched change runs a playbook with values and permission, and an ed
     await world.admin("watch.save", { watch: { ...watch, name: "edited", allowUnattendedWrite: false } });
     expect(await find("watch", id)).toMatchObject({ name: "edited", triggerCount: 1, lastStatus: "ok" });
     const { watch: now } = await world.admin("watch.reportChange", { id, eventId: "ev-2", summary: "공지 1건 추가" });
-    expect(now).toMatchObject({ triggerCount: 2, lastStatus: "paused_handoff" });
+    expect(now, now.lastSummary).toMatchObject({ triggerCount: 2, lastStatus: "paused_handoff" });
     expect(app.saved).toHaveLength(1);
     // The first question is still open, so the next change does not ask it again.
     await world.admin("watch.reportChange", { id, eventId: "ev-3", summary: "공지 2건 추가" });

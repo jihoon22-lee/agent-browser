@@ -193,6 +193,37 @@ test("A122 scheduled v2 prompts use compatible IDs, honor directory and report d
   }finally{await api.close();}
 });
 
+test("a job that keeps its conversation gets another one when that is gone or belongs to another environment", async () => {
+  const work = await startOpenCodeV2Fixture(), home = await startOpenCodeV2Fixture();
+  try {
+    const use = (id: string, api: typeof work) => admin("profile.save", { profile: { id, name: id, kind: "external", baseUrl: api.origin, username: api.username, password: api.password, directory: api.directory }, makeDefault: true });
+    const id = "morning", run = () => admin("schedule.runNow", { id }), has = (api: typeof work, session: string) => api.state.sessions.some((s: any) => s.id === session);
+    await use("work", work);
+    await admin("schedule.save", { schedule: { id, name: id, prompt: "fixture", trigger: { type: "every", minutes: 20 }, sessionIsolation: "dedicated" } });
+    const first = await run();
+    expect(first).toMatchObject({ dispatched: true, profileId: "work" });
+    expect((await run()).sessionId).toBe(first.sessionId);
+
+    // The user has deleted that conversation.
+    work.state.sessions = work.state.sessions.filter((s: any) => s.id !== first.sessionId);
+    const second = await run();
+    expect(second.dispatched).toBe(true);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(has(work, second.sessionId)).toBe(true);
+
+    // The job goes to the default environment, and that is another one now.
+    await use("home", home);
+    const third = await run();
+    expect(third).toMatchObject({ dispatched: true, profileId: "home" });
+    expect(has(home, third.sessionId)).toBe(true);
+    const kept = { dedicatedSessionId: third.sessionId, dedicatedProfileId: "home", lastStatus: "dispatched" };
+    expect((await admin("schedule.list")).schedules.find((job: any) => job.id === id)).toMatchObject(kept);
+    // The record leads to the conversation in its own environment.
+    expect((await admin("inbox.list")).items[0]).toMatchObject({ kind: "schedule", sessionId: third.sessionId, profileId: "home" });
+    await admin("schedule.delete", { id });
+  } finally { await work.close(); await home.close(); }
+});
+
 test("A122 recorded role and row context identify only the matching button",async()=>{
   const p=await world.open("quality.html");
   const tabId=await world.tabId(p);
