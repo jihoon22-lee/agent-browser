@@ -444,10 +444,10 @@ fn connected(state: &ServerState) -> Option<String> {
 /// Chrome is there while something runs as well, so a schedule that waits for its turn is not a missed one.
 async fn keep_seeing(state: &ServerState) {
     loop {
+        tokio::time::sleep(TICK).await;
         if connected(state).is_some() {
             state.automation.browser_seen(now_ms());
         }
-        tokio::time::sleep(TICK).await;
     }
 }
 
@@ -468,6 +468,7 @@ pub(super) fn may_begin(
 pub(super) async fn tick_once(state: &ServerState) {
     let mut waits = false;
     if let Some(client) = connected(state) {
+        state.automation.browser_seen(now_ms());
         waits |= run_due(state, &client).await;
         waits |= follow_up_changes(state, &client).await;
     }

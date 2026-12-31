@@ -787,6 +787,8 @@ async fn a_password_does_not_go_to_another_site_in_a_window_that_a_page_opened()
     for (first, window, typed) in [
         (own, "https://id.app.test/", true),
         (own, "https://other.test/", false),
+        // The user has named this one in the playbook.
+        (own, "https://sso.example.test/", true),
         // The playbook went to this site itself, and its window stays there.
         (partner, "https://id.partner.test/", true),
         (partner, "https://other.test/", false),
@@ -810,7 +812,8 @@ async fn a_password_does_not_go_to_another_site_in_a_window_that_a_page_opened()
             "click 로그인",
             "click 조회",
         ];
-        let secret = json!({"variables": [{"name": "비밀번호", "required": true}]});
+        let secret = json!({"variables": [{"name": "비밀번호", "required": true}],
+            "urlPatterns": ["https://app.test/*", "https://login.example.test/*"]});
         world
             .playbook("daily", &[first, &login].concat(), secret)
             .await;
@@ -905,6 +908,20 @@ async fn a_schedule_that_was_due_while_chrome_was_away_is_a_missed_one() {
         (&json!("ok"), &json!(1)),
         "{ran}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn chrome_is_looked_for_at_every_tick() {
+    let world = World::new(|_, _, _| {});
+    let (_running, shutdown) = tokio::sync::watch::channel(false);
+    scheduler::spawn_scheduler_loop(world.state.clone(), shutdown);
+    let reach = &world.state.automation.reach;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    for tick in 1..=40 {
+        reach.lock_or_recover().seen = 0;
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        assert!(reach.lock_or_recover().seen > 0, "not at tick {tick}");
+    }
 }
 
 #[test]
