@@ -656,6 +656,16 @@ const closable=(w:ReturnType<typeof world>)=>{
   w.api.tabsRemove=async id=>{closed.push(id);onRemoved?.(id);};
   return closed;
 };
+it.each([['a blank tab','about:blank'],["one of Chrome's own pages",'chrome://settings']])('the check before a step finds nothing to stop for on %s',async(_,url)=>{
+  const w=world(),inject=vi.fn(async(_id:number,frame:FrameInfo)=>frame);w.api.inject=inject;
+  w.tabs.get(1)!.url=url;w.frames.set(1,[{frameId:0,documentId:'blank',url}]);
+  const h=createHandlers(w.api,memorySessionStore());
+  expect(await h(request('browser.hitlCheck'))).toEqual({tabId:1,url,documentId:'blank',signal:null,signedIn:false});
+  expect(inject).not.toHaveBeenCalled();
+  // On its way to a page, it says nothing yet.
+  Object.assign(w.tabs.get(1)!,{pendingUrl:'https://example.test/1',status:'loading'});
+  await expect(h(request('browser.hitlCheck'))).rejects.toMatchObject({code:'FRAME_UNAVAILABLE'});
+});
 it.each([['a blank tab it opened','about:blank',{}],["Chrome's own error page",'https://example.test/gone',{errorOccurred:true}]])('F9 closes %s, which nobody can have typed into',async(_,url,frame)=>{
   const w=world(),closed=closable(w),h=createHandlers(w.api,memorySessionStore());
   w.tabs.get(1)!.url=url;w.frames.set(1,[{frameId:0,documentId:'own',url,...frame}]);

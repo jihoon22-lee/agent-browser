@@ -462,10 +462,12 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         const tab = await getTab(api, Number(p.tabId));
         if (req.method === 'browser.hitlCheck') {
-            if (!tab.id || !tab.url || !isWeb(tab.url) || tab.pendingUrl)
+            if (!tab.id || !tab.url || tab.pendingUrl)
                 throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면을 확인할 수 없습니다.');
             const top = (await interruptible(frames.list(tab.id), signal)).find(f => f.frameId === 0);
             if (!top?.documentId) throw new ProtocolError('FRAME_UNAVAILABLE', '작업 문서를 확인할 수 없습니다.');
+            // A blank tab and Chrome's own pages take no script, and ask nothing of the user.
+            if (!isWeb(tab.url)) return { tabId: tab.id, url: tab.url, documentId: top.documentId, signal: null, signedIn: false };
             await onPage(run, () => frames.inject(tab.id!, top));
             const res = await onPage(run, () => api.sendToFrame(tab.id!, top, { kind: 'hitl-check', expectedUrl: p.expectedUrl })) as { ok?: boolean; signal?: unknown; signedIn?: unknown } | null;
             if (!res?.ok || res.signal === undefined)

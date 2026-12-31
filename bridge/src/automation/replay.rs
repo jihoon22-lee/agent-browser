@@ -29,6 +29,10 @@ const LOGIN_WAIT: Duration = Duration::from_secs(8);
 const LOGIN_POLL: Duration = Duration::from_millis(250);
 /// How long a CAPTCHA may take to pass by itself.
 const CHECK_WAIT: Duration = Duration::from_secs(4);
+/// How long a page gets to say what it shows. One that is still loading or drawing answers late.
+const PAGE_WAIT: Duration = Duration::from_secs(15);
+/// How long the picture for the record may take. A large page has to be made smaller first.
+const PICTURE_WAIT: Duration = Duration::from_secs(10);
 /// How long a page gets to show the element a step is about: many fill themselves in after loading.
 const TARGET_WAIT: Duration = Duration::from_secs(6);
 /// What a paused run of a schedule or watch keeps of the values it has read.
@@ -411,19 +415,28 @@ struct Screen {
 }
 async fn probe_live_hitl(
     state: &ServerState,
+    op_id: Option<&str>,
     tab_id: Option<i64>,
     expected_url: &str,
 ) -> Result<Screen, RpcError> {
     let tid = tab_id.ok_or_else(|| invalid("작업 탭이 없습니다."))?;
-    let res = state
-        .registry
-        .send_command(
-            "browser.hitlCheck",
-            json!({"tabId":tid,"expectedUrl":expected_url}),
-            CommandClass::Read,
-            Duration::from_secs(4),
-        )
-        .await?;
+    let look = state.registry.send_command(
+        "browser.hitlCheck",
+        json!({"tabId":tid,"expectedUrl":expected_url}),
+        CommandClass::Read,
+        PAGE_WAIT,
+    );
+    tokio::pin!(look);
+    let res = loop {
+        tokio::select! {
+            res = &mut look => break res?,
+            () = tokio::time::sleep(LOGIN_POLL) => {}
+        }
+        // A page that does not answer must not hold up a run the user has stopped.
+        if let Some(op_id) = op_id {
+            state.ops.check_active(op_id)?;
+        }
+    };
     let document_id = res["documentId"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -519,7 +532,7 @@ async fn login_ahead(
     loop {
         state.ops.check_active(op_id)?;
         let late = tokio::time::Instant::now() >= until;
-        match probe_live_hitl(state, tab_id, &pb.start_url).await {
+        match probe_live_hitl(state, Some(op_id), tab_id, &pb.start_url).await {
             // A page can ask for the password again before it shows something private.
             Ok(screen) if screen.signed_in && !shows(form.password).await => {
                 return Ok(Login::Done);
@@ -557,7 +570,7 @@ async fn login_refused(
     loop {
         state.ops.check_active(op_id)?;
         // An error here is the next document on its way.
-        let screen = probe_live_hitl(state, tab_id, &pb.start_url).await;
+        let screen = probe_live_hitl(state, Some(op_id), tab_id, &pb.start_url).await;
         if let Ok(screen) = &screen
             && !screen.blocker.as_ref().is_some_and(wants_login)
         {
@@ -570,18 +583,24 @@ async fn login_refused(
     }
 }
 
-/// The page before the next step. Some checks (Turnstile) pass by themselves after a moment.
+/// The page before the next step. Some checks (Turnstile) pass by themselves after a moment, and
+/// between two documents there is nothing to read yet.
 async fn settled_screen(
     state: &ServerState,
+    op_id: Option<&str>,
     tab_id: Option<i64>,
     expected_url: &str,
 ) -> Result<Screen, RpcError> {
-    let until = tokio::time::Instant::now() + CHECK_WAIT;
+    let begun = tokio::time::Instant::now();
     loop {
-        let screen = probe_live_hitl(state, tab_id, expected_url).await?;
+        let screen = probe_live_hitl(state, op_id, tab_id, expected_url).await;
         let checking = |s: &Blocker| s.reason == HandoffReason::Captcha2fa;
-        if !screen.blocker.as_ref().is_some_and(checking) || tokio::time::Instant::now() >= until {
-            return Ok(screen);
+        let (passes, within) = match &screen {
+            Ok(screen) => (screen.blocker.as_ref().is_some_and(checking), CHECK_WAIT),
+            Err(error) => (error.code == ErrorCode::FrameUnavailable, PAGE_WAIT),
+        };
+        if !passes || begun.elapsed() >= within {
+            return screen;
         }
         tokio::time::sleep(LOGIN_POLL).await;
     }
@@ -595,7 +614,7 @@ async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Op
             "browser.screenshot",
             json!({ "tabId": tid, "record": true }),
             CommandClass::Read,
-            Duration::from_secs(4),
+            PICTURE_WAIT,
         )
         .await
         .ok()?;
@@ -719,7 +738,7 @@ async fn run_steps(
             )
         })
     {
-        let screen = settled_screen(state, req.tab_id, &pb.start_url).await?;
+        let screen = settled_screen(state, None, req.tab_id, &pb.start_url).await?;
         if let Some(signal) = screen
             .blocker
             .filter(|s| s.reason != HandoffReason::Payment)
@@ -912,10 +931,13 @@ async fn run_steps(
         let types_password = !went && form.is_some_and(|f| f.login && *index == f.password);
         if (first || reads == 0) && (req.unattended || input || resume.is_some() || types_password)
         {
-            let screen = match settled_screen(state, tab_id, &pb.start_url).await {
+            let screen = match settled_screen(state, Some(&op_id), tab_id, &pb.start_url).await {
                 Ok(s) => s,
-                Err(e) if first => return Err(e),
-                Err(_) => {
+                Err(e) => {
+                    state.ops.check_active(&op_id)?;
+                    if first {
+                        return Err(e);
+                    }
                     stopped = Some(Blocker {
                         reason: HandoffReason::RepeatedFailure,
                         title: "화면 확인 실패".into(),

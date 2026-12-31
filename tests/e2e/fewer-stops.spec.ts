@@ -219,6 +219,36 @@ test("S07 a password that is not a login still needs permission", async () => {
   } finally { await page.close(); }
 });
 
+test("S10 a blank tab or a slow page does not end an unattended run, and a stop does at once", async () => {
+  // No start address: the run begins in a blank tab, and its first step goes to the page.
+  await world.admin("playbook.save", { playbook: { id: "from-blank", name: "from-blank", startUrl: "", steps: [{ tool: "navigate", url: world.fixture.base + "/quality.html?from-blank" }, { tool: "click", find: "Change" }] } });
+  expect(await world.admin("playbook.run", { playbookId: "from-blank", unattended: true, closeTabOnDone: true })).toMatchObject({ status: "ok", completedSteps: 2 });
+  const page = await open("slow-page", "<button>목록</button>");
+  /** Starts a run whose first look at the page gets no answer until the test gives it. */
+  const unanswered = async () => {
+    const asked = world.relay.nextCommand("browser.hitlCheck");
+    world.relay.holdReplies("browser.hitlCheck");
+    const out = run("slow-page", page).catch(error => ({ status: String(error) }));
+    const id = (await asked).id!;
+    await world.relay.waitHeld(id);
+    return { id, out };
+  };
+  try {
+    await save("slow-page", page, [{ tool: "click", find: "목록" }]);
+    // A page that is busy drawing says what it shows a while later.
+    const slow = await unanswered();
+    await page.waitForTimeout(6_000);
+    world.relay.releaseHeld(slow.id);
+    world.relay.clearHolds();
+    expect(await slow.out).toMatchObject({ status: "ok", completedSteps: 1 });
+    const stuck = await unanswered(), since = Date.now();
+    await world.admin("operation.abort");
+    expect((await stuck.out).status).toContain("CANCELLED");
+    expect(Date.now() - since).toBeLessThan(10_000);
+    expect(await clicked(page)).toEqual(["목록"]);
+  } finally { world.relay.clearHolds(); await page.close(); }
+});
+
 /** A small application behind a login, for runs that open their own tab. */
 async function application() {
   const app = { base: "", loggedIn: false, saved: [] as string[] };
