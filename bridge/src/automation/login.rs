@@ -298,10 +298,26 @@ mod tests {
         ] {
             assert!(!same_site(erp, other), "{other}");
         }
-        assert!(!same_site(
-            "https://one.github.io/",
-            "https://two.github.io/"
-        ));
+        assert!(same_site("https://app.acme.io/", "https://auth.acme.io/"));
+        assert!(same_site("https://app.abc.io/", "https://auth.abc.io/"));
+        for (one, two) in [
+            ("https://one.github.io/", "https://two.github.io/"),
+            (
+                "https://one.koreacentral-01.azurewebsites.net/",
+                "https://two.koreacentral-01.azurewebsites.net/",
+            ),
+            (
+                "https://one.execute-api.ap-northeast-2.amazonaws.com/",
+                "https://two.execute-api.ap-northeast-2.amazonaws.com/",
+            ),
+            ("https://one.com.co/", "https://two.com.co/"),
+            ("https://one.hs.kr/", "https://two.hs.kr/"),
+            ("https://one.seoul.kr/", "https://two.seoul.kr/"),
+            ("https://one.sch.uk/", "https://two.sch.uk/"),
+        ] {
+            assert!(same_site(one, one), "{one}");
+            assert!(!same_site(one, two), "{one}");
+        }
         assert!(!same_site("http://10.0.0.5/", "http://10.0.0.6/"));
         assert!(!same_site("http://127.0.0.1:81/", "http://127.0.0.1:82/"));
     }

@@ -151,35 +151,140 @@ pub fn url_origin(raw: &str) -> Option<String> {
     Some(format!("{}://{}", parsed.scheme, parsed.host_port))
 }
 
+/// Second labels that name a kind of owner or a region, not an owner.
+const KINDS: [&str; 34] = [
+    "ac",
+    "asso",
+    "co",
+    "com",
+    "edu",
+    "firm",
+    "go",
+    "gouv",
+    "gov",
+    "govt",
+    "info",
+    "name",
+    "ne",
+    "net",
+    "or",
+    "org",
+    "pe",
+    "re",
+    "busan",
+    "chungbuk",
+    "chungnam",
+    "daegu",
+    "daejeon",
+    "gangwon",
+    "gwangju",
+    "gyeongbuk",
+    "gyeonggi",
+    "gyeongnam",
+    "incheon",
+    "jeju",
+    "jeonbuk",
+    "jeonnam",
+    "seoul",
+    "ulsan",
+];
+/// Country endings everybody uses, where a short name is an owner's.
+const OPEN: [&str; 10] = ["ai", "cc", "co", "gg", "io", "me", "sh", "so", "to", "tv"];
+/// Services that give every customer a name of their own below theirs.
+const HOSTING: [&str; 72] = [
+    "amazonaws.com",
+    "amplifyapp.com",
+    "appspot.com",
+    "asuscomm.com",
+    "awsapprunner.com",
+    "azure-api.net",
+    "azurecontainerapps.io",
+    "azureedge.net",
+    "azurefd.net",
+    "azurestaticapps.net",
+    "azurewebsites.net",
+    "bitbucket.io",
+    "blogspot.com",
+    "bubbleapps.io",
+    "cafe24.com",
+    "carrd.co",
+    "cloudapp.azure.com",
+    "cloudapp.net",
+    "cloudflareaccess.com",
+    "cloudfront.net",
+    "cloudfunctions.net",
+    "codesandbox.io",
+    "csb.app",
+    "duckdns.org",
+    "elasticbeanstalk.com",
+    "firebaseapp.com",
+    "fly.dev",
+    "framer.app",
+    "github.dev",
+    "github.io",
+    "gitlab.io",
+    "gitpod.io",
+    "glitch.me",
+    "godo.co.kr",
+    "googleusercontent.com",
+    "gradio.live",
+    "herokuapp.com",
+    "hf.space",
+    "imweb.me",
+    "iptime.org",
+    "loca.lt",
+    "lovable.app",
+    "myqnapcloud.com",
+    "myshopify.com",
+    "netlify.app",
+    "ngrok.app",
+    "ngrok-free.app",
+    "ngrok.io",
+    "notion.site",
+    "on.aws",
+    "onrender.com",
+    "oraclecloud.com",
+    "pages.dev",
+    "r2.dev",
+    "railway.app",
+    "replit.app",
+    "replit.dev",
+    "run.app",
+    "streamlit.app",
+    "supabase.co",
+    "synology.me",
+    "tistory.com",
+    "trafficmanager.net",
+    "trycloudflare.com",
+    "ts.net",
+    "vercel.app",
+    "web.app",
+    "webflow.io",
+    "windows.net",
+    "wixsite.com",
+    "wordpress.com",
+    "workers.dev",
+];
+
 /// Whether two addresses belong together, as an application and its login page do
-/// (erp.example.co.kr and sso.example.co.kr).
+/// (erp.example.co.kr and sso.example.co.kr). Names that may have different owners count as
+/// different sites: the run then waits for the user to log in.
 pub(super) fn same_site(a: &str, b: &str) -> bool {
     fn site(url: &str) -> Option<String> {
-        const SHARED: [&str; 12] = [
-            "co", "or", "go", "ac", "ne", "re", "pe", "com", "net", "org", "gov", "edu",
-        ];
-        // Every name below these is somebody else's site.
-        const HOSTING: [&str; 10] = [
-            "github.io",
-            "gitlab.io",
-            "vercel.app",
-            "netlify.app",
-            "pages.dev",
-            "workers.dev",
-            "web.app",
-            "firebaseapp.com",
-            "herokuapp.com",
-            "azurewebsites.net",
-        ];
         let host_port = parse_http_url(url)?.host_port;
         let host = host_port.split(':').next().unwrap_or_default();
         let labels: Vec<&str> = host.split('.').collect();
         let n = labels.len();
-        if n < 2 || host.starts_with('[') || labels[n - 1].parse::<u8>().is_ok() {
+        let hosted = HOSTING.iter().any(|service| {
+            host.strip_suffix(service)
+                .is_some_and(|name| name.ends_with('.'))
+        });
+        if n < 2 || hosted || host.starts_with('[') || labels[n - 1].parse::<u8>().is_ok() {
             return Some(host_port);
         }
-        let shared = (labels[n - 1].len() == 2 && SHARED.contains(&labels[n - 2]))
-            || HOSTING.contains(&labels[n - 2..].join(".").as_str());
+        let (kind, ending) = (labels[n - 2], labels[n - 1]);
+        let shared = ending.len() == 2
+            && (KINDS.contains(&kind) || kind.len() <= 3 && !OPEN.contains(&ending));
         Some(labels[n.saturating_sub(2 + usize::from(shared))..].join("."))
     }
     site(a).is_some_and(|a| Some(a) == site(b))
