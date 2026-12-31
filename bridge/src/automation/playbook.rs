@@ -151,6 +151,26 @@ pub fn url_origin(raw: &str) -> Option<String> {
     Some(format!("{}://{}", parsed.scheme, parsed.host_port))
 }
 
+/// Whether two addresses belong together, as an application and its login page do
+/// (erp.example.co.kr and sso.example.co.kr).
+pub(super) fn same_site(a: &str, b: &str) -> bool {
+    fn site(url: &str) -> Option<String> {
+        const SHARED: [&str; 12] = [
+            "co", "or", "go", "ac", "ne", "re", "pe", "com", "net", "org", "gov", "edu",
+        ];
+        let host_port = parse_http_url(url)?.host_port;
+        let host = host_port.split(':').next().unwrap_or_default();
+        let labels: Vec<&str> = host.split('.').collect();
+        let n = labels.len();
+        if n < 2 || host.starts_with('[') || labels[n - 1].parse::<u8>().is_ok() {
+            return Some(host_port);
+        }
+        let shared = labels[n - 1].len() == 2 && SHARED.contains(&labels[n - 2]);
+        Some(labels[n.saturating_sub(2 + usize::from(shared))..].join("."))
+    }
+    site(a).is_some_and(|a| Some(a) == site(b))
+}
+
 fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();

@@ -5,7 +5,10 @@ use super::{
     audit::{AuditRun, AuditStep, redact_params_with_secrets, scrub_secrets},
     handoff::{HandoffPause, HandoffReason},
     login::{PasswordForm, password_forms},
-    playbook::{Playbook, PlaybookStep, declared_risk, is_sensitive_name, substitute_text},
+    playbook::{
+        Playbook, PlaybookStep, declared_risk, is_sensitive_name, same_site, substitute_text,
+    },
+    scheduler::RunOwner,
     store::invalid,
 };
 use crate::rpc::{ErrorCode, Retry, RpcError};
@@ -26,6 +29,8 @@ const LOGIN_WAIT: Duration = Duration::from_secs(8);
 const LOGIN_POLL: Duration = Duration::from_millis(250);
 /// How long a CAPTCHA may take to pass by itself.
 const CHECK_WAIT: Duration = Duration::from_secs(4);
+/// What a paused run of a schedule or watch keeps of the values it has read.
+const MAX_KEPT_RESULTS: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +59,9 @@ pub struct ReplayRequest {
     pub batch_id: Option<String>,
     #[serde(default)]
     pub batch_row_index: Option<usize>,
+    /// Set by the Bridge itself, never by a caller.
+    #[serde(skip)]
+    pub owner: Option<RunOwner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -372,6 +380,7 @@ struct Blocker {
 }
 struct Screen {
     document_id: String,
+    url: String,
     blocker: Option<Blocker>,
     /// The page offers to log out, or went on from the login page it was opened with.
     signed_in: bool,
@@ -420,6 +429,7 @@ async fn probe_live_hitl(
         });
     Ok(Screen {
         document_id,
+        url: res["url"].as_str().unwrap_or_default().to_owned(),
         blocker,
         signed_in: res["signedIn"] == true,
     })
@@ -429,9 +439,23 @@ fn wants_login(signal: &Blocker) -> bool {
     signal.reason == HandoffReason::LoginRedirect
 }
 
+/// Whether a password may go to this page. It is where the run went by itself, or one of the
+/// playbook's own sites; in a tab it was only given, another site's form can look just the same.
+fn own_page(pb: &Playbook, step: usize, opened: bool, url: &str) -> bool {
+    let navigated = pb.steps.iter().take(step).any(|s| s.tool == "navigate");
+    let mut sites = [&pb.start_url]
+        .into_iter()
+        .chain(&pb.url_patterns)
+        .filter(|own| !own.trim().is_empty())
+        .peekable();
+    opened || navigated || sites.peek().is_none() || sites.any(|own| same_site(own, url))
+}
+
 enum Login {
     /// The page shows the form these steps fill in, or nothing that says otherwise.
-    Ahead,
+    Ahead {
+        url: String,
+    },
     Done,
     /// The page wants a login, but not through the form these steps know.
     Elsewhere(Blocker),
@@ -445,6 +469,7 @@ async fn login_ahead(
     pb: &Playbook,
     form: &PasswordForm,
     vars: &BTreeMap<String, String>,
+    has_values: bool,
 ) -> Result<Login, RpcError> {
     let shows = async |index: usize| {
         let Some((step, find)) = pb
@@ -462,19 +487,22 @@ async fn login_ahead(
         state.ops.check_active(op_id)?;
         let late = tokio::time::Instant::now() >= until;
         match probe_live_hitl(state, tab_id, &pb.start_url).await {
-            Ok(screen) if screen.signed_in => return Ok(Login::Done),
-            Ok(screen) => {
-                let signal = screen
-                    .blocker
-                    .filter(|s| s.reason != HandoffReason::Payment);
+            // A page can ask for the password again before it shows something private.
+            Ok(screen) if screen.signed_in && !shows(form.password).await => {
+                return Ok(Login::Done);
+            }
+            Ok(Screen { url, blocker, .. }) => {
+                let signal = blocker.filter(|s| s.reason != HandoffReason::Payment);
                 // Any other signal stops at the step itself.
                 if signal.as_ref().is_some_and(|s| !wants_login(s)) || shows(form.first).await {
-                    return Ok(Login::Ahead);
+                    return Ok(Login::Ahead { url });
                 }
                 match signal {
                     None if shows(form.last + 1).await => return Ok(Login::Done),
                     Some(signal) if late => return Ok(Login::Elsewhere(signal)),
-                    None if late => return Ok(Login::Ahead),
+                    // Nothing here to log in to. Whichever step comes next says what it misses.
+                    None if late && has_values => return Ok(Login::Ahead { url }),
+                    None if late => return Ok(Login::Done),
                     _ => {}
                 }
             }
@@ -546,6 +574,16 @@ async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Op
     } else {
         None
     }
+}
+
+/// The first of these values, up to `bytes` of JSON.
+fn leading(values: &[Value], bytes: usize) -> Vec<Value> {
+    let mut used = 0;
+    let fits = values.iter().take_while(|value| {
+        used += value.to_string().len();
+        used <= bytes
+    });
+    fits.cloned().collect()
 }
 
 fn non_sensitive_resume_vars(
@@ -662,7 +700,7 @@ async fn run_steps(
         .collect();
 
     let mut audit_steps = Vec::new();
-    let mut extracted = Vec::new();
+    let mut extracted = resume.map(|h| h.extracted.clone()).unwrap_or_default();
     let mut completed = start;
     let caller = Caller::default();
     let mut created_new_tab = false;
@@ -785,7 +823,11 @@ async fn run_steps(
         let form = forms.iter().find(|f| f.contains(*index));
         let logs_in = form.is_some_and(|f| f.login);
         if let Some(form) = form.filter(|f| f.login && *index == f.first) {
-            match login_ahead(state, &op_id, tab_id, &pb, form, &runtime_vars).await? {
+            let has_values = pb.steps[form.first..=form.last]
+                .iter()
+                .all(|step| step_to_batch_json(step, &runtime_vars).is_ok());
+            let ahead = login_ahead(state, &op_id, tab_id, &pb, form, &runtime_vars, has_values);
+            match ahead.await? {
                 Login::Done => {
                     audit_steps.push(AuditStep {
                         index: form.first + 1,
@@ -794,7 +836,7 @@ async fn run_steps(
                         tool: "login".into(),
                         target: format!("{}~{}단계 로그인", form.first + 1, form.last + 1),
                         outcome: "skipped".into(),
-                        diff_summary: Some("이미 로그인되어 있어 건너뛰었습니다.".into()),
+                        diff_summary: Some("로그인 화면이 아니어서 건너뛰었습니다.".into()),
                         ..Default::default()
                     });
                     completed = form.last + 1;
@@ -805,12 +847,19 @@ async fn run_steps(
                     stopped = Some(signal);
                     break;
                 }
-                Login::Ahead => {}
+                Login::Ahead { url } if !own_page(&pb, *index, created_new_tab, &url) => {
+                    stopped = Some(Blocker {
+                        reason: HandoffReason::LoginRedirect,
+                        title: "다른 사이트의 로그인 화면".into(),
+                        detail: "플레이북의 사이트가 아니어서 비밀번호를 입력하지 않았습니다. 작업 탭에서 직접 로그인한 뒤 [이어서 진행]을 누르면 다음 단계부터 이어집니다."
+                            .into(),
+                        approve_step: false,
+                    });
+                    break;
+                }
+                Login::Ahead { .. } => {}
             }
-            if pb.steps[form.first..=form.last]
-                .iter()
-                .any(|step| step_to_batch_json(step, &runtime_vars).is_err())
-            {
+            if !has_values {
                 stopped = Some(Blocker {
                     reason: HandoffReason::LoginRedirect,
                     title: "로그인 필요".into(),
@@ -852,7 +901,10 @@ async fn run_steps(
                 .blocker
                 .filter(|s| s.reason != HandoffReason::Payment)
             {
-                if form.is_some() && wants_login(&signal) {
+                if form.is_some()
+                    && wants_login(&signal)
+                    && own_page(&pb, *index, created_new_tab, &screen.url)
+                {
                     // These steps fill in a password themselves, unless this is not their form.
                     other_login = Some(signal);
                 } else if first && resume.is_some() {
@@ -915,7 +967,7 @@ async fn run_steps(
         }
         let mut step_caller = caller.clone();
         // Logging in submits a form, but there is nothing in it to approve.
-        let declared = declared_risk(current).filter(|_| !logs_in);
+        let declared = declared_risk(current).filter(|risk| !logs_in || *risk == "payment");
         if lookup_error.is_none() && (input || declared.is_some() || approved) {
             let mut risk = declared;
             let mut confirm_clicks = "payment".to_owned();
@@ -932,8 +984,9 @@ async fn run_steps(
                     })?;
                 match target["risk"].as_str() {
                     Some("payment") => risk = Some("payment"),
-                    Some(_) if !logs_in => risk = risk.or(Some("unapproved_write")),
-                    _ => {}
+                    Some("submit") if logs_in => {}
+                    Some(_) => risk = risk.or(Some("unapproved_write")),
+                    None => {}
                 }
                 if let Some(level) = target["confirmClicks"].as_str() {
                     confirm_clicks = level.to_owned();
@@ -1247,7 +1300,7 @@ async fn run_steps(
         let thumb = capture_audit_thumbnail(state, tab_id).await;
         let op = state.ops.check_active(&op_id)?;
         let detail = blocker.detail;
-        let pause = state.automation.record_handoff(HandoffPause {
+        let mut pause = state.automation.record_handoff(HandoffPause {
             id: String::new(),
             reason: blocker.reason,
             title: format!("'{}' — {}", pb.name, blocker.title),
@@ -1271,8 +1324,16 @@ async fn run_steps(
             target_id: approval_target,
             manual: !req.unattended,
             close_tab_on_done: close_on_done,
+            allow_unattended_write: req.allow_unattended_write,
+            extracted: match req.owner {
+                Some(_) => leading(&extracted, MAX_KEPT_RESULTS),
+                None => vec![],
+            },
+            owner: req.owner.clone(),
             resuming: false,
         })?;
+        // On disk for the run that goes on. Everyone else gets it from the outcome.
+        pause.extracted.clear();
         audit_steps.push(AuditStep {
             index: completed + 1,
             at_ms: now_ms(),

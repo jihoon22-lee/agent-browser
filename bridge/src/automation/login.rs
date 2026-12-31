@@ -6,6 +6,8 @@ use super::playbook::{PlaybookStep, activates};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PasswordForm {
     pub first: usize,
+    /// The step that types the password.
+    pub password: usize,
     pub last: usize,
     /// They log in, rather than give someone a password: they change no data, and a page that is
     /// logged in already needs none of them.
@@ -108,12 +110,14 @@ pub(super) fn password_forms(steps: &[PlaybookStep]) -> Vec<PasswordForm> {
             .iter()
             .all(|s| s.optional || matches!(tool(s), "navigate" | "wait" | "snapshot" | "extract"))
             && count(types_password) == 1
-            && count(|s| tool(s) == "fill") <= 3
-            && moves_on(&steps[last]);
+            && count(|s| tool(s) == "fill") <= 3;
         forms.push(PasswordForm {
             first,
+            password,
             last,
-            login: sent.is_some() && (form.iter().any(names_login) || opens),
+            login: sent.is_some()
+                && moves_on(&steps[last])
+                && (form.iter().any(names_login) || opens),
         });
         from = last + 1;
     }
@@ -265,6 +269,8 @@ mod tests {
             3,
         );
         other(&["fill 카드 비밀번호", "click 결제하기"], 0, 1);
+        // The button says what the password is for, whatever came before.
+        other(&["click 로그인", "fill 비밀번호", "click 계정 삭제"], 0, 2);
         // Never sent.
         other(&["fill 아이디", "fill 비밀번호"], 0, 1);
         other(&["fill 비밀번호", "navigate /home", "click 로그인"], 0, 0);
@@ -272,6 +278,28 @@ mod tests {
             forms(&["fill 검색어", "click 로그인 기록", "click 조회"]),
             []
         );
+    }
+
+    #[test]
+    fn a_login_page_belongs_to_the_site_of_its_application() {
+        use super::super::playbook::same_site;
+        let erp = "https://erp.example.co.kr/home";
+        assert!(same_site(erp, "https://sso.example.co.kr/login?next=/home"));
+        assert!(same_site(
+            "https://example.com/",
+            "https://login.example.com:8443/"
+        ));
+        assert!(same_site("http://intranet/a", "http://intranet/b"));
+        for other in [
+            "https://other.co.kr/",
+            "https://example.co.kr.evil.test/",
+            "about:blank",
+            "",
+        ] {
+            assert!(!same_site(erp, other), "{other}");
+        }
+        assert!(!same_site("http://10.0.0.5/", "http://10.0.0.6/"));
+        assert!(!same_site("http://127.0.0.1:81/", "http://127.0.0.1:82/"));
     }
 
     #[test]

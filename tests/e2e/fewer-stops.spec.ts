@@ -1,5 +1,8 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 // Moments where earlier versions stopped or refused although the user had nothing to decide, and the
 // questions that remain: who asks them, how often, and what happens after the answer.
@@ -160,6 +163,12 @@ test("S05 a playbook logs in by itself, and skips that where it is logged in alr
       expect(await clicked(page)).toEqual(["공지"]);
       await page.close();
     }
+    // A site can ask a user who is logged in for the password again: that form is still filled in.
+    const page = await open("again", "<a href='/bye'>로그아웃</a><form><label>비밀번호<input type='password'></label><button>확인</button></form><button>정보 수정</button>");
+    await save("again", page, [LOGIN[1], { tool: "click", find: "확인" }, { tool: "click", find: "정보 수정" }], { variables: [ACCOUNT.variables[1]] });
+    expect(await run("again", page, { variables: { 비밀번호: "synthetic" } })).toMatchObject({ status: "ok", completedSteps: 3 });
+    expect(await clicked(page)).toEqual(["확인", "정보 수정"]);
+    await page.close();
   } finally { await store({ confirmClicks: "payment" }); }
 });
 
@@ -184,6 +193,14 @@ test("S06 a login the playbook cannot do waits for the user once, and goes on af
     expect((await clicked(page)).filter(name => name === "공지")).toHaveLength(1);
     await page.close();
   }
+  // The same form on a site the playbook does not know: this tab was the wrong one.
+  const page = await loginPage("elsewhere");
+  await world.admin("playbook.save", { playbook: { id: "elsewhere", name: "elsewhere", startUrl: "https://erp.example.test/", steps: LOGIN, ...ACCOUNT } });
+  const paused = await run("elsewhere", page, { variables: { 아이디: "hong", 비밀번호: "synthetic" } });
+  expect(paused.handoff.title).toContain("다른 사이트의 로그인 화면");
+  expect(await page.locator("input[type=password]").inputValue()).toBe("");
+  await world.admin("handoff.resolve", { id: paused.handoff.id, review: true });
+  await page.close();
 });
 
 test("S07 a password that is not a login still needs permission", async () => {
@@ -200,4 +217,119 @@ test("S07 a password that is not a login still needs permission", async () => {
     expect(await run("new-user", page, { variables, unattended: false })).toMatchObject({ status: "ok" });
     expect((await clicked(page)).filter(name => name === "저장")).toHaveLength(2);
   } finally { await page.close(); }
+});
+
+/** A small application behind a login, for runs that open their own tab. */
+async function application() {
+  const app = { base: "", loggedIn: false, saved: [] as string[] };
+  const fields = "<label>아이디<input name='account'></label><label>비밀번호<input name='secret' type='password'></label>";
+  const server = createServer(async (request, response) => {
+    let sent = "";
+    for await (const chunk of request) sent += chunk;
+    if (request.method === "POST" && request.url === "/login") app.loggedIn = true;
+    if (request.method === "POST" && request.url === "/save") app.saved.push(new URLSearchParams(sent).get("team") ?? "");
+    const body = request.url === "/notice" ? "<p>점검 안내 A-17</p>" : app.loggedIn
+      ? "<a href='/bye'>로그아웃</a><h1>업무 홈</h1><form method='post' action='/save'><label>부서<input name='team'></label><button>저장</button></form>"
+      : `<form method='post' action='/login'>${fields}<button>로그인</button></form>`;
+    response.setHeader("content-type", "text/html; charset=utf-8").end(`<!doctype html><title>app</title>${body}`);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  app.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const tab = () => world.context.pages().find(page => page.url().startsWith(app.base));
+  const close = async () => { while (tab()) await tab()!.close(); server.closeAllConnections(); server.close(); };
+  return Object.assign(app, { tab, close });
+}
+/** Reads a public notice, then sends a form behind the login. */
+const daily = (base: string) => ({
+  startUrl: base + "/notice", variables: [...ACCOUNT.variables, { name: "부서", required: true }],
+  steps: [{ tool: "extract", kind: "text" }, { tool: "navigate", url: base + "/home" }, ...LOGIN.slice(0, 3), { tool: "fill", find: "부서", text: "{{부서}}" }, { tool: "click", find: "저장", highRisk: true }],
+});
+const find = async (list: string, id: string) => {
+  const { [list + (list === "watch" ? "es" : "s")]: all } = await world.admin(list + ".list");
+  return all.find((job: any) => job.id === id);
+};
+
+test("S08 a schedule that had to wait for a login finishes its whole job after it", async () => {
+  const app = await application(), api = await startOpenCodeV2Fixture(), id = "daily";
+  const inbox = async () => (await world.admin("inbox.list")).items.filter((item: any) => item.playbookId === id);
+  try {
+    await world.admin("profile.save", { profile: { id: "daily-agent", name: "daily", kind: "external", baseUrl: api.origin, username: api.username, password: api.password, directory: api.directory } });
+    await world.admin("playbook.save", { playbook: { id, name: id, ...daily(app.base) } });
+    const schedule = { id, name: id, playbookId: id, prompt: "읽은 내용을 정리해줘", profileId: "daily-agent", allowUnattendedWrite: true,
+      trigger: { type: "every", minutes: 30 }, variables: { 아이디: "hong", 비밀번호: "synthetic", 부서: "구매팀" } };
+    const { schedule: saved } = await world.admin("schedule.save", { schedule });
+    // A password is not kept, whoever sends it.
+    expect(saved.variables).toEqual({ 아이디: "hong", 부서: "구매팀" });
+
+    expect(await world.admin("schedule.runNow", { id })).toMatchObject({ status: "paused_handoff" });
+    expect(await find("schedule", id)).toMatchObject({ lastStatus: "paused_handoff", runCount: 1 });
+    // One thing waits, so there is one entry for it.
+    expect(await inbox()).toMatchObject([{ kind: "handoff" }]);
+    const waiting = async () => (await world.admin("handoff.list")).handoffs.filter((h: any) => h.playbookId === id && !h.resolved);
+    const [pause] = await waiting();
+    expect(pause).toMatchObject({ owner: { kind: "schedule", id, run: 1 }, allowUnattendedWrite: true });
+    expect(JSON.stringify(pause)).not.toContain("A-17");
+
+    // Due again: another tab at the same login page would help nobody.
+    await world.admin("schedule.save", { schedule: { ...schedule, trigger: { type: "at", atMs: Date.now() + 500 } } });
+    await expect.poll(async () => (await find("schedule", id)).lastSummary, { timeout: 30_000 }).toContain("이전 실행이 확인을 기다리고");
+    expect(await find("schedule", id)).toMatchObject({ runCount: 1, lastStatus: "paused_handoff" });
+    expect(await waiting()).toHaveLength(1);
+
+    const tab = app.tab()!;
+    await tab.getByRole("button", { name: "로그인" }).click();
+    await expect(tab.getByRole("button", { name: "저장" })).toBeVisible();
+    const out = await world.admin("handoff.resume", { id: pause.id });
+    expect(out, out.summary).toMatchObject({ status: "dispatched" });
+    expect(app.saved).toEqual(["구매팀"]);
+    const sent = api.state.requests.find((r: any) => r.path.endsWith("/prompt"))!.body.text;
+    expect(sent).toContain("읽은 내용을 정리해줘");
+    expect(sent).toContain("A-17");
+    expect(await find("schedule", id)).toMatchObject({ lastStatus: "dispatched", runCount: 1 });
+    expect((await inbox()).filter((item: any) => !item.read)).toMatchObject([{ kind: "schedule" }]);
+    await expect.poll(() => !!app.tab()).toBe(false);
+
+    // The user can end a run that waits; the schedule says so.
+    app.loggedIn = false;
+    const again = await world.admin("schedule.runNow", { id });
+    await world.admin("handoff.resolve", { id: again.handoff.id, review: true });
+    expect(await find("schedule", id)).toMatchObject({ lastStatus: "cancelled" });
+    // Starting it by hand replaces a run that waits.
+    await world.admin("schedule.runNow", { id });
+    await world.admin("schedule.runNow", { id });
+    expect(await waiting()).toHaveLength(1);
+  } finally {
+    await world.admin("schedule.delete", { id });
+    for (const h of (await world.admin("handoff.list")).handoffs) if (!h.resolved) await world.admin("handoff.resolve", { id: h.id, review: true });
+    await app.close(); await api.close();
+  }
+});
+
+test("S09 a watched change runs a playbook with values and permission, and an edit keeps the history", async () => {
+  const app = await application(), id = "on-change";
+  app.loggedIn = true;
+  try {
+    await world.admin("playbook.save", { playbook: { id, name: id, ...daily(app.base) } });
+    const watch = { id, name: id, url: app.base + "/home", enabled: true, intervalMinutes: 60, condition: { kind: "any_change" }, playbookId: id, variables: { 부서: "총무팀" }, allowUnattendedWrite: true };
+    await world.admin("watch.save", { watch });
+    await world.admin("watch.reportChange", { id, eventId: "ev-1", summary: "공지 1건 추가" });
+    expect(app.saved).toEqual(["총무팀"]);
+    expect(await find("watch", id)).toMatchObject({ triggerCount: 1, lastStatus: "ok", lastSummary: expect.stringContaining("공지 1건 추가") });
+
+    // The form knows nothing of what has happened so far.
+    await world.admin("watch.save", { watch: { ...watch, name: "edited", allowUnattendedWrite: false } });
+    expect(await find("watch", id)).toMatchObject({ name: "edited", triggerCount: 1, lastStatus: "ok" });
+    const { watch: now } = await world.admin("watch.reportChange", { id, eventId: "ev-2", summary: "공지 1건 추가" });
+    expect(now).toMatchObject({ triggerCount: 2, lastStatus: "paused_handoff" });
+    expect(app.saved).toHaveLength(1);
+    // The first question is still open, so the next change does not ask it again.
+    await world.admin("watch.reportChange", { id, eventId: "ev-3", summary: "공지 2건 추가" });
+    const { handoffs } = await world.admin("handoff.list"), open = handoffs.filter((h: any) => h.owner?.id === id && !h.resolved);
+    expect(open).toHaveLength(1);
+    expect(await world.admin("handoff.resume", { id: open[0].id })).toMatchObject({ status: "ok" });
+    expect(app.saved).toEqual(["총무팀", "총무팀"]);
+  } finally {
+    await world.admin("watch.delete", { id });
+    await app.close();
+  }
 });

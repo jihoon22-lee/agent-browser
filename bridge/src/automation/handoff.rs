@@ -3,6 +3,7 @@ use super::store::{read_json, truncate_utf8, validate_id, write_json_atomic};
 use super::{
     batch_runner::Claim,
     replay::{ReplayOutcome, ReplayRequest, run_protected},
+    scheduler::{self, RunOwner},
     store::invalid,
 };
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
     server::{conn::ServerState, now_ms},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -66,6 +68,14 @@ pub struct HandoffPause {
     pub manual: bool,
     #[serde(default)]
     pub close_tab_on_done: bool,
+    /// The run may submit and change data without asking, as its schedule, watch or caller allowed.
+    #[serde(default)]
+    pub allow_unattended_write: bool,
+    /// The schedule or watch that waits for this run, and what the run has read for it so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<RunOwner>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted: Vec<Value>,
     #[serde(default)]
     pub resuming: bool,
     pub created_at: u64,
@@ -73,6 +83,14 @@ pub struct HandoffPause {
     pub resolved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<u64>,
+}
+
+impl HandoffPause {
+    /// Nothing continues from here: drop what was kept for it.
+    fn forget(&mut self) {
+        self.resume_variables.clear();
+        self.extracted.clear();
+    }
 }
 
 const MAX_HANDOFFS: usize = 60;
@@ -144,7 +162,7 @@ pub(super) fn retire_batch(state: &ServerState, batch_id: &str) -> Result<(), Rp
     {
         h.resolved = true;
         h.resolved_at = Some(now_ms());
-        h.resume_variables.clear();
+        h.forget();
         changed = true;
     }
     if changed {
@@ -181,7 +199,7 @@ pub(super) fn close(
     item.resuming = false;
     item.resolved = true;
     item.resolved_at = Some(now_ms());
-    item.resume_variables.clear();
+    item.forget();
     let done = item.clone();
     write_json_atomic(&mgr.handoffs_path(), &list)?;
     Ok(Some(done))
@@ -262,6 +280,8 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
             batch_id: h.batch_id.clone(),
             batch_row_index: h.batch_row_index,
             variables: h.resume_variables.clone(),
+            allow_unattended_write: h.allow_unattended_write,
+            owner: h.owner.clone(),
             source: Some("handoff".into()),
             ..Default::default()
         };
@@ -301,12 +321,15 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
             saved.resuming = uncertain && !resolved;
             saved.resolved |= resolved;
             if resolved {
-                saved.resume_variables.clear();
+                saved.forget();
             }
             saved.resolved_at = saved.resolved.then(now_ms);
             write_json_atomic(&mgr.handoffs_path(), &list)?;
         }
     }
     super::emit_automation_event(state, serde_json::json!({"kind":"handoff.updated","id":id}));
-    out
+    match &h.owner {
+        Some(owner) if resolved => scheduler::finish_resumed(state, owner, out).await,
+        _ => out,
+    }
 }

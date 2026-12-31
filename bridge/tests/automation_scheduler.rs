@@ -117,6 +117,8 @@ fn watch_and_inbox_persistence_and_read_tracking() {
             profile_id: None,
             playbook_id: None,
             prompt: "요약해줘".into(),
+            variables: BTreeMap::new(),
+            allow_unattended_write: false,
             session_isolation: SessionIsolation::Dedicated,
             last_checked_at: None,
             last_changed_at: None,

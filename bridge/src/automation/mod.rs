@@ -281,6 +281,23 @@ impl AutomationManager {
             .collect())
     }
 
+    /// A playbook's sensitive inputs are typed by the user or skipped, never kept with a schedule or
+    /// watch, whatever they are called.
+    fn drop_sensitive(
+        &self,
+        playbook_id: Option<&str>,
+        variables: &mut BTreeMap<String, String>,
+    ) -> Result<(), RpcError> {
+        if let Some(id) = playbook_id
+            && !variables.is_empty()
+            && let Some(pb) = self.get_playbook(id)?
+        {
+            let sensitive = playbook::sensitive_variables(&pb);
+            variables.retain(|name, _| !sensitive.contains(name));
+        }
+        Ok(())
+    }
+
     // --- Schedules ---
     pub fn list_schedules(&self) -> Result<Vec<ScheduleJob>, RpcError> {
         let mut list: Vec<ScheduleJob> = list_json_dir(&self.schedules_dir(), MAX_STORE_ITEMS)?;
@@ -319,6 +336,7 @@ impl AutomationManager {
             .map(|old| old.last_status.clone())
             .unwrap_or_default();
         let mut clean = sanitize_schedule(job, now)?;
+        self.drop_sensitive(clean.playbook_id.as_deref(), &mut clean.variables)?;
         clean.dedicated_session_id = previous
             .as_ref()
             .filter(|old| {
@@ -375,18 +393,24 @@ impl AutomationManager {
 
     pub fn save_watch(&self, watch: PageWatch) -> Result<PageWatch, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let mut clean = sanitize_watch(watch, now_ms())?;
-        if let Some(old) = self.get_watch(&clean.id)? {
+        let now = now_ms();
+        let mut clean = sanitize_watch(watch, now)?;
+        self.drop_sensitive(clean.playbook_id.as_deref(), &mut clean.variables)?;
+        // What has happened so far belongs to the Bridge, not to the form that is saved.
+        let old = self.get_watch(&clean.id)?;
+        let kept = old.as_ref();
+        clean.created_at = kept.map_or(now, |old| old.created_at);
+        clean.last_checked_at = kept.and_then(|old| old.last_checked_at);
+        clean.last_changed_at = kept.and_then(|old| old.last_changed_at);
+        clean.trigger_count = kept.map_or(0, |old| old.trigger_count);
+        clean.last_status = kept.map_or_else(String::new, |old| old.last_status.clone());
+        clean.last_summary = kept.map_or_else(String::new, |old| old.last_summary.clone());
+        clean.recent_events = kept.map_or_else(Vec::new, |old| old.recent_events.clone());
+        clean.dedicated_session_id = kept
+            .filter(|old| old.profile_id == clean.profile_id)
+            .and_then(|old| old.dedicated_session_id.clone());
+        if let Some(old) = old {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
-            clean.recent_events = old.recent_events;
-            clean.dedicated_session_id = if clean.profile_id == old.profile_id {
-                old.dedicated_session_id
-            } else {
-                None
-            };
-        } else {
-            clean.recent_events.clear();
-            clean.dedicated_session_id = None;
         }
         check_store_capacity(&self.watches_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.watches_dir().join(format!("{}.json", clean.id));
@@ -423,12 +447,10 @@ impl AutomationManager {
     pub fn list_inbox(&self) -> Result<Vec<InboxItem>, RpcError> {
         let mut items = read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default();
         // A resolved handoff remains in history, but no longer needs attention.
-        if items.iter().any(|i| !i.read && i.kind == "handoff") {
+        if items.iter().any(|i| !i.read && i.handoff_id.is_some()) {
             let pauses = self.list_handoffs()?;
             for item in &mut items {
-                if item.kind == "handoff"
-                    && let Some(id) = &item.handoff_id
-                {
+                if let Some(id) = &item.handoff_id {
                     item.read |= !pauses.iter().any(|h| h.id == *id && !h.resolved);
                 }
             }
@@ -779,7 +801,7 @@ pub async fn handle_rpc(
             let choices: Vec<_> = mgr
                 .list_playbooks()?
                 .into_iter()
-                .map(|pb| json!({"id": pb.id, "name": pb.name}))
+                .map(|pb| json!({"id": pb.id, "name": pb.name, "variables": pb.variables}))
                 .collect();
             Ok(json!({ "schedules": mgr.list_schedules()?, "choices": choices }))
         }
@@ -789,13 +811,18 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("schedule").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid schedule: {e}")))?;
             let saved = mgr.save_schedule(job)?;
+            emit_automation_event(state, json!({"kind": "schedule.saved", "id": saved.id}));
             Ok(json!({ "schedule": saved }))
         }
         "schedule.delete" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_schedule(id)? }))
+            let deleted = mgr.delete_schedule(id)?;
+            if deleted {
+                emit_automation_event(state, json!({"kind": "schedule.deleted", "id": id}));
+            }
+            Ok(json!({ "deleted": deleted }))
         }
         "schedule.toggle" => {
             let id = params["id"]
@@ -828,6 +855,7 @@ pub async fn handle_rpc(
             if let Some(err) = next_err {
                 return Err(err);
             }
+            emit_automation_event(state, json!({"kind": "schedule.saved", "id": saved.id}));
             Ok(json!({ "schedule": saved }))
         }
         "schedule.runNow" => {
@@ -842,6 +870,7 @@ pub async fn handle_rpc(
                     "예약 실행이 진행 중입니다.",
                 )
             })?;
+            scheduler::retire_runs(state, "schedule", id)?;
             let job = mgr
                 .update_schedule_if_exists(id, |job| {
                     job.run_count = job.run_count.saturating_add(1);
@@ -860,13 +889,18 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("watch").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid page watch: {e}")))?;
             let saved = mgr.save_watch(watch)?;
+            emit_automation_event(state, json!({"kind": "watch.saved", "id": saved.id}));
             Ok(json!({ "watch": saved }))
         }
         "watch.delete" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_watch(id)? }))
+            let deleted = mgr.delete_watch(id)?;
+            if deleted {
+                emit_automation_event(state, json!({"kind": "watch.deleted", "id": id}));
+            }
+            Ok(json!({ "deleted": deleted }))
         }
         "watch.reportChange" => {
             ensure_selected_browser(state, client_id)?;
@@ -904,7 +938,12 @@ pub async fn handle_rpc(
             Ok(json!({ "run": saved }))
         }
 
-        "handoff.list" => Ok(json!({ "handoffs": mgr.list_handoffs()? })),
+        "handoff.list" => {
+            let mut handoffs = mgr.list_handoffs()?;
+            // Page content the Bridge keeps for the run itself.
+            handoffs.iter_mut().for_each(|h| h.extracted.clear());
+            Ok(json!({ "handoffs": handoffs }))
+        }
         "handoff.report" => {
             let pause: HandoffPause =
                 serde_json::from_value(params.get("handoff").cloned().unwrap_or(Value::Null))
@@ -941,6 +980,9 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let resolved = handoff::close(mgr, id, params["review"] == true)?;
             if let Some(ref h) = resolved {
+                if let Some(owner) = &h.owner {
+                    scheduler::given_up(mgr, owner)?;
+                }
                 emit_automation_event(state, json!({"kind": "handoff.resolved", "handoff": h}));
             }
             Ok(json!({ "handoff": resolved }))
