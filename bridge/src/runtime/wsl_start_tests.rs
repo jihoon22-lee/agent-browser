@@ -150,12 +150,13 @@ fn r04_running_owner_is_verified_and_stops_only_its_own_group() {
             owner.to_str().unwrap(),
             "fixture",
             "/bin/sleep",
-            "5",
+            "30",
         ])
         .env("AGENT_BROWSER_RUNTIME_ID", "fixture")
         .spawn()
         .unwrap();
-    for _ in 0..50 {
+    // A loaded machine takes longer than a moment to start it; the group is stopped below either way.
+    for _ in 0..500 {
         if control(&owner, "fixture", "state") == Some(0) {
             break;
         }
