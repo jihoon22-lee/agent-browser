@@ -38,7 +38,7 @@ import { ProjectList } from "./ProjectList";
 import { PickedChip, useElementPicker } from "./ElementPicker";
 import { pickedChip } from "./element-pick";
 import type { SaveAsPanelHandle } from "./SaveAsPanel";
-import { latestUserText, pickedInstruction } from "./save-as";
+import { latestUserText, PANEL_COMMANDS, pickedInstruction } from "./save-as";
 import { extractWorkflowDraft } from "./workflow-extract";
 import type { TurnPartItem } from "./activity-grouping";
 import { AttachIcon, BackIcon, PickIcon, PlusIcon, SelectionIcon, SendIcon, SparkleIcon, StopIcon, TabIcon, TableIcon } from "./Icons";
@@ -84,6 +84,7 @@ const BUILTIN_COMMANDS: Record<string, string> = {
   commands: "커맨드 목록 열기",
   compact: "현재 대화 컨텍스트 압축",
 };
+const PANEL_COMMAND = new RegExp(`^/(${PANEL_COMMANDS.join("|")})(?:\\s+(\\S+))?\\s*$`);
 const NATIVE_BUILTIN_COMMANDS = new Set(["new", "sessions", "models", "ui", "export"]);
 const A2UI_MODE_NAMES: Record<A2uiMode, string> = { auto: "필요할 때만", always: "항상", off: "글로만" };
 function renderDiffLines(text: string) {
@@ -713,7 +714,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     const filesToSend = isOverride ? [] : attachments;
     if (sendLock.current || (!textToSend.trim() && !filesToSend.length)) return;
     const current = wb.captureScope();
-    const ui = isOverride ? null : /^\/(new|sessions|models|skills|commands|ui|export)(?:\s+(\S+))?\s*$/.exec(textToSend.trim());
+    const ui = isOverride ? null : PANEL_COMMAND.exec(textToSend.trim());
     if (ui) {
       const cmdName = ui[1]!;
       const arg = ui[2]?.toLowerCase();
