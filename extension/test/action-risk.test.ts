@@ -11,8 +11,9 @@ describe("approval decisions agree with Bridge", () => {
     el.textContent = label;
     document.body.replaceChildren(el);
     expect(isHighRiskClick(el)).toBe(risk === "payment" ? "submit" : risk ?? null);
-    expect(classifyStepRisk({tool:"click",find:label})).toBe(risk === "payment" ? "payment" : risk ? "unapproved_write" : null);
-    const draft = buildPlaybookDraftFromEvents("test", [{kind:"click",url:location.href,name:label,at:0}]);
+    const role = link ? "link" : "button";
+    expect(classifyStepRisk({tool:"click",find:label,role})).toBe(risk === "payment" ? "payment" : risk ? "unapproved_write" : null);
+    const draft = buildPlaybookDraftFromEvents("test", [{kind:"click",url:location.href,name:label,role,at:0}]);
     expect(draft.steps.at(-1)?.highRisk).toBe(!!risk);
   });
   it("respects destructive controls and real submit destinations even with navigation labels", () => {
@@ -20,6 +21,23 @@ describe("approval decisions agree with Bridge", () => {
     expect([...document.querySelectorAll("a,button")].map(isHighRiskClick)).toEqual(["delete","submit","delete",null]);
     expect(classifyStepRisk({tool:"click",find:"게시판",highRisk:true})).toBe("unapproved_write");
   });
+});
+
+it("lets a menu name pass only on a link that just opens a page",async()=>{
+  const {controlRisk}=await import("../src/content/action-risk");
+  const verdicts=(html:string)=>{ document.body.innerHTML=html; return [...document.querySelectorAll("a")].map(controlRisk); };
+  expect(verdicts('<a href="/pay/menu">결제</a><a href="/transfer">계좌이체</a><a href="/checkout">Checkout</a><a href="/list" role="menuitem">송금</a>'))
+    .toEqual([null,null,null,null]);
+  // The same words run something when the link is a button in disguise.
+  expect(verdicts('<a href="#">결제</a><a href="javascript:pay()">결제</a><a href="/pay/menu" onclick="pay()">결제</a><a href="/pay/menu" role="button">결제</a><a href="/pay/menu" data-method="post">결제</a><a>결제</a>'))
+    .toEqual(["payment","payment","payment","payment","payment","payment"]);
+  expect(verdicts('<a href="/orders/delete">결제</a><a href="/order/confirm">주문</a><a href="/submit">게시</a>')).toEqual(["delete","payment","submit"]);
+});
+
+it("treats a lookup name on a post form as a lookup, but not an entry form",async()=>{
+  const {controlRisk}=await import("../src/content/action-risk");
+  document.body.innerHTML='<form method="post" action="/page.aspx"><button>결제 내역 조회</button><button>승인 대기 문서</button><button>게시글 등록</button><button>결제 수단 변경</button><button>로그인</button></form>';
+  expect([...document.querySelectorAll("button")].map(controlRisk)).toEqual([null,null,"submit","submit","submit"]);
 });
 
 it("records actual destination and destructive evidence even for an ordinary label",async()=>{

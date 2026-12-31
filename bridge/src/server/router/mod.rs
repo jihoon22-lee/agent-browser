@@ -28,6 +28,9 @@ pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const NAVIGATE_TIMEOUT: Duration = Duration::from_secs(35);
 /// Each read attached to a result. With the longest tool wait it must stay inside the MCP client's REPLY_WAIT.
 pub(super) const FOLLOW_UP_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a call waits for the user's answer in the panel. Many MCP clients give up after 60 s, and the
+/// confirmed action still has to run; a later answer counts when the model repeats the call.
+const PANEL_ANSWER: Duration = Duration::from_secs(40);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -133,6 +136,9 @@ pub struct Caller {
     pub session: Option<String>,
     /// The MCP client can ask its user to confirm a refused action (2026-07-28 elicitation).
     pub elicit: bool,
+    /// AgentBrowser may ask in its own panel instead, because an MCP client is waiting for this very
+    /// call. A playbook or batch row never sets it: those stop at the step and wait for the user there.
+    pub ask_panel: bool,
     /// The user's answer to an offered confirmation, carried by the client's retry.
     pub answer: Option<super::confirm::Answer>,
     /// Set by serve: the browser may mark a refusal of this call as confirmable.
@@ -277,8 +283,8 @@ async fn managed_tool(
     outcome
 }
 
-/// Runs a call, offering a confirmable refusal to the user when the client can ask, and honouring
-/// the user's answer when the client calls again (see `confirm`).
+/// Runs a call. A confirmable refusal goes to the user: through the client when it can ask for the open
+/// panel request, in AgentBrowser's own panel otherwise (see `confirm`).
 async fn run_confirmable(
     state: &ServerState,
     caller: &Caller,
@@ -306,32 +312,25 @@ async fn run_confirmable(
             // The model sees the refusal it would have seen.
             return pending.refusal;
         }
-        // Resolve a named click once. A second find would mint a new ref and
-        // could select a replacement control with the same accessible name.
-        let mut approved = std::borrow::Cow::Borrowed(args);
-        if name == "browser_click" && args["find"].is_string() {
-            let Some(original) = pending.marker["ref"].as_str() else {
-                return pending.refusal;
-            };
-            let Some(fields) = approved.to_mut().as_object_mut() else {
-                return pending.refusal;
-            };
-            fields.remove("find");
-            fields.insert("ref".into(), json!(original));
-        }
-        caller.confirmed = Some(pending.marker);
-        let mut outcome = run(state, &caller, name, &approved).await;
-        confirm::take_marker(&mut outcome);
-        return outcome;
+        return run_confirmed(state, caller, name, args, pending.marker)
+            .await
+            .unwrap_or(pending.refusal);
     }
-    caller.may_confirm = caller.elicit
-        && confirm::confirmable_call(name, args)
-        && confirm_key(state, &caller, name, args).await.is_some();
+    let started = tokio::time::Instant::now();
+    let confirmable = confirm::confirmable_call(name, args);
+    let client_asks =
+        confirmable && caller.elicit && confirm_key(state, &caller, name, args).await.is_some();
+    caller.may_confirm = client_asks || (confirmable && caller.ask_panel);
     let mut outcome = run(state, &caller, name, args).await;
-    let marker = confirm::take_marker(&mut outcome);
-    if caller.may_confirm
-        && let Some(marker) = marker.filter(|marker| confirm::kind_fits(marker, name))
-        && let Some(key) = confirm_key(state, &caller, name, args).await
+    let marker = confirm::take_marker(&mut outcome)
+        .filter(|marker| caller.may_confirm && confirm::kind_fits(marker, name));
+    let Some(marker) = marker else {
+        return outcome;
+    };
+    if !client_asks {
+        return ask_in_panel(state, caller, name, args, marker, outcome, started).await;
+    }
+    if let Some(key) = confirm_key(state, &caller, name, args).await
         && outcome.operation_id.as_deref() == Some(key.operation.as_str())
     {
         let handle = state.confirmations.mint(confirm::Pending {
@@ -342,6 +341,93 @@ async fn run_confirmable(
         outcome.confirmation = Some(confirm::offer(&handle, &marker));
     }
     outcome
+}
+
+/// Runs a call the user confirmed, with only the check they were asked about lifted.
+async fn run_confirmed(
+    state: &ServerState,
+    mut caller: Caller,
+    name: &str,
+    args: &Value,
+    marker: Value,
+) -> Option<ToolOutcome> {
+    // Resolve a named control once. A second find would mint a new ref and
+    // could select a replacement control with the same accessible name.
+    let mut approved = std::borrow::Cow::Borrowed(args);
+    if matches!(name, "browser_click" | "browser_press") && args["find"].is_string() {
+        let original = marker["ref"].as_str()?;
+        let fields = approved.to_mut().as_object_mut()?;
+        fields.remove("find");
+        fields.insert("ref".into(), json!(original));
+    }
+    caller.may_confirm = false;
+    caller.confirmed = Some(marker);
+    let mut outcome = run(state, &caller, name, &approved).await;
+    confirm::take_marker(&mut outcome);
+    Some(outcome)
+}
+
+/// Asks in AgentBrowser's own panel while the client waits for this call. A question left unanswered
+/// stays open there, and the answer counts once when the model repeats the call.
+async fn ask_in_panel(
+    state: &ServerState,
+    caller: Caller,
+    name: &str,
+    args: &Value,
+    marker: Value,
+    mut refusal: ToolOutcome,
+    started: tokio::time::Instant,
+) -> ToolOutcome {
+    let Some(operation) = refusal.operation_id.clone() else {
+        return refusal;
+    };
+    let target = || {
+        let op = state.ops.check_active(&operation).ok()?;
+        Some((op.generation, op.current_tab, op.target_epoch))
+    };
+    let asked_about = target();
+    // The client stops waiting at REPLY_WAIT; the confirmed action must still fit in.
+    let rest = started.elapsed() + timeout_for(name, args) + FOLLOW_UP_TIMEOUT * 2;
+    let wait = PANEL_ANSWER
+        .min(crate::mcp::client::REPLY_WAIT.saturating_sub(rest))
+        .max(Duration::from_secs(1));
+    let params = serde_json::Map::from_iter([
+        ("message".into(), json!(confirm::question(&marker))),
+        ("key".into(), json!(confirm::identity(&marker))),
+        ("waitMs".into(), json!(wait.as_millis() as u64)),
+    ]);
+    let queued = queue_operation_tool(
+        state,
+        &operation,
+        "browser.confirm",
+        params,
+        CommandClass::Read,
+        wait + Duration::from_secs(5),
+    );
+    let answer = match queued {
+        Ok(command) => command.wait().await.unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    let note = match answer["answer"].as_str() {
+        Some("accepted") if asked_about.is_some() && target() == asked_about => {
+            return run_confirmed(state, caller, name, args, marker)
+                .await
+                .unwrap_or(refusal);
+        }
+        Some("accepted") => {
+            "The page changed while the user was asked, so it did not run. Inspect the page again."
+        }
+        Some("declined") => "The user was asked and declined. Do not repeat this action.",
+        Some("open") => {
+            "AgentBrowser is still asking the user and it did not run. Once they allow it, repeat this same call one time."
+        }
+        // An extension that cannot ask, or nowhere to show the question.
+        _ => return refusal,
+    };
+    if let Some(error) = refusal.error.as_mut() {
+        error.message = format!("{} {note}", error.message);
+    }
+    refusal
 }
 
 /// What a confirmation of this call is bound to, or `None` when the call is not the open panel
@@ -1135,7 +1221,7 @@ async fn run_operation_tool(
     {
         params.insert("panelRequestId".into(), json!(request));
     }
-    if matches!(name, "browser_dialog" | "browser_click") {
+    if matches!(name, "browser_dialog" | "browser_click" | "browser_press") {
         confirm_params(caller, &mut params);
     }
     if matches!(name, "browser_click" | "browser_press")

@@ -1,5 +1,6 @@
 //! Unified Bridge automation subsystem: playbooks, site notes, hybrid replay, scheduler,
 //! watches, inbox, HITL handoffs, visual audit log, and local CSV/TSV/JSON/XLSX batch runner.
+mod action_label;
 pub mod audit;
 pub mod batch;
 mod batch_runner;
@@ -103,7 +104,7 @@ impl AutomationManager {
     // --- Playbooks ---
     pub fn list_playbooks(&self) -> Result<Vec<Playbook>, RpcError> {
         let mut list: Vec<Playbook> = list_json_dir(&self.playbooks_dir(), MAX_STORE_ITEMS)?;
-        list.iter_mut().for_each(playbook::protect_defaults);
+        list.iter_mut().for_each(playbook::apply_current_rules);
         list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         Ok(list)
     }
@@ -113,7 +114,7 @@ impl AutomationManager {
         let mut saved: Option<Playbook> =
             read_json(&self.playbooks_dir().join(format!("{id}.json")))?;
         if let Some(pb) = &mut saved {
-            playbook::protect_defaults(pb);
+            playbook::apply_current_rules(pb);
         }
         Ok(saved)
     }
@@ -230,7 +231,7 @@ impl AutomationManager {
             read_json(&rev_path)?.ok_or_else(|| invalid("Backup revision file is missing"))?;
         let current_updated = self.get_playbook(id)?.map_or(0, |p| p.updated_at);
         restored.updated_at = now_ms().max(current_updated.saturating_add(1));
-        playbook::protect_defaults(&mut restored);
+        playbook::apply_current_rules(&mut restored);
         write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &restored)?;
         let _ = delete_json_file(&rev_path);
         let remaining = self.list_playbook_revisions(id)?.len();
@@ -689,10 +690,7 @@ pub async fn handle_rpc(
             ensure_selected_browser(state, client_id)?;
             let req: ReplayRequest = serde_json::from_value(params.clone())
                 .map_err(|e| invalid(format!("Invalid replay request: {e}")))?;
-            if req.batch_id.is_some()
-                || req.batch_row_index.is_some()
-                || req.allow_write_once
-                || req.resume_from_step != 0
+            if req.batch_id.is_some() || req.batch_row_index.is_some() || req.resume_from_step != 0
             {
                 return Err(invalid("인계 ID를 사용해 대기 중인 단계를 재개하세요."));
             }
@@ -1272,7 +1270,7 @@ mod p5_patch_and_flexibility_tests {
         assert_eq!(pb.steps[1].save_as.as_deref(), Some("order_code"));
         assert_eq!(pb.steps[1].repeat_next.as_ref().unwrap().max_pages, 30);
 
-        let planned = plan_replay_segment(&pb, &BTreeMap::new(), 0, false, false).unwrap();
+        let planned = plan_replay_segment(&pb, &BTreeMap::new(), 0).unwrap();
         assert_eq!(planned.batch_steps.len(), 3);
         assert_eq!(
             planned.batch_steps[2].2["text"],

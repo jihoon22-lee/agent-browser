@@ -14,8 +14,11 @@ body { margin: 0; font: inherit; }
 .options h3 { font-size: 15px; margin: 16px 0 8px; }
 .options section { padding: 20px 22px; margin-top: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .options label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0; }
-.options input:not([type=checkbox]), .options select, .options textarea { display: block; width: 100%; min-width: 0; font: inherit; font-size: 13px; font-weight: 400; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); color: var(--text); }
-.options input[type=checkbox] { accent-color: var(--accent); flex: none; margin: 0; }
+.options input:not([type=checkbox], [type=radio]), .options select, .options textarea { display: block; width: 100%; min-width: 0; font: inherit; font-size: 13px; font-weight: 400; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.options input:is([type=checkbox], [type=radio]) { accent-color: var(--accent); flex: none; margin: 0; }
+.options .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.options .choices label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); font-weight: 500; cursor: pointer; }
+.options .choices label:has(:checked) { border-color: var(--accent); }
 .options input:disabled, .options select:disabled, .options textarea:disabled { opacity: .55; cursor: not-allowed; }
 .options input::placeholder, .options textarea::placeholder { color: var(--muted); opacity: 1; }
 .options textarea { min-height: 100px; }

@@ -3,8 +3,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isHighRiskClick, runAction } from "../src/content/actions";
+import { resetRegistry } from "../src/content/refs";
 import { takeSnapshot } from "../src/content/snapshot";
-import { ConfirmHighRiskSetting } from "../src/options/ConfirmHighRiskSetting";
+import { ConfirmClicksSetting } from "../src/options/ConfirmClicksSetting";
+import { confirmClicksOf } from "../src/protocol/confirm-clicks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,6 +14,7 @@ describe("F5 high-risk click pre-confirmation", () => {
   let root: Root | undefined;
   beforeEach(() => {
     document.body.innerHTML = "";
+    resetRegistry();
   });
   afterEach(() => {
     if (root) {
@@ -46,84 +49,88 @@ describe("F5 high-risk click pre-confirmation", () => {
     expect(isHighRiskClick(document.getElementById("safe-box")!)).toBeNull();
   });
 
-  it("gates high-risk clicks before dispatch and runs once when userConfirmed matches ref and risk", async () => {
+  const refs = (...names: string[]) => {
+    const { elements } = takeSnapshot({ snapshotId: 1, frameId: 0, maxChars: 4000, offset: 0, checkLayout: false });
+    return names.map(name => elements.find(el => el.name === name)!.ref);
+  };
+  /** What the page would ask, once: the marker the Bridge sends back when the user agrees. */
+  const refusal = async (method: string, params: Record<string, unknown>) =>
+    runAction(method, { ...params, mayConfirm: true }).then(() => { throw Error("not refused"); }, e => { if (!e.details?.confirm) throw e; return e.details; });
+
+  it("asks before a delete only when the user wants that, and runs once with the answer", async () => {
     document.body.innerHTML = `<button id="del" type="button">Delete workspace</button>`;
-    const button = document.getElementById("del") as HTMLButtonElement;
     let clicked = 0;
-    button.addEventListener("click", () => { clicked++; });
-    const snap = takeSnapshot({ snapshotId: 1, frameId: 0, maxChars: 4000, offset: 0, checkLayout: false });
-    const ref = snap.elements.find(el => el.name === "Delete workspace")!.ref;
+    document.getElementById("del")!.addEventListener("click", () => { clicked++; });
+    const [ref] = refs("Delete workspace");
+    const ask = { ref, confirmClicks: "all" };
 
-    // 1) Enabled + mayConfirm -> refuses with confirm marker, zero DOM clicks.
-    await expect(runAction("click", { ref, confirmHighRisk: true, mayConfirm: true }))
-      .rejects.toMatchObject({
-        code: "ELEMENT_NOT_INTERACTABLE",
-        retry: "never",
-        details: {
-          highRisk: "delete",
-          confirm: { kind: "highRiskClick", risk: "delete", ref },
-        },
-      });
+    const { highRisk, confirm } = await refusal("click", ask);
+    expect(highRisk).toBe("delete");
+    expect(confirm).toMatchObject({ kind: "highRiskClick", risk: "delete", ref, name: "Delete workspace" });
+    // A client that cannot ask gets the refusal without the marker.
+    await expect(runAction("click", ask)).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE", details: { highRisk: "delete", executed: false } });
+    expect(await runAction("click", ask).catch(e => Object.keys(e.details))).toEqual(["highRisk", "executed"]);
+    // The answer counts for this element, on this page, for this action.
+    for (const changed of [{ target: "another" }, { url: location.href + "#another" }, { name: "Delete" }, { risk: "submit" }])
+      await expect(runAction("click", { ...ask, userConfirmed: { ...confirm, ...changed } })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
+    await expect(runAction("click", { ...ask, mode: "double", userConfirmed: confirm })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
     expect(clicked).toBe(0);
 
-    // 2) Enabled + non-eliciting client -> refuses without confirm marker, zero DOM clicks.
-    await expect(runAction("click", { ref, confirmHighRisk: true, mayConfirm: false }))
-      .rejects.toMatchObject({
-        code: "ELEMENT_NOT_INTERACTABLE",
-        details: { highRisk: "delete" },
-      });
-    expect(clicked).toBe(0);
-
-    // 3) Mismatched confirmation ref -> still refuses.
-    await expect(runAction("click", {
-      ref,
-      confirmHighRisk: true,
-      userConfirmed: { kind: "highRiskClick", risk: "delete", ref: "s99f0e99" },
-    })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
-    expect(clicked).toBe(0);
-
-    // A confirmation cannot authorize a different page, even if a SPA kept its button.
-    await expect(runAction("click", {
-      ref, confirmHighRisk: true,
-      userConfirmed: { kind:"highRiskClick", risk:"delete", ref, url: location.href + "#another" },
-    })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
-    await expect(runAction("click",{ref,mode:"double",confirmHighRisk:true})).rejects.toMatchObject({code:"ELEMENT_NOT_INTERACTABLE"});
-    expect(clicked).toBe(0);
-
-    // 4) Matching confirmation -> executes once.
-    const result = await runAction("click", {
-      ref,
-      confirmHighRisk: true,
-      userConfirmed: { kind: "highRiskClick", risk: "delete", ref, url: location.href, name: "Delete workspace" },
-    });
-    expect(result.executed).toBe(true);
+    expect((await runAction("click", { ...ask, userConfirmed: confirm })).executed).toBe(true);
     expect(clicked).toBe(1);
+    await expect(runAction("click", { ...ask, userConfirmed: confirm })).rejects.toMatchObject({ code: "ELEMENT_NOT_INTERACTABLE" });
+    expect(clicked).toBe(1);
+
+    for (const confirmClicks of [undefined, "payment", "none"])
+      expect((await runAction("click", { ref, confirmClicks })).executed).toBe(true);
+    expect(clicked).toBe(4);
   });
 
-  it("persists the ConfirmHighRiskSetting toggle in chrome.storage.local (default off)", async () => {
-    const store: Record<string, unknown> = {};
+  it("asks once before a payment, by click, double-click or Enter, unless the user turned that off", async () => {
+    document.body.innerHTML = `<form method="post" action="/checkout"><input name="amount" aria-label="금액"><button>결제하기</button></form>
+      <form><input name="q" aria-label="검색어"><button>검색</button></form>`;
+    const paid: string[] = [];
+    document.querySelector("button")!.addEventListener("click", () => { paid.push("click"); });
+    for (const form of document.forms) form.addEventListener("submit", e => { e.preventDefault(); paid.push("submit"); });
+    const [pay, amount, query] = refs("결제하기", "금액", "검색어");
+    for (const [method, params] of [
+      ["click", { ref: pay }], ["click", { ref: pay, mode: "double" }], ["press", { ref: amount, key: "Enter" }], ["press", { ref: pay, key: "Space" }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const { highRisk, confirm } = await refusal(method, params);
+      expect([highRisk, confirm.name]).toEqual(["payment", "결제하기"]);
+      expect(paid).toEqual([]);
+      expect((await runAction(method, { ...params, waitFor: true, userConfirmed: confirm })).executed).toBe(true);
+      expect(paid.length).toBeGreaterThan(0);
+      paid.length = 0;
+      expect((await runAction(method, { ...params, waitFor: true, confirmClicks: "none" })).executed).toBe(true);
+      expect(paid.length).toBeGreaterThan(0);
+      paid.length = 0;
+    }
+    // Enter submits searches all day; asking about it is not what "submits too" means.
+    expect((await runAction("press", { ref: query, key: "Enter", confirmClicks: "all" })).executed).toBe(true);
+  });
+
+  it("keeps the chosen range and reads the switch of earlier versions", async () => {
+    const store: Record<string, unknown> = { confirmHighRisk: true };
     vi.stubGlobal("chrome", {
       storage: {
         local: {
-          get: vi.fn(async (key: string) => ({ [key]: store[key] })),
+          get: vi.fn(async (keys: string[]) => Object.fromEntries(keys.filter(key => key in store).map(key => [key, store[key]]))),
           set: vi.fn(async (patch: Record<string, unknown>) => { Object.assign(store, patch); }),
         },
-        onChanged: {
-          addListener: vi.fn(),
-          removeListener: vi.fn(),
-        },
+        onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
       },
     });
     const host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    await act(async () => { root!.render(<ConfirmHighRiskSetting />); });
-    const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    expect(checkbox).toBeTruthy();
-    expect(checkbox.checked).toBe(false);
-    await act(async () => { checkbox.click(); });
-    expect(checkbox.checked).toBe(true);
-    expect(store.confirmHighRisk).toBe(true);
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("고위험 클릭 사전 확인 모드가 켜졌습니다");
+    await act(async () => { root!.render(<ConfirmClicksSetting />); });
+    const choice = (label: string) => [...host.querySelectorAll("label")].find(el => el.textContent === label)!.querySelector("input")!;
+    expect(choice("제출·삭제도").checked).toBe(true);
+    await act(async () => { choice("묻지 않음").click(); });
+    expect(store.confirmClicks).toBe("none");
+    expect(choice("묻지 않음").checked).toBe(true);
+    expect([{}, { confirmHighRisk: false }, { confirmHighRisk: true }, { confirmHighRisk: true, confirmClicks: "payment" }, { confirmClicks: "?" }].map(confirmClicksOf))
+      .toEqual(["payment", "payment", "all", "payment", "payment"]);
   });
 });

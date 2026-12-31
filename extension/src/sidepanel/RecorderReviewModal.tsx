@@ -52,7 +52,7 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
       const validSteps = steps.filter(s => Boolean(s.find || s.url || s.key));
       if (!validSteps.length) findings.push("⚠ 실행할 유효 단계가 없습니다.");
       const highRiskCount = validSteps.filter(s => s.highRisk).length;
-      if (highRiskCount > 0) findings.push(`ℹ 제출/쓰기 단계 ${highRiskCount}건 포함 (결제는 항상 수동 확인).`);
+      if (highRiskCount > 0) findings.push(`ℹ 멈춰서 확인받도록 표시한 단계 ${highRiskCount}건.`);
       const waitCount = validSteps.filter(s => Boolean(s.waitFor)).length;
       if (waitCount > 0) findings.push(`✓ 자동 대기(waitFor) 조건 ${waitCount}건 설정됨.`);
       if (typeof chrome !== "undefined" && chrome.tabs?.query && chrome.tabs?.sendMessage) {
@@ -235,7 +235,7 @@ export function RecorderReviewModal({ initialDraft, onSaved, onCancel }: Props) 
           checked={allowUnattendedWrite}
           onChange={e => setAllowUnattendedWrite(e.target.checked)}
         />
-        예약·배치 무인 실행 시 제출/쓰기 단계 자동 실행 허용 (결제는 항상 수동 확인)
+        예약·배치로 실행할 때 제출·쓰기 단계도 자동 실행
       </label>
 
       {dryRunReport.length > 0 && (

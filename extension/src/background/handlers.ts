@@ -13,6 +13,7 @@ import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
 import { trackCreatedTabs } from './tab-routing';
+import type { ConfirmClicks } from '../protocol/confirm-clicks';
 import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol/conditions';
 import { readSnapshot, type LastSnapshotCache } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
@@ -117,7 +118,7 @@ function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
     return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
 }
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>;supplementAx?(tabId:number,existingElements:Array<{role?:string;name?:string}>):Promise<unknown[]>},webmcp?:()=>boolean,confirmHighRisk?:()=>boolean) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>;supplementAx?(tabId:number,existingElements:Array<{role?:string;name?:string}>):Promise<unknown[]>},webmcp?:()=>boolean,confirmClicks?:()=>ConfirmClicks) {
     const frames = frameRouter(api, store), running = new Map<string, Running>(), lastSnapshots: LastSnapshotCache = new Map();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -476,9 +477,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             await interruptible(new Promise(r=>setTimeout(r,50)),signal);
             return dispatch(run,snapshotAttempt,snapshotDeadline);
         }
-        if(req.method==='browser.tabs.close'&&tab.url==='about:blank')
-            throw new ProtocolError('UNSUPPORTED_PAGE','Blank tabs cannot be safely checked and are left open; navigate to an HTTP(S) page before closing, or leave the tab open.');
-        if (!goto) requireWeb(tab.url);
+        const blankClose = req.method === 'browser.tabs.close' && tab.url === 'about:blank';
+        if (!goto && !blankClose) requireWeb(tab.url);
         await check(req, signal);
         const tabId = tab.id!;
         // Chrome unloaded the tab to save memory (Memory Saver): no document is left to read. A read
@@ -523,7 +523,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const documents = (await frames.list(tabId)).map(frame => ({...frame}));
             const top = documents.find(f => f.frameId === 0);
             if (!top) throw new ProtocolError('FRAME_UNAVAILABLE', 'Cannot check the document before closing.');
-            await requireSnapshot(p, tabId, top.documentId);
+            // Chrome's own blank or error page takes no script, so nobody can have typed into it. A page
+            // that wrote into a blank tab does take one, and is checked like any other below.
+            const untouchable = (blankClose || top.errorOccurred) && !await onPage(run, () => frames.inject(tabId, top)).then(() => true, error => { if (unanswered(error)) throw error; return false; });
+            if (!untouchable && !blankClose) await requireSnapshot(p, tabId, top.documentId);
             // Edited input refuses the close. The Bridge may ask the user (mayConfirm): the refusal
             // then names the documents this check saw, and a re-run the user confirmed
             // (userConfirmed) tolerates edited input in exactly those documents. A frame that
@@ -550,11 +553,12 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 if (liveDocuments.length !== documents.length || documents.some(frame => !liveDocuments.some(live => live.frameId === frame.frameId && live.documentId === frame.documentId)))
                     throw new ProtocolError('FRAME_UNAVAILABLE', 'A document changed during the close check. Preserve the tab and inspect a fresh snapshot.');
             };
-            // Chrome's error page in a subframe (unreachable host) cannot be injected and holds
-            // nothing a person could have edited. Only that case is skipped: a failed navigation
-            // that left the old document in place still injects and is checked like any frame.
+            // Chrome's error page (unreachable host) cannot be injected and holds nothing a person
+            // could have edited. Only that case is skipped: a failed navigation that left the old
+            // document in place still injects and is checked like any frame.
             const checkable: FrameInfo[] = [], first: ('clean' | 'edited')[] = [];
             for (const frame of documents) {
+                if (untouchable && frame === top) continue;
                 try { await onPage(run, () => frames.inject(tabId, frame)); }
                 catch (error) { if (frame.frameId !== 0 && frame.errorOccurred) continue; throw error; }
                 checkable.push(frame);
@@ -725,7 +729,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const baseParams = file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl }
                 : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS }
                 : p;
-            const clickParams = (req.method === 'browser.click' || req.method === 'browser.replayCheck') && confirmHighRisk?.() ? { ...baseParams, confirmHighRisk: true } : baseParams;
+            const clickParams = ['browser.click', 'browser.press', 'browser.replayCheck'].includes(req.method) ? { ...baseParams, confirmClicks: confirmClicks?.() } : baseParams;
             const result = await send(tabId, frame, req.method.slice('browser.'.length), clickParams, run);
             if(result?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;

@@ -9,6 +9,7 @@ import { BridgeConnection, type ConnStatus } from "./bridge-connection";
 import { attachmentForAsync, uploads } from "./uploads";
 import { createHandlers } from "./handlers";
 import { chromeSessionStore } from "./dedupe";
+import { CONFIRM_CLICKS_KEYS, confirmClicksOf, type ConfirmClicks } from "../protocol/confirm-clicks";
 import { ProtocolError } from "../protocol/errors";
 import { chromeStorage, realChromeApi } from "./chrome-api";
 import { isExtensionPage } from "./sender";
@@ -26,6 +27,7 @@ import { contextTab } from './context-tab';
 import { PENDING_CONTEXT_ACTION_KEY, handleContextMenuClick, registerContextMenus } from './context-menus';
 import { extractMultiTabContext, type MultiTabListEntry } from './multi-tab';
 import { applyBadge, badgeFor } from './badge';
+import { questions, type Question } from './questions';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
 import { notifyAutomationEvent, registerNotificationClickHandler } from './notifications';
 import { WATCH_ALARM_PREFIX, evaluateWatchCondition, loadCachedWatches, loadWatchBaseline, saveWatchBaseline, syncWatchAlarms, type StoredWatch, type WatchCondition } from './page-watch';
@@ -40,12 +42,13 @@ const recovery=inputRecovery(chrome.storage.session,realChromeApi.listFrames);
 chrome.tabs.onRemoved.addListener(tabId=>{void recovery.removeTab(tabId).catch(()=>{});});
 const trusted = trustedInput(debuggerApi,()=>advancedEnabled&&advancedAvailable(),recovery);
 // Page WebMCP tools (experimental, off by default) have their own setting and need no debugger.
-let trustedEnabled = false, webmcpEnabled = false, confirmHighRiskEnabled = false, ownClientId: string | undefined;
-const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "webmcp", "confirmHighRisk", "clientId"]).then(({ trustedInput: on, advancedBrowser: advanced, webmcp, confirmHighRisk, clientId }) => {
+let trustedEnabled = false, webmcpEnabled = false, confirmClicks: ConfirmClicks = "payment", ownClientId: string | undefined;
+const ready = chrome.storage.local.get(["trustedInput", "advancedBrowser", "webmcp", "clientId", ...CONFIRM_CLICKS_KEYS]).then(stored => {
+  const { trustedInput: on, advancedBrowser: advanced, webmcp, clientId } = stored;
   advancedEnabled = advanced === true;
   trustedEnabled = on === true;
   webmcpEnabled = webmcp === true;
-  confirmHighRiskEnabled = confirmHighRisk === true;
+  confirmClicks = confirmClicksOf(stored);
   if (typeof clientId === "string") ownClientId = clientId;
 }).catch(() => {});
 // The person holding the browser (paused operation) gets every tab back, debugger detached.
@@ -88,7 +91,7 @@ const handleBridgeRequest = createHandlers(realChromeApi, chromeSessionStore(), 
   // Only the panel request that holds the browser now; its files are forgotten when it ends.
   const { panelBrowserRequest } = await chrome.storage.local.get("panelBrowserRequest");
   return attachmentForAsync(uploads, storedLeases(panelBrowserRequest).find(lease => lease.requestId === panelRequestId), panelRequestId, name);
-},advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled,()=>confirmHighRiskEnabled);
+},advanced,downloadTracker,recovery,debugRecords,()=>webmcpEnabled,()=>confirmClicks);
 let lastStatus: ConnStatus = { state: "connecting" };
 // Toolbar badge inputs: the Bridge's current operation and whether the panel request awaits an answer.
 let liveOperations: LiveOperation[] = [], waiting = false;
@@ -108,8 +111,38 @@ const refreshMarkers = () => { marking = marking.then(async () => {
   await chrome.storage.session.set({ markedTabs: [...marked] });
 }).catch(() => {}); };
 const refreshBadge = () => void chrome.storage.local.get("clientId")
-  .then(({ clientId }) => applyBadge(badgeFor({ operation: badgeOperation(typeof clientId === "string" ? clientId : undefined), clientId: typeof clientId === "string" ? clientId : undefined, waiting })))
+  .then(({ clientId }) => applyBadge(badgeFor({ operation: badgeOperation(typeof clientId === "string" ? clientId : undefined), clientId: typeof clientId === "string" ? clientId : undefined, waiting: waiting || asking.list().length > 0 })))
   .catch(() => {});
+/** Questions for programs that cannot ask their own user. The side panel shows them; with none in sight they
+ * get a small window. It takes the focus but no button has it, so a key meant for another program answers nothing. */
+let askWindow: number | undefined, placing: Promise<unknown> = Promise.resolve();
+async function placeQuestions(list: Question[]): Promise<boolean> {
+  const reply = await chrome.runtime.sendMessage({ kind: "browser-questions", questions: list }).catch(() => undefined) as { shown?: boolean; windowId?: number; focused?: boolean } | undefined;
+  if (!list.length) {
+    const done = askWindow; askWindow = undefined;
+    if (done !== undefined) await chrome.windows.remove(done).catch(() => {});
+    return true;
+  }
+  const attention = (id: number | undefined, focused?: true) => id === undefined ? undefined : chrome.windows.update(id, { drawAttention: true, ...(focused && { focused }) }).catch(() => {});
+  if (reply?.shown) { if (reply.focused === false) await attention(reply.windowId); return true; }
+  if (!list.some(question => question.waiting)) return true;
+  if (askWindow !== undefined) { await attention(askWindow, true); return true; }
+  askWindow = (await chrome.windows.create({ url: "src/ask/index.html", type: "popup", width: 440, height: 300, focused: true }))?.id;
+  return askWindow !== undefined;
+}
+const asking = questions(list => {
+  refreshBadge();
+  const placed = placing.then(() => placeQuestions(list));
+  placing = placed.catch(() => {});
+  return placed;
+});
+chrome.windows?.onRemoved?.addListener(id => {
+  if (id !== askWindow) return;
+  askWindow = undefined;
+  // Closed without an answer: that is a no, unless the side panel still has the question.
+  void chrome.runtime.sendMessage({ kind: "browser-questions", questions: asking.list() }).catch(() => undefined)
+    .then((reply: { shown?: boolean } | undefined) => { if (!reply?.shown) for (const question of asking.list()) asking.answer(question.id, false); });
+});
 const pendingTabEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
 const emitTabEvent = (event: string, data: Record<string, unknown>) => {
   if (lastStatus.state === "connected") conn.sendEvent(event, data);
@@ -124,8 +157,12 @@ const conn = new BridgeConnection({
   now: Date.now,
   setTimer: (fn, ms) => setTimeout(fn, ms) as unknown as number,
   clearTimer: (id) => clearTimeout(id),
-  onRequest: (req) => handleBridgeRequest(req),
-  onDisconnect: () => handleBridgeRequest.disconnect(),
+  onRequest: (req) => {
+    if (req.method === "browser.confirm") return asking.ask(req);
+    if (req.method === "browser.cancel") asking.cancel(req.params);
+    return handleBridgeRequest(req);
+  },
+  onDisconnect: () => { handleBridgeRequest.disconnect(); asking.disconnect(); },
   onStatus: (s) => { lastStatus = s; if (s.state === "connected") { everConnected = true; for (const queued of pendingTabEvents.splice(0)) conn.sendEvent(queued.event, queued.data); void requests.resume().catch(() => {}); reportTools(); syncAllWatches(); } if (s.state !== "connected") { liveOperations = []; waiting = false; refreshBadge(); refreshMarkers(); syncTrusted(s.state !== "connecting"); syncGroups(); } void chrome.runtime.sendMessage({ kind: "conn-status", status: s }).catch(() => {}); },
   extensionVersion: chrome.runtime.getManifest().version,
   reload: () => chrome.runtime.reload(),
@@ -162,6 +199,7 @@ const conn = new BridgeConnection({
       if (!liveOperations.length || !next.length) advanced.reset(); else { for (const id of ended) advanced.forgetOperation(id); for (const id of moved) advanced.clear(id); }
       const update = !liveOperations.length || !sameTargets(liveOperations,next);
       liveOperations = next;
+      asking.keepOnly(next.map(op => op.id));
       const mine = ownOperations(); void downloadTracker.observe(mine.length === 1 ? mine[0]!.id : undefined).catch(() => {});
       if (update) { refreshBadge(); refreshMarkers(); syncGroups(); }
       syncTrusted();
@@ -437,7 +475,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     syncTrusted(); syncGroups(); refreshMarkers(); reportTools();
   }
   if (area === "local" && changes.webmcp) { webmcpEnabled = changes.webmcp.newValue === true; reportTools(); }
-  if (area === "local" && changes.confirmHighRisk) { confirmHighRiskEnabled = changes.confirmHighRisk.newValue === true; }
+  if (area === "local" && CONFIRM_CLICKS_KEYS.some(key => changes[key]))
+    void chrome.storage.local.get(CONFIRM_CLICKS_KEYS).then(stored => { confirmClicks = confirmClicksOf(stored); });
   if (area === "local" && (changes.pairingToken || changes.bridgeUrl)) { void ready.then(() => { conn.stop(); conn.start(); }); }
 });
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -547,6 +586,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.kind === "reconnect") { void ready.then(() => { conn.stop(); conn.start(); }); sendResponse({ ok: true }); return; }
   if (msg?.kind === "profiles-changed") { sendResponse({ ok: true }); return; }
   if (msg?.kind === "get-conn-status") { sendResponse(lastStatus); return; }
+  if (msg?.kind === "browser-questions-get") { sendResponse({ questions: asking.list() }); return; }
+  if (msg?.kind === "browser-question-answer") { asking.answer(String(msg.id), msg.accepted === true); sendResponse({ ok: true }); return; }
   if (msg?.kind === "highlight-element") {
     void (async () => {
       const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0

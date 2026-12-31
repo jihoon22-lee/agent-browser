@@ -11,7 +11,7 @@ const BROWSER_SERVERS = ["browser", "agentbrowser"];
 
 /**
  * The Bridge's question before an action the browser refused for the user's sake: closing a tab with edited
- * input, leaving a page with unsaved changes, or a high-risk click when opted in. OpenCode v2 shows it
+ * input, leaving a page with unsaved changes, or a click or key press the user wants to be asked about. OpenCode v2 shows it
  * as a global form (sessionID "global", tied to no conversation) with one yes/no field.
  */
 export function isBrowserConfirmation(request: Data): boolean {
@@ -41,6 +41,7 @@ function requestedTool(form?: Data): string | undefined {
   // Match the fixed question at the end, never a substring of a page-controlled name.
   const message = String(form?.metadata?.message ?? "").trim();
   return message.endsWith("이 클릭을 한 번 허용할까요?") ? "browser_click"
+    : message.endsWith("이 키 입력을 한 번 허용할까요?") ? "browser_press"
     : message.endsWith("탭을 닫을까요?") ? "browser_tabs"
     : message.endsWith("페이지를 나갈까요?") ? "browser_dialog" : undefined;
 }
@@ -68,7 +69,7 @@ export function confirmationOwner(form: Data, scope: Pick<RequestLease, "profile
 
 /**
  * Whether this conversation has the kind of call the Bridge asks about still in flight: closing a tab,
- * accepting a dialog or clicking a button. The form itself names no conversation, so several running in one project are told apart
+ * accepting a dialog, clicking a button or pressing a key. The form itself names no conversation, so several running in one project are told apart
  * by whose call is waiting.
  */
 export function awaitsConfirmation(messages: Data[], form?: Data): boolean {
@@ -83,6 +84,6 @@ export function awaitsConfirmation(messages: Data[], form?: Data): boolean {
   }));
 }
 function asksFirst(tool: string, input: Data = {}): boolean {
-  return (tool === "browser_click" && (input?.mode == null || input.mode === "click") && input?.newTab !== true)
-    || (tool === "browser_tabs" && input?.action === "close") || (tool === "browser_dialog" && input?.action === "respond" && input?.accept === true);
+  return (tool === "browser_click" && [undefined, null, "click", "double"].includes(input?.mode) && input?.newTab !== true)
+    || tool === "browser_press" || (tool === "browser_tabs" && input?.action === "close") || (tool === "browser_dialog" && input?.action === "respond" && input?.accept === true);
 }

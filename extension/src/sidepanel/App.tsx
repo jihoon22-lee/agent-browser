@@ -8,6 +8,7 @@ import { ErrorNotice } from "./ErrorNotice";
 import { friendlyError } from "./error-text";
 import { outcomeLabel, toolLabel } from "./tool-names";
 import { SettingsIcon, StopIcon } from "./Icons";
+import { Questions, useQuestions } from "./Questions";
 
 const LazyAutomationHub = lazy(() => import("./AutomationHub").then(m => ({ default: m.AutomationHub })));
 
@@ -142,13 +143,15 @@ export function App() {
   const connected = state.conn.state === "connected";
   const selected = state.browsers.find((browser) => browser.clientId === clientId)?.selected;
   const advancedNotice = useAdvancedNotice(localOperation && op ? op.id : undefined, localOperation && !!op);
+  const questions = useQuestions();
 
   return <main className="app-shell">
     <header className="app-header">
       <div className="brand"><svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5" /><path d="M3 9h18M9 9v12" /><path className="brand-spark" d="M16 12.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" /></svg><div><h1>AgentBrowser</h1><div className={`connection ${connected ? "online" : "offline"}`} role="status"><span className="dot" />{connectionLabel(state.conn)}</div></div></div>
       <div className="header-actions"><button className="quiet icon-text-btn" onClick={() => void chrome.runtime.openOptionsPage()}><SettingsIcon size={13} />설정</button>{(op || state.stopping) && <button className="stop icon-text-btn" aria-label="브라우저 작업 중단" disabled={!connected || !op || state.stopping} onClick={() => void stop()}><StopIcon size={11} />{state.stopping ? "중단 중…" : "중단"}</button>}</div>
     </header>
-    {(state.conn.detail || state.conn.versionMismatch || state.error || state.stopped || (view !== "browser" && (advancedNotice.recovery || advancedNotice.dialog))) && <div className="global-notices">
+    {(questions.length > 0 || state.conn.detail || state.conn.versionMismatch || state.error || state.stopped || (view !== "browser" && (advancedNotice.recovery || advancedNotice.dialog))) && <div className="global-notices">
+      <Questions list={questions} />
       {state.conn.versionMismatch && <p className="notice" role="status">확장(v{state.conn.extensionVersion})과 Bridge(v{state.conn.bridgeVersion}) 버전이 다릅니다. 기본 브라우저 제어는 계속 동작합니다. <button type="button" className="quiet" onClick={() => chrome.runtime.reload?.()}>확장 새로고침</button></p>}
       {state.conn.detail && <p className="muted" title={state.conn.detail}>{friendlyError(state.conn.detail).text}</p>}
       {state.error && <ErrorNotice message={state.error} />}

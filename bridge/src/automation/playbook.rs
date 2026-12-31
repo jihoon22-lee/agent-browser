@@ -1,4 +1,5 @@
 //! Structured playbooks, URL pattern matching, variable substitution, and bidirectional SKILL.md.
+use super::action_label::{label_risk, link_label_risk, marked_by_old_names};
 use super::store::{invalid, truncate_utf8, validate_id};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
@@ -264,88 +265,54 @@ pub fn substitute_text(template: &str, values: &BTreeMap<String, String>) -> (St
     (out, missing)
 }
 
-#[derive(Deserialize)]
-struct ActionWords {
-    navigation: Vec<String>,
-    payment: Vec<String>,
-    delete: Vec<String>,
-    submit: Vec<String>,
-}
-
-/// The DOM and replay classifiers use the same vocabulary. Only whole navigation
-/// labels are exempt. A suffix such as "삭제" changes the action.
-fn label_risk(label: &str) -> Option<&'static str> {
-    static WORDS: std::sync::LazyLock<ActionWords> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../protocol/action-risk.json"))
-            .expect("bundled action vocabulary")
-    });
-    let lower = label.to_ascii_lowercase();
-    let compact: String = lower.split_whitespace().collect();
-    if compact.is_empty() {
-        return None;
-    }
-    let base = compact
-        .strip_suffix("조회")
-        .or_else(|| compact.strip_suffix("보기"));
-    if WORDS.navigation.iter().any(|name| {
-        let value = name.replace(' ', "");
-        value == compact || base == Some(&value)
-    }) {
-        return None;
-    }
-    let english = format!(
-        " {} ",
-        lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    let matches = |words: &[String]| {
-        words.iter().any(|term| {
-            if term.is_ascii() {
-                english.contains(&format!(" {term} "))
-            } else {
-                compact.contains(&term.replace(' ', ""))
-            }
-        })
-    };
-    if matches(&WORDS.delete) {
-        Some("unapproved_write")
-    } else if matches(&WORDS.payment) {
-        Some("payment")
-    } else {
-        matches(&WORDS.submit).then_some("unapproved_write")
-    }
-}
-
-pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
-    let tool = step.tool.trim().trim_start_matches("browser_");
-    let mut write = step.high_risk;
+/// Whether this step presses something, rather than hovering, focusing a field or moving on with Tab.
+fn activates(step: &PlaybookStep) -> bool {
     let focuses_field = matches!(
         step.role.as_deref(),
         Some("textbox" | "searchbox" | "checkbox" | "radio" | "switch" | "combobox")
     );
-    let activates = match tool {
+    match step.tool.trim().trim_start_matches("browser_") {
         "click" => {
             !focuses_field && matches!(step.mode.as_deref(), None | Some("click" | "double"))
         }
         "press" => matches!(step.key.as_deref(), None | Some("Enter" | "Space" | " ")),
         _ => false,
-    };
-    if activates {
-        for label in [step.find.as_deref(), step.note.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            match label_risk(label) {
-                Some("payment") => return Some("payment"),
-                Some(_) => write = true,
-                None => {}
-            }
-        }
     }
-    write.then_some("unapproved_write")
+}
+
+/// What the step's name and note say it does.
+fn named_risk(step: &PlaybookStep) -> Option<&'static str> {
+    if !activates(step) {
+        return None;
+    }
+    let link = step.role.as_deref() == Some("link") && step.tool.ends_with("click");
+    let name = if link { link_label_risk } else { label_risk };
+    let risks = [
+        step.find.as_deref().and_then(name),
+        step.note.as_deref().and_then(label_risk),
+    ];
+    if risks.contains(&Some("payment")) {
+        return Some("payment");
+    }
+    risks.into_iter().flatten().next()
+}
+
+/// Marked by the recorder (a form's own button) or by whoever wrote the step, not derived from its name.
+fn is_marked(step: &PlaybookStep) -> bool {
+    let by_name = |label: &Option<String>| label.as_deref().is_some_and(marked_by_old_names);
+    step.high_risk && !(activates(step) && (by_name(&step.find) || by_name(&step.note)))
+}
+
+/// What the step's author said about it. This stays, whatever the page makes of its control.
+pub(super) fn declared_risk(step: &PlaybookStep) -> Option<&'static str> {
+    let note = step.note.as_deref().filter(|_| activates(step));
+    note.and_then(label_risk)
+        .or(is_marked(step).then_some("unapproved_write"))
+}
+
+/// What is known without the page. During a run the live control decides (see `replay`).
+pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
+    named_risk(step).or(is_marked(step).then_some("unapproved_write"))
 }
 
 /// A generic variable name can still be bound to a sensitive input. Apply
@@ -370,7 +337,12 @@ pub(super) fn sensitive_variables(pb: &Playbook) -> BTreeSet<String> {
     names
 }
 
-pub(super) fn protect_defaults(pb: &mut Playbook) {
+/// Applies today's rules to a playbook an earlier version saved: which defaults must not be kept,
+/// and which steps are marked high-risk.
+pub(super) fn apply_current_rules(pb: &mut Playbook) {
+    for step in &mut pb.steps {
+        step.high_risk = is_high_risk_step(step).is_some();
+    }
     let sensitive = sensitive_variables(pb);
     for var in &mut pb.variables {
         if sensitive.contains(var.name.trim()) {
@@ -407,7 +379,7 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             "플레이북은 최대 100단계와 50개 변수, URL 패턴 20개까지 지원합니다.",
         ));
     }
-    protect_defaults(&mut pb);
+    apply_current_rules(&mut pb);
     let mut names = std::collections::HashSet::new();
     for var in &mut pb.variables {
         var.name = var.name.trim().to_string();
@@ -469,9 +441,7 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
                 rn.max_pages = rn.max_pages.clamp(1, 30);
             }
         }
-        if is_high_risk_step(step).is_some() {
-            step.high_risk = true;
-        }
+        step.high_risk = is_high_risk_step(step).is_some();
     }
     pb.markdown = truncate_utf8(&pb.markdown, 16_000).to_string();
     if pb.created_at == 0 {

@@ -4,7 +4,7 @@
 use super::{
     audit::{AuditRun, AuditStep, redact_params_with_secrets, scrub_secrets},
     handoff::{HandoffPause, HandoffReason},
-    playbook::{Playbook, PlaybookStep, is_high_risk_step, is_sensitive_name, substitute_text},
+    playbook::{Playbook, PlaybookStep, declared_risk, is_sensitive_name, substitute_text},
     store::invalid,
 };
 use crate::rpc::{ErrorCode, Retry, RpcError};
@@ -35,11 +35,8 @@ pub struct ReplayRequest {
     pub operation_id: Option<String>,
     #[serde(default)]
     pub resume_from_step: usize,
-    /// Single-step explicit human resume approval (unlocks step == `resume_from_step`, including payment).
-    #[serde(default)]
-    pub allow_write_once: bool,
-    /// Job-level unattended write opt-in (from BatchJob/ScheduleJob); unlocks non-payment write steps,
-    /// but NEVER bypasses `payment` steps.
+    /// Job-level unattended write opt-in (from BatchJob/ScheduleJob). Payments still ask unless the
+    /// user turned the click confirmation off (see `needs_user`).
     #[serde(default)]
     pub allow_unattended_write: bool,
     /// When true and this run opened a fresh background tab, close it on clean `"ok"` completion.
@@ -91,7 +88,6 @@ pub struct ReplayOutcome {
 #[derive(Debug, Clone)]
 pub struct PlannedReplay {
     pub batch_steps: Vec<(usize, PlaybookStep, Value)>,
-    pub blocked_at: Option<(usize, &'static str, PlaybookStep)>,
     pub resolved_vars: BTreeMap<String, String>,
     pub sensitive_vars: BTreeSet<String>,
 }
@@ -255,37 +251,15 @@ fn extract_saved_step_value(data: &Value) -> String {
     super::store::truncate_utf8(&data.to_string(), 4000).to_string()
 }
 
-/// Plans deterministic batch steps up to the first unapproved write/payment blocker (if unattended).
-/// `payment` steps ALWAYS require explicit `allow_write_once && idx == start_index` (never bypassed
-/// by playbook/job-level `allow_unattended_write`).
+/// Prepares the remaining steps as browser calls. Whether one of them must wait for the user is
+/// decided when it is reached, from the control on the page (`needs_user`).
 pub fn plan_replay_segment(
     pb: &Playbook,
     provided: &BTreeMap<String, String>,
     start_index: usize,
-    unattended: bool,
-    allow_write_once: bool,
-) -> Result<PlannedReplay, RpcError> {
-    plan_replay_segment_with_policy(
-        pb,
-        provided,
-        start_index,
-        unattended,
-        allow_write_once,
-        false,
-    )
-}
-
-pub fn plan_replay_segment_with_policy(
-    pb: &Playbook,
-    provided: &BTreeMap<String, String>,
-    start_index: usize,
-    unattended: bool,
-    allow_write_once: bool,
-    job_allow_unattended_write: bool,
 ) -> Result<PlannedReplay, RpcError> {
     let (vars, sensitive_vars) = effective_variables(pb, provided, start_index)?;
     let mut batch_steps = Vec::new();
-    let mut blocked_at = None;
     let mut deferred_steps = BTreeSet::new();
     for step in pb.steps.iter().take(start_index) {
         if let Some(key) = step.save_as.as_deref().filter(|s| !s.is_empty()) {
@@ -293,15 +267,6 @@ pub fn plan_replay_segment_with_policy(
         }
     }
     for (idx, step) in pb.steps.iter().enumerate().skip(start_index) {
-        if unattended && let Some(reason) = is_high_risk_step(step) {
-            let single_approved = allow_write_once && idx == start_index;
-            let write_permitted =
-                reason != "payment" && (pb.allow_unattended_write || job_allow_unattended_write);
-            if !single_approved && !write_permitted {
-                blocked_at = Some((idx, reason, step.clone()));
-                break;
-            }
-        }
         let payload = step_to_batch_json_with_deferred(step, &vars, &deferred_steps)?;
         if let Some(key) = step.save_as.as_deref().filter(|s| !s.is_empty()) {
             deferred_steps.insert(format!("steps.{key}"));
@@ -310,9 +275,22 @@ pub fn plan_replay_segment_with_policy(
     }
     Ok(PlannedReplay {
         batch_steps,
-        blocked_at,
         resolved_vars: vars,
         sensitive_vars,
+    })
+}
+
+/// Whether a step that submits, deletes or pays waits for the user. `confirm_clicks` is the user's
+/// setting as the page reports it: `none`, `payment` (the default) or `all`. An unattended run also
+/// needs its playbook or job to allow writes.
+fn needs_user(risk: Option<&str>, confirm_clicks: &str, unattended: bool, may_write: bool) -> bool {
+    risk.is_some_and(|risk| {
+        (unattended && !may_write)
+            || match confirm_clicks {
+                "none" => false,
+                "all" => true,
+                _ => risk == "payment",
+            }
     })
 }
 
@@ -528,14 +506,7 @@ async fn run_steps(
             "플레이북 단계 또는 버전이 변경됐습니다. 실행 전 다시 확인하세요.",
         ));
     }
-    let mut planned = plan_replay_segment_with_policy(
-        &pb,
-        &req.variables,
-        req.resume_from_step,
-        req.unattended,
-        req.allow_write_once,
-        req.allow_unattended_write,
-    )?;
+    let planned = plan_replay_segment(&pb, &req.variables, req.resume_from_step)?;
 
     let secret_values: Vec<String> = planned
         .sensitive_vars
@@ -617,12 +588,6 @@ async fn run_steps(
         && (created_new_tab || resume.is_some_and(|h| h.close_tab_on_done && h.tab_id == tab_id));
     if let Some(claim) = claim {
         claim.bind(&op_id)?;
-    }
-    // Resolve even the first statically blocked step. We need the real
-    // element (not just its name) for a single approval shared with Chrome.
-    let blocked = planned.blocked_at.take();
-    if let Some((idx, _, step)) = &blocked {
-        planned.batch_steps.push((*idx, step.clone(), Value::Null));
     }
     let mut approval_target = None;
     let mut remaining = planned.batch_steps.as_slice();
@@ -751,14 +716,14 @@ async fn run_steps(
             ));
         }
         let mut step_caller = caller.clone();
-        let static_block = blocked
-            .as_ref()
-            .is_some_and(|(idx, _, _)| idx == step_index);
-        if lookup_error.is_none() && (input || static_block || approved) {
-            let mut payment = is_high_risk_step(current) == Some("payment");
-            let mut ask = static_block;
+        let declared = declared_risk(current);
+        if lookup_error.is_none() && (input || declared.is_some() || approved) {
+            let mut risk = declared;
+            let mut confirm_clicks = "payment".to_owned();
             let mut target_id = None;
             if input {
+                // The name in the playbook may belong to a menu link or to the real button. Only the
+                // control on the page tells them apart.
                 let target = router::replay_target(state, &op_id, &step_values[0]).await?;
                 let id = target["targetId"]
                     .as_str()
@@ -766,14 +731,23 @@ async fn run_steps(
                     .ok_or_else(|| {
                         invalid("작업 대상을 확인할 수 없습니다. 확장 프로그램을 새로고침하세요.")
                     })?;
-                let live = target["risk"].as_str();
-                payment |= live == Some("payment");
-                let auto_write = pb.allow_unattended_write || req.allow_unattended_write;
-                ask |= target["confirmClick"] == true
-                    || (req.unattended && !auto_write && live.is_some());
+                if let Some(live) = target["risk"].as_str()
+                    && risk != Some("payment")
+                {
+                    risk = Some(if live == "payment" {
+                        "payment"
+                    } else {
+                        "unapproved_write"
+                    });
+                }
+                if let Some(level) = target["confirmClicks"].as_str() {
+                    confirm_clicks = level.to_owned();
+                }
                 target_id = Some(id.to_owned());
                 step_caller.replay_target = Some((id.to_owned(), approved));
             }
+            let payment = risk == Some("payment");
+            let may_write = pb.allow_unattended_write || req.allow_unattended_write;
             if approved {
                 let prior = resume.expect("approval requires a handoff");
                 if prior.target_id != target_id
@@ -783,7 +757,7 @@ async fn run_steps(
                         "승인한 요소나 동작이 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
                     ));
                 }
-            } else if payment || ask {
+            } else if needs_user(risk, &confirm_clicks, req.unattended, may_write) {
                 approval_target = target_id;
                 let target = current.find.as_deref().unwrap_or(&current.tool);
                 stopped = Some(Blocker {
@@ -1241,5 +1215,28 @@ fn save_run_audit(
                 " (감사 기록 실패 · 저장 공간과 쓰기 권한을 확인하세요.)",
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_is_asked_follows_the_setting_and_an_unattended_run_also_needs_write_permission() {
+        let asks = |risk: &str, setting: &str, unattended: bool, may_write: bool| {
+            needs_user(Some(risk), setting, unattended, may_write)
+        };
+        for unattended in [false, true] {
+            assert!(!needs_user(None, "all", unattended, false));
+            assert!(asks("payment", "payment", unattended, true));
+            assert!(!asks("unapproved_write", "payment", unattended, true));
+            assert!(asks("unapproved_write", "all", unattended, true));
+            assert!(!asks("payment", "none", unattended, true));
+        }
+        assert!(!asks("payment", "none", false, false));
+        assert!(!asks("unapproved_write", "payment", false, false));
+        assert!(asks("payment", "none", true, false));
+        assert!(asks("unapproved_write", "none", true, false));
     }
 }

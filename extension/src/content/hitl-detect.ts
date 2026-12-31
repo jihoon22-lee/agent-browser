@@ -1,5 +1,5 @@
 import { accessibleName, createStyleCache, isDisabled, isRendered, walkDeep } from "./dom";
-import { controlRisk, labelRisk } from "./action-risk";
+import { controlRisk, labelRisk, linkLabelRisk } from "./action-risk";
 
 export type HitlReason =
   | "login_redirect"
@@ -33,7 +33,8 @@ export function classifyStepRisk(step: {
   const activates = (tool === "click" && !focusesField && (!step.mode || step.mode === "click" || step.mode === "double"))
     || (tool === "press" && (!step.key || step.key === "Enter" || step.key === "Space" || step.key === " "));
   if (activates) {
-    const risks = [labelRisk(step.find ?? ""), labelRisk(step.note ?? "")];
+    const name = tool === "click" && step.role === "link" ? linkLabelRisk : labelRisk;
+    const risks = [name(step.find ?? ""), labelRisk(step.note ?? "")];
     if (risks.includes("payment")) return "payment";
     if (risks.some(Boolean)) return "unapproved_write";
   }

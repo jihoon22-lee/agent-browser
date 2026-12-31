@@ -629,10 +629,25 @@ it('F6 snapshot waits briefly for a newly created blank loading tab to commit',a
     expect(settled).toMatchObject({loading:true,frames:[{text:{content:'fixture'}}]});
   }finally{h.disconnect();await work;vi.useRealTimers();}
 });
-it('F9 explains why an operation-created blank tab is preserved',async()=>{
-  const w=world(),h=createHandlers(w.api,memorySessionStore());w.tabs.get(1)!.url='about:blank';
-  await expect(h(request('browser.tabs.close'))).rejects.toMatchObject({code:'UNSUPPORTED_PAGE',message:expect.stringContaining('Blank tabs cannot be safely checked')});
-  expect(w.sent).toHaveLength(0);
+const closable=(w:ReturnType<typeof world>)=>{
+  let onRemoved:((id:number)=>void)|undefined;const closed:number[]=[];
+  w.api.onTabRemoved=fn=>{onRemoved=fn;return()=>{};};
+  w.api.tabsRemove=async id=>{closed.push(id);onRemoved?.(id);};
+  return closed;
+};
+it.each([['a blank tab it opened','about:blank',{}],["Chrome's own error page",'https://example.test/gone',{errorOccurred:true}]])('F9 closes %s, which nobody can have typed into',async(_,url,frame)=>{
+  const w=world(),closed=closable(w),h=createHandlers(w.api,memorySessionStore());
+  w.tabs.get(1)!.url=url;w.frames.set(1,[{frameId:0,documentId:'own',url,...frame}]);
+  w.api.inject=async()=>{throw Error('Cannot access contents of the page');};
+  await expect(h(request('browser.tabs.close'))).resolves.toEqual({closed:true});
+  expect(closed).toEqual([1]);expect(w.sent).toHaveLength(0);
+});
+it('F9 checks a blank tab that a page wrote a form into',async()=>{
+  const w=world(),closed=closable(w),h=createHandlers(w.api,memorySessionStore());
+  w.tabs.get(1)!.url='about:blank';w.frames.set(1,[{frameId:0,documentId:'written',url:'about:blank'}]);
+  w.api.sendToFrame=async()=>({ok:false,error:{code:'ELEMENT_NOT_INTERACTABLE',message:'edited',retry:'never',details:{unsavedInput:true}}});
+  await expect(h(request('browser.tabs.close',{mayConfirm:true}))).rejects.toMatchObject({details:{confirm:{kind:'closeUnsaved',documents:['written']}}});
+  expect(closed).toEqual([]);
 });
 it('review R1 never reads the outgoing HTTP document while navigation is pending',async()=>{
   const w=world(),h=createHandlers(w.api,memorySessionStore());

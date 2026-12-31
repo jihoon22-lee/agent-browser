@@ -8,7 +8,7 @@ use super::{
 };
 use crate::mcp::tools;
 use crate::rpc::{ErrorCode, Retry, RpcError};
-use crate::server::{conn::ServerState, registry::CommandClass};
+use crate::server::{confirm, conn::ServerState, registry::CommandClass};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -358,16 +358,16 @@ pub(super) async fn run_batch_within(
     };
     match stop {
         Some("failed")
-            if last.tool == "browser_click"
-                && last.executed == Executed::No
+            if last.executed == Executed::No
                 && last
                     .error
                     .as_ref()
                     .is_some_and(|e| e.details["highRisk"].is_string())
-                && planned[completed - 1].1["mode"].as_str().unwrap_or("click") == "click" =>
+                && confirm::confirmable_call(&last.tool, &planned[completed - 1].1) =>
         {
             data["note"] = json!(format!(
-                "Confirmation required at step {completed}. This click did not run.{rest} Never repeat the batch or earlier steps. Use browser_click for this step alone to request confirmation."
+                "Confirmation required at step {completed}. It did not run.{rest} Never repeat the batch or earlier steps. Call {} for this step alone to request confirmation.",
+                last.tool
             ));
         }
         Some("dialogPending") if completed < total => {

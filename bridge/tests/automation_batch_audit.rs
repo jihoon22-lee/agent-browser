@@ -111,21 +111,18 @@ fn replay_planner_pauses_before_unapproved_write_when_unattended() {
     };
 
     // Missing required variable fails before any browser command.
-    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0).is_err());
 
     let mut vars = BTreeMap::new();
     vars.insert("메모".into(), "테스트".into());
 
-    // Unattended run prepares fill step and pauses right before payment click.
-    let planned = plan_replay_segment(&pb, &vars, 0, true, false).unwrap();
-    assert_eq!(planned.batch_steps.len(), 1);
-    assert_eq!(planned.blocked_at.as_ref().unwrap().0, 1);
-    assert_eq!(planned.blocked_at.as_ref().unwrap().1, "payment");
+    // Every step is prepared. Where the run waits for the user is decided at each control.
+    let planned = plan_replay_segment(&pb, &vars, 0).unwrap();
+    assert_eq!(planned.batch_steps.len(), 2);
 
-    // Resuming with allow_write_once executes the paused step cleanly.
-    let resumed = plan_replay_segment(&pb, &vars, 1, true, true).unwrap();
+    // A resumed run needs only what the remaining steps use.
+    let resumed = plan_replay_segment(&pb, &BTreeMap::new(), 1).unwrap();
     assert_eq!(resumed.batch_steps.len(), 1);
-    assert!(resumed.blocked_at.is_none());
 }
 
 #[test]

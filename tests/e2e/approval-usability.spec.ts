@@ -13,7 +13,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await world?.stop(); });
 test.beforeEach(() => { test.setTimeout(90_000 + 12_000 * samples); });
 const admin = (method: string, params: Record<string,unknown> = {}) => world.admin(method, params);
-const toggle = (enabled: boolean) => world.adminPage.getByRole("checkbox", { name: "제출·삭제 클릭 전 확인 요청" }).setChecked(enabled);
+const toggle = (enabled: boolean) => world.adminPage.getByRole("radiogroup", { name: "누르기 전에 물어보기" }).getByRole("radio", { name: enabled ? "제출·삭제도" : "결제·송금·주문 확정만" }).check();
 const click = (find: string) => ({tool:"click", find});
 const hits = (p: Page) => p.evaluate(() => (window as any).clicked as string[]);
 const resume = (id: string) => admin("handoff.resume", {id});
@@ -219,8 +219,9 @@ test("A141 emptying a previously edited rich text field still protects the tab",
   try {
     await page.locator("[contenteditable]").fill("초안");
     await page.locator("[contenteditable]").fill("");
-    const close=await world.mcp.call("browser_tabs",{action:"close",operationId});
-    expect(close.ok).toBe(false);
+    const closing=world.mcp.call("browser_tabs",{action:"close",operationId});
+    await world.answer(false);
+    expect((await closing).ok).toBe(false);
     expect(page.isClosed()).toBe(false);
   } finally {
     await world.mcp.call("browser_tabs",{action:"release",operationId});

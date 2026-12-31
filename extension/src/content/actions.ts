@@ -1,5 +1,5 @@
 import { editorMayHaveDraft } from "./editor-state";
-import { reviewReplayTarget, checkReplayTarget, checkReplayPress } from "./replay-target";
+import { reviewReplayTarget, checkReplayTarget, checkPress, confirmFirst } from "./replay-target";
 import { controlRisk, labelRisk } from "./action-risk";
 import { ariaChecked, ariaChoice, ariaLabel, ariaOptions, checkableRole, optionLabel, selectOption } from "./choices";
 import { highlight } from "./highlight";
@@ -731,26 +731,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       const modeNote = mode === "click" ? {} : { mode };
       const viaDebugger = p.trusted === true && (trustedFrame() || p.trustedFrames === true);
       const point = assertInteractable(el, true, viaDebugger) ?? clickPoint(el);
-      const replayApproved = checkReplayTarget(p, el);
-      const confirmed = p.userConfirmed as {kind?: unknown; ref?: unknown; risk?: unknown; url?: unknown; name?: unknown} | undefined;
-      const risk = mode === "click" || mode === "double" ? controlRisk(el) : null;
-      if (risk === "payment" && mode === "double")
-        throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "Use one confirmed click for a payment.", "never", {executed:false});
-      const needsConfirmation = risk === "payment" || p.confirmHighRisk === true;
-      if ((needsConfirmation && !replayApproved) || confirmed?.kind === "highRiskClick") {
-        const name = risk ? accessibleName(el) : "";
-        if (confirmed?.kind === "highRiskClick") {
-          // A client may accept much later. Revalidate even if the setting has since changed.
-          if (mode !== "click" || !risk || confirmed.risk !== risk || confirmed.ref !== p.ref
-            || confirmed.url !== location.href || confirmed.name !== name || !needsConfirmation)
-            throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", "The confirmed target or page changed. Inspect it again.", "never", { executed: false });
-        } else if (risk) {
-          const details: Record<string, unknown> = { highRisk: risk, executed: false };
-          if (mode === "click" && p.mayConfirm === true)
-            details.confirm = {kind: "highRiskClick", risk, name, ref: String(p.ref), url: location.href};
-          throw new ProtocolError("ELEMENT_NOT_INTERACTABLE", `High-risk ${risk} click requires user confirmation before proceeding.`, "never", details);
-        }
-      }
+      if (!checkReplayTarget(p, el)) confirmFirst(p, el);
       const unmark = highlight(el);
       const quietBefore = quietState(el);
       const changes = observeChanges(p.waitFor ? 0 : 500, signal, viaDebugger, mode === "click");
@@ -1036,7 +1017,7 @@ async function executeAction(method: string, p: P, signal: AbortSignal): Promise
       // A key on another element acts on what the typed field holds: its owed change goes first. A page
       // that is not focused gets no blur when this press moves focus.
       if (p.ref) commitTypedUnless(resolveRef(String(p.ref)));
-      checkReplayPress(p);
+      checkPress(p);
       if (p.trusted === true && (trustedFrame() || p.trustedFrames === true)) {
         // The same checks as a DOM key press run first: a real key must not reach another element.
         preparePress(p, assertInteractable);

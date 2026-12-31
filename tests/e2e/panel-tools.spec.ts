@@ -346,23 +346,25 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
   } finally { await page.close(); }
 });
 
-test("T08 the side panel and options share the opt-in high-risk click setting", async () => {
-  await world.adminPage.evaluate(() => (globalThis as any).chrome.storage.local.remove("confirmHighRisk"));
-  await openPanel("v2", 320);
-  await openTools("고위험 액션 사전 확인");
-  const toggle = panel.getByRole("checkbox", {name:"제출·삭제 클릭 전 확인 요청"});
-  await expect(toggle).not.toBeChecked();
-  await toggle.check();
-  await expect.poll(() => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("confirmHighRisk")).confirmHighRisk)).toBe(true);
+test("T08 the options say what is asked before a click, and keep the choice of an earlier version", async () => {
+  const storage = (values: Record<string, unknown> | null) => world.adminPage.evaluate(async values => {
+    const local = (globalThis as any).chrome.storage.local;
+    if (values) await local.set(values); else await local.remove(["confirmClicks", "confirmHighRisk"]);
+    return local.get(["confirmClicks", "confirmHighRisk"]);
+  }, values);
+  await storage(null);
   const options = await world.context.newPage();
   try {
+    await options.setViewportSize({ width: 400, height: 700 });
     await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
-    const mirror = options.getByRole("checkbox", {name:"제출·삭제 클릭 전 확인 요청"});
-    await expect(mirror).toBeChecked();
-    await mirror.uncheck();
-  } finally { await options.close(); }
-  await expect(toggle).not.toBeChecked();
-  expect(await fit(320,".risk-confirmation, .risk-confirmation label")).toEqual({overflow:0,bad:[]});
+    const choice = (name: string) => options.getByRole("radiogroup", { name: "누르기 전에 물어보기" }).getByRole("radio", { name });
+    await expect(choice("결제·송금·주문 확정만")).toBeChecked();
+    await storage({ confirmHighRisk: true });
+    await expect(choice("제출·삭제도")).toBeChecked();
+    await choice("묻지 않음").check();
+    await expect.poll(async () => (await storage({})).confirmClicks).toBe("none");
+    await expect(choice("제출·삭제도")).not.toBeChecked();
+  } finally { await options.close(); await storage(null); }
 });
 
 test("T09 table downloads keep both tab IDs and headers while local diagnostics omit the data", async () => {

@@ -315,6 +315,14 @@ export class World {
     await page.waitForLoadState("load");
     return page;
   }
+  /** Answers the question that opens in a window of its own when no side panel shows it. */
+  async answer(allow: boolean) {
+    const window = () => this.context.pages().find(page => page.url().includes("/src/ask/"));
+    await expect.poll(() => !!window()).toBe(true);
+    // The window closes on the answer, so the click may never settle.
+    await window()!.getByRole("button", { name: allow ? "진행 허용" : "거부" }).click().catch(() => {});
+    await expect.poll(() => !!window()).toBe(false);
+  }
   async tabId(page: Page) {
     const tab = await this.adminPage.evaluate(async (url) => (await chrome.tabs.query({})).find((tab: any) => tab.url === url), page.url());
     if (!tab?.id) throw new Error(`No Chrome tab for ${page.url()}`);

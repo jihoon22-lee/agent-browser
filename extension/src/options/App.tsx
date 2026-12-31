@@ -15,7 +15,7 @@ import { AdvancedSetting } from "./AdvancedSetting";
 import { WebMcpSetting } from "./WebMcpSetting";
 import { CodeModeSetting } from "./CodeModeSetting";
 import { TrustedInputSetting } from "./TrustedInputSetting";
-import { ConfirmHighRiskSetting } from "./ConfirmHighRiskSetting";
+import { ConfirmClicksSetting } from "./ConfirmClicksSetting";
 import { ConcurrentSetting } from "./ConcurrentSetting";
 import { TabGroupsPermission } from "./TabGroupsPermission";
 import { NotificationsPermission } from "./NotificationsPermission";
@@ -155,7 +155,7 @@ export function App() {
     <BookmarksPermission />
     <ConcurrentSetting />
     <TrustedInputSetting />
-    <ConfirmHighRiskSetting />
+    <ConfirmClicksSetting />
     <AdvancedSetting />
     <WebMcpSetting />
     <CodeModeSetting connected={connected} />

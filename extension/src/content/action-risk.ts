@@ -2,27 +2,90 @@ import words from "../../../protocol/action-risk.json";
 import { accessibleName, roleOf } from "./dom";
 
 export type ActionRisk = "delete" | "payment" | "submit";
-const normalize = (s: string) => s.toLowerCase().trim().replace(/\s+/g, " ");
-const compact = (s: string) => s.replaceAll(" ", "");
-const navigation = new Set(words.navigation.map(s => compact(normalize(s))));
+const KINDS = ["delete", "payment", "submit"] as const;
 const safeSubmit = /^(?:search|find|filter|sort|next|prev(?:ious)?|back|cancel|close|ok|검색|조회|필터|정렬|다음|이전|취소|닫기)$/i;
+const LETTER = "[\\p{Alphabetic}\\p{N}]";
+const isLetter = new RegExp(LETTER, "u");
+const letter = (text: string, at: number) => isLetter.test(text[at] ?? "");
+const compact = (text: string) => text.replaceAll(" ", "");
+/** English terms are whole words. Korean ones may be joined ("자동이체"), with or without their own space. */
+const anyOf = (terms: string[]) => new RegExp(terms.map(term =>
+  /^[a-z]/.test(term) ? `(?<!${LETTER})${term}(?!${LETTER})` : term.replaceAll(" ", " ?")).join("|"), "u");
+const RISKS = KINDS.map(kind => [kind, anyOf(words[kind])] as const);
+const ACTING = anyOf(words.acting);
+const navigation = new Set(words.navigation.map(compact));
 
-function isNavigation(text: string): boolean {
-  // Match the entire label. "결제 내역 삭제" must never inherit "결제 내역".
-  return navigation.has(compact(text).replace(/(?:조회|보기)$/, "")) || navigation.has(compact(text));
+/** Words separated by one space. A name typed with gaps between its syllables ("결 제") is one word. */
+function normalize(label: string): string {
+  let out = "", spaced = false;
+  for (const word of label.toLowerCase().split(new RegExp(`(?:(?!${LETTER}).)+`, "su"))) {
+    if (!word) continue;
+    const syllable = /^[가-힣]$/.test(word);
+    out += (out && !(syllable && spaced) ? " " : "") + word;
+    spaced = syllable;
+  }
+  return out;
 }
 
-/** Keep in sync with playbook::label_risk. English terms require whole words. */
-export function labelRisk(label: string): ActionRisk | null {
-  const text = normalize(label);
-  if (!text || isNavigation(text)) return null;
-  const english = " " + text.replace(/[^a-z0-9]+/g, " ") + " ";
-  const korean = compact(text);
-  for (const risk of ["delete","payment","submit"] as const) {
-    if (words[risk].some(term => /[a-z]/.test(term)
-      ? english.includes(" " + term + " ") : korean.includes(compact(term)))) return risk;
+/** The end of the longest of `terms` that starts at `at`, or -1. */
+function longest(text: string, terms: string[], at: number): number {
+  let best = -1;
+  next: for (const term of terms) {
+    let end = at;
+    if (/^[a-z]/.test(term)) {
+      end += term.length;
+      if (!text.startsWith(term, at) || letter(text, at - 1) || letter(text, end)) continue;
+    } else for (const char of term) {
+      if (char === " ") { if (text[end] === " ") end++; }
+      else if (text[end++] !== char) continue next;
+    }
+    best = Math.max(best, end);
   }
-  return null;
+  return best;
+}
+
+/** "결제 수단", "구매 승인 내역", "주문자": an action's name that says what a menu, a list or a field is about. */
+function menuEnd(text: string, start: number): number {
+  const phrase = longest(text, words.phrases, start);
+  // "구매 요청" opens a list; "구매 요청하기" sends the request.
+  let best = phrase > start && !/^ ?(?:하기|합니|하시|하세)/.test(text.slice(phrase)) ? phrase : -1;
+  let at = Math.max(best, longest(text, words.nouns, start));
+  while (at > start) {
+    if (words.endings.includes(text[at] ?? "") && !letter(text, at + 1)) best = ++at;
+    const next = text[at] === " " ? at + 1 : at;
+    const lookup = longest(text, words.lookups, next);
+    if (lookup > next) best = at = lookup;
+    else at = Math.max(longest(text, words.nouns, next), longest(text, words.between, next));
+  }
+  return best;
+}
+
+/** Reads a control's name. Keep in sync with action_label.rs: tests/fixtures/approval-cases.json covers both. */
+function readLabel(label: string): { risk: ActionRisk | null; menu: boolean } {
+  const text = normalize(label), name = compact(text);
+  if (navigation.has(name) || navigation.has(name.replace(/(?:조회|보기)$/, ""))) return { risk: null, menu: true };
+  if (!RISKS.some(([, terms]) => terms.test(text))) return { risk: null, menu: false };
+  let rest = "";
+  for (let at = 0; at < text.length;) {
+    const end = menuEnd(text, at);
+    rest += end > at ? "|" : text[at];
+    at = Math.max(end, at + 1);
+  }
+  const risk = RISKS.find(([, terms]) => terms.test(rest))?.[0] ?? null;
+  return { risk, menu: !risk && !isLetter.test(rest.replace(/보기|조회|열기|이동|으로|view|open|show|my/g, "")) };
+}
+export const labelRisk = (label: string): ActionRisk | null => readLabel(label).risk;
+/** On a link that only opens a page, "결제" or "조회/이체" names that page. "결제하기" and "삭제" still act. */
+export function linkLabelRisk(label: string): ActionRisk | null {
+  const risk = labelRisk(label);
+  return risk === "delete" || ACTING.test(normalize(label)) ? risk : null;
+}
+
+/** A link the browser simply follows. One that runs script is a button in disguise. */
+function opensPage(el: Element): el is HTMLAnchorElement {
+  if (!(el instanceof HTMLAnchorElement) || !/^(?!\s*#)\s*\S/.test(el.getAttribute("href") ?? "")) return false;
+  return /^https?:$/.test(el.protocol) && roleOf(el) !== "button"
+    && !["onclick", "download", "data-method", "data-confirm", "data-action"].some(name => el.hasAttribute(name));
 }
 
 function destinationRisk(url: string | null, writes: boolean, navigationLabel: boolean): ActionRisk | null {
@@ -43,27 +106,31 @@ export function implicitFormRisk(form: HTMLFormElement): ActionRisk | null {
   return destinationRisk(form.getAttribute("action"), form.method === "post", false);
 }
 
-/** Never treat a field as a submit button just because of its label. */
+const FIELDS = ["textbox", "searchbox", "checkbox", "radio", "switch", "combobox"];
+/** Whether the element says itself what it is: a button or link, or a field (never pressed for its label). */
+export function isControl(el: Element): boolean {
+  return el instanceof HTMLInputElement || el instanceof HTMLButtonElement || el instanceof HTMLAnchorElement
+    || ["button", "link", "menuitem", ...FIELDS].includes(roleOf(el));
+}
+
 export function controlRisk(el: Element): ActionRisk | null {
   const input = el instanceof HTMLInputElement;
-  if (input && !["submit", "button", "image"].includes(el.type)) return null;
-  const role = roleOf(el);
-  if (["textbox","searchbox","checkbox","radio","switch","combobox"].includes(role)) return null;
   const button = el instanceof HTMLButtonElement;
   const link = el instanceof HTMLAnchorElement;
-  if (!(button || link || input || ["button","link","menuitem"].includes(role))) return null;
-  const label = normalize(accessibleName(el) || el.getAttribute("value") || el.textContent || "");
+  if (!isControl(el) || (input && !["submit", "button", "image"].includes(el.type)) || FIELDS.includes(roleOf(el))) return null;
+  const label = accessibleName(el) || el.getAttribute("value") || el.textContent || "";
+  const plain = opensPage(el);
+  const { menu } = readLabel(label);
   const submits = (input && ["submit","image"].includes(el.type)) || (button && el.type === "submit" && !!el.form);
   const form = (input || button) && submits ? el.form : null;
   const writes = submits && (el.getAttribute("formmethod") ?? form?.method ?? "get").toLowerCase() === "post";
   const destination = destinationRisk(link ? el.getAttribute("href")
-    : el.getAttribute("formaction") ?? form?.getAttribute("action") ?? null, writes, isNavigation(label));
-  const risk = labelRisk(label);
+    : el.getAttribute("formaction") ?? form?.getAttribute("action") ?? null, writes, menu || (plain && !linkLabelRisk(label)));
+  const risk = plain ? linkLabelRisk(label) : labelRisk(label);
   if (risk === "payment" || destination === "payment") return "payment";
   if (el.getAttribute("data-destructive") === "true" || el.getAttribute("data-danger") === "true"
     || destination === "delete") return "delete";
   if (risk || destination) return risk ?? destination;
-  if (!submits || safeSubmit.test(label)) return null;
-  if (isNavigation(label) && !writes) return null;
+  if (!submits || menu || safeSubmit.test(label.trim())) return null;
   return form?.querySelector('input[type="search"],[role="searchbox"]') ? null : "submit";
 }

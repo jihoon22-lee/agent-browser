@@ -53,7 +53,6 @@ import { formatErrorLogContext, formatFailedRequestsContext, type DebugSummary }
 import type { SelfHealContext } from "./automation-types";
 import type { SelfHealPatchProposal } from "./self-heal-patch";
 
-const LazyConfirmHighRiskSetting = lazy(() => import("../options/ConfirmHighRiskSetting").then(m => ({ default: m.ConfirmHighRiskSetting })));
 const LazyActivityPanel = lazy(() => import("./ActivityPanel").then(m => ({ default: m.ActivityPanel })));
 const LazyMcpServers = lazy(() => import("./McpServers").then(m => ({ default: m.McpServers })));
 const LazyAutomationPanel = lazy(() => import("./AutomationPanel").then(m => ({ default: m.AutomationPanel })));
@@ -1574,7 +1573,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setDrawer(null); } }}>
         <div className="drawer-heading"><h2>{drawerTitle}</h2><button ref={drawerClose} className="quiet" onClick={() => setDrawer(null)}>대화로 돌아가기</button></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}><Suspense fallback={null}>{wb.sessionId && <LazyActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<LazyPageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /><LazyConfirmHighRiskSetting panel /></Suspense>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}><Suspense fallback={null}>{wb.sessionId && <LazyActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<LazyPageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /></Suspense>{a2uiPanel}{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div className="theme-panel" hidden={drawer !== "theme"}><ThemeDrawerPanel theme={theme} onChooseTheme={chooseTheme} /></div>
         <div hidden={drawer !== "compatibility"}>{compat ? <CompatibilityReportView report={compat} showTimeline /> : <p className="muted">실행 환경에 연결되면 하네스 호환성과 지원 기능 목록을 표시합니다.</p>}</div>
       </aside>

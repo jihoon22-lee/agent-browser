@@ -1,0 +1,120 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { questions, type Question } from "../src/background/questions";
+
+const ask = (id: string, params: Record<string, unknown> = {}) => ({
+  v: 1 as const, type: "req" as const, id, method: "browser.confirm",
+  params: { operationId: "op", tabId: 11, key: "pay", message: "이 클릭을 한 번 허용할까요?", waitMs: 40_000, ...params },
+});
+
+describe("questions for clients that cannot ask their own user", () => {
+  let shown: Question[], visible: boolean, box: ReturnType<typeof questions>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    shown = []; visible = true;
+    box = questions(async list => { shown = list; return visible; });
+  });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  it("waits for the answer and forgets the question", async () => {
+    const answer = box.ask(ask("a"));
+    await settle();
+    expect(shown).toEqual([{ id: expect.any(String), message: "이 클릭을 한 번 허용할까요?", waiting: true }]);
+    box.answer(shown[0]!.id, true);
+    expect(await answer).toEqual({ answer: "accepted" });
+    expect(shown).toEqual([]);
+    const next = box.ask(ask("b"));
+    await settle();
+    box.answer(shown[0]!.id, false);
+    expect(await next).toEqual({ answer: "declined" });
+    expect(box.list()).toEqual([]);
+  });
+
+  it("keeps a question open past the wait and gives a late yes to the repeated call, once", async () => {
+    const first = box.ask(ask("a"));
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await first).toEqual({ answer: "open" });
+    expect(shown).toMatchObject([{ waiting: false }]);
+    box.answer(shown[0]!.id, true);
+    expect(shown).toEqual([]);
+    expect(await box.ask(ask("b"))).toEqual({ answer: "accepted" });
+    const again = box.ask(ask("c"));
+    await settle();
+    expect(shown).toMatchObject([{ waiting: true }]);
+    box.answer(shown[0]!.id, false);
+    expect(await again).toEqual({ answer: "declined" });
+  });
+
+  it("joins a repeated call to the open question instead of asking twice", async () => {
+    const first = box.ask(ask("a", { waitMs: 1_000 }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await first).toEqual({ answer: "open" });
+    const second = box.ask(ask("b"));
+    await settle();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.waiting).toBe(true);
+    box.answer(shown[0]!.id, true);
+    expect(await second).toEqual({ answer: "accepted" });
+  });
+
+  it("lets one yes run one call only", async () => {
+    const first = box.ask(ask("a")), second = box.ask(ask("b"));
+    await settle();
+    box.answer(shown[0]!.id, true);
+    expect(await first).toEqual({ answer: "accepted" });
+    expect(await second).toEqual({});
+  });
+
+  it("drops an answer nobody used within ten minutes, and a question nobody answered", async () => {
+    const first = box.ask(ask("a", { waitMs: 1_000 }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await first;
+    box.answer(shown[0]!.id, true);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const late = box.ask(ask("b", { waitMs: 1_000 }));
+    await settle();
+    expect(shown).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await late).toEqual({ answer: "open" });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(shown).toEqual([]);
+  });
+
+  it("says so when there is nowhere to show the question", async () => {
+    visible = false;
+    expect(await box.ask(ask("a"))).toEqual({});
+    expect(box.list()).toEqual([]);
+  });
+
+  it("ends the question with its operation, and only the wait with its call", async () => {
+    const stopped = box.ask(ask("a"));
+    stopped.catch(() => {});
+    await settle();
+    box.cancel({ requestId: "a" });
+    await expect(stopped).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(shown).toMatchObject([{ waiting: false }]);
+    const other = box.ask(ask("b", { operationId: "other", key: "close" }));
+    await settle();
+    expect(shown).toHaveLength(2);
+    box.cancel({ operationId: "op" });
+    expect(shown).toMatchObject([{ waiting: true }]);
+    box.keepOnly(["op"]);
+    await expect(other).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(shown).toEqual([]);
+  });
+
+  it("keeps the question through a lost connection", async () => {
+    const lost = box.ask(ask("a"));
+    await settle();
+    box.disconnect();
+    await expect(lost).rejects.toMatchObject({ code: "CANCELLED" });
+    box.answer(shown[0]!.id, true);
+    expect(await box.ask(ask("b"))).toEqual({ answer: "accepted" });
+  });
+
+  it("asks separately for another button, tab or operation", async () => {
+    for (const [id, params] of [["a", {}], ["b", { key: "delete" }], ["c", { tabId: 12 }], ["d", { operationId: "op-2" }]] as const) void box.ask(ask(id, params)).catch(() => {});
+    await settle();
+    expect(shown).toHaveLength(4);
+  });
+});

@@ -1,26 +1,63 @@
 {
   "navigation": [
-    "게시판", "게시판 목록", "게시글", "게시글 보기", "게시글 목록", "게시물 보기", "삭제된 항목", "삭제 내역",
-    "승인 내역", "승인 이력", "승인 목록", "결제 내역", "결제 이력", "결제 목록", "결제 상세", "결제 정보",
-    "주문 내역", "주문 이력", "주문 목록", "주문 상세", "주문 정보", "주문 조회", "주문 상태",
-    "구매 이력", "구매 내역", "구매 목록", "구매 상세", "송금 내역", "이체 내역", "거래 상세",
-    "영수증", "영수증 열기", "다음 페이지", "이전 페이지",
-    "payment history", "payment details", "order history", "order details", "purchase history",
-    "purchase details", "transfer history", "deleted items", "approval history", "view post", "post list"
+    "게시판", "게시판 목록", "게시글", "게시글 보기", "게시글 목록", "게시물 보기", "삭제된 항목", "삭제 내역", "승인 내역", "승인 이력", "승인 목록", "결제 내역",
+    "결제 이력", "결제 목록", "결제 상세", "결제 정보", "주문 내역", "주문 이력", "주문 목록", "주문 상세", "주문 정보", "주문 조회", "주문 상태", "구매 이력",
+    "구매 내역", "구매 목록", "구매 상세", "송금 내역", "이체 내역", "거래 상세", "영수증", "영수증 열기", "다음 페이지", "이전 페이지", "payment history",
+    "payment details", "order history", "order details", "purchase history", "purchase details", "transfer history",
+    "deleted items", "approval history", "view post", "post list"
+  ],
+  "phrases": [
+    "게시판", "게시글", "게시물", "구매 요청", "구매 의뢰", "구매 품의", "구매 신청", "폐기물", "초기 화면", "필터 초기화", "필터 전체 초기화", "필터 모두 초기화",
+    "필터 조건 초기화", "필터 비우기", "필터 삭제", "필터 제거", "필터 전체 삭제", "검색 초기화", "검색 조건 초기화", "검색 조건 비우기", "검색 조건 삭제", "검색어 초기화",
+    "검색어 비우기", "검색어 삭제", "조회 조건 초기화", "조건 초기화", "정렬 초기화", "기간 초기화", "날짜 초기화", "선택 초기화", "입력 초기화", "입력값 초기화", "이체험",
+    "이체크", "이체육", "주문화", "휴게시", "해지원", "해지역", "실제거래", "해결제안", "송금액", "송금지", "승인원", "구매칭", "제출력", "제출고",
+    "purchase order", "purchase orders", "purchase request", "purchase requests", "purchase requisition",
+    "purchase requisitions", "pay slip", "pay stub", "pay period", "pay statement", "new post", "edit post",
+    "view posts", "blog post", "post code", "post office", "post title", "post settings", "post status",
+    "view commit", "commit history", "commit log", "commit message", "publish date", "wire instructions",
+    "file transfer", "data transfer", "drag and drop", "drag drop", "drop down", "drop files", "drop a file",
+    "drop your files", "drop zone", "drop off", "clear all filters", "remove filter", "remove filters",
+    "remove all filters"
+  ],
+  "nouns": [
+    "결제", "송금", "이체", "구매", "주문", "승인", "발송", "전송", "제출", "게시", "확정", "신청", "등록", "삭제", "제거", "탈퇴", "해지", "폐기", "초기화",
+    "payment", "payments", "order", "orders", "purchase", "purchases", "transfer", "transfers", "checkout", "approval"
+  ],
+  "between": [
+    "요청", "취소", "완료", "대기", "예정", "예약", "진행", "처리", "확인", "실패", "반려", "가능", "자동", "배송", "전체", "최근", "된", "한", "할",
+    "의", "및", "와", "과", "request", "requests", "and"
+  ],
+  "lookups": [
+    "내역", "이력", "기록", "목록", "리스트", "현황", "상세", "정보", "상태", "관리", "안내", "수단", "방법", "방식", "조건", "설정", "통계", "분석", "실적",
+    "추이", "계획", "대기", "예정", "보기", "조회", "검색", "문서", "서류", "자료", "파일", "양식", "서식", "템플릿", "번호", "금액", "총액", "합계", "한도",
+    "수수료", "단가", "수량", "건수", "부서", "담당", "고객", "업체", "거래처", "권한", "라인", "절차", "단계", "순서", "업무", "시스템", "서비스", "센터",
+    "포털", "페이지", "화면", "메뉴", "영수증", "전표", "명세", "계산서", "견적", "계약", "보고서", "리포트", "대시보드", "알림", "문의", "후기", "리뷰",
+    "가이드", "도움말", "약관", "정책", "규정", "기준", "유형", "종류", "구분", "항목", "옵션", "코드", "이름", "제목", "내용", "사유", "의견", "메모",
+    "댓글", "메시지", "메일", "결과", "여부", "필요", "일자", "일시", "일정", "날짜", "기간", "시간", "기한", "주기", "계좌", "카드", "쿠폰", "혜택", "상품",
+    "제품", "품목", "물품", "자재", "제작", "history", "detail", "details", "status", "method", "methods", "management",
+    "settings", "list", "lists", "info", "information", "option", "options", "number", "date", "amount", "summary",
+    "report", "reports", "record", "records", "log", "logs", "overview", "guide", "policy", "terms", "help", "type",
+    "types", "instructions", "tracking", "schedule"
+  ],
+  "endings": [
+    "일", "자", "처", "함", "서", "인", "건", "액", "율", "률", "량", "수", "순", "별", "형", "용", "중", "증", "창", "란", "본", "분", "품",
+    "비", "료", "물"
+  ],
+  "acting": [
+    "하기", "합니다", "하세요", "할게요", "완료", "확정", "실행", "지금", "바로", "pay", "buy", "place", "complete", "confirm", "submit",
+    "send", "approve", "authorize", "finalize", "now"
   ],
   "payment": [
-    "결제", "송금", "이체", "구매", "주문 확정", "주문하기", "주문 완료",
-    "pay", "checkout", "check out", "purchase", "buy", "place order", "complete order", "confirm order",
-    "confirm payment", "wire transfer", "transfer money", "send money"
+    "결제", "송금", "이체", "구매", "주문 확정", "주문하기", "주문 완료", "pay", "checkout", "check out", "purchase", "buy",
+    "place order", "complete order", "confirm order", "confirm payment", "wire transfer", "transfer money",
+    "send money"
   ],
   "delete": [
-    "삭제", "제거", "탈퇴", "해지", "폐기", "초기화", "비우기", "구독 취소", "주문 취소",
-    "delete", "remove", "destroy", "erase", "purge", "deactivate", "terminate", "revoke",
-    "unsubscribe", "close account", "clear all", "wipe", "drop"
+    "삭제", "제거", "탈퇴", "해지", "폐기", "초기화", "비우기", "구독 취소", "주문 취소", "delete", "remove", "destroy", "erase", "purge",
+    "deactivate", "terminate", "revoke", "unsubscribe", "close account", "clear all", "wipe", "drop"
   ],
   "submit": [
-    "제출", "승인", "발송", "전송", "확정", "게시", "주문", "등록 완료", "신청 완료",
-    "submit", "approve", "send", "confirm", "publish", "post", "transfer", "wire", "authorize",
-    "commit", "finalize", "apply now"
+    "제출", "승인", "발송", "전송", "확정", "게시", "주문", "등록 완료", "신청 완료", "submit", "approve", "send", "confirm", "publish",
+    "post", "transfer", "wire", "authorize", "commit", "finalize", "apply now"
   ]
 }
