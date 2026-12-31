@@ -479,15 +479,46 @@ fn wants_login(signal: &Blocker) -> bool {
     signal.reason == HandoffReason::LoginRedirect
 }
 
-/// Whether a password may go to this page. It is where the run went by itself, or one of the
-/// playbook's own sites; in a tab it was only given, another site's form can look just the same.
-fn own_page(pb: &Playbook, went: bool, url: &str) -> bool {
-    let mut sites = [&pb.start_url]
-        .into_iter()
-        .chain(&pb.url_patterns)
-        .filter(|own| !own.trim().is_empty())
-        .peekable();
-    went || sites.peek().is_none() || sites.any(|own| same_site(own, url))
+/// How a run came to one of its tabs.
+enum Came {
+    /// It opened the tab, or went to an address in it.
+    Went,
+    /// The caller named the tab.
+    Given,
+    /// A page of its own at this address opened the tab.
+    From(String),
+}
+
+/// The pages a password may go to. In a tab that the run was only given, or that a page opened, the form of
+/// another site can look just the same.
+struct OwnPages<'a> {
+    playbook: &'a Playbook,
+    tabs: BTreeMap<i64, Came>,
+}
+
+impl OwnPages<'_> {
+    fn has(&self, tab: Option<i64>, url: &str) -> bool {
+        let sites = [&self.playbook.start_url]
+            .into_iter()
+            .chain(&self.playbook.url_patterns)
+            .filter(|site| !site.trim().is_empty());
+        let on = |site: &String| same_site(site, url);
+        match tab.and_then(|tab| self.tabs.get(&tab)) {
+            Some(Came::Went) => true,
+            Some(Came::Given) => sites.clone().next().is_none() || sites.into_iter().any(on),
+            Some(Came::From(page)) => sites.chain([page]).any(on),
+            None => sites.into_iter().any(on),
+        }
+    }
+    fn went(&self, tab: Option<i64>) -> bool {
+        matches!(tab.and_then(|tab| self.tabs.get(&tab)), Some(Came::Went))
+    }
+    /// The run goes on in `now` after a step on `page`.
+    fn follow(&mut self, before: Option<i64>, page: Option<String>, now: i64) {
+        if let Some(page) = page.filter(|page| before != Some(now) && self.has(before, page)) {
+            self.tabs.entry(now).or_insert(Came::From(page));
+        }
+    }
 }
 
 fn foreign_login() -> Blocker {
@@ -900,11 +931,18 @@ async fn run_steps(
     if let Some(claim) = claim {
         claim.bind(&op_id)?;
     }
-    // The run is where its own steps took it, not in a tab it was merely given.
-    let mut went = created_new_tab
+    let went = created_new_tab
         || pb.steps[..completed]
             .iter()
             .any(|s| s.tool == "navigate" && !s.optional);
+    let mut own = OwnPages {
+        playbook: &pb,
+        tabs: home
+            .or_else(|| Some(state.ops.check_active(&op_id).ok()?.current_tab))
+            .map(|tab| (tab, if went { Came::Went } else { Came::Given }))
+            .into_iter()
+            .collect(),
+    };
     let mut approval_target = None;
     let mut remaining = planned.batch_steps.as_slice();
     let mut runtime_vars = planned.resolved_vars.clone();
@@ -988,7 +1026,7 @@ async fn run_steps(
                     stopped = Some(signal);
                     break;
                 }
-                Login::Ahead { url } if !own_page(&pb, went, &url) => {
+                Login::Ahead { url } if !own.has(tab_id, &url) => {
                     stopped = Some(foreign_login());
                     break;
                 }
@@ -1005,9 +1043,10 @@ async fn run_steps(
             }
         }
         let mut other_login = None;
-        let mut screen_id = None;
+        let (mut screen_id, mut page) = (None, None);
         // A login can ask for the password on a page of its own.
-        let types_password = !went && form.is_some_and(|f| f.login && *index == f.password);
+        let types_password =
+            !own.went(tab_id) && form.is_some_and(|f| f.login && *index == f.password);
         if (first || reads == 0) && (req.unattended || input || resume.is_some() || types_password)
         {
             let screen = match settled_screen(state, Some(&op_id), tab_id, &pb.start_url).await {
@@ -1037,7 +1076,7 @@ async fn run_steps(
             }
             screen_id = Some(screen.document_id);
             last_screen.clone_from(&screen_id);
-            if types_password && !own_page(&pb, went, &screen.url) {
+            if types_password && !own.has(tab_id, &screen.url) {
                 stopped = Some(foreign_login());
                 break;
             }
@@ -1047,7 +1086,7 @@ async fn run_steps(
                 .blocker
                 .filter(|s| s.reason != HandoffReason::Payment)
             {
-                if form.is_some() && wants_login(&signal) && own_page(&pb, went, &screen.url) {
+                if form.is_some() && wants_login(&signal) && own.has(tab_id, &screen.url) {
                     // These steps fill in a password themselves, unless this is not their form.
                     other_login = Some(signal);
                 } else if first && resume.is_some() {
@@ -1057,6 +1096,7 @@ async fn run_steps(
                     break;
                 }
             }
+            page = Some(screen.url);
         }
         let len = reads.clamp(1, BATCH_CHUNK);
         let chunk = &segment[..len];
@@ -1222,6 +1262,7 @@ async fn run_steps(
         if let Some(op) = state.ops.check_active(&op_id).ok()
             && !op.current_tab_closed
         {
+            own.follow(tab_id, page, op.current_tab);
             tab_id = Some(op.current_tab);
         }
         let step_results = batch_out.data["steps"]
@@ -1328,7 +1369,9 @@ async fn run_steps(
                 });
             }
             if ok {
-                went |= pb_step.tool == "navigate";
+                if let Some(tab) = tab_id.filter(|_| pb_step.tool == "navigate") {
+                    own.tabs.insert(tab, Came::Went);
+                }
                 if let Some(save_key) = pb_step.save_as.as_deref().filter(|s| !s.is_empty())
                     && let Some(data) = step_res
                         .and_then(|r| r.get("data"))
@@ -1524,8 +1567,7 @@ async fn run_steps(
             owner: req.owner.clone(),
             resuming: false,
         })?;
-        // On disk for the run that goes on. Everyone else gets it from the outcome.
-        pause.extracted.clear();
+        pause.hide_pages();
         audit_steps.push(AuditStep {
             index: completed + 1,
             at_ms: now_ms(),

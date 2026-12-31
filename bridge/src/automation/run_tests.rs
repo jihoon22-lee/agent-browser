@@ -769,10 +769,69 @@ async fn what_a_run_has_read_is_still_there_after_a_pause() {
         )
         .await;
     assert_eq!(out["status"], "paused_handoff", "{out}");
+    // Kept for the run alone: the question does not carry around what a page wrote.
+    let listed = world.call("handoff.list", json!({})).await;
+    for shown in [&out["handoff"], &listed["handoffs"][0]] {
+        assert!(!shown.to_string().contains("button 결제하기"), "{shown}");
+    }
     let id = out["handoff"]["id"].clone();
     let out = world.call("handoff.resume", json!({ "id": id })).await;
     assert_eq!(out["status"], "ok", "{out}");
     assert_eq!(world.did(), ["click 결제하기", "fill 메모 button 결제하기"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_does_not_go_to_another_site_in_a_window_that_a_page_opened() {
+    let own = &["click 로그인 창"][..];
+    let partner = &["navigate https://partner.test/", "click 로그인 창"][..];
+    for (first, window, typed) in [
+        (own, "https://id.app.test/", true),
+        (own, "https://other.test/", false),
+        // The playbook went to this site itself, and its window stays there.
+        (partner, "https://id.partner.test/", true),
+        (partner, "https://other.test/", false),
+    ] {
+        let world = World::new(move |web, tab, what| match what {
+            "load https://app.test/" | "load https://partner.test/" => {
+                web.show(tab, &["button 로그인 창", "button 조회"]);
+            }
+            "click 로그인 창" => {
+                let form = ["textbox 아이디", "textbox 비밀번호", "button 로그인"];
+                web.open(window, &form);
+            }
+            "click 로그인" => {
+                web.tabs.remove(&tab);
+            }
+            _ => {}
+        });
+        let login = [
+            "fill 아이디 kim",
+            "fill 비밀번호 {{비밀번호}}",
+            "click 로그인",
+            "click 조회",
+        ];
+        let secret = json!({"variables": [{"name": "비밀번호", "required": true}]});
+        world
+            .playbook("daily", &[first, &login].concat(), secret)
+            .await;
+        let given = json!({"unattended": true, "variables": {"비밀번호": "s3cret"}});
+        let out = world.run("daily", given).await;
+        let filled = world
+            .did()
+            .iter()
+            .filter(|did| did.starts_with("fill"))
+            .count();
+        if typed {
+            assert_eq!(
+                (&out["status"], filled),
+                (&json!("ok"), 2),
+                "{window} {out}"
+            );
+        } else {
+            assert_eq!(out["handoff"]["reason"], "login_redirect", "{window} {out}");
+            assert_eq!(filled, 0, "{window}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

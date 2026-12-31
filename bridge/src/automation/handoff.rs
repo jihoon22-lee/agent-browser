@@ -94,6 +94,12 @@ impl HandoffPause {
         self.resume_variables.clear();
         self.extracted.clear();
     }
+    /// What pages wrote stays on disk, for the run that goes on. The question goes around without it.
+    pub(super) fn hide_pages(&mut self) {
+        self.extracted.clear();
+        self.resume_variables
+            .retain(|name, _| !name.starts_with("steps."));
+    }
 }
 
 const MAX_HANDOFFS: usize = 60;

@@ -1073,8 +1073,7 @@ pub async fn handle_rpc(
 
         "handoff.list" => {
             let mut handoffs = mgr.list_handoffs()?;
-            // Page content the Bridge keeps for the run itself.
-            handoffs.iter_mut().for_each(|h| h.extracted.clear());
+            handoffs.iter_mut().for_each(HandoffPause::hide_pages);
             Ok(json!({ "handoffs": handoffs }))
         }
         "handoff.report" => {
