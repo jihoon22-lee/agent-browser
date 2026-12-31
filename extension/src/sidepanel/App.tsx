@@ -3,12 +3,13 @@ import type { ConnStatus } from "../background/bridge-connection";
 import { initialPanelState, reduceStatus } from "./status-store";
 import "./style.css";
 import { BrowserExtras, InterruptedInput, useAdvancedNotice } from "./BrowserExtras";
-import { Workbench, type WorkspaceView } from "./Workbench";
+import { Workbench, type ChatRequest, type WorkspaceView } from "./Workbench";
 import { ErrorNotice } from "./ErrorNotice";
 import { friendlyError } from "./error-text";
 import { outcomeLabel, recordText } from "./tool-names";
 import { SettingsIcon, StopIcon } from "./Icons";
 import { Questions, useQuestions } from "./Questions";
+import { useAttentionCount } from "./automation-events";
 
 const LazyAutomationHub = lazy(() => import("./AutomationHub").then(m => ({ default: m.AutomationHub })));
 
@@ -35,8 +36,7 @@ export function App() {
   const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [view, setView] = useState<WorkspaceView>("chat");
-  const [automationBadge, setAutomationBadge] = useState(0);
-  const [externalDraft, setExternalDraft] = useState<{ id: number; text: string; autoSend?: boolean } | null>(null);
+  const [chatRequest, setChatRequest] = useState<ChatRequest>();
   const refresh = useRef<() => Promise<void>>(async () => {});
   const mounted = useRef(false);
   // The header shows the connected environment, which only the workbench knows: it draws it here.
@@ -133,6 +133,11 @@ export function App() {
     finally { if (mounted.current) setSelecting(false); }
   };
   const connected = state.conn.state === "connected";
+  const attention = useAttentionCount(connected), waiting = attention.unread + attention.pending;
+  // The automation tab loads when it is first opened and keeps its place from then on.
+  const automationSeen = useRef(false);
+  automationSeen.current ||= view === "automation";
+  const toChat = (what: Omit<ChatRequest, "id">) => { setChatRequest({ ...what, id: Date.now() }); setView("chat"); };
   const selected = state.browsers.find((browser) => browser.clientId === clientId)?.selected;
   const advancedNotice = useAdvancedNotice(localOperation && op ? op.id : undefined, localOperation && !!op);
   const questions = useQuestions();
@@ -161,19 +166,16 @@ export function App() {
       const next = event.key === "Home" ? 0 : event.key === "End" ? views.length - 1 : (position + (event.key === "ArrowRight" ? 1 : views.length - 1)) % views.length;
       event.preventDefault(); setView(views[next]!); event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
     }}>
-      {([["chat", "대화"], ["automation", "자동화"], ["sessions", "세션"], ["browser", "브라우저"]] as const).map(([id, label]) => <button key={id} id={`tab-${id}`} role="tab" aria-controls={`view-${id}`} aria-selected={view === id} tabIndex={view === id ? 0 : -1} data-ops={id === "browser" && state.operations.length > 0 ? String(state.operations.length) : id === "automation" && automationBadge > 0 ? String(automationBadge) : undefined} onClick={() => setView(id)}>{label}</button>)}
+      {([["chat", "대화"], ["automation", "자동화"], ["sessions", "세션"], ["browser", "브라우저"]] as const).map(([id, label]) => <button key={id} id={`tab-${id}`} role="tab" aria-controls={`view-${id}`} aria-selected={view === id} tabIndex={view === id ? 0 : -1} data-ops={id === "browser" && state.operations.length > 0 ? String(state.operations.length) : id === "automation" && waiting > 0 ? String(waiting) : undefined} onClick={() => setView(id)}>{label}</button>)}
     </nav>
     <div className="app-content">
-    <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} externalDraft={externalDraft} identitySlot={identitySlot} />
-    <Suspense fallback={null}>
-      <LazyAutomationHub
-        connected={connected}
-        visible={view === "automation"}
-        onInboxBadgeChange={setAutomationBadge}
-        onSendPromptToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: true }); setView("chat"); }}
-        onDraftToChat={text => { setExternalDraft({ id: Date.now(), text, autoSend: false }); setView("chat"); }}
-      />
-    </Suspense>
+    <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} request={chatRequest} identitySlot={identitySlot} />
+    <div id="view-automation" className="view-scroll" role="tabpanel" aria-labelledby="tab-automation" hidden={view !== "automation"}>
+      {automationSeen.current && <Suspense fallback={null}>
+        <LazyAutomationHub connected={connected} visible={view === "automation"} unread={attention.unread}
+          onSendPromptToChat={text => toChat({ text, send: true })} onDraftToChat={text => toChat({ text })} onOpenSession={sessionId => toChat({ sessionId })} />
+      </Suspense>}
+    </div>
     <div id="view-browser" className="browser-view view-scroll" role="tabpanel" aria-labelledby="tab-browser" hidden={view !== "browser"}>
       <section aria-label="현재 작업">
         <h2>현재 작업</h2>

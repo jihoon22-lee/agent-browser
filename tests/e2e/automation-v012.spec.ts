@@ -23,7 +23,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
     await expect(panel.getByRole("tab", { name: label, exact: true })).toBeVisible();
   }
   await panel.getByRole("tab", { name: "자동화", exact: true }).click();
-  await expect(panel.getByRole("heading", { name: "자동화 · 워크플로" })).toBeVisible();
+  await expect(panel.getByRole("tablist", { name: "자동화 보기" }).getByRole("tab")).toHaveText(["플레이북", "예약·감시", "표로 실행", "기록", "사이트"]);
   const overflow320 = await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow320).toBeLessThanOrEqual(1);
 

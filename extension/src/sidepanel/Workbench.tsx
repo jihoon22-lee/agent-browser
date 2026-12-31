@@ -100,10 +100,12 @@ function renderDiffLines(text: string) {
 const MAX_STORED_DRAFT = 20_000;
 type Drawer = "environment" | "tools" | "compatibility";
 type StartAction = { label: string; run: (trigger: HTMLButtonElement) => void; primary?: boolean };
-type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus; externalDraft?: { id: number; text: string; autoSend?: boolean } | null;
+/** What another view asks of the chat: to put a text into the input, to send it at once, or to show a conversation. */
+export type ChatRequest = { id: number; text?: string; send?: boolean; sessionId?: string };
+type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus; request?: ChatRequest;
   /** Where the header shows the connected environment; the panel's own header gives it once it is on the page. */
   identitySlot?: HTMLElement | null };
-export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn, externalDraft, identitySlot }: Props) {
+export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn, request, identitySlot }: Props) {
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
@@ -143,18 +145,19 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   },[wb.profileId,wb.directory,wb.sessionId]);
   const [draft, setDraft] = useState(""), [attachments, setAttachments] = useState<Data[]>([]), [sending, setSending] = useState(false), [notice, setNotice] = useState("");
   const [activeTabMeta, setActiveTabMeta] = useState<{ id?: number; url?: string; title?: string }>({});
-  const lastExternalId = useRef(0);
+  const lastRequest = useRef(0);
   useEffect(() => {
-    if (!externalDraft || externalDraft.id === lastExternalId.current) return;
-    lastExternalId.current = externalDraft.id;
+    if (!request || request.id === lastRequest.current) return;
+    lastRequest.current = request.id;
     setDrawer(null);
-    if (externalDraft.autoSend) {
-      messageHandlers.current.sendPrompt(externalDraft.text);
-    } else {
-      setDraft(prev => prev.trim() ? `${prev.trimEnd()}\n\n${externalDraft.text}` : externalDraft.text);
+    const { text = "", send, sessionId } = request;
+    if (sessionId) messageHandlers.current.openSession(sessionId);
+    else if (send) messageHandlers.current.sendPrompt(text);
+    else {
+      setDraft(prev => prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text);
       window.requestAnimationFrame?.(() => composer.current?.focus());
     }
-  }, [externalDraft]);
+  }, [request]);
   const [modelKey, setModelKey] = useState(""), [agent, setAgent] = useState(""), [variant, setVariant] = useState("");
   const [deliveryMode, setDeliveryMode] = useState<"steer" | "queue">("steer");
   // A model, variant or agent picked here goes with the next message (ledger §12): said in visible text until it is sent.
@@ -987,8 +990,12 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     await perform(async () => { const current = api(), active = wb.captureScope(); const done = await respondOnce(responding.current, request.id, () => current.listPendingPermissions(), () => current.replyPermission(request, reply)); if (!active()) return; setNotice(done ? "권한 응답을 전달했습니다." : "이 권한 요청은 다른 곳에서 이미 처리되었습니다."); await wb.resync(); });
   }
   // Stable handlers let memoized message cards skip re-rendering while the user types or a reply streams.
-  const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked", sendPrompt: (_: string) => {}, draftPrompt: (_: string) => {} });
+  const messageHandlers = useRef({ fork: (_: string) => {}, revert: (_: string) => {}, open: (_: Data) => {}, retry: (_: string) => {}, a2uiAction: (_: A2uiActionEvent): A2uiActionResult => "blocked", sendPrompt: (_: string) => {}, draftPrompt: (_: string) => {}, openSession: (_: string) => {} });
   messageHandlers.current = {
+    openSession: id => void perform(async () => {
+      const session = wb.knownSessions[id] ?? await api().getSession(id);
+      if (session?.id) await selectSession(session);
+    }),
     fork: messageID => void perform(() => forkSession(messageID)),
     // MessageCard has already asked for confirmation inside the message.
     revert: messageID => void perform(async () => { await api().revertSession(requireSessionId(), messageID); await wb.resync(); }),
@@ -1354,10 +1361,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           const sid = requireSessionId();
           await api().cancelInbox?.(sid, item.id);
         }) : undefined}
-        onOpenChildSession={wb.apiVersion === "v2" ? childId => void perform(async () => {
-          const targetSession = wb.knownSessions[childId] ?? await api().getSession(childId);
-          if (targetSession?.id) await selectSession(targetSession);
-        }) : undefined}
+        onOpenChildSession={wb.apiVersion === "v2" ? childId => messageHandlers.current.openSession(childId) : undefined}
         onCancelJob={wb.apiVersion === "v2" ? jobId => void perform(async () => {
           const current = wb.captureScope();
           await api().cancelJob?.(jobId);
@@ -1385,8 +1389,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
           connected={conn.state === "connected"}
           activeTabId={target ?? activeTabMeta.id}
           activeUrl={target === null || target === activeTabMeta.id ? activeTabMeta.url : undefined}
-          onSelfHealPrompt={prompt => { setDraft(prompt); composer.current?.focus(); }}
+          onSelfHealPrompt={onSendPromptText}
           onNotice={setNotice}
+          onOpenAutomation={() => onViewChange("automation")}
+          onDraft={onDraftPromptText}
         />
         <form className="composer-form" onSubmit={event => { event.preventDefault(); void send(); }}>
         {attachments.length > 0 && <div className="attachments">{attachments.map((part, index) => {

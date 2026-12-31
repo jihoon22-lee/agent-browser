@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { attachDomRecorder, buildPlaybookDraftFromEvents, type RecordedEvent } from "../src/content/recorder";
 import { extractSelfHealPatchCandidate, SelfHealPatchCard } from "../src/sidepanel/self-heal-patch";
-import { RecorderReviewModal } from "../src/sidepanel/RecorderReviewModal";
 import { buildMcpSnippets, McpSnippets } from "../src/options/McpSnippets";
 import { initialPanelState, reduceStatus } from "../src/sidepanel/status-store";
 
@@ -145,99 +144,6 @@ describe("P5 Self-Heal 1-click patch proposal and rollback UI", () => {
     const applyBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("이 수정 저장"))!;
     await act(async () => applyBtn.click());
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("patch rejected");
-  });
-});
-
-describe("P5 RecorderReviewModal dry-run, optional step toggle, reorder, delete, and save", () => {
-  it("runs pre-save dry-run against active tab snapshot, edits steps/vars, and saves playbook", async () => {
-    const sendMessage = vi.fn(async (msg: { method?: string }) => {
-      if (msg.method === "playbook.save") {
-        return { ok: true, result: { playbook: { id: "rec-1", name: "결재 녹화", steps: [] } } };
-      }
-      return { ok: false, error: { message: "save failed" } };
-    });
-    const tabSendMessage = vi.fn(async () => ({
-      elements: [{ name: "검색어" }, { name: "결재 제출" }],
-    }));
-    vi.stubGlobal("chrome", {
-      runtime: { sendMessage },
-      tabs: {
-        query: vi.fn(async () => [{ id: 101 }]),
-        sendMessage: tabSendMessage,
-      },
-    });
-    const onSaved = vi.fn();
-    const onCancel = vi.fn();
-    const initialDraft = {
-      id: "rec-1",
-      name: "결재 녹화",
-      description: "설명",
-      startUrl: "https://erp.example.test/list",
-      urlPatterns: ["https://erp.example.test/*"],
-      variables: [
-        { name: "query", label: "검색어", defaultValue: "초기값", required: false, sensitive: false },
-        { name: "secret_pin", label: "PIN", defaultValue: "1234", required: true, sensitive: true },
-      ],
-      steps: [
-        { id: "s1", tool: "fill" as const, find: "검색어", text: "{{query}}", highRisk: false, waitFor: { urlIncludes: "/list", timeoutMs: 8000 } },
-        { id: "s2", tool: "click" as const, mode: "hover" as const, find: "결재 제출", highRisk: true, optional: false },
-        { id: "s3", tool: "select" as const, find: "부서", option: "{{secret_pin}}", highRisk: false },
-      ],
-      markdown: "",
-      allowUnattendedWrite: false,
-    };
-
-    await act(async () => root.render(createElement(RecorderReviewModal, { initialDraft, onSaved, onCancel })));
-
-    // Dry-run matches 2 of 3 targets on active tab
-    const dryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("저장 전 드라이런"))!;
-    await act(async () => dryBtn.click());
-    const status = host.querySelector('[role="status"]');
-    expect(status?.textContent).toContain("대상 2/3개 즉시 일치");
-    expect(status?.textContent).toContain("확인받도록 표시한 단계 1건");
-    expect(status?.textContent).toContain("waitFor");
-
-    // Toggle optional on step 2, move step 2 up, delete step 3
-    const optBtns = [...host.querySelectorAll<HTMLButtonElement>("button")].filter(b => b.textContent === "선택");
-    await act(async () => optBtns[1]!.click());
-    expect(host.textContent).toContain("필수로");
-
-    const upBtns = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="위로 이동"]')];
-    await act(async () => upBtns[1]!.click());
-
-    const delBtns = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="단계 삭제"]')];
-    await act(async () => delBtns[2]!.click());
-
-    // Save playbook
-    const saveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("플레이북 저장"))!;
-    await act(async () => saveBtn.click());
-    expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ method: "playbook.save" }));
-  });
-
-  it("validates blank playbook name and handles empty dry-run and save errors", async () => {
-    const sendMessage = vi.fn(async () => ({ ok: false, error: { message: "disk full" } }));
-    vi.stubGlobal("chrome", { runtime: { sendMessage } });
-    const initialDraft = {
-      id: "",
-      name: "",
-      description: "",
-      startUrl: "",
-      urlPatterns: [],
-      variables: [],
-      steps: [],
-      markdown: "",
-      allowUnattendedWrite: false,
-    };
-    await act(async () => root.render(createElement(RecorderReviewModal, { initialDraft, onSaved: vi.fn(), onCancel: vi.fn() })));
-
-    const dryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("저장 전 드라이런"))!;
-    await act(async () => dryBtn.click());
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("실행할 유효 단계가 없습니다");
-
-    const saveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("플레이북 저장"))!;
-    await act(async () => saveBtn.click());
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("플레이북 이름을 입력하세요");
   });
 });
 

@@ -1,0 +1,92 @@
+/* The automation tab: rows and lines. Only what waits for the user stands on a card. */
+.hub-messages { position: sticky; z-index: 5; top: -14px; margin: -14px -14px 0; padding: 14px 14px 0; background: var(--base); }
+.hub-messages:empty { position: static; padding: 0; margin-top: 0; }
+.hub-notice { margin: 0 0 12px; }
+.hub-notice p { margin: 2px 0 0; }
+.hub-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hub-notice .hub-actions, .hub-ask .hub-actions { margin-top: 9px; }
+.hub-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.hub-actions .hub-end { margin-left: auto; padding: 5px 4px; }
+.hub-notice .hub-actions button:not(.primary) { color: var(--text); }
+.hub-recording { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--danger); }
+.hub-recording > .ui-icon { color: var(--danger); }
+.hub-recording > span { flex: 1; min-width: 0; }
+.hub-recording small { display: block; }
+.hub-recording button { flex: none; }
+
+.hub-ask { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--danger); border-radius: 10px; background: var(--raised); }
+.hub-ask strong { display: block; font-size: 13px; font-weight: 600; line-height: 1.45; }
+.hub-ask p { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.hub-more { display: block; margin: -4px auto 12px; font-size: 12px; }
+
+.hub-tabs { display: flex; gap: 2px; margin: 0 0 12px; padding: 3px; border-radius: 9px; background: var(--canvas); }
+.hub-tabs button { position: relative; flex: 1 1 auto; min-height: 28px; padding: 4px 2px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.hub-tabs button:hover:not([aria-selected=true]) { background: transparent; color: var(--text); }
+.hub-tabs button[aria-selected=true] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+.hub-dot { position: absolute; top: 5px; width: 6px; height: 6px; margin-left: 3px; border-radius: 50%; background: var(--danger); }
+
+.hub-head { display: flex; align-items: center; gap: 8px; min-height: 30px; margin: 0 0 6px; }
+.hub-head > .muted { flex: 1; font-size: 12px; }
+.hub-head > h3 { margin: 0; }
+.hub-head > button { margin-left: auto; }
+.hub-head > button.quiet { margin-right: -8px; padding: 5px 8px; }
+.hub-add { display: inline-flex; align-items: center; gap: 5px; }
+.hub h3 { margin: 16px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.hub .hub-head > h3 { margin: 0; }
+.hub section + section { margin-top: 20px; }
+.hub section > p.muted { font-size: 12px; line-height: 1.6; }
+.hub-empty, .hub-lead { margin: 4px 0 12px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.hub-prose { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.hub-list, .hub-steps { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.hub-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.hub-text { flex: 1; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.hub-text strong { display: block; font-size: 13px; font-weight: 600; }
+.hub-text small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.5; }
+button.hub-text, .hub-link { min-height: 0; border: 0; background: transparent; text-align: left; font-weight: 400; font-size: 13px; }
+button.hub-text { margin: 0 0 0 -7px; padding: 5px 7px; }
+.hub-new strong::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: var(--accent); }
+.hub-run { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; color: var(--accent); }
+.hub-link { display: flex; align-items: center; gap: 11px; width: calc(100% + 14px); margin: 0 -7px; padding: 10px 7px; }
+.hub-list > li:not(.hub-row) { border-bottom: 1px solid var(--line); }
+.hub-link > .ui-icon { color: var(--muted); }
+.hub-link > small { flex: none; }
+.hub-ok, .hub-link > .hub-ok { color: var(--success); }
+.hub-bad, .hub-link > .hub-bad { color: var(--danger); }
+
+.hub-title { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px; }
+.hub-title h2 { flex: 1; min-width: 0; padding: 4px 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; outline: 0; }
+.hub-steps > li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 11px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.hub-steps > li:not(:has(.session-menu)) { padding: 9px 0; }
+.hub-steps > li > .hub-text { flex-basis: 0; }
+.hub-tag { flex: none; min-width: 22px; padding: 1px 6px; border-radius: 9px; background: var(--canvas); color: var(--muted); font-size: 11px; font-weight: 500; text-align: center; }
+.hub-step-edit { flex-basis: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px 0 6px 33px; }
+.hub-step-edit > div { width: 100%; }
+.hub-step-edit > button.quiet { margin-left: -11px; }
+
+.hub-form { display: flex; flex-direction: column; gap: 12px; margin: 8px 0 0; }
+.hub-form label > span:first-child { display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; }
+.hub-form :is(input:not([type=checkbox], [type=file]), select, textarea) { display: block; width: 100%; min-width: 0; min-height: 32px; padding: 5px 9px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--raised); }
+.hub-form textarea { resize: vertical; line-height: 1.5; }
+.hub-form ::placeholder { color: var(--muted); opacity: 1; }
+.hub-form small, .hub-form p { display: block; margin: 4px 0 0; line-height: 1.5; }
+.hub-form p { font-size: 12px; }
+.hub-form .hub-head, .hub-form h3 { margin: 0; }
+.hub-form > .hub-steps { margin-top: -6px; }
+.hub-form fieldset { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 10px 0 0; border: 0; border-top: 1px solid var(--line); }
+.hub-form legend { float: left; width: 100%; padding: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.hub-form fieldset > p.muted { margin: -6px 0 0; }
+.hub-form details > div { margin-top: 10px; }
+.hub-form summary { color: var(--muted); font-size: 12px; }
+.hub-check { display: flex; align-items: center; gap: 8px; }
+.hub-check input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.hub-check + small { margin-left: 23px; }
+.hub-days { display: flex; gap: 4px; }
+.hub-days button { flex: 1; padding: 0; }
+.hub-days button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.hub-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+@media (max-width: 350px) {
+  .hub-messages { top: -12px; margin: -12px -10px 0; padding: 12px 10px 0; }
+  .hub-tabs button { font-size: 12px; }
+}

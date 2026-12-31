@@ -38,6 +38,8 @@ export type Playbook = {
   steps: PlaybookStep[];
   markdown: string;
   allowUnattendedWrite: boolean;
+  /** Which rules judged the stored steps; the Bridge fills it in. */
+  riskRules?: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -90,6 +92,8 @@ export type PageWatchRecord = {
   profileId?: string;
   playbookId?: string;
   prompt: string;
+  variables: Record<string, string>;
+  allowUnattendedWrite: boolean;
   sessionIsolation: "per_run" | "dedicated";
   lastCheckedAt?: number;
   lastChangedAt?: number;
@@ -129,6 +133,8 @@ export type HandoffPause = {
   batchRowIndex?: number;
   resumeStep?: number;
   resumeVariables?: Record<string, string>;
+  /** Going on means doing the step that waits, not only leaving the page as it is. */
+  approveStep?: boolean;
   createdAt: number;
   resuming?: boolean;
   resolved: boolean;
@@ -153,6 +159,7 @@ export type AuditRun = {
   source: string;
   title: string;
   playbookId?: string;
+  batchId?: string;
   operationId?: string;
   status: string;
   startedAt: number;
@@ -161,7 +168,7 @@ export type AuditRun = {
   steps: AuditStep[];
 };
 
-export type AuditSummary = Pick<AuditRun, "id" | "source" | "title" | "status" | "startedAt" | "finishedAt"> & { stepCount: number };
+export type AuditSummary = Omit<AuditRun, "operationId" | "steps"> & { stepCount: number };
 
 export type TabularData = {
   columns: string[];
@@ -231,7 +238,7 @@ export function missingRequiredVariables(pb: Playbook): PlaybookVariable[] {
   return (pb.variables ?? []).filter(v => v.required && (v.sensitive || !v.defaultValue.trim()));
 }
 
-export function formatSelfHealPrompt(out: ReplayOutcome): string {
+export function formatSelfHealPrompt(out: Partial<ReplayOutcome>): string {
   const sh = out.selfHeal;
   if (!sh?.prompt) return "";
   const parts = [sh.prompt];
@@ -250,7 +257,7 @@ export function formatSelfHealPrompt(out: ReplayOutcome): string {
 export type SelfHealOffer = { prompt: string; context: SelfHealContext };
 
 /** What a failed replay offers: a prompt for the agent, and the failed step the chat needs to propose a playbook fix afterwards. */
-export function selfHealOffer(out: ReplayOutcome): SelfHealOffer | null {
+export function selfHealOffer(out: Partial<ReplayOutcome>): SelfHealOffer | null {
   return out.status === "needs_self_heal" && out.selfHeal?.prompt
     ? { prompt: formatSelfHealPrompt(out), context: out.selfHeal } : null;
 }
@@ -272,10 +279,12 @@ export async function callAutomationBridge<T = Record<string, unknown>>(
   return response.result as T;
 }
 
-export function openAutomationCanvas(mode: "audit" | "batch", id?: string): void {
+/** Opens a record or a table job in a full tab; `playbookId` starts a new table job with that playbook. */
+export function openAutomationCanvas(mode: "audit" | "batch", id?: string, playbookId?: string): void {
   if (typeof chrome === "undefined" || !chrome.tabs?.create || !chrome.runtime?.getURL) return;
   const qp = new URLSearchParams({ mode });
   if (id) qp.set(mode === "audit" ? "auditId" : "batchId", id);
+  if (playbookId) qp.set("playbookId", playbookId);
   const url = chrome.runtime.getURL(`src/canvas/index.html?${qp.toString()}`);
   void chrome.tabs.create({ url });
 }
