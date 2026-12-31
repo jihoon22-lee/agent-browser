@@ -36,7 +36,7 @@ export function PreciseSetting() {
   return <SwitchRow title="정밀 조작" detail="실제 마우스·키보드처럼 입력합니다. 좌표 클릭, 알림창 응답, 전체 화면 캡처도 함께 켜집니다." on={value === 2} change={set} error={error}>
     {value === 1 && <p role="status">이전 버전에서 쓰던 대로 일부만 켜져 있습니다. <button type="button" onClick={() => set(true)}>모두 켜기</button> <button type="button" onClick={() => set(false)}>모두 끄기</button></p>}
     {value > 0 && <p>작업 중인 탭에 Chrome의 ‘디버깅하는 중’ 표시줄이 나타납니다. [취소]를 누르면 그 작업은 일반 입력으로 계속합니다.</p>}
-    {value > 0 && !advancedAvailable() && <p>좌표 클릭과 전체 화면 캡처는 Chrome 125부터 됩니다.</p>}
+    {value > 0 && !advancedAvailable() && <p>좌표 클릭, 알림창 응답, 전체 화면 캡처는 Chrome 125부터 됩니다.</p>}
   </SwitchRow>;
 }
 
