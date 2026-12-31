@@ -293,6 +293,35 @@ describe("a new job", () => {
     expect(text()).toContain("먼저 플레이북이 있어야 합니다.");
   });
 
+  it("keeps the playbook it shows while others are saved, and asks again when that one changes or goes", async () => {
+    const allow = () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    bridge({ "playbook.list": { playbooks: [playbook, other] }, "batch.parseFile": parsed(["tag"], { tag: "a" }), "batch.create": () => ({ batch: summary() }) });
+    await show();
+    await setField("파일 경로", "C:\\a.csv");
+    await click("읽기");
+    await act(async () => allow().click());
+    // The panel saved another one just now: it comes first in the list from then on.
+    bridge({ "playbook.list": { playbooks: [{ ...other, updatedAt: 9 }, playbook] } });
+    await changed("playbook.saved");
+    expect(field("실행할 플레이북").value).toBe("pb");
+    expect(allow().checked).toBe(true);
+    // Leave to write was given for the steps as they were.
+    bridge({ "playbook.list": { playbooks: [{ ...playbook, updatedAt: 10 }, other] } });
+    await changed("playbook.saved");
+    expect(allow().checked).toBe(false);
+    await act(async () => allow().click());
+    bridge({ "playbook.list": { playbooks: [other] } });
+    await changed("playbook.deleted");
+    expect(field("실행할 플레이북").value).toBe("");
+    await click("1행으로 작업 만들기");
+    expect(text()).toContain("실행할 플레이북을 고르세요.");
+    expect(methods()).not.toContain("batch.create");
+    await setField("실행할 플레이북", "new");
+    await setField("사유", "tag");
+    await click("1행으로 작업 만들기");
+    expect(params("batch.create")).toMatchObject({ playbookId: "new", columnMap: { other: "tag" }, allowUnattendedWrite: false });
+  });
+
   it("prefers the exact name of a value and does not guess between columns that differ in case", async () => {
     bridge({ "batch.parseInline": ({ text: body }: any) => parsed(body === "exact" ? ["TAG", "tag"] : ["TAG", "Tag"], {}) });
     await show();

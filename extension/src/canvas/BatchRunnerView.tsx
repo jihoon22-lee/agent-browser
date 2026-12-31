@@ -64,13 +64,15 @@ function columnsFor(playbook: Playbook | undefined, table: TabularData | undefin
 function NewJob({ playbooks, first, created }: { playbooks: Playbook[]; first: string; created: (id: string) => void }) {
   // Without steps there is nothing to run by itself.
   const usable = playbooks.filter(playbook => playbook.steps.length);
-  const [chosen, setChosen] = useState(first), playbook = usable.find(({ id }) => id === chosen) ?? usable[0];
+  // One that is saved meanwhile changes the list, not the choice.
+  const [chosen, setChosen] = useState(() => (usable.find(({ id }) => id === first) ?? usable[0])?.id ?? ""), playbook = usable.find(({ id }) => id === chosen);
   const [source, setSource] = useState<File | string>(), [path, setPath] = useState(""), [table, setTable] = useState<TabularData>();
   const [picked, setPicked] = useState<Record<string, string>>({}), [allow, setAllow] = useState(false), [name, setName] = useState("");
   const [reading, setReading] = useState(false), [problem, setProblem] = useState<Message>(), latest = useRef(0);
   const columns = useMemo(() => ({ ...columnsFor(playbook, table), ...picked }), [playbook, table, picked]);
-  /** Leave to write was given for the table and the columns the user saw. */
+  /** Leave to write was given for the table, the columns and the steps the user saw. */
   const forget = () => { setPicked({}); setAllow(false); };
+  useEffect(() => setAllow(false), [playbook?.id, playbook?.updatedAt]);
   const read = async (from: File | string, sheet?: string) => {
     const mine = ++latest.current;
     setSource(from); setTable(undefined); forget(); setProblem(undefined); setReading(true);
@@ -80,9 +82,10 @@ function NewJob({ playbooks, first, created }: { playbooks: Playbook[]; first: s
     } catch (error) { if (mine === latest.current) setProblem(trouble(error)); }
     finally { if (mine === latest.current) setReading(false); }
   };
-  if (!playbook) return <p className="hub-empty">먼저 플레이북이 있어야 합니다. 사이드 패널의 자동화에서 녹화하거나 직접 만드세요.</p>;
+  if (!usable.length) return <p className="hub-empty">먼저 플레이북이 있어야 합니다. 사이드 패널의 자동화에서 녹화하거나 직접 만드세요.</p>;
   const label = typeof source === "string" ? source.split(/[\\/]/).pop()! : source?.name ?? "", rows = table?.rows.length ?? 0;
   const create = async () => {
+    if (!playbook) throw Error("실행할 플레이북을 고르세요.");
     if (!table) throw Error("표 파일을 고르세요.");
     if (!rows) throw Error("표에 실행할 행이 없습니다. 첫 행은 열 이름으로 씁니다.");
     const missing = playbook.variables.find(v => v.required && !v.sensitive && !v.defaultValue?.trim() && !columns[v.name]);
@@ -96,7 +99,7 @@ function NewJob({ playbooks, first, created }: { playbooks: Playbook[]; first: s
     <h2>새 작업</h2>
     <p className="hub-lead">표의 행마다 플레이북을 한 번씩 실행합니다. 한 탭에서 한 행씩 차례로 하고, 멈춰도 이어서 할 수 있습니다.</p>
     <Form label={table ? `${count(rows)}행으로 작업 만들기` : "작업 만들기"} save={create}>
-      <Choose label="실행할 플레이북" value={playbook.id} options={usable.map(({ id, name }) => [id, name])} change={id => { setChosen(id); forget(); }} />
+      <Choose label="실행할 플레이북" value={playbook?.id ?? ""} options={[...(playbook ? [] : [["", "고르세요"] as const]), ...usable.map(({ id, name }) => [id, name] as const)]} change={id => { setChosen(id); forget(); }} />
       <div>
         <label className="file-drop"><span>표 파일</span>
           <input type="file" accept={ACCEPT} onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void read(file); }} />
@@ -113,9 +116,9 @@ function NewJob({ playbooks, first, created }: { playbooks: Playbook[]; first: s
       {table && <>
         {(table.sheets?.length ?? 0) > 1 && <Choose label="시트" value={table.sheet ?? ""} options={table.sheets!.map(sheet => [sheet, sheet])} change={sheet => void read(source!, sheet)} />}
         {rows > 0 && <Preview columns={table.columns} rows={table.rows.slice(0, 3)} />}
-        {playbook.variables.length ? <fieldset><legend>플레이북 입력값에 넣을 열</legend>{playbook.variables.map(v => <Choose key={v.name} label={v.label || v.name} value={columns[v.name] ?? ""}
+        {playbook && (playbook.variables.length ? <fieldset><legend>플레이북 입력값에 넣을 열</legend>{playbook.variables.map(v => <Choose key={v.name} label={v.label || v.name} value={columns[v.name] ?? ""}
           options={[["", v.defaultValue ? `기본값 (${v.defaultValue})` : "넣지 않음"], ...table.columns.map(column => [column, column] as const)]} change={column => { setPicked(old => ({ ...old, [v.name]: column })); setAllow(false); }} />)}</fieldset>
-          : <p className="muted">입력값이 없는 플레이북이라 행마다 똑같이 실행합니다.</p>}
+          : <p className="muted">입력값이 없는 플레이북이라 행마다 똑같이 실행합니다.</p>)}
         <Check label="확인 없이 제출·저장까지 실행" hint="끄면 제출·저장 단계에서 멈추고 확인을 기다립니다." on={allow} change={setAllow} />
         <Field label="작업 이름"><input value={name} placeholder={label.replace(/\.[^.]+$/, "")} onChange={event => setName(event.target.value)} /></Field>
       </>}
