@@ -30,28 +30,31 @@ export function ScheduleList({ hub }: { hub: Hub }) {
   </>;
 }
 
+/** Its playbook is gone: nothing runs until the user picks another. */
+const lost = ({ lists: { choices } }: Hub, playbookId?: string) => !!playbookId && !!choices && !choices.some(({ id }) => id === playbookId) && "실행할 플레이북 없음";
+
 function ScheduleRow({ hub, job }: { hub: Hub; job: ScheduleJob }) {
   const { id, name, enabled, trigger, nextDueAt, lastStatus, lastRunAt, lastSummary, dedicatedSessionId, playbookId } = job, call = callAutomationBridge<RunReport>;
-  const over = trigger.type === "at" && !nextDueAt && job.runCount > 0;
+  const over = trigger.type === "at" && !nextDueAt && job.runCount > 0, gone = lost(hub, playbookId);
   return <Row title={name} onOpen={() => hub.open({ name: "schedule", id })} lines={[
-    <Facts of={[triggerText(trigger), over ? "끝남" : !enabled ? "멈춤" : nextDueAt && `다음 ${when(nextDueAt)}`]} />,
+    <Facts of={[triggerText(trigger), gone || (over ? "끝남" : !enabled ? "멈춤" : nextDueAt && `다음 ${when(nextDueAt)}`)]} />,
     lastStatus ? <Facts of={[<Result status={lastStatus} />, lastRunAt && when(lastRunAt), outcome(lastStatus).tone !== "ok" && lastStatus !== "running" && runText(lastSummary)]} /> : "아직 실행 안 함",
   ]}>
-    <RunButton label={`${name} 실행`} busy={hub.busy.has(id)} onRun={() => void hub.act(async () => {
+    {!gone && <RunButton label={`${name} 실행`} busy={hub.busy.has(id)} onRun={() => void hub.act(async () => {
       hub.tell(await call("schedule.runNow", { id }));
       await hub.reload("schedules", "handoffs");
-    }, id)}><PlayIcon size={15} /></RunButton>
+    }, id)}><PlayIcon size={15} /></RunButton>}
     <SessionMenu label={`${name} 메뉴`} actions={[
-      ...(over ? [] : [{ label: enabled ? "멈추기" : "다시 켜기", run: () => void hub.act(async () => { await call("schedule.toggle", { id, enabled: !enabled }); await hub.reload("schedules"); }) }]),
+      ...(over || gone ? [] : [{ label: enabled ? "멈추기" : "다시 켜기", run: () => void hub.act(async () => { await call("schedule.toggle", { id, enabled: !enabled }); await hub.reload("schedules"); }) }]),
       ...(dedicatedSessionId && hub.openSession ? [{ label: "대화 열기", run: () => hub.openSession!(dedicatedSessionId) }] : []),
-      ...(playbookId ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),
+      ...(playbookId && !gone ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),
       { label: "삭제", confirm: `‘${name}’ 예약을 삭제할까요?`, run: () => void hub.act(async () => { await call("schedule.delete", { id }); await hub.reload("schedules"); }) },
     ]} />
   </Row>;
 }
 
 function WatchRow({ hub, watch, check }: { hub: Hub; watch: PageWatchRecord; check?: WatchCheck }) {
-  const { id, name, enabled, playbookId, lastStatus, lastChangedAt, lastSummary } = watch;
+  const { id, name, enabled, playbookId, lastStatus, lastChangedAt, lastSummary } = watch, gone = lost(hub, playbookId);
   const checkNow = () => hub.act(async () => {
     const answer = await chrome.runtime.sendMessage({ kind: "watch-check-now", watch });
     if (!answer?.ok) throw Error(answer?.error?.message ?? "페이지를 확인하지 못했습니다.");
@@ -59,7 +62,7 @@ function WatchRow({ hub, watch, check }: { hub: Hub; watch: PageWatchRecord; che
     await hub.reload("watches", "handoffs");
   }, id);
   return <Row title={name} onOpen={() => hub.open({ name: "watch", id })} lines={[
-    <Facts of={[conditionText(watch.condition), every(watch.intervalMinutes), !enabled && "멈춤"]} />,
+    <Facts of={[conditionText(watch.condition), every(watch.intervalMinutes), !enabled && "멈춤", gone]} />,
     // The check that found the change is told by the line below.
     check && !(check.changed && lastChangedAt) ? <Facts of={[`마지막 확인 ${when(check.at)}`, check.summary]} /> : !lastChangedAt && "아직 확인 안 함",
     lastChangedAt && <Facts of={[<Result status={lastStatus} />, when(lastChangedAt), runText(lastSummary)]} />,
@@ -68,7 +71,7 @@ function WatchRow({ hub, watch, check }: { hub: Hub; watch: PageWatchRecord; che
     <SessionMenu label={`${name} 메뉴`} actions={[
       { label: enabled ? "멈추기" : "다시 켜기", run: () => void hub.act(async () => { await callAutomationBridge("watch.save", { watch: { ...watch, enabled: !enabled } }); await hub.reload("watches"); }) },
       { label: "페이지 열기", run: () => void chrome.tabs.create({ url: watch.url }) },
-      ...(playbookId ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),
+      ...(playbookId && !gone ? [{ label: "플레이북 보기", run: () => hub.open({ name: "playbook", id: playbookId }) }] : []),
       { label: "삭제", confirm: `‘${name}’ 감시를 삭제할까요?`, run: () => void hub.act(async () => { await callAutomationBridge("watch.delete", { id }); await hub.reload("watches"); }) },
     ]} />
   </Row>;
@@ -106,6 +109,7 @@ const isPlaybook = ({ todo }: Work) => todo !== PROMPT && todo !== NOTIFY;
 function jobOf(hub: Hub, work: Work): Job {
   const choice = chosen(hub, work), asked = choice?.variables.filter(v => !v.sensitive) ?? [], missing = missingValue(asked, work.values);
   if (work.todo === PROMPT && !work.prompt.trim()) throw Error("지시를 적으세요.");
+  if (lost(hub, isPlaybook(work) ? work.todo : "")) throw Error("실행할 플레이북을 고르세요.");
   if (missing) throw Error(missing);
   return {
     playbookId: isPlaybook(work) ? work.todo : undefined, prompt: work.todo === NOTIFY ? "" : work.prompt.trim(),

@@ -58,6 +58,24 @@ it("runs, stops, restarts and deletes from the row, asking only before it delete
   expect(params("watch.delete")).toEqual({ id: "inbox" });
 });
 
+it("says that the playbook is gone, and asks for another instead of running nothing", async () => {
+  lists({ "schedule.list": { schedules: [off], choices: [choices[0]] }, "watch.list": { watches: [inbox] } });
+  await show();
+  expect(rows("예약")[0]).toContain("평일 09:00 · 실행할 플레이북 없음");
+  expect(rows("페이지 감시")[0]).toContain("30분마다 · 실행할 플레이북 없음");
+  expect(button("멈춘 예약 실행")).toBeUndefined();
+  await click("멈춘 예약 메뉴");
+  const menu = host.querySelector(".session-menu-popover")!.textContent!;
+  expect(menu).toContain("삭제");
+  expect(menu).not.toMatch(/다시 켜기|플레이북 보기/);
+  await open("예약");
+  await click("저장");
+  expect(alert()).toContain("실행할 플레이북을 고르세요.");
+  await setField("할 일", "notice");
+  await click("저장");
+  expect(params("schedule.save")!.schedule).toMatchObject({ id: "off", playbookId: "notice" });
+});
+
 it.each([
   ["매일", async () => setField("시각", "08:30"), { type: "cron", expr: "30 8 * * *", tzOffsetMinutes: offset }],
   ["평일", async () => {}, { type: "cron", expr: "0 9 * * 1-5", tzOffsetMinutes: offset }],

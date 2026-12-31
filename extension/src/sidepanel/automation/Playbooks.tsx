@@ -45,7 +45,8 @@ function facts({ lists: { audits, handoffs, schedules, batches }, busy }: Hub, {
 
 function PlaybookMenu({ hub, playbook: { id, name, variables, steps }, page }: { hub: Hub; playbook: Playbook; page?: boolean }) {
   const count = (list?: Array<{ playbookId?: string }>) => list?.filter(job => job.playbookId === id).length ?? 0;
-  const jobs = [[count(hub.lists.schedules), "예약"], [count(hub.lists.watches), "페이지 감시"]].flatMap(([n, what]) => n ? `${what} ${n}개` : []).join("와 ");
+  const plans = count(hub.lists.schedules), watching = count(hub.lists.watches), notice = watching && `페이지 감시 ${watching}개는 알림만 보냅니다.`;
+  const jobs = plans ? `예약 ${plans}개는 멈${notice ? `추고, ${notice}` : "춥니다."}` : notice;
   return <SessionMenu label={`${name} 메뉴`} actions={[
     ...(variables.length && steps.length ? [{ label: "값 바꿔서 실행", run: () => hub.open({ name: "run", id }) }] : []),
     ...(page ? [] : [{ label: "수정", run: () => hub.open({ name: "edit", id }) }]),
@@ -59,7 +60,7 @@ function PlaybookMenu({ hub, playbook: { id, name, variables, steps }, page }: {
       await hub.reload("playbooks");
       hub.say({ text: "이전 버전으로 되돌렸습니다." });
     }) },
-    { label: "삭제", confirm: `‘${name}’ 플레이북을 삭제할까요?${jobs && ` ${jobs}가 이 플레이북을 실행합니다. 삭제하면 더 실행하지 못합니다.`}`, run: () => void hub.act(async () => {
+    { label: "삭제", confirm: `‘${name}’ 플레이북을 삭제할까요?${jobs ? ` 이 플레이북을 실행하는 ${jobs}` : ""}`, run: () => void hub.act(async () => {
       await callAutomationBridge("playbook.delete", { id });
       if (page) hub.back();
       hub.say({ text: `‘${name}’ 플레이북을 삭제했습니다.` });

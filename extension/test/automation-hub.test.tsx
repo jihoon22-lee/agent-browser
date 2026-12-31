@@ -287,7 +287,7 @@ describe("playbooks", () => {
     serve({ "playbook.list": { playbooks: [notice] }, "schedule.list": { schedules: [daily], choices }, "watch.list": { watches: [{ ...watch, playbookId: "notice" }] }, "playbook.rollback": { playbook: notice, revisionCount: 1 } });
     await render(hub());
     await pick("사내 공지 확인 메뉴", "삭제");
-    expect(host.querySelector(".session-menu-popover")!.textContent).toContain("예약 1개와 페이지 감시 1개가 이 플레이북을 실행합니다");
+    expect(host.querySelector(".session-menu-popover")!.textContent).toContain("이 플레이북을 실행하는 예약 1개는 멈추고, 페이지 감시 1개는 알림만 보냅니다.");
     expect(params("playbook.delete")).toBeUndefined();
     await click("취소");
     await click("사내 공지 확인 메뉴");

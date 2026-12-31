@@ -1145,6 +1145,44 @@ pub(super) fn retire_runs(state: &ServerState, kind: &str, id: &str) -> Result<(
     Ok(())
 }
 
+/// A playbook is gone. Its schedules would only fail from now on, so they stop; its watches go on telling
+/// the user, and a run that waits for an answer ends. Nothing keeps leave to write for another playbook
+/// that comes with the same id.
+pub(super) fn release_playbook(state: &ServerState, id: &str) -> Result<(), RpcError> {
+    let mgr = &state.automation;
+    let mine = |playbook: &Option<String>| playbook.as_deref() == Some(id);
+    for pause in mgr.list_handoffs()? {
+        if !pause.resolved && mine(&pause.playbook_id) {
+            retire(state, &pause.id);
+        }
+    }
+    for job in mgr.list_schedules()? {
+        if !mine(&job.playbook_id) {
+            continue;
+        }
+        mgr.update_schedule_if_exists(&job.id, |job| {
+            job.enabled = false;
+            job.next_due_at = None;
+            job.allow_unattended_write = false;
+            job.updated_at = now_ms().max(job.updated_at.saturating_add(1));
+        })?;
+        super::emit_automation_event(state, json!({"kind": "schedule.saved", "id": job.id}));
+    }
+    for watch in mgr.list_watches()? {
+        if !mine(&watch.playbook_id) {
+            continue;
+        }
+        mgr.update_watch_if_exists(&watch.id, |watch| {
+            watch.playbook_id = None;
+            watch.variables.clear();
+            watch.allow_unattended_write = false;
+            watch.updated_at = now_ms().max(watch.updated_at.saturating_add(1));
+        })?;
+        super::emit_automation_event(state, json!({"kind": "watch.saved", "id": watch.id}));
+    }
+    Ok(())
+}
+
 /// One durable event reservation before dispatch. Reconnecting workers resend the same
 /// ID for an unacknowledged baseline; they must not trigger an extra playbook or prompt.
 pub(super) async fn report_change(
@@ -1273,7 +1311,61 @@ fn record_watch(
 
 #[cfg(test)]
 mod tests {
-    use super::from_page;
+    use super::*;
+
+    #[tokio::test]
+    async fn nothing_goes_on_running_a_playbook_that_is_deleted() {
+        let home = tempfile::tempdir().unwrap();
+        let state = ServerState::new(
+            home.path().into(),
+            crate::config::load_or_init(home.path()).unwrap(),
+        );
+        let mgr = &state.automation;
+        let call = async |method: &str, params: Value| {
+            super::super::handle_rpc(&state, method, &params, None)
+                .await
+                .unwrap()
+        };
+        let steps = json!([{"id": "s1", "tool": "click", "find": "조회"}]);
+        for id in ["weekly", "other"] {
+            let playbook = json!({"id": id, "name": id, "steps": steps});
+            call("playbook.save", json!({ "playbook": playbook })).await;
+            let job = json!({"id": id, "name": id, "playbookId": id, "allowUnattendedWrite": true,
+                "trigger": {"type": "every", "minutes": 60}});
+            call("schedule.save", json!({ "schedule": job })).await;
+            let watch = json!({"id": id, "name": id, "playbookId": id, "allowUnattendedWrite": true,
+                "variables": {"부서": "총무"}, "url": "https://app.example.test/"});
+            call("watch.save", json!({ "watch": watch })).await;
+            let pause = json!({"id": id, "reason": "unapproved_write", "title": id, "detail": "",
+                "playbookId": id, "resumeVariables": {"부서": "총무"}, "createdAt": 1});
+            mgr.record_handoff(serde_json::from_value(pause).unwrap())
+                .unwrap();
+        }
+        call("playbook.delete", json!({"id": "weekly"})).await;
+
+        // Its schedule would fail every time, and a file imported later may bring the same id.
+        let job = mgr.get_schedule("weekly").unwrap().unwrap();
+        assert!(!job.enabled && job.next_due_at.is_none() && !job.allow_unattended_write);
+        // A page that changes is news without the playbook.
+        let watch = mgr.get_watch("weekly").unwrap().unwrap();
+        assert!(watch.enabled && watch.playbook_id.is_none());
+        assert!(watch.variables.is_empty() && !watch.allow_unattended_write);
+        let waiting: Vec<String> = mgr
+            .list_handoffs()
+            .unwrap()
+            .into_iter()
+            .filter(|pause| !pause.resolved)
+            .map(|pause| pause.id)
+            .collect();
+        assert_eq!(waiting, ["other"]);
+
+        let (job, watch) = (
+            mgr.get_schedule("other").unwrap().unwrap(),
+            mgr.get_watch("other").unwrap().unwrap(),
+        );
+        assert!(job.enabled && job.next_due_at.is_some() && job.allow_unattended_write);
+        assert_eq!(watch.playbook_id.as_deref(), Some("other"));
+    }
 
     #[test]
     fn a_page_cannot_end_its_own_part_of_the_instructions() {

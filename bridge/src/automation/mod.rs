@@ -736,6 +736,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let deleted = mgr.delete_playbook(id)?;
             if deleted {
+                scheduler::release_playbook(state, id.trim())?;
                 emit_automation_event(state, json!({ "kind": "playbook.deleted", "id": id }));
             }
             Ok(json!({ "deleted": deleted }))
