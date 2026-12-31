@@ -77,6 +77,12 @@ it.each([
   expect(host.querySelector(".connection-line")!.textContent).toBe(line);
   expect(host.querySelector(".control-chip > strong")!.textContent).toBe("업무 PC");
 });
+it("is connected, not waiting, while the Bridge only serves agents outside the panel", async () => {
+  // No environment was registered: the browser tools work for MCP clients, and nothing is on its way.
+  await act(async () => root.render(header({ profileName: undefined, connected: false })));
+  expect(host.querySelector(".dot.online")).not.toBeNull();
+  expect(host.querySelector(".connection-line")!.textContent).toBe("Bridge 연결됨");
+});
 
 it("shows a compatibility badge only for a version that has a problem", async () => {
   const report = (verdict: string) => ({ verdict, reason: "합성 사유" }) as CompatibilityReport;

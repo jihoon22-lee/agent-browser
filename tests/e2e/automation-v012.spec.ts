@@ -16,7 +16,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   panel = await world.context.newPage();
   await panel.setViewportSize({ width: 320, height: 900 });
   await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
-  await expect(panel.getByText("연결됨")).toBeVisible();
+  await expect(panel.getByText("Bridge 연결됨")).toBeVisible();
 
   // 1. Verify 4 top-level tabs and zero horizontal overflow at 320px width.
   for (const label of ["대화", "자동화", "세션", "브라우저"]) {

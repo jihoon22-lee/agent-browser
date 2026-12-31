@@ -30,7 +30,7 @@ async function panel() {
   const page = await world.context.newPage();
   await page.setViewportSize({ width: 400, height: 700 });
   await page.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
-  await expect(page.getByText("연결됨", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Bridge 연결됨")).toBeVisible();
   return page;
 }
 /** The question's own window, which opens when no side panel is in sight. */
