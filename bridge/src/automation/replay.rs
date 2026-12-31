@@ -333,10 +333,10 @@ pub fn build_self_heal_prompt(
 ) -> String {
     let target = step.find.as_deref().unwrap_or("");
     format!(
-        "플레이북 '{name}'({id})의 {n}단계({tool} {target})가 고속 재실행 중 실패했습니다.\n\
+        "플레이북 '{name}'({id})의 {n}단계({tool} {target})가 실행 중에 멈췄습니다.\n\
 오류: [{code}] {msg}\n\
 1. 현재 작업 탭의 스냅샷을 확인해 이 단계와 남은 단계를 완료하세요.\n\
-2. UI 요소 이름이나 흐름이 바뀌었다면, 다음 재실행을 위해 수정된 플레이북 단계를 제안해 주세요.",
+2. UI 요소 이름이나 흐름이 바뀌었다면, 다음 실행을 위해 수정된 플레이북 단계를 제안해 주세요.",
         name = pb.name,
         id = pb.id,
         n = step_index + 1,
@@ -454,7 +454,7 @@ fn foreign_login() -> Blocker {
     Blocker {
         reason: HandoffReason::LoginRedirect,
         title: "다른 사이트의 로그인 화면".into(),
-        detail: "플레이북의 사이트가 아니어서 비밀번호를 입력하지 않았습니다. 작업 탭에서 직접 로그인한 뒤 [이어서 진행]을 누르면 다음 단계부터 이어집니다."
+        detail: "플레이북의 사이트가 아니어서 비밀번호를 입력하지 않았습니다. 작업 탭에서 직접 로그인한 뒤 계속하면 다음 단계부터 이어집니다."
             .into(),
         approve_step: false,
     }
@@ -666,7 +666,7 @@ async fn run_steps(
         .get_playbook(&req.playbook_id)?
         .ok_or_else(|| {
             if resume.is_some() {
-                stale_approval("플레이북이 삭제되어 기존 인계를 종료했습니다.")
+                stale_approval("플레이북이 삭제되어 기다리던 실행을 끝냈습니다.")
             } else {
                 invalid(format!("Playbook not found: {}", req.playbook_id))
             }
@@ -676,7 +676,7 @@ async fn run_steps(
         || resume.is_some_and(|h| h.playbook_revision != Some(pb.updated_at))
     {
         return Err(stale_approval(
-            "플레이북 단계 또는 버전이 변경됐습니다. 실행 전 다시 확인하세요.",
+            "기다리는 동안 플레이북이 바뀌어 이어서 실행할 수 없습니다. 처음부터 다시 실행하세요.",
         ));
     }
     let forms = password_forms(&pb.steps);
@@ -806,7 +806,7 @@ async fn run_steps(
         let turn = repeat_offset % 2 == 1;
         let next;
         let segment = if turn {
-            let rn = repeat.ok_or_else(|| stale_approval("페이지 넘김 단계가 변경됐습니다."))?;
+            let rn = repeat.ok_or_else(|| stale_approval("기다리는 동안 다음 페이지로 넘기는 단계가 바뀌었습니다. 처음부터 다시 실행하세요."))?;
             next = [(
                 *index,
                 PlaybookStep {
@@ -871,8 +871,7 @@ async fn run_steps(
                 stopped = Some(Blocker {
                     reason: HandoffReason::LoginRedirect,
                     title: "로그인 필요".into(),
-                    detail: "작업 탭에서 로그인한 뒤 [이어서 진행]을 누르세요. 로그인 단계는 건너뜁니다."
-                        .into(),
+                    detail: "작업 탭에서 로그인한 뒤 계속하세요. 로그인 단계는 건너뜁니다.".into(),
                     approve_step: false,
                 });
                 break;
@@ -902,7 +901,7 @@ async fn run_steps(
                 && h.document_id.as_ref() != Some(&screen.document_id)
             {
                 return Err(stale_approval(
-                    "확인한 문서가 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
+                    "확인한 뒤에 페이지가 바뀌었습니다. 화면을 보고 다시 확인하세요.",
                 ));
             }
             screen_id = Some(screen.document_id);
@@ -974,7 +973,7 @@ async fn run_steps(
         let approved = first && resume.is_some_and(|h| h.approve_step);
         if approved && lookup_error.is_some() {
             return Err(stale_approval(
-                "승인한 대상을 찾을 수 없습니다. 작업 탭을 다시 확인하세요.",
+                "확인한 버튼을 찾을 수 없습니다. 작업 탭을 다시 확인하세요.",
             ));
         }
         let mut step_caller = caller.clone();
@@ -1015,7 +1014,7 @@ async fn run_steps(
                     || (payment && prior.reason != HandoffReason::Payment)
                 {
                     return Err(stale_approval(
-                        "승인한 요소나 동작이 변경됐습니다. 기존 승인으로 실행할 수 없습니다.",
+                        "확인한 버튼이 바뀌었습니다. 화면을 보고 다시 확인하세요.",
                     ));
                 }
             } else if needs_user(risk, &confirm_clicks, req.unattended, may_write) {
@@ -1032,7 +1031,9 @@ async fn run_steps(
                         step_index + 1,
                         if payment { "결제·송금" } else { "실행" }
                     ),
-                    detail: format!("‘{target}’ 동작 하나를 승인하면 해당 단계만 실행됩니다."),
+                    detail: format!(
+                        "‘{target}’ 단계만 기다리고 있습니다. 허용하면 이 단계를 실행하고 이어서 진행합니다."
+                    ),
                     approve_step: true,
                 });
                 break;
@@ -1079,7 +1080,7 @@ async fn run_steps(
                     reason: HandoffReason::RepeatedFailure,
                     title: "브라우저 조작 확인".into(),
                     detail: batch_note.clone().unwrap_or_else(|| {
-                        "브라우저 대화상자 또는 사용자 조작이 감지되었습니다.".into()
+                        "브라우저 알림창이 떴거나 사용자가 직접 조작했습니다.".into()
                     }),
                     approve_step: false,
                 });
@@ -1247,7 +1248,7 @@ async fn run_steps(
                 let (audit_id, alert) = save_run_audit(
                     state,
                     &pb,
-                    req.source.as_deref().unwrap_or("playbook"),
+                    &req,
                     Some(&op_id),
                     if uncertain {
                         "execution_unknown"
@@ -1302,7 +1303,7 @@ async fn run_steps(
             stopped = Some(Blocker {
                 reason: HandoffReason::LoginRedirect,
                 title: "로그인하지 못했습니다".into(),
-                detail: "로그인 화면이 그대로입니다. 작업 탭에서 직접 로그인한 뒤 [이어서 진행]을 누르면 다음 단계부터 이어집니다.".into(),
+                detail: "로그인 화면이 그대로입니다. 작업 탭에서 직접 로그인한 뒤 계속하면 다음 단계부터 이어집니다.".into(),
                 approve_step: false,
             });
             break;
@@ -1361,7 +1362,7 @@ async fn run_steps(
         let (audit_id, alert) = save_run_audit(
             state,
             &pb,
-            req.source.as_deref().unwrap_or("playbook"),
+            &req,
             Some(&op_id),
             "paused_handoff",
             started_at,
@@ -1396,7 +1397,7 @@ async fn run_steps(
             self_heal: None,
             extracted,
             summary: (if inbox.is_err() {
-                format!("{detail} (인박스 기록 실패)")
+                format!("{detail} (기록을 남기지 못했습니다)")
             } else {
                 detail
             }) + alert,
@@ -1410,7 +1411,7 @@ async fn run_steps(
         last_step.thumbnail_data_url = capture_audit_thumbnail(state, tab_id).await;
     }
 
-    let mut summary = format!("'{}' {}단계 고속 재실행 완료", pb.name, completed);
+    let mut summary = format!("'{}' {}단계를 마쳤습니다.", pb.name, completed);
     let mut remaining_tab = tab_id;
     if close_on_done && let Some(tid) = tab_id {
         let result = router::call_tool_as(
@@ -1433,7 +1434,7 @@ async fn run_steps(
                 Some(ErrorCode::Cancelled) => "닫기가 중단되었습니다",
                 _ => "탭이 닫혔는지 확인할 수 없습니다",
             };
-            summary.push_str(&format!(" · 임시 탭 {tid} 확인 필요 — {reason}."));
+            summary.push_str(&format!(" 작업에 쓴 탭은 닫지 못했습니다: {reason}."));
         }
     }
     op_guard.release_now();
@@ -1441,7 +1442,7 @@ async fn run_steps(
     let (audit_id, alert) = save_run_audit(
         state,
         &pb,
-        req.source.as_deref().unwrap_or("playbook"),
+        &req,
         Some(&op_id),
         "ok",
         started_at,
@@ -1466,7 +1467,7 @@ async fn run_steps(
 fn save_run_audit(
     state: &ServerState,
     pb: &Playbook,
-    source: &str,
+    req: &ReplayRequest,
     operation_id: Option<&str>,
     status: &str,
     started_at: u64,
@@ -1476,9 +1477,10 @@ fn save_run_audit(
     let id = format!("aud-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let run = AuditRun {
         id: id.clone(),
-        source: source.to_string(),
+        source: req.source.as_deref().unwrap_or("playbook").to_string(),
         title: pb.name.clone(),
         playbook_id: Some(pb.id.clone()),
+        batch_id: req.batch_id.clone(),
         operation_id: operation_id.map(str::to_string),
         status: status.to_string(),
         started_at,
@@ -1487,7 +1489,10 @@ fn save_run_audit(
         steps,
     };
     match state.automation.save_audit_run(run) {
-        Ok(saved) => (Some(saved.id), ""),
+        Ok(saved) => {
+            super::audit_saved(state, &saved);
+            (Some(saved.id), "")
+        }
         Err(_) => {
             super::emit_automation_event(
                 state,
@@ -1495,7 +1500,7 @@ fn save_run_audit(
             );
             (
                 None,
-                " (감사 기록 실패 · 저장 공간과 쓰기 권한을 확인하세요.)",
+                " (실행 기록을 남기지 못했습니다. 저장 공간과 쓰기 권한을 확인하세요.)",
             )
         }
     }

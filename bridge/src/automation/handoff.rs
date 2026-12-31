@@ -112,14 +112,14 @@ pub fn record_handoff(path: &Path, mut pause: HandoffPause) -> Result<HandoffPau
         .iter()
         .any(|item| item.id == pause.id && !item.resolved)
     {
-        return Err(invalid("기존 인계가 대기 중입니다."));
+        return Err(invalid("이미 확인을 기다리는 실행입니다."));
     }
     list.retain(|item| item.id != pause.id);
     list.insert(0, pause.clone());
     while list.len() > MAX_HANDOFFS {
         let Some(i) = list.iter().rposition(|h| h.resolved) else {
             return Err(invalid(
-                "처리할 인계가 너무 많습니다. 기존 대기 항목을 먼저 확인하세요.",
+                "확인을 기다리는 실행이 너무 많습니다. 자동화 탭에서 먼저 처리하세요.",
             ));
         };
         list.remove(i);
@@ -181,7 +181,7 @@ pub(super) fn close(
     let _lock = mgr.io_lock.lock_or_recover();
     if mgr.active_handoffs.lock_or_recover().contains(id) {
         return Err(invalid(
-            "인계가 실행 중입니다. 결과를 확인한 다음 종료하세요.",
+            "이어서 실행하는 중입니다. 결과를 확인한 다음 끝내세요.",
         ));
     }
     let mut list = mgr.list_handoffs()?;
@@ -189,7 +189,7 @@ pub(super) fn close(
         return Ok(None);
     };
     if (item.resuming || item.playbook_id.is_some()) && !review {
-        return Err(invalid("작업 결과를 직접 확인하고 인계를 종료하세요."));
+        return Err(invalid("어디까지 처리됐는지 직접 확인한 뒤 끝내세요."));
     }
     if let (Some(batch), Some(index)) = (&item.batch_id, item.batch_row_index)
         && mgr.batches.get(batch, |_| ())?.is_some()
@@ -231,7 +231,7 @@ fn reserve<'a>(
     let h = list
         .iter_mut()
         .find(|h| h.id == id && !h.resolved && !h.resuming)
-        .ok_or_else(|| invalid("이미 처리했거나 재개 중인 인계입니다."))?;
+        .ok_or_else(|| invalid("이미 처리했거나 이어서 실행하는 중입니다."))?;
     if h.playbook_id.is_none()
         || h.tab_id.is_none()
         || h.resume_step.is_none()
@@ -240,7 +240,7 @@ fn reserve<'a>(
         || h.browser_id != state.registry.selected_client()
     {
         return Err(invalid(
-            "인계 대상이나 버전이 변경됐습니다. 탭과 플레이북을 다시 확인하세요.",
+            "기다리는 동안 탭이나 플레이북이 바뀌었습니다. 확인한 뒤 다시 실행하세요.",
         ));
     }
     h.resuming = true;

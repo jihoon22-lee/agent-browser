@@ -15,7 +15,7 @@ export function noticeOf(ev: Record<string, unknown>): Notice | undefined {
     return {
       id: `handoff-${h.id ?? Date.now()}`,
       title: h.title || "AgentBrowser 자동 일시정지 — 확인 필요",
-      message: h.detail || "Chrome 탭에서 직접 확인 후 이어서 진행하세요.",
+      message: h.detail || "Chrome 탭에서 직접 확인한 뒤 계속하세요.",
       target: { tabId: h.tabId, url: h.url },
     };
   }

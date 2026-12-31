@@ -211,7 +211,8 @@ test("A122 recorded role and row context identify only the matching button",asyn
 test("A122 inbox counts and audit metadata omit action payloads and reflect replacements", async () => {
   const brief = await admin("inbox.list", { summary: true });
   expect(brief.items).toBeUndefined();
-  expect(brief.unread).toBe((await admin("inbox.list")).items.filter((x: any) => !x.read).length);
+  // A waiting run counts once, as the pause itself.
+  expect(brief.unread).toBe((await admin("inbox.list")).items.filter((x: any) => !x.read && !x.handoffId).length);
   expect(brief.pending).toBe((await admin("handoff.list")).handoffs.filter((x: any) => !x.resolved).length);
   const run = { id: "audit-compact", source: "qa", title: "Audit", status: "ok", startedAt: 0, finishedAt: 0 };
   const step = { index: 0, atMs: Date.now(), kind: "write", tool: "fill", paramsRedacted: { text: "fixture" }, thumbnailDataUrl: "data:image/png;base64," + "A".repeat(160000) };
@@ -220,7 +221,14 @@ test("A122 inbox counts and audit metadata omit action payloads and reflect repl
   expect(await read()).toMatchObject({ title: run.title, stepCount: 1 });
   expect((await read()).steps).toBeUndefined();
   expect((await admin("audit.get", { id: run.id })).run.steps[0].thumbnailDataUrl).toBe(step.thumbnailDataUrl);
+  // The lists have no refresh button: every saved run says so by itself.
+  const told = world.adminPage.evaluate(id => new Promise(resolve => {
+    const runtime = (globalThis as any).chrome.runtime;
+    const listen = (msg: any) => { if (msg?.data?.kind === "audit.saved" && msg.data.id === id) { runtime.onMessage.removeListener(listen); resolve(msg.data.status); } };
+    runtime.onMessage.addListener(listen);
+  }), run.id);
   await admin("audit.record", { run: { ...run, title: "Revised", steps: [step, step] } });
+  expect(await told).toBe("ok");
   expect(await read()).toMatchObject({ title: "Revised", stepCount: 2 });
   await world.restartBridge();
   expect(await read()).toMatchObject({ title: "Revised", stepCount: 2 });
@@ -237,7 +245,7 @@ test("A122 failed audit writes surface a warning without repeating the browser a
     await writeFile(dir, "unwritable fixture");
     const result = await admin("playbook.run", { playbookId: "audit-warning", tabId });
     expect(result.status).toBe("ok");
-    expect(result.summary).toContain("감사 기록 실패");
+    expect(result.summary).toContain("실행 기록을 남기지 못했습니다");
     expect(result.auditId).toBeFalsy();
     expect(await page.evaluate(() => (window as any).quality.counts.change)).toBe(1);
   } finally {

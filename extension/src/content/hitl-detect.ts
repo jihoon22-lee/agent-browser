@@ -113,12 +113,12 @@ export function readPageState(
   const stop = (signal: HitlSignal) => ({ signal, signedIn: logout });
   if (challenge) return stop({
     reason: "captcha_2fa", title: "CAPTCHA 또는 2단계 인증 감지",
-    detail: "Chrome 탭에서 직접 인증을 마친 뒤 [이어서 진행]을 누르세요.", blocking: true,
+    detail: "Chrome 탭에서 직접 인증을 마친 뒤 계속하세요.", blocking: true,
   });
   // Where one can log out, a password field belongs to the page's own work.
   if (!logout && (password || redirect || [...loginFields].some(form => loginActions.has(form)))) return stop({
     reason: "login_redirect", title: "로그인 화면 감지",
-    detail: "직접 로그인한 뒤 [이어서 진행]을 누르세요.", blocking: true,
+    detail: "Chrome 탭에서 직접 로그인한 뒤 계속하세요.", blocking: true,
   });
   if (payment) return stop({
     reason: "payment", title: "결제 · 주문 확정 단계 감지",

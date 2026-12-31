@@ -326,8 +326,7 @@ pub fn evaluate_due_schedules(
         }
         if missed && job.missed_policy == MissedPolicy::Skip {
             job.last_status = "skipped".into();
-            job.last_summary =
-                "Chrome 미연결/절전으로 놓친 일정을 정책에 따라 건너뛰었습니다.".into();
+            job.last_summary = "Chrome이 꺼져 있거나 PC가 절전 중이어서 건너뛰었습니다.".into();
             job.updated_at = now;
             actions.push(ScheduleAction::SkippedMissed {
                 job_id: job.id.clone(),
@@ -356,7 +355,7 @@ fn recover_interrupted(state: &ServerState) -> Result<(), RpcError> {
         .filter(|s| s.last_status == "running")
     {
         let summary =
-            "Bridge가 실행 중 종료됐습니다. 실제 처리 결과를 확인한 뒤 예약을 다시 활성화하세요.";
+            "실행 중에 Bridge가 꺼졌습니다. 어디까지 처리됐는지 확인한 뒤 예약을 다시 켜세요.";
         mgr.update_schedule_if_exists(&job.id, |current| {
             current.enabled = false;
             current.next_due_at = None;
@@ -535,7 +534,7 @@ pub async fn dispatch_isolated_prompt(
                 .map(str::to_string)
         })
         .ok_or_else(|| {
-            invalid("예약 프롬프트를 실행할 하네스 프로필(OpenCode/Pi/OMP)이 설정되지 않았습니다.")
+            invalid("지시를 실행할 환경이 없습니다. 설정의 연결에서 OpenCode, Pi 또는 OMP를 먼저 등록하세요.")
         })?;
 
     let ensured = state
@@ -545,7 +544,7 @@ pub async fn dispatch_isolated_prompt(
     if ensured["state"].as_str() == Some("error") {
         let msg = ensured["error"]
             .as_str()
-            .unwrap_or("하네스 실행 환경을 시작하지 못했습니다.");
+            .unwrap_or("에이전트 실행 환경을 시작하지 못했습니다.");
         return Err(invalid(msg));
     }
 
@@ -579,7 +578,7 @@ pub async fn dispatch_isolated_prompt(
             created["id"]
                 .as_str()
                 .or_else(|| created["session"]["id"].as_str())
-                .ok_or_else(|| invalid("하네스 격리 세션 ID를 받지 못했습니다."))?
+                .ok_or_else(|| invalid("에이전트 대화를 만들지 못했습니다."))?
                 .to_string()
         };
         let directory = ensured["directory"].as_str().unwrap_or("").to_string();
@@ -617,7 +616,7 @@ pub async fn dispatch_isolated_prompt(
         }
         return Ok((
             session_id.clone(),
-            format!("격리 세션({session_id})에 프롬프트를 전달했습니다."),
+            "에이전트에게 지시를 전달했습니다.".into(),
         ));
     }
 
@@ -625,7 +624,7 @@ pub async fn dispatch_isolated_prompt(
     let base_url = ensured["baseUrl"]
         .as_str()
         .map(|s| s.trim_end_matches('/').to_string())
-        .ok_or_else(|| invalid("하네스 서버 주소(baseUrl)가 없습니다."))?;
+        .ok_or_else(|| invalid("에이전트 서버 주소가 없습니다. 설정의 연결을 확인하세요."))?;
     let api_v2 = ensured["apiVersion"].as_str() == Some("v2");
     let directory = ensured["directory"].as_str().filter(|dir| !dir.is_empty());
     let http = reqwest::Client::builder()
@@ -673,21 +672,21 @@ pub async fn dispatch_isolated_prompt(
             .json(&body)
             .send()
             .await
-            .map_err(|e| invalid(format!("하네스 세션 생성 실패: {e}")))?;
+            .map_err(|e| invalid(format!("에이전트 대화를 만들지 못했습니다: {e}")))?;
         if !resp.status().is_success() {
             return Err(invalid(format!(
-                "하네스 세션 생성 HTTP 오류: {}",
+                "에이전트 대화를 만들지 못했습니다: HTTP {}",
                 resp.status()
             )));
         }
         let body: Value = resp
             .json()
             .await
-            .map_err(|e| invalid(format!("세션 응답 파싱 실패: {e}")))?;
+            .map_err(|e| invalid(format!("에이전트의 답을 읽지 못했습니다: {e}")))?;
         body["data"]["id"]
             .as_str()
             .or_else(|| body["id"].as_str())
-            .ok_or_else(|| invalid("OpenCode 세션 ID를 받지 못했습니다."))?
+            .ok_or_else(|| invalid("에이전트 대화를 만들지 못했습니다."))?
             .to_string()
     };
 
@@ -711,16 +710,16 @@ pub async fn dispatch_isolated_prompt(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| invalid(format!("하네스 프롬프트 전달 실패: {e}")))?;
+        .map_err(|e| invalid(format!("에이전트에게 지시를 전달하지 못했습니다: {e}")))?;
     if !send_resp.status().is_success() {
         return Err(invalid(format!(
-            "하네스 프롬프트 전달 HTTP 오류: {}",
+            "에이전트에게 지시를 전달하지 못했습니다: HTTP {}",
             send_resp.status()
         )));
     }
     Ok((
         session_id.clone(),
-        format!("OpenCode 격리 세션({session_id})에 프롬프트를 전달했습니다."),
+        "에이전트에게 지시를 전달했습니다.".into(),
     ))
 }
 
@@ -999,7 +998,7 @@ pub async fn execute_schedule_job(
     super::emit_automation_event(state, json!({"kind": "schedule.started", "jobId": job.id}));
     let mut done = work.run(state).await;
     if late {
-        done.summary = format!("(지연 실행) {}", done.summary);
+        done.summary = format!("늦게 실행했습니다. {}", done.summary);
     }
     record_schedule(state, &work, job.created_at, &done)?;
     if let Some(error) = done.error {
@@ -1197,7 +1196,7 @@ pub(super) async fn report_change(
         })?
         .ok_or_else(|| invalid("Watch not found"))?;
     if stale {
-        return Err(invalid("감시 설정이 바뀌어 후속 작업을 중지했습니다."));
+        return Err(invalid("감시 설정이 바뀌어 다음 작업을 하지 않았습니다."));
     }
     if duplicate {
         return Ok(json!({"duplicate":true,"watch":watch}));

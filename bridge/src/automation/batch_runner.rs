@@ -33,7 +33,11 @@ fn refresh(job: &mut BatchJob) {
 }
 
 fn cancelled() -> RpcError {
-    RpcError::new(ErrorCode::Cancelled, Retry::Never, "배치가 중단됐습니다.")
+    RpcError::new(
+        ErrorCode::Cancelled,
+        Retry::Never,
+        "표 실행이 중단됐습니다.",
+    )
 }
 
 pub(super) struct Claim {
@@ -154,7 +158,7 @@ impl Claim {
                     .get(index)
                     .is_none_or(|r| r.status != Status::PausedHandoff)
             {
-                return Err(invalid("더 이상 이 행을 재개할 수 없습니다."));
+                return Err(invalid("이 행은 이어서 실행할 수 없습니다."));
             }
             job.rows[index].status = Status::Running;
             Ok((job.allow_unattended_write, vec![index]))
@@ -200,7 +204,7 @@ pub(super) fn abandon(handle: Handle, index: usize, handoff: &str) -> Result<(),
         job.pending_handoff_id = None;
         job.rows[index].status = Status::NeedsReview;
         job.rows[index].error = Some(
-            "인계가 종료됐습니다. 실행 결과를 확인한 뒤 이 행을 건너뛰거나 다시 시도하세요.".into(),
+            "실행을 그만뒀습니다. 어디까지 처리됐는지 확인한 뒤 이 행을 건너뛰거나 다시 실행하세요.".into(),
         );
         refresh(job);
         Ok(((), vec![index]))
@@ -248,7 +252,7 @@ pub(super) fn control(state: &ServerState, id: &str, params: &Value) -> Result<V
                     .iter()
                     .any(|r| matches!(r.status, Status::NeedsReview | Status::PausedHandoff))
                 {
-                    return Err(invalid("대기 행을 먼저 확인하세요."));
+                    return Err(invalid("확인을 기다리는 행을 먼저 처리하세요."));
                 }
                 job.status = "running".into();
             }
@@ -267,7 +271,7 @@ pub(super) fn control(state: &ServerState, id: &str, params: &Value) -> Result<V
                     .as_u64()
                     .and_then(|i| job.rows.get_mut(i as usize))
                     .filter(|r| r.status == Status::NeedsReview)
-                    .ok_or_else(|| invalid("실행 여부 확인 대상 행이 아닙니다."))?;
+                    .ok_or_else(|| invalid("확인이 필요한 행이 아닙니다."))?;
                 row.status = if action == "reviewSkip" {
                     Status::Skipped
                 } else {

@@ -120,16 +120,54 @@ impl AutomationManager {
         Ok(saved)
     }
 
+    /// Saving over a playbook keeps the version it replaces, as a patch does.
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let mut clean = sanitize_playbook(pb, now_ms())?;
-        if let Some(old) = self.get_playbook(&clean.id)? {
+        let old = self.get_playbook(&clean.id)?;
+        if let Some(old) = &old {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
         check_store_capacity(&self.playbooks_dir(), &clean.id, MAX_STORE_ITEMS)?;
-        let path = self.playbooks_dir().join(format!("{}.json", clean.id));
-        write_json_atomic(&path, &clean)?;
+        let same = |old: &Playbook| {
+            Playbook {
+                created_at: old.created_at,
+                updated_at: old.updated_at,
+                ..clean.clone()
+            } == *old
+        };
+        match old.filter(|old| !same(old)) {
+            Some(old) => {
+                self.replace_playbook(&old, &clean)?;
+            }
+            None => write_json_atomic(
+                &self.playbooks_dir().join(format!("{}.json", clean.id)),
+                &clean,
+            )?,
+        }
         Ok(clean)
+    }
+
+    /// Writes `new` over `old` and keeps `old` among the last three versions. Returns the kept version's id.
+    fn replace_playbook(&self, old: &Playbook, new: &Playbook) -> Result<String, RpcError> {
+        let dir = self.playbook_revisions_dir(&new.id);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
+        // The file name is also the rollback order. Several edits in one millisecond
+        // must sort by version, never by the random suffix.
+        let kept = format!("{:016}-{}", new.updated_at, uuid::Uuid::new_v4().simple());
+        let backup = dir.join(format!("{kept}.json"));
+        write_json_atomic(&backup, old)?;
+        if let Err(error) =
+            write_json_atomic(&self.playbooks_dir().join(format!("{}.json", new.id)), new)
+        {
+            let _ = delete_json_file(&backup);
+            return Err(error);
+        }
+        for oldest in self.list_playbook_revisions(&new.id)?.iter().skip(3) {
+            let _ = delete_json_file(&dir.join(format!("{oldest}.json")));
+        }
+        Ok(kept)
     }
 
     pub fn delete_playbook(&self, id: &str) -> Result<bool, RpcError> {
@@ -180,25 +218,9 @@ impl AutomationManager {
         }
         let mut patched = pb.clone();
         patched.steps[step_index] = patched_step;
-        // The revision filename is also the rollback order. Multiple edits
-        // in one millisecond must sort by version, never by the random suffix.
         let version = now_ms().max(pb.updated_at.saturating_add(1));
         let clean = sanitize_playbook(patched, version)?;
-        let rev_dir = self.playbook_revisions_dir(id);
-        std::fs::create_dir_all(&rev_dir)
-            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
-        let rev_id = format!("{version:016}-{}", uuid::Uuid::new_v4().simple());
-        let backup = rev_dir.join(format!("{rev_id}.json"));
-        write_json_atomic(&backup, &pb)?;
-        if let Err(error) =
-            write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &clean)
-        {
-            let _ = delete_json_file(&backup);
-            return Err(error);
-        }
-        for oldest in self.list_playbook_revisions(id)?.iter().skip(3) {
-            let _ = delete_json_file(&rev_dir.join(format!("{oldest}.json")));
-        }
+        let rev_id = self.replace_playbook(&pb, &clean)?;
         let remaining_revs = self.list_playbook_revisions(id)?.len();
         Ok((clean, rev_id, remaining_revs))
     }
@@ -458,6 +480,16 @@ impl AutomationManager {
         Ok(items)
     }
 
+    /// What the user has not seen yet, and what waits for them. A waiting run is counted by its
+    /// pause; the line about it in the records is not a second thing to look at.
+    pub fn attention(&self) -> Result<(usize, usize), RpcError> {
+        let unread = |i: &&InboxItem| !i.read && i.handoff_id.is_none();
+        Ok((
+            self.list_inbox()?.iter().filter(unread).count(),
+            self.list_handoffs()?.iter().filter(|h| !h.resolved).count(),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn push_inbox_item(
         &self,
@@ -575,6 +607,14 @@ pub(crate) fn emit_automation_event(state: &ServerState, data: Value) {
 
 fn batch_changed(state: &ServerState, id: &str) {
     emit_automation_event(state, json!({"kind": "batch.changed", "id": id}));
+}
+
+/// Any run can end while the panel shows the records: the user's, an agent's, a schedule's or a table's.
+fn audit_saved(state: &ServerState, run: &AuditRun) {
+    emit_automation_event(
+        state,
+        json!({"kind": "audit.saved", "id": run.id, "playbookId": run.playbook_id, "status": run.status}),
+    );
 }
 
 fn ensure_selected_browser(state: &ServerState, client_id: Option<&str>) -> Result<(), RpcError> {
@@ -872,7 +912,7 @@ pub async fn handle_rpc(
                 RpcError::new(
                     ErrorCode::BrowserBusy,
                     Retry::Safe,
-                    "예약 실행이 진행 중입니다.",
+                    "이 예약은 이미 실행 중입니다.",
                 )
             })?;
             scheduler::retire_runs(state, "schedule", id)?;
@@ -881,7 +921,7 @@ pub async fn handle_rpc(
                     job.run_count = job.run_count.saturating_add(1);
                     job.last_run_at = Some(now_ms());
                     job.last_status = "running".into();
-                    job.last_summary = "예약 수동 실행 중".into();
+                    job.last_summary = "실행 중".into();
                     job.updated_at = now_ms().max(job.updated_at.saturating_add(1));
                 })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
@@ -914,8 +954,7 @@ pub async fn handle_rpc(
         }
 
         "inbox.list" if params["summary"] == true => {
-            let unread = mgr.list_inbox()?.iter().filter(|i| !i.read).count();
-            let pending = mgr.list_handoffs()?.iter().filter(|h| !h.resolved).count();
+            let (unread, pending) = mgr.attention()?;
             Ok(json!({ "unread": unread, "pending": pending }))
         }
         "inbox.list" => Ok(json!({ "items": mgr.list_inbox()? })),
@@ -941,6 +980,7 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("run").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid audit run: {e}")))?;
             let saved = mgr.save_audit_run(run)?;
+            audit_saved(state, &saved);
             Ok(json!({ "run": saved }))
         }
 

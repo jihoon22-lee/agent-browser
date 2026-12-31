@@ -104,7 +104,8 @@ MCP 연결은 동일한 토큰으로 인증했더라도 프로필과 런타임 �
 - `replayTargetId`와 `replayApproved`는 Bridge가 내부 명령 한 건에만 전달한다. 모델이 공개 도구 인수로 지정할 수 없다. 승인이 끝났거나 대상을 더는 검증할 수 없으면 인계를 종료한다. 처리 여부가 불확실하면 재실행하지 않는다. 취소·삭제된 배치의 인계도 함께 종료한다. 완료 후 자동 생성 탭을 닫지 못하면 `tabId`와 사유를 `summary`에 남긴다.
 - 녹화·저장·치환·감사는 `protocol/sensitive-fields.json`의 필드명 판정을 공유한다. `protocol/action-risk.json`의 동작 분류와 기존 플레이북의 명시적 `highRisk`를 함께 사용한다. 기존 주의 표시는 자동 해제하지 않는다.
 - `schedule.list`의 `includePlaybooks: true`는 플레이북 선택용 `choices`에 ID와 이름만 추가한다. 예약 상태 `dispatched`는 지시 전달, `partial_failure`는 후속 단계 실패, `execution_unknown`은 확인이 필요한 실행이다. 감시의 `watch.reportChange`는 기준 화면에서 파생한 `eventId`로 같은 변경 보고의 중복 실행을 막는다.
-- `inbox.list`의 `summary: true`는 미열람 항목 수 `unread`와 미해결 인계 수 `pending`을 반환한다. `audit.list`의 `summary: true`는 실행별 메타데이터와 `stepCount`만 반환한다. 단계와 썸네일은 `audit.get`에서 읽는다.
+- `inbox.list`의 `summary: true`는 미열람 항목 수 `unread`와 미해결 인계 수 `pending`을 반환한다. 인계를 알리는 항목(`handoffId`)은 `pending`으로만 센다. `audit.list`의 `summary: true`는 실행별 메타데이터와 `stepCount`, `playbookId`, `batchId`, 400바이트까지 자른 `summary`를 반환한다. 단계와 썸네일은 `audit.get`에서 읽는다. 실행 기록이 저장될 때마다 `automation.event`의 `audit.saved`(`id`, `playbookId`, `status`)를 보낸다.
+- `playbook.save`가 기존 플레이북의 내용을 바꾸면 직전 내용을 `playbook.applyPatch`와 같은 위치에 보관한다. 시각만 다른 저장은 보관하지 않는다.
 - 페이지가 응답하지 않으면 확장은 오류 세부 정보에 `reason`과 `waitedMs`를 기록한다. 읽기와 이미 전달된 쓰기의 결과가 불확실한 경우를 구분하며, 후자는 자동 재시도하지 않는다.
 - **(0.14.0)** `playbook.applyPatch`는 AI 자가복구로 검증된 단일 단계 교체를 원자적으로 적용하고 직전 3개 리비전을 `data/playbooks/.revisions/<id>/`에 보관한다. `playbook.rollback`은 최신 또는 지정 리비전으로 되돌린다. 두 메서드 모두 `Role::Extension` 전용이다.
 - **(0.14.0)** `status.get`·`status.changed`는 연결된 브라우저의 `browserName`(`chrome|edge|chromium`)과 연결 중인 외부 MCP 클라이언트의 `mcpClients` 목록을 포함하며, MCP 서버는 `browser_batch`·`browser_wait`·`browser_extract` 장시간 호출에서 클라이언트가 `progressToken`을 제공하면 `notifications/progress`를 전송한다.

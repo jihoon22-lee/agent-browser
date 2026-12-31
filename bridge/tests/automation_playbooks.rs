@@ -390,6 +390,46 @@ fn marks_an_earlier_version_took_from_a_name_follow_the_current_reading() {
 }
 
 #[test]
+fn an_edited_playbook_can_go_back_to_what_it_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let first = mgr.save_playbook(sample_playbook()).unwrap();
+    // Saving the same content again is no change to go back from.
+    mgr.save_playbook(first.clone()).unwrap();
+    assert!(mgr.list_playbook_revisions(&first.id).unwrap().is_empty());
+    for n in 1..=5 {
+        let mut edited = mgr.get_playbook(&first.id).unwrap().unwrap();
+        edited.name = format!("고친 이름 {n}");
+        edited.steps.truncate(1);
+        assert_eq!(
+            mgr.save_playbook(edited).unwrap().name,
+            format!("고친 이름 {n}")
+        );
+    }
+    assert_eq!(mgr.list_playbook_revisions(&first.id).unwrap().len(), 3);
+    let (back, left) = mgr.rollback_playbook(&first.id, None).unwrap();
+    assert_eq!((back.name.as_str(), left), ("고친 이름 4", 2));
+
+    // One edit after another playbook took the same id: the first one is still there.
+    let other = Playbook {
+        id: "second".into(),
+        ..sample_playbook()
+    };
+    mgr.save_playbook(other.clone()).unwrap();
+    mgr.save_playbook(Playbook {
+        name: "같은 이름의 다른 플레이북".into(),
+        steps: vec![],
+        ..other.clone()
+    })
+    .unwrap();
+    let (back, _) = mgr.rollback_playbook("second", None).unwrap();
+    assert_eq!(
+        (back.name, back.steps.len()),
+        (other.name, other.steps.len())
+    );
+}
+
+#[test]
 fn field_boundaries_apply_to_defaults_replay_and_audit() {
     use agent_browser_bridge::automation::{
         audit::redact_params,

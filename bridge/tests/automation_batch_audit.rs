@@ -15,6 +15,48 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn a_listed_run_leads_back_to_its_playbook_and_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let run = |id: &str, batch: Option<&str>| {
+        mgr.save_audit_run(AuditRun {
+            id: id.into(),
+            source: "batch".into(),
+            title: "거래처 검색".into(),
+            playbook_id: Some("search".into()),
+            batch_id: batch.map(str::to_string),
+            status: "failed".into(),
+            started_at: 1,
+            finished_at: 4_000_000_000_000,
+            summary: "버튼을 찾지 못했습니다. ".repeat(200),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    run("aud-1", Some("table"));
+    run("aud-2", None);
+    let listed = serde_json::to_value(mgr.audit_summaries().unwrap()).unwrap();
+    let of = |id: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of("aud-1")["playbookId"], "search");
+    assert_eq!(of("aud-1")["batchId"], "table");
+    assert!(of("aud-2").get("batchId").is_none());
+    let text = of("aud-1")["summary"].as_str().unwrap().to_owned();
+    assert!(
+        text.starts_with("버튼을 찾지") && text.len() <= 400,
+        "{}",
+        text.len()
+    );
+}
+
+#[test]
 fn audit_redacts_secrets_and_enforces_count_age_and_byte_retention() {
     let redacted = redact_params(&json!({
         "find": "비밀번호",

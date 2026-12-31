@@ -869,7 +869,7 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
         || columns.len() != job.columns.len()
         || columns.iter().any(|c| c.trim().is_empty() || c.len() > 120)
     {
-        return Err(invalid("배치 입력 행 수, 열 수 또는 열 이름을 확인하세요."));
+        return Err(invalid("표의 행 수, 열 수, 열 이름을 확인하세요."));
     }
     if job.column_map.len() > MAX_TABULAR_COLS
         || job
@@ -877,7 +877,7 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
             .iter()
             .any(|(k, v)| k.len() > 64 || (!v.is_empty() && !columns.contains(v.as_str())))
     {
-        return Err(invalid("배치 열 매핑을 확인하세요."));
+        return Err(invalid("플레이북 입력값에 연결한 열을 확인하세요."));
     }
     for (idx, row) in job.rows.iter_mut().enumerate() {
         row.index = idx;

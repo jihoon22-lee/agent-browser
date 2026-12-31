@@ -154,6 +154,36 @@ fn watch_and_inbox_persistence_and_read_tracking() {
 }
 
 #[test]
+fn a_run_that_waits_for_the_user_counts_once() {
+    use agent_browser_bridge::automation::handoff::{HandoffPause, HandoffReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let notify = |handoff: Option<String>| {
+        mgr.push_inbox_item(
+            "schedule", "알림", "내용", "warn", None, None, None, handoff, None, None,
+        )
+        .unwrap()
+    };
+    let pause = mgr
+        .record_handoff(HandoffPause {
+            reason: HandoffReason::LoginRedirect,
+            ..serde_json::from_value(json!({
+                "id": "wait-1", "reason": "login_redirect", "title": "로그인", "detail": "", "createdAt": 1
+            }))
+            .unwrap()
+        })
+        .unwrap();
+    notify(Some(pause.id.clone()));
+    notify(None);
+    // The pause itself says that it waits; its line in the records is no second thing to do.
+    assert_eq!(mgr.attention().unwrap(), (1, 1));
+    mgr.resolve_handoff(&pause.id).unwrap();
+    assert_eq!(mgr.attention().unwrap(), (1, 0));
+    mgr.mark_inbox_read(None).unwrap();
+    assert_eq!(mgr.attention().unwrap(), (0, 0));
+}
+
+#[test]
 fn schedule_trigger_camel_case_wire_format_and_cron_hardening() {
     use agent_browser_bridge::automation::cron::{ScheduleTrigger, next_due_ms, validate_trigger};
 
