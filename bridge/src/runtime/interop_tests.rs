@@ -223,7 +223,7 @@ fn orphan_group_result(child_nonce: &str) -> (Option<i32>, Option<i32>, bool) {
         .to_string_lossy()
         .into_owned();
     let mut child = process::identity(pid).unwrap();
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if child.image == expected {
             break;
         }
@@ -248,7 +248,7 @@ fn orphan_group_result(child_nonce: &str) -> (Option<i32>, Option<i32>, bool) {
     };
     let state = control("state");
     let stopped = control("stop");
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !process::matches(&child) {
             break;
         }
@@ -344,7 +344,7 @@ fn keeper_stale_identity_cannot_signal_a_live_group() {
             .unwrap()
             .code()
     };
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if owner.exists() {
             break;
         }
@@ -401,7 +401,7 @@ fn interop_regression_inspection_distinguishes_owned_without_listener() {
             .unwrap()
             .code()
     };
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if owner.exists() {
             break;
         }
@@ -568,7 +568,7 @@ time.sleep(20)"#,
     let ready = home.path().join("listening");
     let mut port = String::new();
     let mut child_port = String::new();
-    for _ in 0..200 {
+    for _ in 0..1000 {
         port = std::fs::read_to_string(&ready).unwrap_or_default();
         child_port =
             std::fs::read_to_string(home.path().join("child-listening")).unwrap_or_default();

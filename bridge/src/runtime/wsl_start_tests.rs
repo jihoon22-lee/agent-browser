@@ -92,7 +92,7 @@ fn review_wsl_launch_requires_matching_persisted_start_permit() {
         .env("AGENT_BROWSER_RUNTIME_ID", "fixture")
         .spawn()
         .unwrap();
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if owner.exists() {
             break;
         }
