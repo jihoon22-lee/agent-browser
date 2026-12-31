@@ -224,6 +224,19 @@ pub fn assert_not_sensitive_location(path: &Path, bridge_home: &Path) -> Result<
     refuse_secret_folders(path, bridge_home)
 }
 
+/// A share is another way to the same folder, and its path does not tell. The Bridge's own configuration
+/// has a token that no other folder has.
+fn leads_home(path: &Path, bridge_home: &Path) -> bool {
+    let Ok(own) = std::fs::read(bridge_home.join("config.json")) else {
+        return false;
+    };
+    path.ancestors().skip(1).any(|folder| {
+        let config = folder.join("config.json");
+        std::fs::metadata(&config).is_ok_and(|meta| meta.len() == own.len() as u64)
+            && std::fs::read(&config).is_ok_and(|other| other == own)
+    })
+}
+
 fn refuse_secret_folders(path: &Path, bridge_home: &Path) -> Result<(), RpcError> {
     let canon_home = std::fs::canonicalize(bridge_home).ok();
     let canon_target = std::fs::canonicalize(path).or_else(|_| {
@@ -231,14 +244,14 @@ fn refuse_secret_folders(path: &Path, bridge_home: &Path) -> Result<(), RpcError
             .ok_or_else(|| std::io::Error::other("no parent"))
             .and_then(std::fs::canonicalize)
     });
-    if let (Some(home), Ok(target)) = (canon_home, canon_target.as_ref())
-        && target.starts_with(&home)
+    let check_path = canon_target.as_deref().unwrap_or(path);
+    if canon_home.is_some_and(|home| check_path.starts_with(home))
+        || leads_home(check_path, bridge_home)
     {
         return Err(invalid(
             "Bridge internal configuration and data paths cannot be accessed via batch file RPCs",
         ));
     }
-    let check_path = canon_target.as_deref().unwrap_or(path);
     for comp in check_path.components() {
         if let Component::Normal(part) = comp {
             let lower = part.to_string_lossy().to_ascii_lowercase();

@@ -478,6 +478,18 @@ fn a_table_opens_from_network_folders_and_through_links() {
         assert_eq!(opened(&shared), "45000");
         assert!(read(&network(&home.path().join("config.json"))).is_err());
     }
+    // A share shows the same folder under a path that says nothing about it. What is in it does.
+    let share = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        home.path().join("config.json"),
+        share.path().join("config.json"),
+    )
+    .unwrap();
+    std::fs::create_dir(share.path().join("data")).unwrap();
+    std::fs::copy(&table, share.path().join("data/비용.csv")).unwrap();
+    assert!(read(&share.path().join("data/비용.csv")).is_err());
+    std::fs::write(share.path().join("config.json"), "{}").unwrap();
+    assert_eq!(opened(&share.path().join("data/비용.csv")), "45000");
     #[cfg(unix)]
     {
         let link = work.path().join("link");
