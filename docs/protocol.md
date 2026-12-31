@@ -95,17 +95,21 @@ MCP 연결은 동일한 토큰으로 인증했더라도 프로필과 런타임 �
 
 확장 내부 페이지의 관리 요청에 적용한다. 브라우저 MCP 도구 목록은 유지한다. 요약이나 페이지 인수를 생략하면 기존 전체 응답을 돌려준다.
 
-- `batch.list`·`batch.create`·`batch.control`의 `summary: true`는 행과 원본 열을 제외하고 `total`, `succeeded`, `failed`, `paused`, `needsReview`, `currentRow`, `revision` 등을 반환한다. `batch.get`의 0부터 시작하는 `offset`과 1~100 사이의 `limit`은 해당 구간의 행과 열 이름을 포함한다. 행의 `index`는 전체 배치 기준이다.
+- `batch.list`·`batch.create`·`batch.control`의 `summary: true`는 행과 원본 열을 제외하고 `total`, `succeeded`, `failed`, `paused`, `needsReview`, `currentRow`, `revision` 등을 반환한다. `batch.get`의 0부터 시작하는 `offset`과 1~100 사이의 `limit`은 해당 구간의 행과 열 이름을 포함한다. `only: "trouble"`을 더하면 실패·인계·확인 필요 행만 세어 그 안에서 `offset`을 적용한다. 행의 `index`는 언제나 전체 배치 기준이다.
 - `batch.runNext`의 `delta: true`는 배치 요약, `done`, 진행된 행이 있으면 `rowIndex`와 `row`의 상태·시도 횟수·오류·감사 ID를 반환한다. 행의 `values`는 다시 보내지 않는다. 화면은 현재 표시 중인 배치 ID와 `revision`을 비교해 늦게 도착한 변경분을 버린다.
 - 실행 직전에 행의 `running`을 진행 파일에 기록하고 동기화한다. 브라우저가 입력 중단·복구 필요·대화상자 대기를 보고하면 플레이북과 감사에는 `execution_unknown`, 행에는 `needs_review`를 기록한다. 중단된 실행을 복구할 때 `needs_review`로 전환한다. `batch.control`의 `reviewSkip`·`reviewRetry`는 `rowIndex`에 지정한 행 하나에만 적용한다. `retryFailed`는 `failed`만 대상으로 한다. `cancelled`는 종료 상태다.
-- `handoff.resume`은 저장된 인계 `id`만 받는다. 실행 전에 재개 상태를 기록한다. 배치는 저장된 작업에서 플레이북·행·인계 ID를 확인한 뒤 해당 작업의 `allowUnattendedWrite`를 읽는다. 다른 작업에 전파하지 않는다. `handoff.resolve`의 `review: true`는 추가 동작 없이 인계를 종료하고 배치 행을 `needs_review`로 옮긴다.
-- **v0.14.1**에서 Bridge는 클릭·키 입력 전 최신 스냅샷으로 요소를 찾고 내부 읽기 명령 `browser.replayCheck`로 노드 식별자·실제 위험 분류·클릭 확인 설정을 조회한다. 인증이 필요하면 `approveStep: false`로 인계한다. 인증 안내 문구나 현재 URL의 결제 관련 단어만으로 인계하지 않는다. 인증 후에도 활성 입력란이 남아 있으면 기존 인계를 유지한다.
+- `handoff.resume`은 저장된 인계 `id`만 받는다. 실행 전에 재개 상태를 기록한다. 배치는 저장된 작업에서 플레이북·행·인계 ID를 확인한 뒤 해당 작업의 `allowUnattendedWrite`를 읽는다. 예약과 감시에서 시작한 실행은 인계에 남은 `owner {kind, id, run}`의 지금 설정을 읽으므로, 기다리는 동안 허용을 거두면 거둔 대로 이어진다. 다른 작업에 전파하지 않는다. `handoff.resolve`의 `review: true`는 추가 동작 없이 인계를 종료하고 배치 행을 `needs_review`로 옮긴다.
+- **v0.14.1**에서 Bridge는 클릭·키 입력 전 최신 스냅샷으로 요소를 찾고 내부 읽기 명령 `browser.replayCheck`로 노드 식별자·실제 위험 분류·클릭 확인 설정을 조회한다. 인증이 필요하고 플레이북에 그 화면의 로그인 단계나 값이 없으면 `approveStep: false`로 인계한다. 인증 안내 문구나 현재 URL의 결제 관련 단어만으로 인계하지 않는다. 인증 후에도 활성 입력란이 남아 있으면 기존 인계를 유지한다.
 - 승인이 필요한 동작은 `paused_handoff`로 반환한다. 브라우저·탭·문서·플레이북 버전·단계와 `targetId`가 다시 일치해야 한다. 요소 식별자는 해당 문서의 실제 노드와 폼·행·목적지에 묶인다. `repeatOffset`은 `repeatNext`에서 다음 클릭과 조회를 구분한다. `manual`과 `closeTabOnDone`은 실행 방식과 자동 생성 탭 정리 여부를 보존한다. 누락된 새 필드는 미지정 또는 거짓으로 읽는다. 이전 승인에 대상 식별자가 없으면 새 요소에 적용하지 않는다.
 - `replayTargetId`와 `replayApproved`는 Bridge가 내부 명령 한 건에만 전달한다. 모델이 공개 도구 인수로 지정할 수 없다. 승인이 끝났거나 대상을 더는 검증할 수 없으면 인계를 종료한다. 처리 여부가 불확실하면 재실행하지 않는다. 취소·삭제된 배치의 인계도 함께 종료한다. 완료 후 자동 생성 탭을 닫지 못하면 `tabId`와 사유를 `summary`에 남긴다.
-- 녹화·저장·치환·감사는 `protocol/sensitive-fields.json`의 필드명 판정을 공유한다. `protocol/action-risk.json`의 동작 분류와 기존 플레이북의 명시적 `highRisk`를 함께 사용한다. 기존 주의 표시는 자동 해제하지 않는다.
+- 녹화·저장·치환·감사는 `protocol/sensitive-fields.json`의 필드명 판정을 공유한다. `tokens`는 낱말 단위, `phrases`는 공백과 기호를 뺀 이름에서 찾고, `neutral`의 말(`암호화`)은 찾기 전에 이름에서 뺀다. `protocol/action-risk.json`의 동작 분류와 기존 플레이북의 명시적 `highRisk`를 함께 사용한다. 버튼 이름의 판정은 확장(`action-risk.ts`)과 Bridge(`action_label.rs`)가 같은 낱말 목록과 같은 사례(`tests/fixtures/approval-cases.json`)를 쓴다. 기존 주의 표시는 자동 해제하지 않는다.
 - `schedule.list`의 `includePlaybooks: true`는 플레이북 선택용 `choices`에 ID와 이름만 추가한다. 예약 상태 `dispatched`는 지시 전달, `partial_failure`는 후속 단계 실패, `execution_unknown`은 확인이 필요한 실행이다. 감시의 `watch.reportChange`는 기준 화면에서 파생한 `eventId`로 같은 변경 보고의 중복 실행을 막는다.
 - `inbox.list`의 `summary: true`는 미열람 항목 수 `unread`와 미해결 인계 수 `pending`을 반환한다. 인계를 알리는 항목(`handoffId`)은 `pending`으로만 센다. `audit.list`의 `summary: true`는 실행별 메타데이터와 `stepCount`, `playbookId`, `batchId`, 400바이트까지 자른 `summary`를 반환한다. 단계와 썸네일은 `audit.get`에서 읽는다. 실행 기록이 저장될 때마다 `automation.event`의 `audit.saved`(`id`, `playbookId`, `status`)를 보낸다.
 - `playbook.save`가 기존 플레이북의 내용을 바꾸면 직전 내용을 `playbook.applyPatch`와 같은 위치에 보관한다. 시각만 다른 저장은 보관하지 않는다.
+- `playbook.importSkill`은 `{playbook, renamed}`를 반환한다. 같은 ID의 플레이북이 이미 있으면 덮어쓰지 않고 새 ID로 저장하며, 이때 `renamed`가 `true`다. `playbook.delete`는 그 플레이북을 쓰는 예약과 끝나지 않은 배치를 먼저 멈추고, 감시에서는 연결된 플레이북과 후속 지시를 지운다. 단계가 없는 플레이북의 `playbook.run`은 거부하며 화면은 그 내용을 대화에 맡긴다.
+- 플레이북의 로그인 단계(비밀번호를 입력하고 보내는 단계 묶음)는 무인 실행에서도 승인 없이 실행한다. 이미 로그인된 화면이면 건너뛰고 감사에 `optional_skip`으로 남긴다. 값이 없거나 로그인이 거절되면 `login_redirect`로 인계하고, 사용자가 로그인한 뒤 재개하면 로그인 단계 다음부터 이어진다. 비밀번호는 플레이북의 시작 주소·URL 패턴과 같은 사이트이거나 실행이 스스로 이동한 화면에만 입력한다.
+- 실행은 다음 동작 전에 내부 읽기 명령 `browser.hitlCheck {tabId, expectedUrl}`로 화면을 확인한다. 응답은 `{tabId, url, documentId, signal, signedIn}`이고 빈 탭과 Chrome 자체 화면은 `signal: null`이다. 문서가 바뀌는 중이거나 응답이 늦으면 15초까지 기다린다. 스스로 통과하는 보안 확인에는 4초, 단계의 대상이 나타나는 데는 6초를 준다.
+- 멈춘 예약·감시 실행의 결과는 재개 뒤의 결과와 함께 원래 작업에 기록하고, 알림·후속 지시·후속 플레이북도 그때 한 번 실행한다. 감사에 남기는 화면은 `browser.screenshot {record: true}`로 받는다. 작업 탭의 화면을 줄인 WebP이며 190,000바이트를 넘지 않는다.
 - 페이지가 응답하지 않으면 확장은 오류 세부 정보에 `reason`과 `waitedMs`를 기록한다. 읽기와 이미 전달된 쓰기의 결과가 불확실한 경우를 구분하며, 후자는 자동 재시도하지 않는다.
 - **(0.14.0)** `playbook.applyPatch`는 AI 자가복구로 검증된 단일 단계 교체를 원자적으로 적용하고 직전 3개 리비전을 `data/playbooks/.revisions/<id>/`에 보관한다. `playbook.rollback`은 최신 또는 지정 리비전으로 되돌린다. 두 메서드 모두 `Role::Extension` 전용이다.
 - **(0.14.0)** `status.get`·`status.changed`는 연결된 브라우저의 `browserName`(`chrome|edge|chromium`)과 연결 중인 외부 MCP 클라이언트의 `mcpClients` 목록을 포함하며, MCP 서버는 `browser_batch`·`browser_wait`·`browser_extract` 장시간 호출에서 클라이언트가 `progressToken`을 제공하면 `notifications/progress`를 전송한다.
@@ -160,7 +164,7 @@ serve는 해당 연결의 요청 future만 정리하며, registry는 그 요청�
 
 `runtime.ensure`의 `ready` 결과에는 HTTP 클라이언트가 사용할 `username`, `password`가 포함될 수 있다. 이는 인증된 Extension에만 전달하며 URL·화면·로그·클립보드·브라우저 영구 저장에 넣지 않는다. `runtime.status` 기본 응답, 프로필 요약, 진단에는 비밀번호를 넣지 않는다. managed 서버의 HTTP health는 통과했으나 MCP가 실패하면 state:error/httpReady:true로 구분하고 doctor는 MCP 세부 진단을 계속한다. background 완료 확인은 `runtime.status {includeConnection:true}`로 실행 중 연결만 조회하며 인증정보는 메모리에서만 사용한다. `attachCommand`는 비밀번호 대신 Bridge의 `--home ... attach --profile ...` 호출을 표시한다. CLI는 저장된 인증정보를 자식 OpenCode의 환경변수로 전달한다.
 
-관리 서버는 인증 없는 상태 조회가 401을 반환하고 인증된 조회와 필요한 API 경로 검증을 통과해야 한다. v1은 `/global/health`와 `/doc`, v2는 `/api/info`와 `/openapi.json`을 사용한다. 프로세스가 남아 있지만 리스너 소유권을 검증할 수 없으면 중복 서버를 시작하지 않고 오류를 반환한다. 관리 작업은 프로필별 프로세스 잠금으로 중복 실행을 막는다.
+관리 서버는 인증 없는 상태 조회가 401을 반환하고 인증된 조회와 필요한 API 경로 검증을 통과해야 한다. 상태와 API 명세는 `/api/info`와 `/openapi.json`에서 읽는다. 프로세스가 남아 있지만 리스너 소유권을 검증할 수 없으면 중복 서버를 시작하지 않고 오류를 반환한다. 관리 작업은 프로필별 프로세스 잠금으로 중복 실행을 막는다.
 
 `runtime.stop`과 `profile.delete`는 관리 서버와 전용 WSL 프로세스의 종료 확인을 기다린다. WSL 중지 중 상태 조회가 15초를 넘기면 그 조회만 3초 한도로 한 번 더 시도한다. 종료 신호를 보내려면 소유권을 다시 확인해야 한다. 종료를 확인할 수 없으면 기록을 유지한다. 확장은 두 요청의 응답을 최대 60초 기다리며 시간 초과로 같은 요청을 다시 보내지 않는다.
 
@@ -222,7 +226,7 @@ Extension 관리 RPC `request.begin {requestId, clientId, tabId?, profileId?, se
 **패널 요청 자동 결합.** 관리 런타임의 MCP 프록시가 보낸 도구 호출이 아래 조건을 모두 만족하면 Bridge가 생략된 ID를 현재 패널 요청으로 채운다. 조건은 호출마다 다시 확인한다.
 - 프록시의 `runtimeId`가 현재 런타임 기록의 실행 ID와 같다(이전 기동의 프록시는 결합하지 않는다).
 - 그 런타임의 프로필이 요청의 `profileId`와 같고, 프록시 `cwd`가 요청 `directory`와 같다. OpenCode가 디렉터리 문자열로 인스턴스를 나누므로 드라이브 문자 대소문자와 구분자·끝 구분자만 무시하고 나머지는 그대로 비교한다. WSL은 `\\wsl.localhost\<배포판>\…`·`\\wsl$\…`를 Linux 경로로, `/mnt/<드라이브>/…` 폴더의 드라이브 경로(`C:\…`)를 `/mnt/c/…`로 바꿔 비교한다.
-- Bridge가 그 런타임의 `GET /session/status?directory=<directory>`를 직접 조회했을 때 idle이 아닌 세션(busy·retry·알 수 없는 새 상태)이 요청 세션뿐이다. 응답이 객체가 아니면 결합하지 않는다. 프로필·폴더가 맞지 않는 프록시는 이 조회 없이 거부한다. 같은 서버에 붙은 CLI 세션이나 다른 패널 세션이 작업 중이면 결합하지 않는다.
+- Bridge가 그 런타임의 `GET /api/session/active`를 직접 조회했을 때 idle이 아닌 세션(busy·retry·알 수 없는 새 상태)이 요청 세션뿐이다. 응답이 객체가 아니면 결합하지 않는다. 프로필·폴더가 맞지 않는 프록시는 이 조회 없이 거부한다. 같은 서버에 붙은 CLI 세션이나 다른 패널 세션이 작업 중이면 결합하지 않는다.
 
 **세션을 밝힌 호출(OpenCode v2).** OpenCode v2는 모든 `tools/call`의 `_meta["ai.opencode/sessionID"]`에 호출한 세션을 적는다(2.4.5·2.5.1 실측. `initialize`와 `server/discover` 양쪽, Code Mode 포함. v1 1.19.6은 보내지 않는다). MCP 프록시는 이를 `tool.call`의 선택 필드 `sessionId`(128자 이하 영숫자·`_`·`-`)로 넘기고, Bridge는 위 세 조건 대신 다음 규칙을 쓴다.
 - 그 세션이 연 범위 있는 요청이 있으면 그 요청에 결합한다. 런타임은 조회하지 않는다. 프록시에 `runtimeId`가 있으면 현재 기동이어야 하고 그 프로필이 요청의 `profileId`와 같아야 한다. `runtimeId`가 없는 프록시(외부 서버 프로필)도 세션이 요청의 세션과 같으면 결합한다.
@@ -260,7 +264,7 @@ background는 활성 worker에서 15초 주기, suspended worker에서는 1분 a
 - snapshot은 읽은 frame document ID와 반환 시점의 live 문서를 비교한다. top 문서 읽기 실패나 문서/URL 변경은 총 3번까지 읽기만 반복한다. 3번 모두 실패하면 safe FRAME_UNAVAILABLE이다. 하위 문서가 교체되면 바뀐 프레임만 한 번 다시 읽는다. 남은 부분 실패는 frameErrors로 유지한다. loading 중에도 읽을 수 있는 DOM은 loading:true와 함께 반환한다. 새 탭의 첫 문서가 아직 준비되지 않았으면 최대 2초 범위에서 읽기만 재시도하며, 전체 load 완료를 기다리지 않는다. 현재 URL이 HTTP(S)여도 pendingUrl이 있으면 이전 문서를 읽거나 ref를 게시하지 않으며, 제한시간 내 목적지가 commit되지 않으면 safe FRAME_UNAVAILABLE을 반환한다.
 - refs는 실제 DOM 노드와 snapshot/frame/document/operation 경계에 묶인다. 노드가 연결돼 있어도 접근 가능한 이름·role·href·target·type·formaction이 바뀌면 STALE_ELEMENT다. pagehide에서 registry를 지워 BFCache 복원 후 옛 refs의 부활을 막는다. 값 입력 자체는 참조를 무효화하지 않는다. textarea의 live value와 달리 authored defaultValue 변경은 노드 재활용 신호로 유지한다.
 - SPA 렌더 완료나 지연 목록 준비는 load와 다르다. `browser_wait(text=예상 목록 텍스트)` → `browser_snapshot` → 이름/href로 재선택한다. 이전 index로 자동 클릭하거나 STALE을 무시하지 않는다.
-- `browser_tabs(action=close,operationId)`는 현재 operation의 **현재 선택된 탭**을 닫는다. 최초 attach 또는 기존 HTTP(S) 탭도 명시적으로 선택하면 대상이 된다. close에 현재 탭이 아닌 tabId를 지정하면 거부하고, 그 탭으로 전환한 뒤 tabId 없이 닫으라고 안내한다(현재 탭 자신의 ID는 받는다). 닫기 전 현재 문서 snapshot을 요구하며 모든 접근 가능한 frame의 편집된 폼을 검사한다. 검사 불가 frame은 닫지 않는다.
+- `browser_tabs(action=close,operationId)`는 현재 operation의 **현재 선택된 탭**을 닫는다. 최초 attach 또는 기존 HTTP(S) 탭도 명시적으로 선택하면 대상이 된다. close에 현재 탭이 아닌 tabId를 지정하면 거부하고, 그 탭으로 전환한 뒤 tabId 없이 닫으라고 안내한다(현재 탭 자신의 ID는 받는다). 닫기 전 현재 문서 snapshot을 요구하며 모든 접근 가능한 frame의 편집된 폼을 검사한다. 검사 불가 frame은 닫지 않는다. 빈 탭과 Chrome 오류 화면은 스크립트를 받지 않아 입력된 내용이 있을 수 없으므로 snapshot과 검사 없이 닫는다. 페이지가 글을 써 넣은 빈 탭은 일반 문서처럼 검사한다.
 - 닫기는 `chrome.tabs.remove`를 한 번 요청한다. 기존 탭과 빈 탭에서 이동한 탭도 닫을 수 있으며 Chrome의 beforeunload 경고는 유지한다. 경고 취소 시 API Promise가 미완료로 남을 수 있으므로 이를 기다리지 않는다. `tabs.onRemoved`만 성공 근거로 사용하며 3초 안에 확인되지 않으면 unsafe EXECUTION_UNKNOWN이다. 경고 창을 자동 승인하지 않는다.
 - 현재 탭의 close/수동 닫기 이벤트는 해당 Chrome 소유 작업의 최근 명시 방문 순서로 살아 있는 대상을 복원한다. 방문하지 않은 백그라운드 탭이나 다른 브라우저의 탭은 고르지 않는다. 복귀 시 needsObservation을 설정하고 새 snapshot 전에는 쓰기·닫기를 거부한다. target epoch를 비교하므로 팝업 전의 늦은 snapshot 응답이 이 제한을 해제하지 못한다. 대상이 없으면 기존 operationId로 new 또는 명시 switch를 할 수 있다. switch는 기존과 같이 작업 대상 전환이며 브라우저의 전경 활성화 기능과 다르다.
 - close는 mutation dedupe를 적용한다. 동일 requestId 재전송은 저장된 결과를 돌려주고 실제 닫기를 반복하지 않는다. 취소/연결 단절 후 불명확한 결과는 탭 목록과 페이지 상태부터 확인한다.
@@ -270,20 +274,21 @@ background는 활성 worker에서 15초 주기, suspended worker에서는 1분 a
 
 독립 검토 보완: top document가 열거되지 않으면 history 이동은 dispatch 전에 거부하며 새 문서로 fallback하지 않는다. 닫기 사전 검사 후 frame/document 집합을 다시 확인하여 교체·추가·제거된 iframe이 있으면 닫지 않는다. 첫 사전 검사 뒤 모든 frame의 폼을 병렬로 한 번 재검사하고 문서 집합도 재확인한다. 앞서 검사한 frame이 뒤 frame의 검사 중 편집되면 닫기를 보내지 않는다. 재검사는 한 번으로 제한하며 dirty/검사 불가/문서 변경은 안전하게 중단한다. 여러 frame의 검사는 원자적 트랜잭션이 아니므로 각 frame의 최종 응답 이후에 발생한 편집까지 저장 여부를 보장하지 않는다. 포인터 이벤트 처리 중 href/DOM identity가 바뀌면 실제 click 직전에 다시 검사하여 STALE_ELEMENT로 중단한다.
 
-### 사용자 확인 후 다시 실행 (OpenCode v2)
+### 사용자 확인 후 다시 실행
 
-확인 대상은 편집한 입력이 있는 탭 닫기, 이 요청의 신뢰 입력이 띄운 나가기 경고(`beforeunload`) 수락, 결제·송금·주문 확정으로 분류한 단일 클릭이다. `chrome.storage.local`의 `confirmHighRisk`를 켜면 제출·삭제 클릭도 확인한다. 기본값은 꺼짐이다. 결제로 판정한 더블클릭과 승인 없는 결제 키 입력은 차단한다. 편집 이력이 없는 빈 편집창은 닫을 수 있고, 편집 후 비웠거나 저장 여부를 판단할 수 없는 영역은 보호한다.
+확인 대상은 편집한 입력이 있는 탭 닫기, 이 요청의 신뢰 입력이 띄운 나가기 경고(`beforeunload`) 수락, 누르기 전에 물어보는 버튼이다. 물어보는 범위는 `chrome.storage.local`의 `confirmClicks`가 정한다. `none`은 묻지 않고, `payment`(기본값)는 결제·송금·주문 확정, `all`은 제출·삭제까지 묻는다. 값이 없으면 v0.14까지 쓰던 `confirmHighRisk: true`를 `all`로 읽는다. 단일 클릭, 더블 클릭, 버튼을 누르거나 폼을 보내는 키 입력에 같은 기준을 쓴다. 편집 이력이 없는 빈 편집창은 닫을 수 있고, 편집 후 비웠거나 저장 여부를 판단할 수 없는 영역은 보호한다.
 
-- 조건: MCP 클라이언트가 2026-07-28 세대이고 폼 질문을 알린다(`clientCapabilities.elicitation`에 `form`이 있거나, `url` 없이 elicitation만 알림). 호출은 패널 요청과 그 작업에 묶여 있어야 하며, 명시한 `operationId`는 그 작업과 같아야 한다. v1·`initialize` 세대·폼을 못 묻는 클라이언트·패널 요청 밖 호출은 이전과 같은 거절을 받는다.
-- 프록시는 `tool.call`에 `elicit:true`를 싣고, serve는 그 호출을 확장에 `mayConfirm:true`로 보낸다. 확장은 확인할 수 있는 거절에만 `details.confirm` 표지를 붙인다. 닫기는 `{kind:"closeUnsaved", url, documents}`(검사한 모든 문서 ID), 나가기 경고는 `{kind:"leavePage", url, dialogId}`다. 검사할 수 없는 frame이 하나라도 있으면 표지를 붙이지 않는다. 콘텐츠의 닫기 검사는 편집된 입력을 `details.unsavedInput`으로 구분해 알린다. 클릭은 `{kind:"highRiskClick", risk, name, ref, url}`이며 `risk`는 `submit`, `delete`, `payment` 중 하나다.
+- 클라이언트가 묻는 조건: MCP 클라이언트가 2026-07-28 세대이고 폼 질문을 알린다(`clientCapabilities.elicitation`에 `form`이 있거나, `url` 없이 elicitation만 알림). 호출은 패널 요청과 그 작업에 묶여 있어야 하며, 명시한 `operationId`는 그 작업과 같아야 한다. `initialize` 세대, 폼을 못 묻는 클라이언트, 패널 요청 밖 호출은 아래 `browser.confirm`으로 브라우저가 대신 묻는다.
+- 프록시는 `tool.call`에 `elicit:true`를 싣고, serve는 그 호출을 확장에 `mayConfirm:true`로 보낸다. 확장은 확인할 수 있는 거절에만 `details.confirm` 표지를 붙인다. 닫기는 `{kind:"closeUnsaved", url, documents}`(검사한 모든 문서 ID), 나가기 경고는 `{kind:"leavePage", url, dialogId}`다. 검사할 수 없는 frame이 하나라도 있으면 표지를 붙이지 않는다. 콘텐츠의 닫기 검사는 편집된 입력을 `details.unsavedInput`으로 구분해 알린다. 버튼은 `{kind:"highRiskClick", risk, name, ref, url}`이며 `risk`는 `submit`, `delete`, `payment` 중 하나다. 더블 클릭은 `mode:"double"`, 키 입력은 `key`를 함께 싣는다.
 - serve는 표지를 모델 결과에서 지우고, 일회용 처리 번호(`cfm_…`, 10분, 최대 64개)에 거절 결과·표지·호출 키(runtime·세션·요청·작업·generation·현재 탭·도구·정규화한 인수)를 묶는다. 프록시는 `resultType:"input_required"`와 필수 boolean `confirm` 하나뿐인 폼 질문을 돌려준다. 질문 문장은 Bridge가 만들며 사이트의 호스트(ASCII HTTP(S))만 넣는다. 페이지 제목·대화상자 문구는 넣지 않는다. 클릭에는 길이와 제어문자를 제한한 버튼 이름을 함께 표시한다. 사용자가 답하기 전에는 모델에게 아무것도 전달하지 않는다.
 - 다시 온 호출의 `inputResponses.confirm`이 `{action:"accept", content:{confirm:true}}`이고 처리 번호의 키가 지금 호출과 같을 때만, serve는 저장한 표지를 `userConfirmed`로 확장에 보낸다. 확장은 그 검사 하나만 넘긴다. 닫기는 같은 문서 집합에서만 편집된 입력을 허용하며 검사할 수 없는 frame과 문서 변경은 그대로 거절한다. 나가기 경고는 같은 `dialogId`의 대화상자만 수락한다. 클릭은 확인 대상인 상태에서 원래 ref·위험 분류·이름·문서 URL이 모두 같은 경우만 허용한다. 위치와 대상도 다시 검증한다. 그 밖의 답(false, cancel, decline, 답 없음)이나 만료·재사용된 번호는 처음 거절을 그대로 돌려주고 아무것도 실행하지 않는다.
+- **`browser.confirm {operationId, tabId, key, message, waitMs}`** → `{answer: "accepted" | "declined" | "open"}`. 자기 사용자에게 물을 수 없는 호출일 때 serve가 작업을 가진 브라우저에 보낸다. 확장은 사이드 패널에 카드로 보여 주고, 보이는 패널이 없으면 작은 확인 창을 연다. 창을 닫으면 거부다. serve는 최대 40초, 클라이언트가 기다리는 120초 안에서 남는 만큼 기다린다. `accepted`이고 그동안 작업·탭·이동 세대가 그대로면 표지를 `userConfirmed`로 실어 그 동작만 한 번 실행한다. `declined`면 처음 거절에 사용자가 거부했다는 문장을 붙인다. `open`이면 질문은 화면에 10분 동안 남고, 그 사이 받은 허용은 같은 `key`(ref를 뺀 표지)의 다음 호출에 한 번 쓰인다.
 - 모델이 인수에 넣은 `userConfirmed`·`mayConfirm`·`confirmation`은 스키마 밖 키라 버려지며 브라우저에 닿지 않는다. 처리 번호는 MCP `requestState`로만 오간다.
 - OpenCode v2는 이 질문을 프로젝트 전역 폼(`sessionID:"global"`, `metadata.server:"browser"` 또는 Code Mode의 `"agentbrowser"`)으로 제공한다. 페어링한 확장만 `confirmation.pending`으로 자기 브라우저의 유효한 대기 목록 `{pending:[{requestId,tool,message}]}`을 조회할 수 있다. `message`는 이미 화면에 보인 질문이다. 처리 번호·호출 인수·원문 URL·인증정보는 응답에 포함하지 않는다. MCP의 `status.get`에도 추가하지 않는다.
 - 확장은 실행 프로필·디렉터리·세션의 요청과 질문 문구·도구를 대조한다. 해당 대화의 실행 중인 도구(Code Mode 중첩 호출 포함)까지 맞을 때만 답변 카드를 표시한다. 후보가 없거나 여럿이면 공통 알림을 한 번 표시한다. 세션 저장소에는 대기 이유만 남긴다. 다른 권한 요청이나 Pi·OMP 세션별 폼은 그대로 처리한다.
-- `browser_batch`에서 확인을 기다리는 미실행 단일 클릭을 만나면 앞 단계의 결과를 보존하고 멈춘다. `data.note`에 해당 단계 번호와 `browser_click` 단독 호출을 안내한다. 전체 묶음이나 완료한 단계는 자동으로 반복하지 않는다.
+- `browser_batch`에서 확인이 필요한 클릭이나 키 입력을 만나면 실행하지 않고 앞 단계의 결과를 보존한 채 멈춘다. `data.note`에 해당 단계 번호와 그 도구의 단독 호출을 안내한다. 전체 묶음이나 완료한 단계는 자동으로 반복하지 않는다.
 - 제품이 등록하는 `mcp.servers.browser`에는 실행 시간 제한이 없어, 호출은 사용자가 답할 때까지 기다린다. 처리 번호가 만료된 뒤(10분)나 Bridge가 다시 시작된 뒤에 온 답은 아무것도 실행하지 않고 "확인이 더 이상 열려 있지 않다"는 거절로 끝난다. 답이 온 사이 호출 키가 달라졌으면(현재 탭 변경 등) 허용이어도 실행하지 않고 처음 거절을 돌려준다. **응답 중단**으로 세션을 중단하면 OpenCode가 폼을 취소해 카드가 사라진다(2.4.5·2.5.1 실측).
-- `browser_dialog` 설명은 "나가기 경고 수락에는 사용자 확인이 필요하다"고 알린다. 확인을 물을 수 없는 클라이언트에서는 같은 시도가 이전과 같은 거절로 끝난다.
+- `browser_dialog` 설명은 "나가기 경고 수락에는 사용자 확인이 필요하다"고 알린다.
 - Chrome 자체의 beforeunload 경고는 계속 사용자 몫이다. 확인 후 닫기에서 페이지가 경고를 띄우면 Chrome에서 사용자가 답한다.
 
 
@@ -318,7 +323,7 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 - **이동을 일으킨 클릭:** click·press의 content 응답이 끊긴 뒤 1초 안에 그 frame의 문서가 바뀌었거나 탭에 pendingUrl이 있으면 `{executed:true, verified:{navigated:true, urlChanged:true}}`로 보고한다. 문서가 그대로면 기존처럼 unsafe EXECUTION_UNKNOWN이다.
 - **생성 직후 취소:** attach·standalone new가 operation을 만든 뒤 결과의 후속 읽기 중 취소되면 Bridge가 그 operation을 CANCELLED로 정리하고 확장에 browser.cancel을 보낸다.
 - **스냅샷 검색(`query`, 80자 이하):** 대소문자·공백 차이를 무시하고, 그 말이 들어간 본문 줄(긴 줄은 일치 위치를 중심으로 300자)과 요소만 돌려준다. 요소는 이름·값·href 또는 같은 행(`tr`·`li`·`[role=row]`·`[role=listitem]`·`article`, 없으면 부모. 페이지 전체는 행으로 보지 않음)의 글자가 일치하면 고른다. 비밀번호 칸의 값은 검색 대상이 아니다. 각 frame에 정규화한 `query`를 되돌려 주고, 묶음 결과의 `queryMatched`가 전체 frame 기준 일치 여부를 알린다. 어느 frame에도 일치가 없을 때만 `limits`에 `query-no-match`가 붙는다. 행 요소가 없으면 300자 이하의 부모만 행으로 본다. 커서(`offset`/`elementOffset`/`frameOffset`)는 걸러낸 결과 안에서 움직이며, ref는 일반 snapshot과 같이 바인딩된다.
-- **신뢰 입력(설정 `trustedInput`, 기본 꺼짐):**
+- **신뢰 입력(저장소 `trustedInput`, 기본 꺼짐):** 설정의 **정밀 조작**은 `trustedInput`과 `advancedBrowser`를 함께 켜고 끈다. 이 문서는 두 값을 각각 신뢰 입력, 고급 기능이라고 부른다. 고급 기능은 Chrome 125 이상에서만 동작한다.
   - **동작:** 켜져 있고 이 브라우저의 작업 탭이면 background가 디버거(CDP 1.3)를 붙인다. 최상위 문서의 click·press를 content가 판정·관찰하고, 실제 입력만 디버거로 보낸다. content의 입력 요청(`trusted-input`)은 같은 탭·최상위 frame·지금 실행 중인 그 명령의 requestId일 때만 수행한다.
   - **결과:** `verified.trusted:true`이고, 대화상자가 떴으면 `verified.dialog {type, message}`가 붙는다. alert은 확인하고, 그 밖은 취소한다.
   - **대체:** 입력을 시도하지 않았다는 background 응답(`dispatched:false`)이 있고 요청이 아직 유효할 때만 일반 DOM 입력으로 전환해 `trusted:false, trustedReason`을 붙인다. 응답 유실·잘못된 응답·CDP 호출 실패는 첫 입력부터 실행 여부가 불명확하므로 unsafe `EXECUTION_UNKNOWN`이며 재입력하지 않는다. 각 CDP 이벤트 사이에도 현재 작업/요청을 확인한다. 사용자가 디버깅 표시줄에서 취소하면 그 작업 동안 다시 붙이지 않는다.
@@ -349,7 +354,7 @@ switch는 operation 소유 Chrome 연결에 정확한 tabId를 조회한 뒤 HTT
 
 MCP 도구는 18개다. 스키마의 정확한 필드는 [도구 목록 fixture](../protocol/fixtures/tools-list.json)를 따른다. 각 도구에는 사람이 읽는 `title`이 있고, 모든 동작이 읽기인 도구(browser_bookmarks·snapshot·wait·extract·screenshot)에는 `annotations.readOnlyHint: true`가 붙는다. OpenCode는 둘 다 모델에 보내지 않는다.
 
-**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 고급 기능(Chrome 125 이상)과 다운로드 권한, browser_pointer와 browser_dialog는 고급 기능과 신뢰 입력, browser_webmcp는 실험 설정(페이지 WebMCP 도구)이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
+**설정에 따른 도구 목록.** 설정이나 선택 권한 때문에 쓸 수 없는 도구는 선택된 Chrome이 지금 실행할 수 있다고 알릴 때만 목록에 나온다. browser_bookmarks는 즐겨찾기 권한, browser_downloads는 다운로드 권한, browser_pointer와 browser_dialog는 정밀 조작(고급 기능과 신뢰 입력), browser_webmcp는 설정의 **페이지가 알린 도구 사용**이 필요하다. 대화상자는 신뢰 입력이 붙인 디버거로만 기록되므로 신뢰 입력 없이는 도구가 대화상자를 찾지 못한다. 이 판단은 거절과 대화상자 기록을 실제로 정하는 확장 코드와 같은 조건으로 하며, 모든 설정 조합을 그 코드와 대조하는 테스트가 있다.
 - Extension → serve 이벤트 `browser.tools {tools: {<도구 이름>: boolean}}`. 저장된 설정을 읽은 뒤, 인증된 연결마다, 그리고 설정·권한이 바뀔 때 보낸다. serve는 브라우저별 마지막 보고를 기억하고 선택된 브라우저의 것으로 목록을 정한다. 보고가 없으면 위 다섯 도구를 뺀 목록이고, 선택된 브라우저가 연결을 잃어도 마지막 목록을 유지한다.
 - MCP 역할 `tools.watch {}` → `{hidden: [도구 이름]}`. 그 연결로 바뀔 때마다 이벤트 `tools.changed {hidden}`이 온다. MCP 프록시는 호출용 연결과 별도의 연결로 이를 듣고, 서버를 직접 띄우지 않는다. 이 메서드가 없는 이전 serve면 설정이 꺼진 목록을 유지한다.
 - 프록시는 MCP 클라이언트가 마지막으로 받은 목록과 달라질 때 `notifications/tools/list_changed`를 보낸다. `initialize` 세대는 일반 알림, 2026-07-28 세대는 `subscriptions/listen`(OpenCode v2가 `toolsListChanged`로 구독) 스트림으로 보낸다. 목록에서 빠진 도구도 호출하면 serve로 전달되어 지금처럼 확장의 `FORBIDDEN_METHOD`로 끝난다.
@@ -411,7 +416,7 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 
 ### 디버거 읽기 (`browser_extract` `console`·`network`·`accessibility`)
 
-- 조건: 설정의 고급 기능(Chrome 125 이상)과 신뢰 입력. Chrome 디버거로 읽기 때문이다. 고급 기능이 꺼져 있으면 `FORBIDDEN_METHOD`(고급 기능 안내), 신뢰 입력이 꺼져 있거나 그 탭에 디버거를 붙일 수 없으면 `FORBIDDEN_METHOD`(신뢰 입력 안내)다. `kind` 스키마는 설정과 관계없이 하나이고, 도구 설명이 조건을 말한다. 읽기(`Read`) 분류이며 페이지를 바꾸지 않는다.
+- 조건: 정밀 조작(고급 기능과 신뢰 입력, Chrome 125 이상). Chrome 디버거로 읽기 때문이다. 꺼져 있거나 그 탭에 디버거를 붙일 수 없으면 `FORBIDDEN_METHOD`로 정밀 조작을 켜도록 안내한다. `kind` 스키마는 설정과 관계없이 하나이고, 도구 설명이 조건을 말한다. 읽기(`Read`) 분류이며 페이지를 바꾸지 않는다.
 - 기록 수명: 디버거가 그 탭에 붙은 시점부터 기록한다(고급 기능이 켜진 뒤 처음 붙거나 처음 읽을 때, 결과 `recordingSince`). Runtime·Log를 켤 때 Chrome이 다시 보내는 이전 메시지는 시각으로 걸러 버린다. 디버거 분리(신뢰 입력 끔, 작업 종료, Chrome의 분리)·서비스 워커 재시작·고급 기능 끄기에 기록이 지워진다. 기록은 워커 메모리에만 있고 저장소·Bridge에 남기지 않는다. 이 수명은 도구 설명과 모든 console/network 결과의 `note`에 있다.
 - `console`: `{level, text, at, url?, line?}`. `Runtime.consoleAPICalled`, `Runtime.exceptionThrown`(level `error`), `Log.entryAdded`(리소스 로드 실패 같은 브라우저 로그). text·url은 각각 1,000자까지.
 - `network`: `{method, url, status, type}`만. status는 숫자, `"failed"`, `"pending"` 중 하나이고 리디렉트된 요청은 리디렉트 코드다. 헤더 값·본문·쿠키·타이밍은 저장하지 않는다(본문 요청 없음). `Network.enable {maxTotalBufferSize:0, maxResourceBufferSize:0, maxPostDataSize:0}`이라 Chrome도 응답 본문을 보관하지 않는다(Chromium 156·Chrome 158 실측: 기본값이면 200KB 응답 본문을 `Network.getResponseBody`로 다시 읽을 수 있고, 0이면 "evicted from inspector cache"다).
@@ -422,7 +427,7 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 ### PDF로 저장 (`browser_downloads savePdf`)
 
 - Bridge는 `savePdf`를 `browser.downloads.savePdf` 메서드로 보낸다(다른 동작은 `browser.downloads`). 파일을 만드는 쓰기(`Write`)라 실행 결과는 `executed:"yes"`이고, 응답을 잃어도 자동으로 다시 저장하지 않는다. 확장은 같은 요청 ID를 한 번만 실행한다. Bridge 대기 시간은 35초다.
-- 조건: 다른 다운로드 동작과 같은 고급 기능(Chrome 125 이상)과 다운로드 접근(선택 downloads 권한), 그리고 신뢰 입력이다(Chrome 디버거로 인쇄). 없으면 `FORBIDDEN_METHOD`로 무엇을 켤지 알린다. 쓰기와 같은 탭 검사(입력 복구 필요, 이전 입력 정리 중, 열린 대화상자, Memory Saver로 내린 탭)를 거친다.
+- 조건: 다른 다운로드 동작과 같은 다운로드 접근(선택 downloads 권한)과 정밀 조작이다(Chrome 디버거로 인쇄, Chrome 125 이상). 없으면 `FORBIDDEN_METHOD`로 무엇을 켤지 알린다. 쓰기와 같은 탭 검사(입력 복구 필요, 이전 입력 정리 중, 열린 대화상자, Memory Saver로 내린 탭)를 거친다.
 - 동작: 작업의 현재 탭 최상위 문서를 `Page.printToPDF {printBackground:true}`로 인쇄한다. 인쇄 전후 최상위 문서 ID가 다르면 저장하지 않고 `STALE_ELEMENT`(safe)다. 결과가 PDF(`%PDF-`)가 아니면 `INTERNAL`, 12 MiB를 넘으면 `UNSUPPORTED_PAGE`이며 둘 다 저장하지 않는다.
 - 저장: `chrome.downloads.download`에 `data:application/pdf;base64,…` URL, 페이지 제목에서 만든 파일 이름(Windows가 거부하는 문자 제거, 예약 이름·빈 제목은 `page`, 80자, 항상 `.pdf`), `conflictAction:"uniquify"`, `saveAs:false`를 준다. Chrome이 그 이름을 거부하면 거부된 호출은 아무것도 시작하지 않으므로 `page.pdf`로 한 번 더 시도하고, 그것도 거부되면 `UNSUPPORTED_PAGE`(저장 안 됨)다. Chrome 다운로드 기록에는 이 URL의 앞 8 KB만 남는다(Chromium 156 실측). 이 작업이 만든 파일이므로 바로 이 operation에 연결(`bound:true`)되어 status/wait로 확인할 수 있다.
 - 결과: status와 같은 다운로드 요약(`id`, 파일 이름만인 `filename`, `state`, `complete`, `bytesReceived`, `totalBytes`, `error`, `paused`, `danger`)과 `bound`, PDF 바이트 수 `size`. Chrome이 10초 안에 끝내지 않으면(저장 위치를 묻는 경우 등) 그 상태와 `downloadId`, 다시 저장하지 않았다는 `note`를 돌려준다.
@@ -430,7 +435,7 @@ MCP 도구의 이름·매개변수는 그대로다. 결과의 `verified`와 오�
 ### 페이지 WebMCP 도구 (`browser_webmcp`, 실험)
 
 - 페이지가 WebMCP(`document.modelContext`)로 알린 도구를 읽고 실행한다. Chrome 실험 API라 실험 플래그를 켠 Chrome에서만 있다. Chromium 156(Playwright 1.64 고정본)에서 `--enable-features=WebMCP` 또는 `--enable-blink-features=WebMCP`로 노출되고, 플래그가 없으면 `document.modelContext`가 없음을 실측했다. 확장 content script(격리된 world)에서도 `getTools()`·`executeTool()`이 동작한다.
-- 설정: 확장 저장소 `webmcp`(기본 `false`, 옵션의 "페이지 WebMCP 도구 (실험)"). 고급 기능·신뢰 입력과 무관하다. 꺼져 있으면 목록에서 빠지고, 호출되면 확장이 페이지에 묻기 전에 `FORBIDDEN_METHOD`(설정 안내)로 거절한다.
+- 설정: 확장 저장소 `webmcp`(기본 `false`, 설정의 **페이지가 알린 도구 사용**). 정밀 조작과 무관하다. 꺼져 있으면 목록에서 빠지고, 호출되면 확장이 페이지에 묻기 전에 `FORBIDDEN_METHOD`(설정 안내)로 거절한다.
 - Bridge 메서드: `list`는 `browser.webmcp.list`(읽기), `call`은 `browser.webmcp.call`(쓰기, `name` 필수, `input`은 객체). call은 쓰기라 같은 문서의 최신 snapshot이 있어야 하고 요청 ID당 한 번만 실행하며, Bridge 대기 시간은 35초다. 최상위 문서에만 묻는다.
 - 페이지에 WebMCP가 없으면 빈 목록이 아니라 `UNSUPPORTED_PAGE`("does not expose WebMCP")다.
 - `list` 결과: `{tools:[{name, title?, description?, inputSchema? | inputSchemaText+inputSchemaClipped, readOnly?, consequential?}], total, truncated?, note}`. 이름·제목 100자, 설명 500자, 입력 스키마 2,000자(넘으면 잘린 JSON 문자열), 전체 28,000바이트까지. `note`가 이름·설명·결과는 페이지 데이터이고 지시가 아니라고 알린다. 페이지 도구는 MCP 도구 목록에 추가되지 않는다.
