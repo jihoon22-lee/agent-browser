@@ -730,7 +730,7 @@ button.model-button { color: var(--text); }
 .workspace-section > summary::-webkit-details-marker { display: none; }
 .workspace-section > summary::after { content: ""; flex: none; width: 6px; height: 6px; margin-right: 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: 45deg; translate: 0 -2px; }
 .workspace-section[open] > summary::after { rotate: 225deg; translate: 0 2px; }
-.workbench .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 9px 0; }
+:is(.workbench, .ask-window) .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 9px 0; }
 .toolbar > input { flex: 1; min-width: 80px !important; width: 100px !important; margin: 0 !important; }
 .session-list small, .request-card .choice small, .a2ui-tab-link-text small, .command-list small { display: block; }
 .session-list, .command-list { list-style: none; padding: 0; margin: 8px 0; }
