@@ -4,8 +4,9 @@ import { accessibleName, roleOf } from "./dom";
 export type ActionRisk = "delete" | "payment" | "submit";
 const KINDS = ["delete", "payment", "submit"] as const;
 /** A form's button that only shows something: "문서 검색", "결과 보기", "Search documents". One that does more says so. */
-const SHOWS = /^(?:find|sort|next|prev(?:ious)?|back|cancel|close|ok|정렬|다음|이전|취소|닫기)$|(?:검색|조회)(?:하기)?$|필터(?: ?적용)?$|(?<![해써어아여] ?)보기$|^(?:advanced |quick )?search\b|^(?:apply )?filters?\b/i;
-const BESIDES = /저장|등록|수정|변경|추가|반영|하고|해서| 후 |및|\band\b|&/i;
+const SHOWS = new RegExp(["^(?:find|sort|next|prev(?:ious)?|back|cancel|close|ok|정렬|다음|이전|취소|닫기)$", "(?:검색|조회)(?:하기)?$", "필터(?: ?적용)?$",
+  `(?:^|미리|자세히|더|전체|모두|크게|${words.lookups.filter(word => /[가-힣]/.test(word)).join("|")}) ?보기$`, "^(?:advanced |quick )?search\\b", "^(?:apply )?filters?\\b"].join("|"), "i");
+const BESIDES = /저장|등록|수정|변경|추가|반영|하고|해서| 후 |및|\b(?:and|save|add|create|update|set|change|edit)\b|&/i;
 /** "구매 신청" opens a list as a menu, but the button of an entry form sends the request. */
 const REQUEST = /(?:요청|신청|의뢰|품의|requests?)$/i;
 const LETTER = "[\\p{Alphabetic}\\p{N}]";
