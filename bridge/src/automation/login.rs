@@ -298,6 +298,10 @@ mod tests {
         ] {
             assert!(!same_site(erp, other), "{other}");
         }
+        assert!(!same_site(
+            "https://one.github.io/",
+            "https://two.github.io/"
+        ));
         assert!(!same_site("http://10.0.0.5/", "http://10.0.0.6/"));
         assert!(!same_site("http://127.0.0.1:81/", "http://127.0.0.1:82/"));
     }

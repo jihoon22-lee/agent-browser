@@ -405,6 +405,56 @@ fn tsv_duplicate_headers_unclosed_quotes_and_path_hardening() {
     assert!(assert_not_sensitive_location(&secret_cfg, home.path()).is_err());
 }
 
+/// A table is only read, so it opens wherever the user can open it themselves: a network folder or a
+/// folder reached through a link. What the Bridge keeps secret stays closed on every way there.
+#[test]
+fn a_table_opens_from_network_folders_and_through_links() {
+    use agent_browser_bridge::automation::batch::read_tabular_file;
+    use std::path::{Path, PathBuf};
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.json"), b"[{\"a\":\"1\"}]").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let table = work.path().join("비용.csv");
+    std::fs::write(&table, "부서,금액\n플랫폼팀,45000\n").unwrap();
+    let read = |path: &Path| read_tabular_file(path, None, home.path());
+    let opened = |path: &Path| read(path).unwrap().rows[0]["금액"].clone();
+
+    assert_eq!(opened(&table), "45000");
+    // The same file by its network name: \\localhost\C$ where Windows shares it, // anywhere else.
+    let network = |path: &Path| {
+        let full = path.to_string_lossy().into_owned();
+        PathBuf::from(if cfg!(windows) {
+            format!("\\\\localhost\\{}", full.replacen(':', "$", 1))
+        } else {
+            format!("/{full}")
+        })
+    };
+    let shared = network(&table);
+    if std::fs::metadata(&shared).is_ok() {
+        assert_eq!(opened(&shared), "45000");
+        assert!(read(&network(&home.path().join("config.json"))).is_err());
+    }
+    #[cfg(unix)]
+    {
+        let link = work.path().join("link");
+        std::os::unix::fs::symlink(work.path(), &link).unwrap();
+        assert_eq!(opened(&link.join("비용.csv")), "45000");
+        std::os::unix::fs::symlink(home.path(), work.path().join("inside")).unwrap();
+        assert!(read(&work.path().join("inside/config.json")).is_err());
+    }
+    for refused in [
+        home.path().join("config.json"),
+        PathBuf::from(format!("{}:hidden", table.display())),
+        PathBuf::from("\\\\.\\PhysicalDrive0"),
+        work.path().join("NUL.csv"),
+        work.path().join("missing.csv"),
+        work.path().to_path_buf(),
+    ] {
+        assert!(read(&refused).is_err(), "{}", refused.display());
+    }
+}
+
 #[test]
 fn duplicate_names_remain_unique_and_limits_never_discard_input() {
     use agent_browser_bridge::automation::batch::{

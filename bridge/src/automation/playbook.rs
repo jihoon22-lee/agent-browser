@@ -158,6 +158,19 @@ pub(super) fn same_site(a: &str, b: &str) -> bool {
         const SHARED: [&str; 12] = [
             "co", "or", "go", "ac", "ne", "re", "pe", "com", "net", "org", "gov", "edu",
         ];
+        // Every name below these is somebody else's site.
+        const HOSTING: [&str; 10] = [
+            "github.io",
+            "gitlab.io",
+            "vercel.app",
+            "netlify.app",
+            "pages.dev",
+            "workers.dev",
+            "web.app",
+            "firebaseapp.com",
+            "herokuapp.com",
+            "azurewebsites.net",
+        ];
         let host_port = parse_http_url(url)?.host_port;
         let host = host_port.split(':').next().unwrap_or_default();
         let labels: Vec<&str> = host.split('.').collect();
@@ -165,7 +178,8 @@ pub(super) fn same_site(a: &str, b: &str) -> bool {
         if n < 2 || host.starts_with('[') || labels[n - 1].parse::<u8>().is_ok() {
             return Some(host_port);
         }
-        let shared = labels[n - 1].len() == 2 && SHARED.contains(&labels[n - 2]);
+        let shared = (labels[n - 1].len() == 2 && SHARED.contains(&labels[n - 2]))
+            || HOSTING.contains(&labels[n - 2..].join(".").as_str());
         Some(labels[n.saturating_sub(2 + usize::from(shared))..].join("."))
     }
     site(a).is_some_and(|a| Some(a) == site(b))

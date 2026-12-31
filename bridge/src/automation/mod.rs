@@ -24,8 +24,8 @@ use audit::{
 use batch::{
     BatchJob, BatchRow, BatchRowStatus, MAX_TABULAR_BYTES, TabularData,
     assert_not_sensitive_location, assert_within_allowed_roots, copy_handoff_download_to_workdir,
-    export_failed_rows_csv, parse_csv, parse_delimited, parse_json_tabular, parse_tabular_file,
-    parse_xlsx_bytes, read_approved_upload_file, sanitize_batch_job, write_workdir_export,
+    export_failed_rows_csv, parse_csv, parse_delimited, parse_json_tabular, parse_xlsx_bytes,
+    read_approved_upload_file, read_tabular_file, sanitize_batch_job, write_workdir_export,
 };
 use handoff::{HandoffPause, load_handoffs, record_handoff, resolve_handoff};
 use playbook::{
@@ -573,6 +573,10 @@ pub(crate) fn emit_automation_event(state: &ServerState, data: Value) {
         .broadcast(&crate::rpc::Envelope::evt("automation.event", data).to_text());
 }
 
+fn batch_changed(state: &ServerState, id: &str) {
+    emit_automation_event(state, json!({"kind": "batch.changed", "id": id}));
+}
+
 fn ensure_selected_browser(state: &ServerState, client_id: Option<&str>) -> Result<(), RpcError> {
     if let (Some(caller), Some(selected)) = (client_id, state.registry.selected_client())
         && caller != selected
@@ -820,6 +824,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let deleted = mgr.delete_schedule(id)?;
             if deleted {
+                scheduler::retire_runs(state, "schedule", id)?;
                 emit_automation_event(state, json!({"kind": "schedule.deleted", "id": id}));
             }
             Ok(json!({ "deleted": deleted }))
@@ -898,6 +903,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let deleted = mgr.delete_watch(id)?;
             if deleted {
+                scheduler::retire_runs(state, "watch", id)?;
                 emit_automation_event(state, json!({"kind": "watch.deleted", "id": id}));
             }
             Ok(json!({ "deleted": deleted }))
@@ -993,9 +999,7 @@ pub async fn handle_rpc(
                 .as_str()
                 .ok_or_else(|| invalid("path is required"))?;
             let sheet = params.get("sheet").and_then(Value::as_str);
-            let p = Path::new(path);
-            assert_not_sensitive_location(p, mgr.home_dir())?;
-            let data = parse_tabular_file(p, sheet)?;
+            let data = read_tabular_file(Path::new(path), sheet, mgr.home_dir())?;
             Ok(json!({ "data": data }))
         }
         "batch.parseInline" => {
@@ -1110,6 +1114,7 @@ pub async fn handle_rpc(
                 updated_at: 0,
             };
             let saved = mgr.save_batch(job)?;
+            batch_changed(state, &saved.id);
             Ok(json!({ "batch": batch_store::view(&saved,params) }))
         }
         "batch.delete" => {
@@ -1118,6 +1123,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let deleted = mgr.delete_batch(id)?;
             handoff::retire_batch(state, id)?;
+            batch_changed(state, id);
             Ok(json!({ "deleted": deleted }))
         }
         "batch.control" => {
@@ -1130,6 +1136,7 @@ pub async fn handle_rpc(
                 handoff::retire_batch(state, id)?;
                 state.broadcast_status();
             }
+            batch_changed(state, id);
             Ok(reply)
         }
         "batch.runNext" => {
@@ -1137,7 +1144,12 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            batch_runner::run_next(state, id, params).await
+            let reply = batch_runner::run_next(state, id, params).await;
+            // Rows follow each other quickly; other screens only need to know when they stop.
+            if !matches!(&reply, Ok(out) if out["batch"]["status"] == "running") {
+                batch_changed(state, id);
+            }
+            reply
         }
         "batch.exportFailedCsv" => {
             let id = params["id"]

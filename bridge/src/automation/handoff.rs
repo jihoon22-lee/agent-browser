@@ -280,7 +280,11 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
             batch_id: h.batch_id.clone(),
             batch_row_index: h.batch_row_index,
             variables: h.resume_variables.clone(),
-            allow_unattended_write: h.allow_unattended_write,
+            allow_unattended_write: h.allow_unattended_write
+                && match &h.owner {
+                    Some(owner) => scheduler::may_still_write(state, owner)?,
+                    None => true,
+                },
             owner: h.owner.clone(),
             source: Some("handoff".into()),
             ..Default::default()

@@ -283,8 +283,8 @@ test("S08 a schedule that had to wait for a login finishes its whole job after i
     expect(out, out.summary).toMatchObject({ status: "dispatched" });
     expect(app.saved).toEqual(["구매팀"]);
     const sent = api.state.requests.find((r: any) => r.path.endsWith("/prompt"))!.body.text;
-    expect(sent).toContain("읽은 내용을 정리해줘");
-    expect(sent).toContain("A-17");
+    // What pages wrote comes after the user's own words, and says what it is.
+    expect(sent).toMatch(/읽은 내용을 정리해줘[^]*페이지에서 읽은 자료 시작[^]*A-17[^]*페이지에서 읽은 자료 끝/);
     expect(await find("schedule", id)).toMatchObject({ lastStatus: "dispatched", runCount: 1 });
     expect((await inbox()).filter((item: any) => !item.read)).toMatchObject([{ kind: "schedule" }]);
     await expect.poll(() => !!app.tab()).toBe(false);
@@ -297,7 +297,18 @@ test("S08 a schedule that had to wait for a login finishes its whole job after i
     // Starting it by hand replaces a run that waits.
     await world.admin("schedule.runNow", { id });
     await world.admin("schedule.runNow", { id });
-    expect(await waiting()).toHaveLength(1);
+    const [last, ...more] = await waiting();
+    expect(more).toEqual([]);
+    // A permission taken back meanwhile is not used any more, and a schedule that is gone waits for nobody.
+    await world.admin("schedule.save", { schedule: { ...schedule, allowUnattendedWrite: false } });
+    app.loggedIn = true;
+    await world.adminPage.evaluate(([id, url]) => (globalThis as any).chrome.tabs.update(id, { url }), [last.tabId, app.base + "/home?in"] as const);
+    await expect.poll(() => world.context.pages().some(page => page.url().endsWith("?in"))).toBe(true);
+    await expect(world.context.pages().find(page => page.url().endsWith("?in"))!.getByRole("button", { name: "저장" })).toBeVisible();
+    expect(await world.admin("handoff.resume", { id: last.id })).toMatchObject({ status: "paused_handoff", handoff: { reason: "unapproved_write" } });
+    expect(app.saved).toEqual(["구매팀"]);
+    await world.admin("schedule.delete", { id });
+    expect(await waiting()).toEqual([]);
   } finally {
     await world.admin("schedule.delete", { id });
     for (const h of (await world.admin("handoff.list")).handoffs) if (!h.resolved) await world.admin("handoff.resolve", { id: h.id, review: true });

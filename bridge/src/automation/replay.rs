@@ -441,14 +441,23 @@ fn wants_login(signal: &Blocker) -> bool {
 
 /// Whether a password may go to this page. It is where the run went by itself, or one of the
 /// playbook's own sites; in a tab it was only given, another site's form can look just the same.
-fn own_page(pb: &Playbook, step: usize, opened: bool, url: &str) -> bool {
-    let navigated = pb.steps.iter().take(step).any(|s| s.tool == "navigate");
+fn own_page(pb: &Playbook, went: bool, url: &str) -> bool {
     let mut sites = [&pb.start_url]
         .into_iter()
         .chain(&pb.url_patterns)
         .filter(|own| !own.trim().is_empty())
         .peekable();
-    opened || navigated || sites.peek().is_none() || sites.any(|own| same_site(own, url))
+    went || sites.peek().is_none() || sites.any(|own| same_site(own, url))
+}
+
+fn foreign_login() -> Blocker {
+    Blocker {
+        reason: HandoffReason::LoginRedirect,
+        title: "다른 사이트의 로그인 화면".into(),
+        detail: "플레이북의 사이트가 아니어서 비밀번호를 입력하지 않았습니다. 작업 탭에서 직접 로그인한 뒤 [이어서 진행]을 누르면 다음 단계부터 이어집니다."
+            .into(),
+        approve_step: false,
+    }
 }
 
 enum Login {
@@ -773,6 +782,11 @@ async fn run_steps(
     if let Some(claim) = claim {
         claim.bind(&op_id)?;
     }
+    // The run is where its own steps took it, not in a tab it was merely given.
+    let mut went = created_new_tab
+        || pb.steps[..completed]
+            .iter()
+            .any(|s| s.tool == "navigate" && !s.optional);
     let mut approval_target = None;
     let mut remaining = planned.batch_steps.as_slice();
     let mut runtime_vars = planned.resolved_vars.clone();
@@ -847,14 +861,8 @@ async fn run_steps(
                     stopped = Some(signal);
                     break;
                 }
-                Login::Ahead { url } if !own_page(&pb, *index, created_new_tab, &url) => {
-                    stopped = Some(Blocker {
-                        reason: HandoffReason::LoginRedirect,
-                        title: "다른 사이트의 로그인 화면".into(),
-                        detail: "플레이북의 사이트가 아니어서 비밀번호를 입력하지 않았습니다. 작업 탭에서 직접 로그인한 뒤 [이어서 진행]을 누르면 다음 단계부터 이어집니다."
-                            .into(),
-                        approve_step: false,
-                    });
+                Login::Ahead { url } if !own_page(&pb, went, &url) => {
+                    stopped = Some(foreign_login());
                     break;
                 }
                 Login::Ahead { .. } => {}
@@ -871,7 +879,10 @@ async fn run_steps(
             }
         }
         let mut other_login = None;
-        if (first || reads == 0) && (req.unattended || input || resume.is_some()) {
+        // A login can ask for the password on a page of its own.
+        let types_password = !went && form.is_some_and(|f| f.login && *index == f.password);
+        if (first || reads == 0) && (req.unattended || input || resume.is_some() || types_password)
+        {
             let screen = match settled_screen(state, tab_id, &pb.start_url).await {
                 Ok(s) => s,
                 Err(e) if first => return Err(e),
@@ -895,16 +906,17 @@ async fn run_steps(
                 ));
             }
             screen_id = Some(screen.document_id);
+            if types_password && !own_page(&pb, went, &screen.url) {
+                stopped = Some(foreign_login());
+                break;
+            }
             // A checkout can contain a perfectly ordinary read or "next"
             // button. Payment is decided against the activated control below.
             if let Some(signal) = screen
                 .blocker
                 .filter(|s| s.reason != HandoffReason::Payment)
             {
-                if form.is_some()
-                    && wants_login(&signal)
-                    && own_page(&pb, *index, created_new_tab, &screen.url)
-                {
+                if form.is_some() && wants_login(&signal) && own_page(&pb, went, &screen.url) {
                     // These steps fill in a password themselves, unless this is not their form.
                     other_login = Some(signal);
                 } else if first && resume.is_some() {
@@ -1148,6 +1160,7 @@ async fn run_steps(
                 });
             }
             if ok {
+                went |= pb_step.tool == "navigate";
                 if let Some(save_key) = pb_step.save_as.as_deref().filter(|s| !s.is_empty())
                     && let Some(data) = step_res
                         .and_then(|r| r.get("data"))

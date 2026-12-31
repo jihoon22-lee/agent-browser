@@ -152,22 +152,31 @@ pub struct BatchJob {
 /// Rejects Windows UNC/device prefixes, NUL bytes, NTFS ADS (`:`), and Windows reserved device names.
 pub fn reject_unsafe_path_syntax(path: &Path) -> Result<(), RpcError> {
     let raw = path.to_string_lossy();
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(invalid("Network/UNC paths are not allowed"));
+    }
+    check_path_names(path)
+}
+
+/// What no path may name, on a local disk or a network folder: devices, streams and NUL bytes.
+fn check_path_names(path: &Path) -> Result<(), RpcError> {
+    let raw = path.to_string_lossy();
     if raw.contains('\0') {
         return Err(invalid("NUL byte in path"));
     }
-    if raw.starts_with("\\\\") || raw.starts_with("//") {
-        return Err(invalid("Network/UNC paths are not allowed"));
+    if raw.starts_with("\\\\.\\") {
+        return Err(invalid("Device paths are not allowed"));
     }
     for comp in path.components() {
         match comp {
             Component::Prefix(p) => match p.kind() {
-                Prefix::UNC(_, _)
-                | Prefix::VerbatimUNC(_, _)
-                | Prefix::DeviceNS(_)
-                | Prefix::Verbatim(_) => {
-                    return Err(invalid("UNC and device paths are not allowed"));
+                Prefix::DeviceNS(_) | Prefix::Verbatim(_) => {
+                    return Err(invalid("Device paths are not allowed"));
                 }
-                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+                Prefix::Disk(_)
+                | Prefix::VerbatimDisk(_)
+                | Prefix::UNC(_, _)
+                | Prefix::VerbatimUNC(_, _) => {}
             },
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
@@ -212,6 +221,10 @@ fn ensure_no_symlink_ancestors(path: &Path) -> Result<(), RpcError> {
 /// Rejects reading/writing Bridge secret data (`home`) or well-known credential folders (`.ssh`, `.aws`, `.gnupg`).
 pub fn assert_not_sensitive_location(path: &Path, bridge_home: &Path) -> Result<(), RpcError> {
     reject_unsafe_path_syntax(path)?;
+    refuse_secret_folders(path, bridge_home)
+}
+
+fn refuse_secret_folders(path: &Path, bridge_home: &Path) -> Result<(), RpcError> {
     let canon_home = std::fs::canonicalize(bridge_home).ok();
     let canon_target = std::fs::canonicalize(path).or_else(|_| {
         path.parent()
@@ -698,11 +711,19 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
     })
 }
 
-pub fn parse_tabular_file(path: &Path, sheet: Option<&str>) -> Result<TabularData, RpcError> {
-    let path = path.to_path_buf();
+/// Reads a table the user named. It opens wherever Windows opens it for them, network folders and linked
+/// folders included; only the Bridge's own data and credential folders stay closed.
+pub fn read_tabular_file(
+    path: &Path,
+    sheet: Option<&str>,
+    bridge_home: &Path,
+) -> Result<TabularData, RpcError> {
+    let (path, home) = (path.to_path_buf(), bridge_home.to_path_buf());
     let sheet = sheet.map(str::to_string);
+    // A network folder can take its time, also to say that it is not there.
     crate::blocking_io(move || {
-        ensure_no_symlink_ancestors(&path)?;
+        check_path_names(&path)?;
+        refuse_secret_folders(&path, &home)?;
         let meta = std::fs::metadata(&path).map_err(|e| io_err("cannot read tabular file", e))?;
         if !meta.is_file() {
             return Err(invalid("Selected path is not a regular file"));
