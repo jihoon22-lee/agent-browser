@@ -93,13 +93,14 @@ test("K02 an answer can be asked for every morning, and its page watched", async
   await press("매일 아침 실행");
   await expect(panel.getByLabel("할 일")).toHaveValue(":prompt");
   await press("저장");
+  await expect(row("총무 문서 목록을 정리해 주세요")).toContainText("매일 09:00");
   const [schedule] = (await world.admin("schedule.list")).schedules;
   expect(schedule).toMatchObject({ name: "총무 문서 목록을 정리해 주세요", prompt: `총무 문서 목록을 정리해 주세요\n\n시작할 페이지: ${base}/`, trigger: { type: "cron", expr: "0 9 * * *" } });
-  await expect(row("총무 문서 목록을 정리해 주세요")).toContainText("매일 09:00");
   await tab("대화");
   await press("바뀌면 알림");
   await expect(hub().getByLabel("이름", { exact: true })).toHaveValue("총무 문서 목록");
   await press("저장");
+  await expect(row("총무 문서 목록")).toBeVisible();
   const [watch] = (await world.admin("watch.list")).watches;
   expect(new URL(watch.url).pathname).toBe("/list");
   expect(watch).toMatchObject({ name: "총무 문서 목록", condition: { kind: "any_change" } });
