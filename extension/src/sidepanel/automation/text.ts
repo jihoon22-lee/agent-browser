@@ -218,8 +218,6 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Unresolved variable\(s\) in step '.*?': (.+)$/, "‘$1’ 값이 없어 실행하지 못했습니다. 플레이북의 입력값을 확인하세요."],
   [/^Playbook not found|^Missing playbook/, "플레이북을 찾지 못했습니다. 삭제됐는지 확인하세요."],
   [/^No previous playbook revision|revision not found|^Backup revision/, "되돌릴 이전 버전이 없습니다."],
-  [/^Failed to open background tab/, "실행할 탭을 열지 못했습니다. 잠시 후 다시 하세요."],
-  [/^Failed to attach to target tab/, "작업할 탭에 연결하지 못했습니다. 탭이 열려 있는지 확인하세요."],
   [/^Another Chrome profile is currently selected/, "지금은 다른 Chrome에서 자동화를 실행하고 있습니다. 브라우저 탭에서 이 브라우저를 선택하세요."],
   [/^Schedule not found/, "예약을 찾지 못했습니다. 삭제됐는지 확인하세요."],
   [/^Watch not found/, "페이지 감시를 찾지 못했습니다. 삭제됐는지 확인하세요."],

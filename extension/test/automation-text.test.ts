@@ -163,7 +163,6 @@ describe("what the Bridge says in English", () => {
     ["mod.rs", "Another Chrome profile is currently selected for automation. Switch browser selection in the Browser tab first.", "브라우저 탭"],
     ["mod.rs", "Playbook not found", "플레이북"],
     ["mod.rs", "Schedule not found", "예약"],
-    ["replay.rs", "Failed to open background tab for playbook", "탭"],
     ["site_notes.rs", "urlPattern must share the same origin as the site note", "사이트"],
     ["site_notes.rs", "origin must be a valid http:// or https:// origin", "주소"],
     ["site_notes.rs", "site note body is required", "내용"],
