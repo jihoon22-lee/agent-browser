@@ -672,6 +672,11 @@ async fn run_steps(
             }
         })?;
     let total_steps = pb.steps.len();
+    if resume.is_none() && total_steps == 0 {
+        return Err(invalid(
+            "실행할 단계가 없는 플레이북입니다. 대화에서 에이전트에게 맡기세요.",
+        ));
+    }
     if req.resume_from_step >= total_steps
         || resume.is_some_and(|h| h.playbook_revision != Some(pb.updated_at))
     {
@@ -1509,6 +1514,42 @@ fn save_run_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_playbook_without_steps_is_left_to_an_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let state = ServerState::new(
+            home.path().into(),
+            crate::config::load_or_init(home.path()).unwrap(),
+        );
+        let save = |id: &str, steps: Value| {
+            let pb = json!({"id": id, "name": id, "markdown": "표를 정리합니다", "steps": steps});
+            state
+                .automation
+                .save_playbook(serde_json::from_value(pb).unwrap())
+                .unwrap()
+        };
+        save("prose", json!([]));
+        save(
+            "steps",
+            json!([{"id": "s1", "tool": "click", "find": "조회"}]),
+        );
+        let req = serde_json::from_value(json!({"playbookId": "prose"})).unwrap();
+        let error = run_playbook_hybrid(&state, req).await.unwrap_err();
+        assert!(
+            error.message.contains("실행할 단계가 없는"),
+            "{}",
+            error.message
+        );
+        // A schedule cannot replay it either; it takes the text as an instruction instead.
+        let params = json!({"includePlaybooks": true});
+        let listed = super::super::handle_rpc(&state, "schedule.list", &params, None)
+            .await
+            .unwrap();
+        let choices = listed["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["id"], "steps");
+    }
 
     #[test]
     fn who_is_asked_follows_the_setting_and_an_unattended_run_also_needs_write_permission() {

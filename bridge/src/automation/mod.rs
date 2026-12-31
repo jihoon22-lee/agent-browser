@@ -845,6 +845,7 @@ pub async fn handle_rpc(
             let choices: Vec<_> = mgr
                 .list_playbooks()?
                 .into_iter()
+                .filter(|pb| !pb.steps.is_empty())
                 .map(|pb| json!({"id": pb.id, "name": pb.name, "variables": pb.variables}))
                 .collect();
             Ok(json!({ "schedules": mgr.list_schedules()?, "choices": choices }))
