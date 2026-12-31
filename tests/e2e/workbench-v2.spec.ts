@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { openModel, openTools, setTheme } from "./panel-controls";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 let world: World;
@@ -67,11 +68,13 @@ test.afterAll(async () => {
 
 test("V2-01 auto-detects v2.4.5, streams reasoning/tool/markdown, switches model/agent, and injects instructions", async () => {
   const id = await createSession();
+  await openModel(panel);
   await expect(panel.getByRole("combobox", { name: "모델", exact: true })).toHaveValue("fixture/fixture");
   await expect(panel.getByRole("combobox", { name: "모델", exact: true }).locator("option")).not.toContainText(["노출 금지 v2 모델"]);
 
   await panel.getByRole("combobox", { name: "모델 variant·추론 옵션", exact: true }).selectOption("deep");
   await panel.getByRole("combobox", { name: "에이전트", exact: true }).selectOption("custom-v2");
+  await expect(panel.getByRole("button", { name: /^모델과 추론/ })).toContainText("custom-v2");
   await send("도구 실행 포함 합성 작업");
 
   // Model and agent were switched via dedicated v2 endpoints before /prompt.
@@ -95,7 +98,7 @@ test("V2-01 auto-detects v2.4.5, streams reasoning/tool/markdown, switches model
   await expect(panel.locator("img[src=x]")).toHaveCount(0);
 
   // Usage panel shows v2 token counts.
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await openTools(panel);
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   await expect(panel.getByText(/입력 24 · 출력 11 · 추론 3/).first()).toBeVisible();
 
@@ -197,7 +200,7 @@ test("V2-12 a custom command loaded after the panel's list still runs; an unknow
     const auth = { Authorization: "Basic " + Buffer.from(`${api.username}:${api.password}`).toString("base64") };
     const serverLists = async () => ((await (await fetch(`${api.origin}/api/command?directory=${encodeURIComponent(api.directory)}`, { headers: auth })).json()).data as { name: string }[]).map((c) => c.name);
     await expect.poll(serverLists, { timeout: 5_000 }).toContain("file-v2");
-    await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+    await openTools(panel);
     await panel.getByText("커맨드·스킬·MCP", { exact: true }).click();
     await expect(panel.locator(".command-list button", { hasText: "/init" })).toBeVisible();
     await expect(panel.locator(".command-list button", { hasText: "/file-v2" })).toHaveCount(0);
@@ -325,7 +328,7 @@ test("V2-11 a session longer than one page loads older history on demand and sho
   await expect(panel.getByText("기록 1번 질문", { exact: true })).toBeAttached();
 
   // The usage panel shows the server's session totals, not a sum of the loaded messages.
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await openTools(panel);
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   const total = panel.locator("dl.usage dt", { hasText: "세션 누적" }).locator("xpath=following-sibling::dd[1]");
   // 99,999 stored on the session plus the 24 of the turn just sent (the usage event carries the running sum).
@@ -337,7 +340,7 @@ test("V2-09 a failed compaction reads as failed in the message list and the usag
   const id = await createSession();
   await send("압축 실패 확인용 메시지");
   api.state.failNextCompaction = true;
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await openTools(panel);
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   await panel.getByRole("button", { name: "지금 컨텍스트 압축", exact: true }).click();
   await expect.poll(() => api.state.requests.some((r) => r.method === "POST" && r.path === `/api/session/${id}/compact`)).toBe(true);
@@ -427,16 +430,20 @@ test("V2-05b re-reads jobs after a 204 cancellation even when the update event i
   }
 });
 
-test("V2-06 VCS branch pill, saved permissions drawer, usage limits meters, and 3-stage revert preview", async () => {
+test("V2-06 VCS branch in the environment drawer, saved permissions drawer, usage limits meters, and 3-stage revert preview", async () => {
   const id = await createSession();
-  // Git VCS badge in workspace summary row + live branch update
-  await expect(panel.locator(".vcs-pill")).toContainText("feat/v2-preview · 1");
+  // Git branch of the environment + live branch update
+  await panel.getByRole("button", { name: "실행 설정", exact: true }).click();
+  const branch = panel.locator(".env-branch .vcs-pill");
+  await expect(branch).toBeVisible();
+  await expect(branch).toContainText("feat/v2-preview · 1");
   api.state.vcs.branch = "feat/v2-updated";
   api.emit("vcs.branch.updated", { branch: "feat/v2-updated" });
-  await expect(panel.locator(".vcs-pill")).toContainText("feat/v2-updated");
+  await expect(branch).toContainText("feat/v2-updated");
+  await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
 
   // Tools drawer: usage limits meters + saved permissions delete
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await openTools(panel);
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   const limits = panel.getByLabel("워크스페이스 사용 한도");
   await expect(limits).toContainText("35%");
@@ -504,15 +511,15 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
   await panel.getByRole("button", { name: "즉시 반영", exact: true }).click();
   api.addJob(id, { title: "백그라운드 테스트", kind: "shell", status: "running" });
   await expect(panel.getByLabel("백그라운드 작업", { exact: true })).toBeVisible();
-  // Ledger §12: a changed agent says, in visible text beside the pickers, when it applies.
+  // Ledger §12: a changed agent says, in visible text by the message box, when it applies.
+  await openModel(panel);
   await panel.getByRole("combobox", { name: "에이전트", exact: true }).selectOption("plan");
+  await panel.keyboard.press("Escape");
   const applies = panel.locator(".composer-apply");
   await expect(applies).toHaveText("다음 메시지부터 적용");
 
   for (const theme of ["latte", "mocha"] as const) {
-    await panel.getByRole("button", { name: "화면 테마 선택", exact: true }).click();
-    await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption(theme);
-    await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
+    await setTheme(panel, theme);
     for (const width of [440, 320]) {
       await panel.setViewportSize({ width, height: 820 });
       const check = await renderedContrast();
@@ -531,18 +538,21 @@ test("V2-07 320px/440px x Latte/Mocha contrast >= 4.5:1 and zero horizontal over
 test("V2-08 unified Form when/external, native skill activation, instructions/entries toggle, A2UI metadata chip & new widgets", async () => {
   const id = await createSession();
 
-  // 1. Live A2UI toggle updates instructions/entries via DELETE/PUT
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
-  await panel.getByText("A2UI 생성형 카드", { exact: true }).click();
-  const a2uiToggle = panel.getByRole("checkbox", { name: /인터랙티브 카드로 생성/ });
-  await a2uiToggle.uncheck();
-  await expect.poll(() =>
-    api.state.requests.some((r) => r.method === "DELETE" && r.path === `/api/experimental/session/${id}/instructions/entries/agent-browser-a2ui`),
-  ).toBe(true);
-  await a2uiToggle.check();
-  await expect.poll(() =>
-    api.state.requests.some((r) => r.method === "PUT" && r.path === `/api/experimental/session/${id}/instructions/entries/agent-browser-a2ui`),
-  ).toBe(true);
+  // 1. Switching the cards off and on on the settings page updates instructions/entries via DELETE/PUT
+  const options = await world.context.newPage();
+  try {
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}#display`);
+    const cards = options.getByRole("combobox", { name: "답변을 카드로 보기", exact: true });
+    await cards.selectOption("off");
+    await expect.poll(() =>
+      api.state.requests.some((r) => r.method === "DELETE" && r.path === `/api/experimental/session/${id}/instructions/entries/agent-browser-a2ui`),
+    ).toBe(true);
+    await cards.selectOption("auto");
+    await expect.poll(() =>
+      api.state.requests.some((r) => r.method === "PUT" && r.path === `/api/experimental/session/${id}/instructions/entries/agent-browser-a2ui`),
+    ).toBe(true);
+  } finally { await options.close(); }
+  await openTools(panel);
 
   // 2. Native v2 skill activation
   await panel.getByText("커맨드·스킬·MCP", { exact: true }).click();

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { MAX_MULTI_TABS, type MultiTabItem, type MultiTabListEntry } from "../background/multi-tab";
-import { TabIcon } from "./Icons";
 
 const EMPTY_IDS: number[] = [];
 
@@ -64,22 +63,22 @@ export function MultiTabPicker({
       else onAttach(res.result.items as MultiTabItem[], Number(res.result.skippedCount ?? 0));
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "멀티탭 첨부에 실패했습니다.");
+      setError(e instanceof Error ? e.message : "탭 내용을 첨부하지 못했습니다.");
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <section className="multitab-picker" aria-label="멀티탭 선택">
+    <section className="multitab-picker" aria-label="열린 탭 선택">
       <div className="multitab-head">
-        <strong><TabIcon size={12} /> 열린 탭 일괄 첨부·비교 ({selected.length}/{MAX_MULTI_TABS})</strong>
+        <strong>열린 탭 여러 개 ({selected.length}/{MAX_MULTI_TABS})</strong>
         <button type="button" className="quiet" onClick={onClose}>닫기</button>
       </div>
       {loading && <p className="muted">열린 탭을 불러오는 중…</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {!loading && tabs.length === 0 && !error && (
-        <p className="muted">첨부할 수 있는 일반 HTTP(S) 탭이 없습니다.</p>
+        <p className="muted">첨부할 수 있는 웹페이지 탭이 없습니다.</p>
       )}
       {tabs.length > 0 && (
         <ul className="multitab-list">
@@ -97,7 +96,7 @@ export function MultiTabPicker({
                   <span className="multitab-item-text">
                     <strong>{tab.title}</strong>
                     <small className="muted">
-                      {tab.groupTitle ? `[${tab.groupTitle}] ` : ""}탭 #{tab.id} · {tab.url}
+                      {tab.groupTitle ? `[${tab.groupTitle}] ` : ""}{tab.url}
                     </small>
                   </span>
                 </label>
@@ -111,7 +110,7 @@ export function MultiTabPicker({
           {busy ? "읽는 중…" : `선택 ${selected.length}개 첨부`}
         </button>
         <button type="button" className="primary" disabled={busy || selected.length < 2} onClick={() => void run("compare")}>
-          A2UI 비교표 요청
+          비교표로 정리
         </button>
       </div>
     </section>

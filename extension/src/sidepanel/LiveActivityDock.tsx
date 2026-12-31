@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApiVersion } from "../agents/types";
-import { nestedToolCalls, targetText, toolLabel } from "./tool-names";
+import { callText, nestedToolCalls } from "./tool-names";
 import { ChecklistIcon, CheckIcon, ChevronIcon, SparkleIcon, TabIcon } from "./Icons";
 import type { Operation } from "./status-store";
 import type { CompactionState, Data, UiMessage } from "./workbench-state";
 
 export type LivePhase = {
-  kind: "idle" | "waiting" | "thinking" | "tool-preparing" | "tool" | "compacting" | "responding" | "retry" | "paused";
+  kind: "idle" | "waiting" | "thinking" | "tool-preparing" | "tool" | "compacting" | "responding" | "retry" | "paused" | "open";
   label: string;
   detail?: string;
   toolCount: number;
@@ -16,15 +16,6 @@ export type LivePhase = {
   progress?: { percent?: number; message?: string };
   canBackground?: boolean;
 };
-
-function toolHintOf(input: unknown): string {
-  if (!input || typeof input !== "object") return "";
-  for (const key of ["url", "ref", "find", "text", "query", "action", "selector", "command", "filePath", "path", "description"]) {
-    const value = (input as Data)[key];
-    if (typeof value === "string" && value.trim()) return targetText(key, value, 64);
-  }
-  return "";
-}
 
 function extractProgress(state: Data | undefined): { percent?: number; message?: string } | undefined {
   const src = state?.progress ?? state?.metadata;
@@ -107,7 +98,7 @@ export function deriveLivePhase(
   const completedTools = steps.filter(status => status === "completed" || status === "error").length;
 
   if (operation?.paused) {
-    return { kind: "paused", label: "직접 조작 대기 중", detail: "완료 후 [이어서 진행]을 누르세요", toolCount, completedTools, startedAt, ttftMs };
+    return { kind: "paused", label: "브라우저를 직접 조작하는 중입니다", detail: "끝나면 [이어서 진행]을 누르세요. 그때까지 에이전트는 기다립니다.", toolCount, completedTools, startedAt, ttftMs };
   }
   if (sessionStatus?.type === "retry") {
     const attempt = sessionStatus.attempt ? ` (${sessionStatus.attempt}회)` : "";
@@ -124,9 +115,9 @@ export function deriveLivePhase(
 
   const activeTool = [...tools].reverse().find(t => t.state?.status === "running" || t.state?.status === "pending");
   if (activeTool) {
-    const name = activeTool.state?.title || toolLabel(activeTool.tool) || activeTool.tool || "도구 실행";
+    const does = callText(activeTool.tool, activeTool.state?.input, 64), name = activeTool.state?.title || (activeTool.tool ? does.title : "도구 실행");
     if (activeTool.state?.streaming === true || activeTool.state?.status === "pending") {
-      const hint = toolHintOf(activeTool.state?.input) || (typeof activeTool.state?.raw === "string" ? activeTool.state.raw.trim().slice(0, 64) : "");
+      const hint = does.hint || (typeof activeTool.state?.raw === "string" ? activeTool.state.raw.trim().slice(0, 64) : "");
       return {
         kind: "tool-preparing",
         label: `${name} 인자 준비 중`,
@@ -140,12 +131,11 @@ export function deriveLivePhase(
     if (activeTool.tool === "execute") {
       const nested = nestedToolCalls(activeTool.state);
       const call = [...nested].reverse().find(c => c.status === "running") ?? nested.at(-1);
-      const callName = call ? toolLabel(call.tool) ?? call.tool : "";
-      const callHint = call ? toolHintOf(call.input) : "";
+      const inner = call && callText(call.tool, call.input, 64);
       return {
         kind: "tool",
         label: "코드 실행 중",
-        detail: [callName, callHint].filter(Boolean).join(" · ") || undefined,
+        detail: [inner?.title, inner?.hint].filter(Boolean).join(" · ") || undefined,
         toolCount,
         completedTools,
         startedAt,
@@ -154,7 +144,7 @@ export function deriveLivePhase(
       };
     }
     const progress = extractProgress(activeTool.state);
-    const hint = progress?.message || toolHintOf(activeTool.state?.input);
+    const hint = progress?.message || does.hint;
     return {
       kind: "tool",
       label: name.endsWith("실행") ? `${name} 중` : `${name} 실행 중`,
@@ -227,6 +217,7 @@ export function LiveActivityDock({
   onCancelInbox,
   onOpenChildSession,
   onCancelJob,
+  handoff,
 }: {
   sessionId?: string;
   apiVersion?: ApiVersion;
@@ -243,8 +234,12 @@ export function LiveActivityDock({
   onCancelInbox?: (item: Data) => void;
   onOpenChildSession?: (childSessionId: string) => void;
   onCancelJob?: (jobId: string) => void;
+  /** The person can take the browser over from the running operation and give it back. */
+  handoff?: { paused: boolean; busy: boolean; toggle: () => void };
 }) {
-  const phase = useMemo(() => deriveLivePhase(messages, sessionStatus, operation, compaction), [messages, sessionStatus, operation, compaction]);
+  const derived = useMemo(() => deriveLivePhase(messages, sessionStatus, operation, compaction), [messages, sessionStatus, operation, compaction]);
+  // An operation can be open without a running answer, such as another MCP client's: it is taken over here too.
+  const phase: LivePhase = derived.kind === "idle" && handoff ? { ...derived, kind: "open", label: "브라우저 작업 중" } : derived;
   const [todosOpen, setTodosOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const active = phase.kind !== "idle";
@@ -310,13 +305,13 @@ export function LiveActivityDock({
             <div className="live-phase-head">
               <SparkleIcon size={13} className="live-phase-icon" />
               <strong role="status">{phase.label}</strong>
-              {phase.toolCount > 0 && (
+              {phase.toolCount > 0 && phase.kind !== "paused" && (
                 <span className="live-chip">{phase.completedTools}/{phase.toolCount}단계</span>
               )}
-              {phase.ttftMs !== undefined && phase.kind !== "waiting" && (
+              {phase.ttftMs !== undefined && phase.kind !== "waiting" && phase.kind !== "paused" && (
                 <span className="live-chip live-ttft">{formatTtft(phase.ttftMs)}</span>
               )}
-              {elapsed && <span className="live-elapsed" aria-live="off">{elapsed}</span>}
+              {elapsed && phase.kind !== "paused" && <span className="live-elapsed" aria-live="off">{elapsed}</span>}
             </div>
             {phase.detail && <span className="live-phase-detail" title={phase.detail}>{phase.detail}</span>}
             {phase.progress?.percent !== undefined && (
@@ -339,6 +334,7 @@ export function LiveActivityDock({
                 백그라운드로 보내기
               </button>
             )}
+            {handoff && <button type="button" className={handoff.paused ? "primary live-handoff" : "live-handoff"} disabled={handoff.busy} onClick={handoff.toggle}>{handoff.paused ? "이어서 진행" : "잠시 넘겨받기"}</button>}
             {operation?.currentTab && onFocusTab && (
               <button
                 type="button"
@@ -347,7 +343,7 @@ export function LiveActivityDock({
                 onClick={() => onFocusTab(operation.currentTab)}
               >
                 <TabIcon size={12} />
-                <span>탭 #{operation.currentTab}</span>
+                <span>탭 보기</span>
               </button>
             )}
           </div>

@@ -1,6 +1,5 @@
 import type { Data } from "../agents/types";
 import type { computeUsage } from "../agents/usage";
-import { THEMES, themeNames, themeTokens } from "../theme/themes";
 import { GaugeWidget } from "./a2ui/widgets/Charts";
 
 export type UsageSummary = ReturnType<typeof computeUsage>;
@@ -17,6 +16,8 @@ export type UsagePanelProps = {
   usageLimits: Data | null;
   canCompact: boolean;
   onCompact: () => void;
+  open: boolean;
+  onToggle: (open: boolean) => void;
 };
 
 function tokenLine(value: Data | null): string {
@@ -32,12 +33,14 @@ export function UsagePanel({
   usageLimits,
   canCompact,
   onCompact,
+  open,
+  onToggle,
 }: UsagePanelProps) {
   const contextPct = usage.context.tokens !== null && usage.context.limit && usage.context.limit > 0
     ? Math.min(100, Math.round((usage.context.tokens / usage.context.limit) * 100))
     : null;
   return (
-    <details className="workspace-section" data-surface-origin="panel">
+    <details className="workspace-section" data-surface-origin="panel" open={open} onToggle={event => onToggle(event.currentTarget.open)}>
       <summary>사용량·컨텍스트</summary>
       {contextPct !== null && (
         <div className="usage-gauge-wrap">
@@ -152,46 +155,5 @@ export function SavedPermissionsPanel({
         </ul>
       )}
     </details>
-  );
-}
-
-export function ThemeDrawerPanel({
-  theme,
-  onChooseTheme,
-}: {
-  theme: string;
-  onChooseTheme: (value: string) => void;
-}) {
-  return (
-    <>
-      <p className="muted">화면 밝기와 취향에 맞는 색을 선택하세요.</p>
-      <label>
-        테마
-        <select aria-label="테마" value={theme} onChange={event => onChooseTheme(event.target.value)}>
-          {(["system", ...THEMES] as const).map(name => (
-            <option key={name} value={name}>{themeNames[name]}</option>
-          ))}
-        </select>
-      </label>
-      <div className="theme-grid">
-        {THEMES.map(name => {
-          const colors = themeTokens(name);
-          return (
-            <button key={name} className="theme-card" aria-pressed={theme === name} onClick={() => onChooseTheme(name)}>
-              <span className="theme-preview" style={{ background: colors["--canvas"] }} aria-hidden="true">
-                <span style={{ background: colors["--surface"], borderColor: colors["--control-border"] }}>
-                  <i style={{ background: colors["--accent"] }} />
-                  <i style={{ background: colors["--text"] }} />
-                  <i style={{ background: colors["--muted"] }} />
-                </span>
-              </span>
-              <strong>{themeNames[name].split(" · ")[0]}</strong>
-              <small>{themeNames[name].split(" · ")[1]}</small>
-            </button>
-          );
-        })}
-      </div>
-      <p className="theme-credit">Catppuccin 색상 · MIT License</p>
-    </>
   );
 }

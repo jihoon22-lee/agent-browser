@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { harnessName, stdioHarness } from "../agents/harness";
+import { harnessName, kindName, stdioHarness } from "../agents/harness";
 import { resolveCompatibility, type CompatibilityReport } from "../agents/compatibility";
 import type { Harness } from "../agents/types";
 import { DEFAULT_BRIDGE_URL, type ConnStatus } from "../background/bridge-connection";
@@ -16,7 +16,6 @@ const LABELS: Record<ConnStatus["state"], string> = {
   not_paired: "다른 확장과 페어링되어 있습니다. 다시 페어링하세요.",
   disconnected: "Bridge 연결을 다시 시도하는 중…",
 };
-const KINDS: Record<string, string> = { windows: "Windows", wsl: "WSL", external: "실행 중인 서버" };
 const blank: ProfileForm = { harness: "opencode", id: "", name: "", kind: "windows", directory: "", executable: "", distribution: "", user: "", baseUrl: "http://127.0.0.1:4096", username: "opencode", password: "", port: "", envText: "" };
 const announce = (message: Data) => chrome.runtime.sendMessage({ kind: "profiles-changed", ...message }).catch(() => {});
 
@@ -148,7 +147,7 @@ function Profiles({ status, profiles, defaultId, busy, run, refresh }: Props) {
     {!connected && <p>Bridge에 연결하면 등록한 실행 환경이 보입니다.</p>}
     <ul className="profiles">{profiles?.map(profile => {
       const variables = Array.isArray(profile.envKeys) ? profile.envKeys.length : 0;
-      const about = [harnessName(profile.harness), KINDS[profile.kind] ?? profile.kind, profile.hasPassword && "비밀번호 저장됨", variables && `환경변수 ${variables}개`].filter(Boolean).join(" · ");
+      const about = [harnessName(profile.harness), kindName(profile.kind), profile.hasPassword && "비밀번호 저장됨", variables && `환경변수 ${variables}개`].filter(Boolean).join(" · ");
       const report = compat[profile.id];
       return <li key={profile.id}>
         <div><strong>{profile.name}</strong>{profile.id === defaultId && <span className="tag">기본</span>}{report && <VerdictBadge verdict={report.verdict} short />}<small>{about}</small><small>{profile.directory}</small></div>

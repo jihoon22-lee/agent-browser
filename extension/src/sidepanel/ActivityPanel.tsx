@@ -1,5 +1,7 @@
 import { formatDiagnosticMarkdown, maskedDiagnosticBundle, type Activity } from "./browser-activity";
 import { tablesToCsv, tablesToMarkdown, type ExtractedTable, type OperationTabSummary } from "./table-export";
+import { errorName } from "./error-text";
+import { toolLabel } from "./tool-names";
 import { download } from "./workbench-state";
 import { ChartWidget, SegmentedBarWidget } from "./a2ui/widgets/Charts";
 import { StatCardView } from "./a2ui/widgets/PanelSurface";
@@ -47,7 +49,7 @@ export function ActivityPanel({
   };
   return <details className="workspace-section browser-activity" data-surface-origin="panel">
     <summary>브라우저 작업 성과</summary>
-    <p className="muted">이 세션에서 불러온 기록만 이 패널에서 집계합니다. 묶음은 한 호출이며 검증은 단계별로 셉니다.</p>
+    <p className="muted">이 대화에서 불러온 기록만 셉니다. 여러 단계를 묶은 실행은 한 번으로 세고, 확인은 단계마다 셉니다.</p>
     {a.calls > 0 && (
       <div className="activity-stat-row">
         <StatCardView label="브라우저 호출" value={`${display(a.calls)}회`} tone="accent" />
@@ -74,23 +76,23 @@ export function ActivityPanel({
     <p className="muted">재확인은 같은 요청의 같은 작업에서 실패 후 다시 읽거나 조건을 확인한 횟수입니다. 최종 완료 여부는 별도로 확인하세요.</p>
     {causes.length > 0 && (
       <SegmentedBarWidget
-        label="실패 병목 분포"
+        label="실패가 몰린 곳"
         parts={causes.slice(0, 6).map(([name, n]) => ({ label: name, value: n, tone: "warning" as const }))}
         unit="회"
       />
     )}
-    {causes.length > 0 && <ul aria-label="실패 병목 분류">{causes.map(([name, n]) => <li key={name}>{name} · {n}회</li>)}</ul>}
-    {errors.length > 0 && <ul aria-label="실패 원인별 횟수">{errors.map(([name,n])=><li key={name}>{name} · {n}회</li>)}</ul>}
+    {causes.length > 0 && <ul aria-label="실패가 몰린 곳">{causes.map(([name, n]) => <li key={name}>{name} · {n}회</li>)}</ul>}
+    {errors.length > 0 && <ul aria-label="실패 원인별 횟수">{errors.map(([name,n])=><li key={name}>{errorName(name)} · {n}회</li>)}</ul>}
     {tools.length > 0 && tools.some(([, m]) => m.measured > 0) && (
       <ChartWidget
         title="도구별 누적 소요 시간"
         type="bar"
-        labels={tools.slice(0, 6).map(([name]) => name.replace(/^browser_/, ""))}
+        labels={tools.slice(0, 6).map(([name]) => toolLabel(name) ?? name)}
         series={[{ name: "ms", values: tools.slice(0, 6).map(([, m]) => Math.round(m.totalMs)), tone: "accent" }]}
         unit="ms"
       />
     )}
-    {tools.length > 0 && <ul aria-label="도구별 지연 및 실패">{tools.slice(0, 8).map(([name, m]) => <li key={name}>{name} · {m.calls}회{m.failed ? ` (실패 ${m.failed})` : ""}{m.measured ? ` · ${duration(m.totalMs, m.measured)}` : ""}</li>)}</ul>}
+    {tools.length > 0 && <ul aria-label="도구별 지연 및 실패">{tools.slice(0, 8).map(([name, m]) => <li key={name}>{toolLabel(name) ?? name} · {m.calls}회{m.failed ? ` (실패 ${m.failed})` : ""}{m.measured ? ` · ${duration(m.totalMs, m.measured)}` : ""}</li>)}</ul>}
     {a.calls > 0 && <div className="toolbar" aria-label="로컬 진단 내보내기">
       <button type="button" className="quiet" onClick={() => exportDiagnostics("json")}>진단 JSON 내보내기</button>
       <button type="button" className="quiet" onClick={() => exportDiagnostics("md")}>진단 MD 내보내기</button>

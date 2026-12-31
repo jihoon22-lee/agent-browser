@@ -86,6 +86,17 @@ it("allows a manual review after the assistant fails, without counting a browser
   expect(sessionActivity([user,done,{...stopped,info:{...stopped.info,turnIdle:undefined,error:{name:"Timeout"}}}],"s").issue).toBeDefined();
 });
 
+it("leaves a known failure to the agent's own answer, but not an uncertain or broken-off one",()=>{
+  const missing = part("m","click",{ok:false,error:{code:"ELEMENT_NOT_FOUND"}}), said = {id:"x",type:"text",text:"찾지 못했습니다."};
+  expect(sessionActivity([user,turn("a",[missing,said])],"s").issue).toMatchObject({code:"ELEMENT_NOT_FOUND",answered:true});
+  expect(sessionActivity([user,turn("a",[missing])],"s").issue?.answered).toBeUndefined();
+  expect(sessionActivity([user,turn("a",[said,missing])],"s").issue?.answered).toBeUndefined();
+  expect(sessionActivity([user,turn("a",[part("u","click",failure),said])],"s").issue?.answered).toBeUndefined();
+  const stopped = turn("a",[missing,said]);
+  expect(sessionActivity([user,{...stopped,info:{...stopped.info,error:{name:"Timeout"}}}],"s").issue?.answered).toBeUndefined();
+  expect(sessionActivity([user,{...stopped,info:{...stopped.info,turnIdle:{outcome:"interrupted"}}}],"s").issue?.answered).toBeUndefined();
+});
+
 it("keeps an uncertain write visible if a later read fails and then recovers", () => {
   const first = turn("batch",[part("b","batch",mixed)]);
   const timeout = turn("check",[part("w","wait",{ok:false,error:{code:"TIMEOUT"}})]);

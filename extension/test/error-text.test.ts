@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { bridgeUnavailable, friendlyError } from "../src/sidepanel/error-text";
+import { bridgeUnavailable, errorName, friendlyError, pageError } from "../src/sidepanel/error-text";
+import { ERROR_CODES } from "../src/protocol/errors";
 
 // Each sample is the exact text the Bridge or the extension produces; if a source string changes, the mapping must follow.
 const samples: Array<[string, string, string]> = [
@@ -96,4 +97,32 @@ it("explains a start failure by its last check when that cause is known", () => 
 it("explains the limit of side-by-side browser requests", () => {
   expect(friendlyError("4 browser requests are already running. Wait for one to finish or stop it.").text).toContain("최대 개수");
   expect(friendlyError("Another user request owns the browser. Wait for it to finish or stop it.").text).toContain("동시 작업");
+});
+
+// The source text (with its placeholders), the text as it arrives, and what the person reads.
+const pageSamples: Array<[string, string, string, string]> = [
+  ["../bridge/src/server/router/find.rs", 'No enabled element {} \\"{}\\" was found and nothing ran.', 'No enabled element that this tool can act on is named "내려받기" was found and nothing ran. Use a ref from browser_snapshot.', "‘내려받기’ 항목을 찾지 못했습니다."],
+  ["../bridge/src/server/router/find.rs", '{} elements are named \\"{}\\" and nothing ran.', '3 elements are named "수정" and nothing ran. Pass the ref of the one you mean from details.candidates.', "이름이 ‘수정’인 항목이 여러 개라 고르지 못했습니다."],
+  ["../bridge/src/server/router/find.rs", 'No element is named exactly \\"{}\\" and {} contain it', 'No element is named exactly "저장" and 2 contain it; nothing ran.', "이름이 ‘저장’과 꼭 같은 항목은 없고 비슷한 항목만 있습니다."],
+  ["src/content/wait.ts", "Condition not met within ${timeout} ms.", "Condition not met within 5000 ms.", "기다린 내용이 화면에 나타나지 않았습니다."],
+  ["src/content/actions.ts", "The field is read-only.", "The field is read-only.", "읽기 전용이라 입력할 수 없습니다."],
+  ["src/content/actions.ts", "The requested option is disabled.", "The requested option is disabled.", "지금은 고를 수 없는 항목입니다."],
+];
+it.each(pageSamples)("says what %s means for the page: %j", (file, source, message, korean) => {
+  expect(readFileSync(join(__dirname, "..", file), "utf8")).toContain(source);
+  expect(pageError(message, "ELEMENT_NOT_FOUND")).toBe(korean);
+});
+
+it("has a Korean name and sentence for every protocol error code", () => {
+  for (const code of ERROR_CODES) {
+    expect(errorName(code), code).toMatch(/[가-힣]/);
+    expect(pageError("Some English text for the agent.", code), code).toMatch(/[가-힣].*[.]$/);
+  }
+  expect(errorName("검증 불일치")).toBe("검증 불일치");
+});
+
+it("keeps a message written for the person, and an unknown one as it came", () => {
+  expect(pageError("현재 화면을 확인할 수 없습니다.", "FRAME_UNAVAILABLE")).toBe("현재 화면을 확인할 수 없습니다.");
+  expect(pageError("Something new")).toBe("Something new");
+  expect(pageError('This request has no attachment named "보고서.xlsx".', "INVALID_PARAMS")).toBe("도구를 맞지 않는 값으로 불렀습니다.");
 });

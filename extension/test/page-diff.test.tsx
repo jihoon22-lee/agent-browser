@@ -134,7 +134,7 @@ describe("Local page snapshot diff engine and storage lifecycle", () => {
     });
     expect(summary.textContent).toContain("페이지 전·후 비교");
 
-    const captureBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("기준점 저장"))!;
+    const captureBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "지금 화면 기억하기")!;
     await act(async () => captureBtn.click());
     expect(host.textContent).toContain("상태 페이지");
 

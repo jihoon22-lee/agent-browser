@@ -62,3 +62,51 @@ export function friendlyError(message: string, code?: string): { text: string; o
   for (const [pattern, text] of code ? RULES : [...UNCODED, ...RULES]) if (pattern.test(message)) return { text, original: message };
   return { text: message };
 }
+
+// What stopped a browser step: a short name for lists, and a sentence. The messages that come with the codes
+// are written in English for the agent; ones written for the person pass through as they are.
+const PAGE: Readonly<Record<string, readonly [string, string]>> = {
+  ELEMENT_NOT_FOUND: ["대상 없음", "찾는 항목이 화면에 없습니다."],
+  ELEMENT_NOT_INTERACTABLE: ["조작할 수 없음", "지금은 누르거나 입력할 수 없는 항목입니다."],
+  STALE_ELEMENT: ["화면이 바뀜", "그사이 화면이 바뀌었습니다. 화면을 다시 읽고 이어가야 합니다."],
+  TIMEOUT: ["시간 초과", "제한 시간 안에 끝나지 않았습니다."],
+  CANCELLED: ["중단", "중단했습니다."],
+  EXECUTION_UNKNOWN: ["실행 불확실", "실행됐는지 확인하지 못했습니다. 페이지에서 직접 확인하세요."],
+  UNSUPPORTED_PAGE: ["다룰 수 없는 페이지", "브라우저 도구로 다룰 수 없는 페이지입니다."],
+  TAB_NOT_FOUND: ["탭 없음", "작업하던 탭을 찾지 못했습니다."],
+  TAB_CLOSED: ["탭 닫힘", "작업하던 탭이 닫혔습니다."],
+  FRAME_UNAVAILABLE: ["페이지를 읽지 못함", "페이지를 읽지 못했습니다. 열리는 중이면 잠시 뒤 다시 하세요."],
+  BROWSER_BUSY: ["다른 작업 중", "브라우저가 다른 작업을 하고 있습니다."],
+  BROWSER_DISCONNECTED: ["연결 끊김", "브라우저와 연결이 끊겼습니다."],
+  NEEDS_TAB_ACTIVATION: ["탭을 앞에 두어야 함", "작업 탭을 앞으로 가져와야 할 수 있는 일입니다."],
+  OPERATION_REQUIRED: ["작업이 없음", "브라우저 작업이 시작되지 않았습니다."],
+  OPERATION_INVALID: ["작업이 끝남", "브라우저 작업이 이미 끝났습니다."],
+  INVALID_PARAMS: ["잘못된 값", "도구를 맞지 않는 값으로 불렀습니다."],
+  FORBIDDEN_METHOD: ["쓸 수 없는 기능", "지금 설정에서는 쓸 수 없는 기능입니다."],
+  INTERNAL: ["오류", "브라우저 작업에 실패했습니다."],
+  AUTH_REQUIRED: ["인증 필요", BRIDGE_AUTH],
+  AUTH_FAILED: ["인증 실패", BRIDGE_AUTH],
+  NOT_PAIRED: ["페어링 필요", BRIDGE_AUTH],
+  PROTOCOL_VERSION_UNSUPPORTED: ["버전이 맞지 않음", "확장과 Bridge의 버전이 맞지 않습니다. 같은 버전으로 맞추세요."],
+};
+const PAGE_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^No enabled element .*?"([^"]+)" was found/, "‘$1’ 항목을 찾지 못했습니다."],
+  [/^\d+ elements are named "([^"]+)"/, "이름이 ‘$1’인 항목이 여러 개라 고르지 못했습니다."],
+  [/^No element is named exactly "([^"]+)"/, "이름이 ‘$1’과 꼭 같은 항목은 없고 비슷한 항목만 있습니다."],
+  [/^Condition not met within|^The requested page conditions were not met/, "기다린 내용이 화면에 나타나지 않았습니다."],
+  [/did not finish loading|did not load in time|did not settle/, "페이지를 여는 데 시간이 너무 오래 걸렸습니다."],
+  [/^The (field|editor) (is|became) read-only/, "읽기 전용이라 입력할 수 없습니다."],
+  [/^The requested option is disabled/, "지금은 고를 수 없는 항목입니다."],
+];
+const HANGUL = /[가-힣]/;
+
+/** The short name of a protocol error code, or the text itself when it is already the user's. */
+export const errorName = (code: string) => PAGE[code]?.[0] ?? code;
+
+/** What stopped a browser step, as one sentence for the person. The original stays in the details that show it. */
+export function pageError(message: string, code?: string): string {
+  for (const [pattern, text] of PAGE_RULES) { const found = pattern.exec(message); if (found) return text.replace("$1", () => (found[1] ?? "").slice(0, 80)); }
+  // A quoted name comes from the page; the sentence around it tells whom the message is for.
+  if (HANGUL.test(message.replace(/"[^"]*"/g, ""))) return message;
+  return (code && PAGE[code]?.[1]) || friendlyError(message).text;
+}

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { PICKER_PORT, type PickAnswer } from "../protocol/picker";
 import { pickedExcerpt, pickedPart, pickedTooltip, type PickedAttachment } from "./element-pick";
-import { PickIcon } from "./Icons";
 import type { Data } from "./workbench-state";
 import "./panel-tools.css";
 
@@ -33,7 +32,7 @@ async function panelWindow(): Promise<number | undefined> {
 }
 
 /** The composer's "요소 선택": the person points at an element in the page they are looking at, and it becomes an attachment. */
-export function ElementPicker({ attachments, run, captureScope, onPicked, onNotice }: Props) {
+export function useElementPicker({ attachments, run, captureScope, onPicked, onNotice }: Props) {
   const [picking, setPicking] = useState(false);
   const session = useRef<{ cancel(): void } | undefined>(undefined), latest = useRef(attachments);
   useEffect(() => { latest.current = attachments; }, [attachments]);
@@ -87,10 +86,7 @@ export function ElementPicker({ attachments, run, captureScope, onPicked, onNoti
     });
   }
 
-  return <>
-    <button type="button" className="icon-text-btn" onClick={start}><PickIcon size={11} />{picking ? "선택 취소" : "요소 선택"}</button>
-    {picking && <span className="pick-hint" role="status">페이지에서 요소를 클릭하세요 · Esc로 취소</span>}
-  </>;
+  return { picking, start };
 }
 
 /** A picked element in the composer: role, name, a short excerpt of its text and the ref; the longer text in the tooltip. */

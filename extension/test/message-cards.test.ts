@@ -117,7 +117,9 @@ it("shows the browser calls an execute script made as tool cards beneath it", as
   const execute = host.querySelector<HTMLDetailsElement>(".tool-card")!;
   expect(execute.querySelector("summary")?.textContent).toContain("코드 실행");
   const nested = [...host.querySelectorAll<HTMLDetailsElement>(".nested-calls .tool-card")];
-  expect(nested.map(card => card.querySelector(".tool-summary-title")?.textContent)).toEqual(["탭 관리", "클릭"]);
+  expect(nested.map(card => card.querySelector(".tool-summary-title")?.textContent)).toEqual(["탭에서 작업 시작", "클릭"]);
+  // The title says what the call did, so its raw `action` is not shown beside it.
+  expect(nested[0]!.querySelector(".tool-hint")).toBeNull();
   expect(nested[1]!.className).toContain("error");
   expect(nested[1]!.querySelector(".tool-hint")?.textContent).toBe("\"Synthetic\"");
 });

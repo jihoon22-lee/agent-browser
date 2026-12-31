@@ -1,4 +1,7 @@
 import { A2UI_KEYS, a2uiModeOf, a2uiStored, type A2uiMode } from "../sidepanel/a2ui/mode";
+import { A2UI_SKILL_MARKDOWN } from "../sidepanel/a2ui/skill";
+import { CopyButton } from "../sidepanel/CopyButton";
+import { download } from "../sidepanel/workbench-state";
 import { THEMES, themeNames } from "../theme/themes";
 import { useStored } from "./controls";
 
@@ -24,5 +27,12 @@ export function DisplaySettings({ theme, chooseTheme }: { theme: string; chooseT
       </select>
     </label>
     {error && <p role="alert" className="error">{error}</p>}
+    <div className="setting">
+      <p>사이드 패널이 아닌 곳에서 쓰는 에이전트에게도 카드로 답하는 방법을 알려 주려면 스킬 파일을 넣으세요.</p>
+      <div className="row actions">
+        <CopyButton text={A2UI_SKILL_MARKDOWN} label="스킬 내용 복사" />
+        <button type="button" onClick={() => download("SKILL.md", A2UI_SKILL_MARKDOWN, "text/markdown")}>SKILL.md 내려받기</button>
+      </div>
+    </div>
   </>;
 }

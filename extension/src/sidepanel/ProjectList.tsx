@@ -43,10 +43,9 @@ export function ProjectList({ api, revision, currentDirectory, busy, onSwitch }:
   useEffect(() => { setProjects([]); setLoaded(false); setError(""); }, [revision]);
   useEffect(() => { if (open) void load(); }, [open, load]);
 
-  return <details className="project-section" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="workspace-section project-section" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>프로젝트 전환</summary>
-    <p className="muted project-hint">OpenCode 서버가 아는 프로젝트입니다. 전환하면 그 폴더에서 세션을 보고 새로 만듭니다.</p>
-    <div className="project-list-head"><button type="button" className="quiet" disabled={loading || !api?.listProjects} onClick={() => void load()}>새로 고침</button></div>
+    <p className="muted project-hint">프로젝트를 바꾸면 그 폴더의 세션을 보고 새 세션도 그곳에 만듭니다.</p>
     {error && <p role="alert" className="error">{error}</p>}
     {!api?.listProjects && <p className="muted project-hint">OpenCode에 연결되면 프로젝트 목록을 불러옵니다.</p>}
     {api?.listProjects && loading && !loaded && <p className="muted project-hint">불러오는 중…</p>}

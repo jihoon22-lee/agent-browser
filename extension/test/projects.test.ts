@@ -59,7 +59,10 @@ describe("project list panel", () => {
     expect(rows[1]!.querySelector(".project-path")?.textContent).toBe("/repo/b");
     await act(async () => { button("b 프로젝트로 전환")!.click(); });
     expect(onSwitch).toHaveBeenCalledWith("/repo/b");
-    await act(async () => { button("새로 고침")!.click(); }); await flush();
+    // Opening the section again reads the list again: there is no separate button for it.
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = false; details.dispatchEvent(new Event("toggle")); });
+    await open();
     expect(listProjects).toHaveBeenCalledTimes(2);
   });
 
@@ -76,7 +79,6 @@ describe("project list panel", () => {
     await render({});
     await open();
     expect(host.textContent).toContain("OpenCode에 연결되면 프로젝트 목록을 불러옵니다");
-    expect(button("새로 고침")!.disabled).toBe(true);
     await render({ listProjects: async () => [] });
     await open();
     expect(host.textContent).toContain("서버가 알려 준 프로젝트가 없습니다");

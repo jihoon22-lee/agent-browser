@@ -177,7 +177,7 @@ it("clears stale models when switching environments whose model query fails", as
   await render();
   const original = test.get.getMockImplementation()!;
   test.get.mockImplementation(async (path: string, query: any) => { if (path === "/provider") throw new Error("새 환경 모델 조회 실패"); return original(path, query); });
-  await act(async () => button("디렉터리 적용").click());
+  await act(async () => button("이 폴더로 바꾸기").click());
   expect([...host.querySelectorAll("option")].some(option => option.textContent?.includes("사내 모델"))).toBe(false);
 });
 
@@ -250,13 +250,13 @@ it("does not attach a browser reference to a different session after its delayed
   secondSession(); await render(); const pending = deferred<any>();
   const runtime = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>, original = runtime.getMockImplementation() as (message: any) => Promise<any>;
   runtime.mockImplementation(message => message.kind === "browser-context" ? pending.promise : original(message));
-  await act(async () => button("현재 탭").click()); await selectOtherSession(); await draftValue("둘째 대화 초안");
+  await sessionMenu("대화에 넣기", "현재 탭"); await selectOtherSession(); await draftValue("둘째 대화 초안");
   await act(async () => { pending.resolve({ ok: true, result: { title: "첫 세션 전용", url: "https://example.test", text: "private", tabId: 1 } }); await new Promise(resolve => setTimeout(resolve, 20)); });
   expect(host.querySelector(".attachments")).toBeNull(); expect(composerValue().value).toBe("둘째 대화 초안");
 });
 it.each(["전체 분기", "새 세션", "여기서 분기"])("does not select a late %s result over the user's new session selection", async action => {
   secondSession(); await render(); const pending = deferred<any>(); test.post.mockReturnValue(pending.promise);
-  if (action === "전체 분기") await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="현재 세션 작업"]')!.click());
+  if (action === "전체 분기") await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="대화 메뉴"]')!.click());
   await act(async () => button(action).click()); await selectOtherSession(); await draftValue("둘째 대화 초안");
   await act(async () => pending.resolve({ ...sessions[0], id: "ses-late", title: "늦은 세션" }));
   expect(host.querySelector(".conversation h2")?.textContent).toBe("둘째 대화"); expect(composerValue().value).toBe("둘째 대화 초안");
@@ -371,6 +371,10 @@ it("opens focused controls without stacking them below the conversation and retu
   await act(async () => host.querySelector<HTMLElement>('[aria-label="실행 설정 패널"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(host.querySelector<HTMLElement>('#view-chat .conversation')?.hidden).toBe(false);
   expect(document.activeElement).toBe(trigger);
+  // The button just pressed in there may be gone, as after switching the project; Escape still leads back.
+  await act(async () => trigger.click());
+  await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(host.querySelector<HTMLElement>('#view-chat .conversation')?.hidden).toBe(false);
 });
 
 it("reconciles a missing final message and idle event while the SSE connection remains open", async () => {
@@ -493,13 +497,13 @@ it("deletes a session in place without clearing the list or reconnecting the run
 });
 it("clears the conversation when the selected session is deleted", async () => {
   await render();
-  await sessionMenu("현재 세션 작업", "삭제"); await act(async () => button("삭제 확인").click());
+  await sessionMenu("대화 메뉴", "삭제"); await act(async () => button("삭제 확인").click());
   expect(host.querySelector(".conversation h2")?.textContent).toBe("새 대화");
   expect(host.textContent).not.toContain("기존 질문");
 });
 it("renames a session inline from its menu and applies the title without a full resync", async () => {
   await render(); const gets = messageGets();
-  await sessionMenu("현재 세션 작업", "이름 변경");
+  await sessionMenu("대화 메뉴", "이름 변경");
   const input = host.querySelector<HTMLInputElement>('input[aria-label="세션 이름"]')!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "바뀐 이름"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
@@ -513,7 +517,7 @@ it("renames a session inline from its menu and applies the title without a full 
 it("cancels inline rename with Escape and hides the rename field by default", async () => {
   await render();
   expect(host.querySelector('input[aria-label="세션 이름"]')).toBeNull();
-  await sessionMenu("현재 세션 작업", "이름 변경");
+  await sessionMenu("대화 메뉴", "이름 변경");
   await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="세션 이름"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(host.querySelector('input[aria-label="세션 이름"]')).toBeNull();
   expect(test.post).not.toHaveBeenCalledWith("/session/ses-one", expect.anything());
@@ -1126,7 +1130,7 @@ describe("draft and reference details", () => {
     const runtime = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>, original = runtime.getMockImplementation() as (message: any) => Promise<any>;
     runtime.mockImplementation(async (message: any) => message.kind === "browser-context" ? { ok: true, result: { title: "긴 문서", url: "https://example.test/long", tabId: 3, text: "가".repeat(16000), length: 41234 } } : original(message));
     await render();
-    await act(async () => button("현재 탭").click()); await settle(50);
+    await sessionMenu("대화에 넣기", "현재 탭"); await settle(50);
     expect(host.textContent).toContain("41,234자 중 앞부분 16,000자만 첨부했습니다");
   });
 });
@@ -1410,7 +1414,7 @@ describe("work target picker", () => {
   });
   it("sends the chosen tab with a 현재 탭 attachment request", async () => {
     const runtime = setup(); await render(); await choose("55");
-    await act(async () => button("현재 탭").click());
+    await sessionMenu("대화에 넣기", "현재 탭");
     expect(runtime.mock.calls.map(([m]) => m).find(m => m.kind === "browser-context")).toMatchObject({ reference: "current-tab", tabId: 55 });
   });
 });
@@ -1439,9 +1443,10 @@ it("ledger §12: a model or agent change says in visible text that it applies fr
   expect(applies()).toBeNull();
   const agent = host.querySelector<HTMLSelectElement>('select[aria-label="에이전트"]')!;
   await act(async () => { agent.value = ""; agent.dispatchEvent(new Event("change", { bubbles: true })); });
-  // Visible text beside the selectors, not only a tooltip.
+  // Visible text in the composer, outside the closed model choices and not only a tooltip.
   expect(applies()?.textContent).toBe("다음 메시지부터 적용");
-  expect(applies()?.closest(".composer-settings")).not.toBeNull();
+  expect(applies()?.closest(".composer")).not.toBeNull();
+  expect(applies()?.closest("[hidden]")).toBeNull();
   await draftValue("변경 후 첫 요청");
   await act(async () => button("보내기").click());
   await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
@@ -1466,7 +1471,7 @@ async function openRecovery() {
   await render();
   await draftValue("보존할 초안");
   expect(observe).not.toHaveBeenCalled();
-  expect(host.querySelector(".resume-card")?.textContent).toMatch(/마지막 검증.*1단계.*텍스트 입력.*2단계.*클릭.*불확실/);
+  expect(host.querySelector(".resume-card")?.textContent).toMatch(/멈춘 곳.*2단계.*클릭.*불확실.*마지막으로 확인된 것.*1단계.*텍스트 입력/);
   await act(async()=>button("현재 화면 확인").click());
   expect(host.querySelector(".resume-card")?.textContent).toContain(view.result.excerpt);
   expect(button("새 요청으로 이어가기").disabled).toBe(true);
@@ -1518,7 +1523,7 @@ it("discards a prepared resume if the page changes before submission",async()=>{
 
 it("shows local browser counts and distinguishes the loaded scope from session totals",async()=>{
   await openRecovery();
-  await act(async()=>button("작업 도구").click());
+  await sessionMenu("대화 메뉴","작업 도구");
   const card=host.querySelector(".browser-activity");
   expect(card?.textContent).toMatch(/불러온.*호출1.*검증.*1.*실패.*1.*불확실.*1/);
   expect(card?.textContent).toContain("토큰");

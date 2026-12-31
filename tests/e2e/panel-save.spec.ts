@@ -1,5 +1,6 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { openTools } from "./panel-controls";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 // Save as command or skill against synthetic v2 fixtures: preview first, confirmed write, copy-only fallback when fsWrite is absent.
@@ -24,7 +25,7 @@ async function newSessionAndSend(text: string, reply: string) {
 }
 const section = () => panel.locator("details.save-section");
 async function openSave() {
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await openTools(panel);
   if (!await section().evaluate(element => (element as HTMLDetailsElement).open)) await panel.getByText("커맨드·스킬로 저장", { exact: true }).click();
   await expect(section().getByLabel("이름", { exact: true })).toBeVisible();
 }

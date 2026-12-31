@@ -14,7 +14,12 @@ type Props = {
   currentSessionId: string;
   /** The panel's folder; the client's own by default. Without one nothing is listed. */
   directory?: string;
+  /** Whether the drawer holding this section is on screen. */
+  visible?: boolean;
 };
+
+/** The server announces no change to its automations, so an open list is read again this often. */
+const REREAD_MS = 15_000;
 
 const blank = (sessionID: string, keep?: AutomationForm): AutomationForm => ({ name: "", kind: keep?.kind ?? "every", amount: keep?.amount ?? "1", unit: keep?.unit ?? "hour", cron: keep?.cron ?? "", at: "", tz: keep?.tz ?? localTimeZone(), sessionID, prompt: "" });
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -22,10 +27,9 @@ const tone = (item: AutomationInfo) => item.running || item.status === "active" 
 
 /**
  * OpenCode v2 automations (`/api/experimental/automation`): make a prompt automation for a session, and list, pause,
- * resume, run now or delete them. They run inside the OpenCode server, so only while it is up. The server sends no
- * automation event, so the list is read when the section opens, after each change and on "새로 고침".
+ * resume, run now or delete them. They run inside the OpenCode server, so only while it is up.
  */
-export function AutomationPanel({ api, revision, sessions, currentSessionId, directory }: Props) {
+export function AutomationPanel({ api, revision, sessions, currentSessionId, directory, visible = true }: Props) {
   // Without a folder the server lists every project's automations, so the panel lists none.
   const folder = (directory ?? api?.directory ?? "").trim();
   const fallback = sessions.some(session => session.id === currentSessionId) ? currentSessionId : sessions[0]?.id ?? "";
@@ -33,14 +37,14 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId, dir
   const [items, setItems] = useState<AutomationInfo[]>([]);
   const [loaded, setLoaded] = useState(false), [loading, setLoading] = useState(false);
   const [form, setForm] = useState<AutomationForm>(() => blank(fallback));
-  const [creating, setCreating] = useState(false);
+  const [making, setMaking] = useState(false), [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState<Record<string, true>>({});
   const [confirming, setConfirming] = useState("");
   const [error, setError] = useState(""), [notice, setNotice] = useState("");
   const live = useRef(revision);
   live.current = revision;
 
-  useEffect(() => { setItems([]); setLoaded(false); setError(""); setNotice(""); setConfirming(""); }, [revision]);
+  useEffect(() => { setItems([]); setLoaded(false); setError(""); setNotice(""); setConfirming(""); setMaking(false); }, [revision]);
   // Keep the chosen session valid as the session list changes.
   useEffect(() => { setForm(previous => sessions.some(session => session.id === previous.sessionID) ? previous : { ...previous, sessionID: fallback }); }, [sessions, fallback]);
 
@@ -54,7 +58,14 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId, dir
     } catch (failure) { if (live.current === at) setError(`자동화 목록을 읽지 못했습니다. ${message(failure)}`); }
     finally { if (live.current === at) setLoading(false); }
   }, [api, revision, folder]);
-  useEffect(() => { if (open) void load(); }, [open, load]);
+  useEffect(() => {
+    if (!open || !visible) return;
+    void load();
+    const again = () => { if (document.visibilityState === "visible") void load(); };
+    const timer = setInterval(again, REREAD_MS);
+    window.addEventListener("focus", again);
+    return () => { clearInterval(timer); window.removeEventListener("focus", again); };
+  }, [open, visible, load]);
 
   const change = <K extends keyof AutomationForm>(key: K, value: AutomationForm[K]) => setForm(previous => ({ ...previous, [key]: value }));
   async function submit(event: FormEvent) {
@@ -70,6 +81,7 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId, dir
       if (live.current !== at) return;
       setNotice(`자동화를 만들었습니다: ${made?.name ?? checked.input.name}`);
       setForm(previous => blank(previous.sessionID, previous));
+      setMaking(false);
       await load();
     } catch (failure) { if (live.current === at) setError(`자동화를 만들지 못했습니다. ${message(failure)}`); }
     finally { if (live.current === at) setCreating(false); }
@@ -90,9 +102,13 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId, dir
   const sessionTitle = (id?: string) => id ? sessions.find(session => session.id === id)?.title || id : "세션 없음";
 
   return <details className="workspace-section automation-section" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>자동화</summary>
-    <p className="automation-note">자동화는 OpenCode 서버가 켜져 있는 동안만 실행됩니다. 패널을 닫아도 실행되며, 패널이 서버를 켜지는 않습니다.</p>
-    <form className="automation-form" aria-label="새 자동화" noValidate onSubmit={event => void submit(event)}>
+    <summary>OpenCode 서버 예약</summary>
+    <p className="automation-note">OpenCode 서버가 켜져 있는 동안만 실행되는 예약입니다. Bridge가 실행하는 예약은 자동화 탭에 있습니다.</p>
+    <div className="automation-list-head">
+      <span className="muted">{items.length}개</span>
+      {!making && <button type="button" onClick={() => { setError(""); setNotice(""); setMaking(true); }}>새로 만들기</button>}
+    </div>
+    {making && <form className="automation-form" aria-label="새 자동화" noValidate onSubmit={event => void submit(event)}>
       <h4 className="automation-heading">새 자동화</h4>
       <label>이름<input aria-label="자동화 이름" value={form.name} maxLength={80} onChange={event => change("name", event.target.value)} /></label>
       <label>실행 방식<select aria-label="실행 방식" value={form.kind} onChange={event => change("kind", event.target.value as AutomationForm["kind"])}>
@@ -112,14 +128,10 @@ export function AutomationPanel({ api, revision, sessions, currentSessionId, dir
       </select></label>
       {!sessions.length && <p className="muted automation-hint">먼저 세션을 만드세요. 자동화는 고른 세션에 지시를 이어 보냅니다.</p>}
       <label>보낼 지시<textarea aria-label="보낼 지시" rows={3} value={form.prompt} onChange={event => change("prompt", event.target.value)} /></label>
-      <div className="automation-submit"><button type="submit" className="primary" disabled={creating || !sessions.length || !api?.createAutomation}>자동화 만들기</button></div>
-    </form>
+      <div className="automation-submit"><button type="submit" className="primary" disabled={creating || !sessions.length || !api?.createAutomation}>자동화 만들기</button><button type="button" onClick={() => { setMaking(false); setError(""); }}>취소</button></div>
+    </form>}
     {error && <p role="alert" className="error automation-message">{error}</p>}
     {notice && <p role="status" className="muted automation-message">{notice}</p>}
-    <div className="automation-list-head">
-      <h4 className="automation-heading">자동화 목록</h4>
-      <button type="button" className="quiet" disabled={loading || !folder} onClick={() => { setError(""); void load(); }}>새로 고침</button>
-    </div>
     {!folder && <p className="muted automation-hint">작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다. 폴더 없이 읽으면 서버의 모든 프로젝트 자동화가 섞여 나옵니다. 실행 설정에서 작업 디렉터리를 정하세요.</p>}
     {loading && !loaded && <p className="muted automation-hint">불러오는 중…</p>}
     {loaded && !items.length && <p className="muted automation-hint">만든 자동화가 없습니다.</p>}

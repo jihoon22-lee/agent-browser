@@ -4,7 +4,7 @@ import { toolOutcome, type Data, type UiMessage } from "./workbench-state";
 
 export type StepState = "verified" | "reported" | "failed" | "unknown" | "skipped" | "pending";
 type Step = { label: string; step?: number };
-export type Issue = Step & { key: string; code: string; unknown: boolean; last?: Step; manualReload?: boolean };
+export type Issue = Step & { key: string; code: string; unknown: boolean; last?: Step; manualReload?: boolean; answered?: boolean };
 type Latency = { measured: number; p50Ms: number | null; p95Ms: number | null };
 export type ToolMetric = Latency & { calls: number; failed: number; totalMs: number };
 
@@ -251,6 +251,10 @@ export function sessionActivity(messages: UiMessage[], sessionId: string): Activ
       totals.issue = {key:JSON.stringify([info.id,"end"]), label:"에이전트", code:"응답 중단", unknown:false, last};
     }
   }
+  // A known failure the agent went on to answer about needs no second look; an uncertain or broken-off one does.
+  const end = messages.at(-1), said = end?.parts.filter(part => part.type === "tool" || (part.type === "text" && String(part.text ?? "").trim())).at(-1);
+  if (totals.issue && !totals.issue.unknown && !totals.issue.manualReload && end?.info.role === "assistant" && !end.info.error
+    && !["failed","interrupted"].includes(end.info.turnIdle?.outcome) && said?.type === "text") totals.issue.answered = true;
   totals.latency.calls = latency(Object.values(timings).flat());
   for (const [name, samples] of Object.entries(timings)) {
     const distribution = latency(samples);

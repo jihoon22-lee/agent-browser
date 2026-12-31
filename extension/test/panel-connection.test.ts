@@ -61,6 +61,7 @@ const click = async (element: HTMLElement | undefined) => { expect(element).toBe
 const button = (text: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === text);
 const row = (name: string) => [...host.querySelectorAll<HTMLLIElement>("li.mcp-row")].find(item => item.querySelector(".mcp-name")?.textContent === name);
 async function openMcp() {
+  await click(host.querySelector<HTMLButtonElement>('button[aria-label="대화 메뉴"]')!);
   await click(button("작업 도구"));
   const section = [...host.querySelectorAll("summary")].find(summary => summary.textContent === "커맨드·스킬·MCP")!;
   await click(section as HTMLElement);

@@ -164,7 +164,7 @@ describe("MessageCard rich tool viewers", () => {
     const card = host.querySelector<HTMLDetailsElement>(".tool-card")!;
     await act(async () => { card.open = true; card.dispatchEvent(new Event("toggle")); });
     const items = [...host.querySelectorAll(".batch-steps > li")];
-    expect(items.map(item => item.querySelector("strong")?.textContent)).toEqual(["텍스트 입력", "클릭", "조건 대기", "내용 추출", "페이지 이동", "탭 관리", "스크롤", "페이지 읽기"]);
+    expect(items.map(item => item.querySelector("strong")?.textContent)).toEqual(["텍스트 입력", "클릭", "조건 대기", "내용 추출", "페이지 이동", "새 탭 열기", "스크롤", "페이지 읽기"]);
     expect(items[0]!.querySelector(".batch-step-hint")?.textContent).toBe('"검색어"');
     expect(items[1]!.querySelector(".batch-step-hint")?.textContent).toBe('"다음 쪽"');
     // This legacy result supplies the attempted count, without per-step verification.
