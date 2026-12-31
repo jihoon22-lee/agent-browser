@@ -674,9 +674,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "recorder-start") {
     void serializeRecorder(async () => {
-      const tab = typeof msg.tabId === "number" && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      // One recording at a time: starting again, from the panel of another window, goes on with it instead of wiping it.
+      const running = await readRecorderState();
+      if (running.active && running.tabId !== null && await chrome.tabs.get(running.tabId).catch(() => null)) return running;
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) throw new Error("일반 웹페이지(http, https)에서만 녹화할 수 있습니다. 작업할 페이지를 연 뒤 다시 하세요.");
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
       await chrome.tabs.sendMessage(tab.id, { kind: "recorder-start" });

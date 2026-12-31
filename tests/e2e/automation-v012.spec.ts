@@ -189,6 +189,9 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
     });
     return (st?.result?.events ?? []).filter(e => e.kind === "click" && e.name === "녹화 테스트 버튼").length;
   }, { timeout: 5000 }).toBeGreaterThan(0);
+  // Another window's panel that starts one as well gets the recording that is running.
+  const again = await panel.evaluate(() => (globalThis as unknown as { chrome: ExtChrome }).chrome.runtime.sendMessage({ kind: "recorder-start" }));
+  expect(again.result?.events?.some(e => e.name === "녹화 테스트 버튼")).toBe(true);
   const recStop = await panel.evaluate(() => {
     const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
     return ext.runtime.sendMessage({ kind: "recorder-stop" });
