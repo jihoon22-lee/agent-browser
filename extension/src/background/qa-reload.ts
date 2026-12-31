@@ -6,7 +6,7 @@ export async function waitForQaReload(tabId: number, timeoutMs = 12_000): Promis
   let timer: ReturnType<typeof setTimeout> | undefined;
   const loaded = new Promise<void>((resolve, reject) => {
     done = resolve;
-    timer = setTimeout(() => reject(new Error("탭 새로고침 시간이 초과되어 QA 결과를 확인할 수 없습니다.")), timeoutMs);
+    timer = setTimeout(() => reject(new Error("새로 고치는 데 시간이 너무 오래 걸려 점검하지 못했습니다.")), timeoutMs);
   });
   const onUpdated = (id: number, info: chrome.tabs.OnUpdatedInfo) => {
     if (id !== tabId) return;

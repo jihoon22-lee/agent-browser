@@ -8,7 +8,8 @@ import {
   type SurfaceModel,
 } from "./surface-runtime";
 import { A2UI_CATALOGS, A2uiPanelActionsContext } from "./catalog";
-import { A2UI_MAX_NESTING_DEPTH, parseA2uiBlock, parseA2uiStreaming, type ParsedA2uiPayload } from "./parser";
+import { DEPTH_REJECTED_ERROR } from "./constants";
+import { parseA2uiBlock, parseA2uiStreaming, type ParsedA2uiPayload } from "./parser";
 import { CopyButton } from "../CopyButton";
 import { SparkleIcon } from "../Icons";
 
@@ -149,7 +150,7 @@ type ProcessedState = {
   errors: string[];
 };
 
-const FORMAT_ERROR_NOTE = "A2UI 카드 형식에 일부 오류가 있어 원문 데이터를 접어 표시합니다.";
+const FORMAT_ERROR_NOTE = "카드에 잘못된 부분이 있어 그리지 못했습니다. 원문은 아래에 있습니다.";
 const MAX_PROBLEMS = 3;
 const MAX_PROBLEM_CHARS = 120;
 const FORMAT_ERROR_RE = /Invalid .* message|validation/i;
@@ -189,11 +190,11 @@ export function describeA2uiProblems(errors: string[]): string[] {
 }
 
 function humanizeA2uiError(raw: string): string {
-  if (!raw) return "A2UI 카드를 렌더링하지 못했습니다.";
-  if (/call stack|recursion limit|logical depth/i.test(raw)) return `A2UI 카드의 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 표시하지 않습니다.`;
+  if (!raw) return "카드를 그리지 못했습니다.";
+  if (/call stack|recursion limit|logical depth/i.test(raw)) return DEPTH_REJECTED_ERROR;
   if (FORMAT_ERROR_RE.test(raw)) return FORMAT_ERROR_NOTE;
-  if (/Catalog not found/i.test(raw)) return "지원하지 않는 A2UI 카탈로그 ID입니다.";
-  if (/Surface .* not found/i.test(raw)) return "A2UI 서피스 정의가 누락되었습니다.";
+  if (/Catalog not found/i.test(raw)) return "지원하지 않는 종류의 카드입니다.";
+  if (/Surface .* not found/i.test(raw)) return "카드의 시작 부분이 빠져 그리지 못했습니다.";
   return raw;
 }
 
@@ -308,7 +309,7 @@ export const A2uiCard = memo(function A2uiCard({
     }
 
     if (allSurfaces.length > 0 && renderable.length === 0) {
-      errors.push("A2UI 서피스에 표시 가능한 root 컴포넌트가 없습니다.");
+      errors.push("카드에 보여줄 내용이 없습니다.");
     }
     setProcessed({ source, ready: true, surfaces: renderable, errors: [...new Set(errors)] });
     return () => { processor.dispose(); };
@@ -346,7 +347,7 @@ export const A2uiCard = memo(function A2uiCard({
         </ul>
       )}
       <details className="a2ui-fallback-raw">
-        <summary>원본 A2UI 데이터 보기</summary>
+        <summary>원문 보기</summary>
         <pre><code>{source}</code></pre>
       </details>
     </section>
@@ -354,7 +355,7 @@ export const A2uiCard = memo(function A2uiCard({
   };
 
   if (!streaming && (!parsed || !parsed.ok)) {
-    return rawFallback(parsed?.error ?? "A2UI 카드를 해석하지 못했습니다.");
+    return rawFallback(parsed?.error ?? "카드를 읽지 못했습니다.");
   }
   // Treat stale `processed` from an earlier source or streaming frame as not ready yet (prevents fallback flash).
   if (!streaming && (!processed.ready || processed.source !== source)) {
@@ -362,13 +363,13 @@ export const A2uiCard = memo(function A2uiCard({
       <section className="a2ui-shell a2ui-streaming" aria-label="AI 생성 UI 준비 중">
         <header className="a2ui-shell-header">
           <span className="a2ui-shell-badge"><SparkleIcon size={12} /> AI 생성 UI</span>
-          <span className="muted">렌더링 중…</span>
+          <span className="muted">그리는 중…</span>
         </header>
       </section>
     );
   }
   if (processed.surfaces.length === 0) {
-    return rawFallback(processed.errors[0] || "표시할 A2UI 서피스가 없습니다.", processed.errors);
+    return rawFallback(processed.errors[0] || "카드에 보여줄 내용이 없습니다.", processed.errors);
   }
 
   const primarySurfaceId = processed.surfaces[0]?.id ?? "surface_0";
@@ -436,7 +437,7 @@ export const A2uiCard = memo(function A2uiCard({
           <pre><code>{source}</code></pre>
         </div>
       ) : (
-        <A2uiErrorBoundary key={source} fallback={rawFallback("A2UI 컴포넌트 렌더링 중 오류가 발생했습니다.")}>
+        <A2uiErrorBoundary key={source} fallback={rawFallback("카드를 그리다가 오류가 났습니다.")}>
           <A2uiPanelActionsContext.Provider value={panelActions}>
             <MarkdownComponentContext.Provider value={markdownRenderer}>
               <div className="a2ui-surface-host">

@@ -1,4 +1,4 @@
-import { advancedAvailable } from '../agents/capabilities';
+import { advancedAvailable, NEEDS_PRECISE } from '../agents/capabilities';
 import { ProtocolError } from '../protocol/errors';
 import type { Req } from '../protocol/envelope';
 import type { DebuggerApi } from './trusted-input';
@@ -20,8 +20,7 @@ type TabRecords = { since: number; droppedThrough?: number; console: ConsoleReco
 const RING = 500, TEXT = 1000, URL_CHARS = 1000, EXTRACT_BYTES = 28_000;
 const RECORD_NOTE = 'Recorded only from when the debugger attached (recordingSince) on this tab; detaching it or restarting the extension clears the records.';
 const AX_NOTE = "Chrome's accessibility tree of the top frame, read now through the debugger: not the DOM snapshot, and it has no refs. Use browser_snapshot refs to act.";
-const NEEDS_ADVANCED = 'console, network and accessibility need advanced browser features in Settings (Chrome 125 or later) with trusted input on: they read through Chrome\'s debugger.';
-const NEEDS_DEBUGGER = 'console, network and accessibility read through Chrome\'s debugger, which only trusted input attaches. Turn on trusted input in Settings, or Chrome\'s debugger is unavailable for this tab.';
+const NO_DEBUGGER = NEEDS_PRECISE + ' If it is on, the debugger is unavailable for this tab.';
 /** Accessibility properties worth a word in the outline; the rest (focusable, url, …) is noise. */
 const AX_PROPERTIES = new Set(['focused', 'disabled', 'checked', 'expanded', 'selected', 'pressed', 'required', 'invalid', 'level', 'readonly', 'modal']);
 /** Roles that only group: without a name their children take their place. */
@@ -252,8 +251,8 @@ export function debugReads(raw: DebuggerApi, enabled: () => boolean, ensure: (ta
     },
     async handle(req: Req, signal: AbortSignal) {
       const p = req.params, tabId = Number(p.tabId), kind = String(p.kind);
-      if (!advancedAvailable() || !enabled()) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_ADVANCED);
-      if (!await ensure(tabId)) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_DEBUGGER);
+      if (!advancedAvailable() || !enabled()) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_PRECISE);
+      if (!await ensure(tabId)) throw new ProtocolError('FORBIDDEN_METHOD', NO_DEBUGGER);
       aborted(signal);
       const maxChars = Math.max(200, Math.min(50000, Number(p.maxChars ?? 8000))), offset = Math.max(0, Math.floor(Number(p.offset ?? 0)));
       if (kind === 'accessibility') return { executed: false, verified: {}, kind, ...await accessibility(tabId, offset, maxChars, signal) };

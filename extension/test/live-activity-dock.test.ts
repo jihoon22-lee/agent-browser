@@ -230,6 +230,21 @@ describe("LiveActivityDock", () => {
     expect(phase.startedAt).toBe(5100);
   });
 
+  it.each([
+    ["browser_browser_tabs", { action: "release" }, "탭 관리 실행 중", "작업 마침"],
+    ["browser_browser_navigate", { action: "back" }, "페이지 이동 실행 중", "뒤로"],
+    ["browser_browser_navigate", { url: "https://a.test/" }, "페이지 이동 실행 중", "https://a.test/"],
+    ["browser_browser_batch", { steps: [] }, "여러 단계 실행 중", undefined],
+    ["custom_lookup", { query: "이름" }, "custom_lookup 실행 중", "이름"],
+  ])("names %s %o while it runs", (tool, input, label, detail) => {
+    const messages = [
+      { info: { id: "u1", role: "user", time: { created: 100 } }, parts: [{ type: "text", text: "합성 과제" }] },
+      { info: { id: "a1", role: "assistant", time: { created: 200 } }, parts: [{ type: "tool", tool, state: { status: "running", input } }] },
+    ];
+    const phase = deriveLivePhase(messages, { type: "busy" }, null);
+    expect([phase.label, phase.detail]).toEqual([label, detail]);
+  });
+
   it("says code is running during execute and names the browser call the script is on", () => {
     const toolCalls = [
       { tool: "agentbrowser.browser_tabs", status: "completed", input: { action: "attach" } },

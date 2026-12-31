@@ -46,7 +46,7 @@ for(const advanced of [false,true])test(`D02 interrupted mouse never releases or
  const browser=panel.getByRole('tab',{name:/^브라우저(?:\s*1)?$/});
  await expect(browser).toHaveAttribute('data-ops','1');
  await browser.click();
- await expect(panel.getByRole('alert').filter({hasText:'페이지를 직접 확인'})).toBeVisible();await panel.screenshot({path:info.outputPath('input-recovery.png'),fullPage:true});await panel.close();
+ await expect(panel.getByRole('alert').filter({hasText:'페이지에서 확인해 주세요'})).toBeVisible();await panel.screenshot({path:info.outputPath('input-recovery.png'),fullPage:true});await panel.close();
  await world.adminPage.evaluate(()=>chrome.storage.local.set({trustedInput:false,advancedBrowser:false}));
  await page.evaluate(()=>history.pushState({},'','#same-document'));await world.ok('browser_snapshot',{operationId});
  expect((await world.mcp.call('browser_fill',{operationId,ref:ref((await world.ok('browser_snapshot',{operationId})).data,'Editor'),text:'no'})).error?.code).toBe('ELEMENT_NOT_INTERACTABLE');
@@ -132,6 +132,24 @@ test('D17 the operation follows the tab Chrome replaced when unloading it, and a
  const r=await world.ok('browser_navigate',{operationId,url:world.fixture.base+'/detail.html'});expect(r.executed).toBe('yes');
  expect((await world.adminPage.evaluate(tabId=>chrome.tabs.get(tabId),discarded.id)).url).toContain('/detail.html');
  expect(await world.adminPage.evaluate(id=>chrome.tabs.query({}).then((tabs:any[])=>tabs.filter(t=>t.id!==id).map(t=>[t.id,t.url])),discarded.id)).toEqual(others);
+});
+test('D23 the user lets an interrupted page go on from the side panel, without a reload',async()=>{
+ const {page,operationId,reference}=await fixture(true,true,'mouse');
+ expect((await world.ok('browser_click',{operationId,ref:reference})).verified).toMatchObject({incomplete:true,inputRecoveryRequired:true});
+ const hover=()=>world.mcp.call('browser_click',{operationId,ref:reference,mode:'hover'});
+ const blocked=await hover();expect(blocked.error?.code).toBe('ELEMENT_NOT_INTERACTABLE');expect(blocked.error?.message).toContain('확인했어요, 계속');
+ await page.locator('#editor').fill('typed by the user');
+ const panel=await world.context.newPage();await panel.setViewportSize({width:320,height:700});await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
+ // The chat is what the user looks at, so the notice and its way out are there, not only on the browser tab.
+ const notice=panel.getByRole('alert').filter({hasText:'입력이 중간에 멈춰'});
+ await notice.getByRole('button',{name:'확인했어요, 계속'}).click();await expect(notice).toHaveCount(0);
+ expect((await hover()).ok).toBe(true);
+ await world.restartWorker();expect((await hover()).ok).toBe(true);await expect(notice).toHaveCount(0);
+ await expect(page.locator('#editor')).toHaveValue('typed by the user');
+ // A page the user has not looked at yet stops again.
+ await page.evaluate(()=>{(window as any).releaseState.triggered=false;});
+ expect((await world.ok('browser_click',{operationId,ref:reference})).verified).toMatchObject({incomplete:true,inputRecoveryRequired:true});
+ expect((await hover()).error?.code).toBe('ELEMENT_NOT_INTERACTABLE');await expect(notice).toBeVisible();await panel.close();
 });
 test('D21 with a dialog already open, a wait and a click get the dialog hint before the Bridge gives up',async()=>{
  test.setTimeout(90_000);

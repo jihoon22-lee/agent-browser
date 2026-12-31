@@ -2,6 +2,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { App } from "../src/sidepanel/App";
 
+import { OpenCodeApiError } from "../src/agents/errors";
 import { StubAgentClient } from "./helpers/stub-agent-client";
 // A v2 panel over a stubbed client: MCP status rows, reconnect and branch badge updates.
 const test = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), stream: undefined as undefined | ((event: any) => void) }));
@@ -61,6 +62,7 @@ const click = async (element: HTMLElement | undefined) => { expect(element).toBe
 const button = (text: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent === text);
 const row = (name: string) => [...host.querySelectorAll<HTMLLIElement>("li.mcp-row")].find(item => item.querySelector(".mcp-name")?.textContent === name);
 async function openMcp() {
+  await click(host.querySelector<HTMLButtonElement>('button[aria-label="대화 메뉴"]')!);
   await click(button("작업 도구"));
   const section = [...host.querySelectorAll("summary")].find(summary => summary.textContent === "커맨드·스킬·MCP")!;
   await click(section as HTMLElement);
@@ -119,4 +121,38 @@ it("shows the v2 branch badge and updates it on vcs.branch.updated events", asyn
   await act(async () => test.stream!({ id: "evt_branch_clear", type: "vcs.branch.updated", properties: { branch: "" } }));
   await settle();
   expect(pill()).toBeNull();
+});
+
+it("opens a schedule's conversation in the environment that holds it, and says so when it is gone", async () => {
+  const send = vi.mocked(chrome.runtime.sendMessage as (message: any) => Promise<any>), answer = send.getMockImplementation()!;
+  Object.assign(chrome.storage, { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } });
+  const job = { id: "daily", name: "아침 공지", enabled: true, trigger: { type: "every", minutes: 60 }, missedPolicy: "skip", sessionIsolation: "dedicated", prompt: "정리", variables: {}, runCount: 1, lastStatus: "", lastSummary: "", dedicatedSessionId: "ses-two", dedicatedProfileId: "work" };
+  let gone = false, environment = "native";
+  send.mockImplementation(async (message: any) => {
+    if (message.method === "profile.list") return { ok: true, result: { profiles: [{ id: "native", name: "업무 Windows", kind: "windows", directory: "/fixture" }, { id: "work", name: "집 PC", kind: "windows", directory: "/fixture" }], defaultProfileId: "native" } };
+    if (message.method === "schedule.list") return { ok: true, result: { schedules: [{ ...job, dedicatedSessionId: gone ? "ses-three" : "ses-two" }], choices: [] } };
+    if (message.method === "runtime.ensure") environment = message.params.profileId;
+    return answer(message);
+  });
+  const get = test.get.getMockImplementation()!;
+  test.get.mockImplementation(async (path: string, query?: any) => {
+    if (path === "/session/ses-two" && environment === "work") return { id: "ses-two", title: "예약 대화", directory: "/fixture", time: { updated: 2 } };
+    if (/^\/session\/ses-(two|three)$/.test(path)) throw new OpenCodeApiError(404, { message: "Session not found" });
+    return get(path, query);
+  });
+  const open = async () => {
+    await click(host.querySelector<HTMLButtonElement>("#tab-automation")!);
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("#hub-tab-schedules")).not.toBeNull(); }, { timeout: 20_000 });
+    await click(host.querySelector<HTMLButtonElement>("#hub-tab-schedules")!);
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label="아침 공지 메뉴"]')!);
+    await click(button("대화 열기"));
+  };
+  await render();
+  await open();
+  expect(send).toHaveBeenCalledWith({ kind: "bridge", method: "runtime.ensure", params: { profileId: "work" } });
+  expect(host.querySelector("#tab-chat")!.getAttribute("aria-selected")).toBe("true");
+  expect(host.querySelector(".conversation h2")!.textContent).toBe("예약 대화");
+  gone = true;
+  await open();
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("대화를 찾지 못했습니다. 삭제됐거나 다른 실행 환경에 있는 대화입니다.");
 });

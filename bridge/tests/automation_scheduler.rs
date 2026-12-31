@@ -66,6 +66,7 @@ fn scheduler_respects_chrome_connection_and_missed_run_policies() {
         last_status: String::new(),
         last_summary: String::new(),
         dedicated_session_id: None,
+        dedicated_profile_id: None,
         run_count: 0,
         created_at: base,
         updated_at: base,
@@ -76,11 +77,13 @@ fn scheduler_respects_chrome_connection_and_missed_run_policies() {
         make_job("skip-job", MissedPolicy::Skip, base),
         make_job("run-job", MissedPolicy::RunOnce, base),
     ];
-    let offline_actions = evaluate_due_schedules(&mut jobs, base + 600_000, false);
+    let waiting = jobs.clone();
+    let now = base + 600_000;
+    let offline_actions = evaluate_due_schedules(&mut jobs, now, None);
     assert!(offline_actions.is_empty());
 
     // Reconnected 10 minutes late -> Skip skips, RunOnce runs once as late.
-    let online_actions = evaluate_due_schedules(&mut jobs, base + 600_000, true);
+    let online_actions = evaluate_due_schedules(&mut jobs, now, Some(now));
     assert_eq!(online_actions.len(), 2);
     assert_eq!(
         online_actions[0],
@@ -98,7 +101,18 @@ fn scheduler_respects_chrome_connection_and_missed_run_policies() {
     );
     assert_eq!(jobs[0].run_count, 0);
     assert_eq!(jobs[1].run_count, 1);
-    assert!(jobs[0].next_due_at.unwrap() > base + 600_000);
+    assert!(jobs[0].next_due_at.unwrap() > now);
+
+    // Chrome was there when they were due and they only waited for their turn: nothing was missed.
+    let mut jobs = waiting;
+    let late = |id: &str| ScheduleAction::Run {
+        job_id: id.into(),
+        late: true,
+    };
+    assert_eq!(
+        evaluate_due_schedules(&mut jobs, now, Some(base - 60_000)),
+        [late("skip-job"), late("run-job")]
+    );
 }
 
 #[test]
@@ -117,6 +131,8 @@ fn watch_and_inbox_persistence_and_read_tracking() {
             profile_id: None,
             playbook_id: None,
             prompt: "요약해줘".into(),
+            variables: BTreeMap::new(),
+            allow_unattended_write: false,
             session_isolation: SessionIsolation::Dedicated,
             last_checked_at: None,
             last_changed_at: None,
@@ -124,6 +140,8 @@ fn watch_and_inbox_persistence_and_read_tracking() {
             last_summary: String::new(),
             recent_events: vec![],
             dedicated_session_id: None,
+            dedicated_profile_id: None,
+            pending_change: None,
             trigger_count: 0,
             created_at: 0,
             updated_at: 0,
@@ -149,6 +167,36 @@ fn watch_and_inbox_persistence_and_read_tracking() {
     assert!(!item.read);
     assert_eq!(mgr.mark_inbox_read(Some(&item.id)).unwrap(), 1);
     assert!(mgr.list_inbox().unwrap()[0].read);
+}
+
+#[test]
+fn a_run_that_waits_for_the_user_counts_once() {
+    use agent_browser_bridge::automation::handoff::{HandoffPause, HandoffReason};
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let notify = |handoff: Option<String>| {
+        mgr.push_inbox_item(
+            "schedule", "알림", "내용", "warn", None, None, None, handoff, None, None,
+        )
+        .unwrap()
+    };
+    let pause = mgr
+        .record_handoff(HandoffPause {
+            reason: HandoffReason::LoginRedirect,
+            ..serde_json::from_value(json!({
+                "id": "wait-1", "reason": "login_redirect", "title": "로그인", "detail": "", "createdAt": 1
+            }))
+            .unwrap()
+        })
+        .unwrap();
+    notify(Some(pause.id.clone()));
+    notify(None);
+    // The pause itself says that it waits; its line in the records is no second thing to do.
+    assert_eq!(mgr.attention().unwrap(), (1, 1));
+    mgr.resolve_handoff(&pause.id).unwrap();
+    assert_eq!(mgr.attention().unwrap(), (1, 0));
+    mgr.mark_inbox_read(None).unwrap();
+    assert_eq!(mgr.attention().unwrap(), (0, 0));
 }
 
 #[test]

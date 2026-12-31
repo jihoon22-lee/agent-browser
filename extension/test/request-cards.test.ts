@@ -63,7 +63,9 @@ it.each(["error", "completed"])("shows structured browser errors from a %s tool 
   await act(async () => root.render(createElement(MessageCard, { message: { info: { id: "msg-fixture", role: "assistant" }, parts: [{ id: "prt-fixture", type: "tool", tool: "browser_browser_tabs", state }] }, onFork: vi.fn(), onRevert: vi.fn() })));
   const card = host.querySelector<HTMLDetailsElement>(".tool-card")!;
   expect(card.open).toBe(true); expect(card.querySelector("summary")?.textContent).toContain("오류");
-  expect(card.querySelector('[role="alert"]')?.textContent).toContain("UNSUPPORTED_PAGE: Synthetic restricted page");
+  // The agent's English text is explained in Korean; the original stays in the details.
+  expect(card.querySelector('[role="alert"]')?.textContent).toBe("브라우저 도구로 다룰 수 없는 페이지입니다.");
+  expect(card.querySelector(".tool-error-details pre")?.textContent).toContain("Synthetic restricted page");
   expect(card.textContent).toContain("일반 HTTP/HTTPS 페이지를 열고");
   expect(card.querySelector(".tool-error-details pre")?.textContent).not.toContain('\\"');
 });

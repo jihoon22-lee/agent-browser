@@ -27,6 +27,11 @@ describe("save as command or skill: the plan", () => {
       expect(refused({ name }), name).toBe("이름은 영문 소문자·숫자와 하이픈(-)만 써서 64자 이하로 입력하세요. 예: weekly-report");
     expect(refused({ name: "x".repeat(64) })).toBe("");
     expect(refused({ name: "compact" })).toBe("compact는 패널이 대화 압축에 쓰는 이름입니다. 다른 이름을 고르세요.");
+    // The composer answers these itself, so a command saved under one of them could never be run from the panel.
+    for (const name of ["new", "sessions", "models", "skills", "commands", "ui", "export"]) {
+      expect(refused({ name }), name).toBe(`/${name}은(는) 패널 내장 명령과 겹치는 이름입니다. 다른 이름을 고르세요.`);
+      expect(refused({ name, kind: "skill", description: "설명" }), `skill ${name}`).toBe("");
+    }
     // Windows device names resolve to a device, not a file, on a Windows server (also as a skill's folder).
     for (const name of ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"])
       for (const kind of ["command", "skill"] as const)

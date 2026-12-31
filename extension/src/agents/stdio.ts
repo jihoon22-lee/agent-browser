@@ -265,4 +265,4 @@ export class StdioClient implements AgentClient {
 }
 
 export class LocalPromptError extends Error {}
-export class SessionNotFound extends Error {}
+export class SessionNotFound extends Error { constructor() { super("대화를 찾지 못했습니다. 삭제됐거나 다른 실행 환경에 있는 대화입니다."); } }

@@ -1,4 +1,5 @@
 //! Structured playbooks, URL pattern matching, variable substitution, and bidirectional SKILL.md.
+use super::action_label::{label_risk, link_label_risk, marked_by_old_names};
 use super::store::{invalid, truncate_utf8, validate_id};
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,9 @@ pub struct Playbook {
     pub markdown: String,
     #[serde(default)]
     pub allow_unattended_write: bool,
+    /// 1 since 0.15. Before, `highRisk` was also set for a name that merely contained a listed word.
+    #[serde(default)]
+    pub risk_rules: u8,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -145,6 +149,145 @@ fn parse_http_url(raw: &str) -> Option<ParsedUrl<'_>> {
 pub fn url_origin(raw: &str) -> Option<String> {
     let parsed = parse_http_url(raw)?;
     Some(format!("{}://{}", parsed.scheme, parsed.host_port))
+}
+
+/// Second labels that name a kind of owner or a region, not an owner.
+const KINDS: [&str; 34] = [
+    "ac",
+    "asso",
+    "co",
+    "com",
+    "edu",
+    "firm",
+    "go",
+    "gouv",
+    "gov",
+    "govt",
+    "info",
+    "name",
+    "ne",
+    "net",
+    "or",
+    "org",
+    "pe",
+    "re",
+    "busan",
+    "chungbuk",
+    "chungnam",
+    "daegu",
+    "daejeon",
+    "gangwon",
+    "gwangju",
+    "gyeongbuk",
+    "gyeonggi",
+    "gyeongnam",
+    "incheon",
+    "jeju",
+    "jeonbuk",
+    "jeonnam",
+    "seoul",
+    "ulsan",
+];
+/// Country endings everybody uses, where a short name is an owner's.
+const OPEN: [&str; 10] = ["ai", "cc", "co", "gg", "io", "me", "sh", "so", "to", "tv"];
+/// Services that give every customer a name of their own below theirs.
+const HOSTING: [&str; 72] = [
+    "amazonaws.com",
+    "amplifyapp.com",
+    "appspot.com",
+    "asuscomm.com",
+    "awsapprunner.com",
+    "azure-api.net",
+    "azurecontainerapps.io",
+    "azureedge.net",
+    "azurefd.net",
+    "azurestaticapps.net",
+    "azurewebsites.net",
+    "bitbucket.io",
+    "blogspot.com",
+    "bubbleapps.io",
+    "cafe24.com",
+    "carrd.co",
+    "cloudapp.azure.com",
+    "cloudapp.net",
+    "cloudflareaccess.com",
+    "cloudfront.net",
+    "cloudfunctions.net",
+    "codesandbox.io",
+    "csb.app",
+    "duckdns.org",
+    "elasticbeanstalk.com",
+    "firebaseapp.com",
+    "fly.dev",
+    "framer.app",
+    "github.dev",
+    "github.io",
+    "gitlab.io",
+    "gitpod.io",
+    "glitch.me",
+    "godo.co.kr",
+    "googleusercontent.com",
+    "gradio.live",
+    "herokuapp.com",
+    "hf.space",
+    "imweb.me",
+    "iptime.org",
+    "loca.lt",
+    "lovable.app",
+    "myqnapcloud.com",
+    "myshopify.com",
+    "netlify.app",
+    "ngrok.app",
+    "ngrok-free.app",
+    "ngrok.io",
+    "notion.site",
+    "on.aws",
+    "onrender.com",
+    "oraclecloud.com",
+    "pages.dev",
+    "r2.dev",
+    "railway.app",
+    "replit.app",
+    "replit.dev",
+    "run.app",
+    "streamlit.app",
+    "supabase.co",
+    "synology.me",
+    "tistory.com",
+    "trafficmanager.net",
+    "trycloudflare.com",
+    "ts.net",
+    "vercel.app",
+    "web.app",
+    "webflow.io",
+    "windows.net",
+    "wixsite.com",
+    "wordpress.com",
+    "workers.dev",
+];
+
+/// Whether two addresses belong together, as an application and its login page do
+/// (erp.example.co.kr and sso.example.co.kr). Names that may have different owners count as
+/// different sites: the run then waits for the user to log in.
+pub(super) fn same_site(a: &str, b: &str) -> bool {
+    fn site(url: &str) -> Option<String> {
+        let host_port = parse_http_url(url)?.host_port;
+        let host = host_port.split(':').next().unwrap_or_default();
+        let labels: Vec<&str> = host.split('.').collect();
+        let n = labels.len();
+        let hosted = HOSTING.iter().any(|service| {
+            host.strip_suffix(service)
+                .is_some_and(|name| name.ends_with('.'))
+        });
+        if n < 2 || hosted || host.starts_with('[') || labels[n - 1].parse::<u8>().is_ok() {
+            return Some(host_port);
+        }
+        let (kind, ending) = (labels[n - 2], labels[n - 1]);
+        let shared = ending.len() == 2
+            && (KINDS.contains(&kind) || kind.len() <= 3 && !OPEN.contains(&ending));
+        Some(labels[n.saturating_sub(2 + usize::from(shared))..].join("."))
+    }
+    site(a).is_some_and(|a| Some(a) == site(b))
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
@@ -198,6 +341,7 @@ pub fn matches_url_pattern(url: &str, pattern: &str) -> bool {
 struct SensitiveNames {
     tokens: Vec<String>,
     phrases: Vec<String>,
+    neutral: Vec<String>,
 }
 
 /// Same identifier boundaries as the recorder, including userPIN and OTPCode.
@@ -206,11 +350,14 @@ pub fn is_sensitive_name(name: &str) -> bool {
         serde_json::from_str(include_str!("../../../protocol/sensitive-fields.json"))
             .expect("bundled field vocabulary")
     });
-    let compact: String = name
+    let mut compact: String = name
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_'))
         .map(|c| c.to_ascii_lowercase())
         .collect();
+    for word in &WORDS.neutral {
+        compact = compact.replace(word, "");
+    }
     if WORDS.phrases.iter().any(|p| compact.contains(p)) {
         return true;
     }
@@ -264,88 +411,50 @@ pub fn substitute_text(template: &str, values: &BTreeMap<String, String>) -> (St
     (out, missing)
 }
 
-#[derive(Deserialize)]
-struct ActionWords {
-    navigation: Vec<String>,
-    payment: Vec<String>,
-    delete: Vec<String>,
-    submit: Vec<String>,
-}
-
-/// The DOM and replay classifiers use the same vocabulary. Only whole navigation
-/// labels are exempt. A suffix such as "삭제" changes the action.
-fn label_risk(label: &str) -> Option<&'static str> {
-    static WORDS: std::sync::LazyLock<ActionWords> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../protocol/action-risk.json"))
-            .expect("bundled action vocabulary")
-    });
-    let lower = label.to_ascii_lowercase();
-    let compact: String = lower.split_whitespace().collect();
-    if compact.is_empty() {
-        return None;
-    }
-    let base = compact
-        .strip_suffix("조회")
-        .or_else(|| compact.strip_suffix("보기"));
-    if WORDS.navigation.iter().any(|name| {
-        let value = name.replace(' ', "");
-        value == compact || base == Some(&value)
-    }) {
-        return None;
-    }
-    let english = format!(
-        " {} ",
-        lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    let matches = |words: &[String]| {
-        words.iter().any(|term| {
-            if term.is_ascii() {
-                english.contains(&format!(" {term} "))
-            } else {
-                compact.contains(&term.replace(' ', ""))
-            }
-        })
-    };
-    if matches(&WORDS.delete) {
-        Some("unapproved_write")
-    } else if matches(&WORDS.payment) {
-        Some("payment")
-    } else {
-        matches(&WORDS.submit).then_some("unapproved_write")
-    }
-}
-
-pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
-    let tool = step.tool.trim().trim_start_matches("browser_");
-    let mut write = step.high_risk;
+/// Whether this step presses something, rather than hovering, focusing a field or moving on with Tab.
+pub(super) fn activates(step: &PlaybookStep) -> bool {
     let focuses_field = matches!(
         step.role.as_deref(),
         Some("textbox" | "searchbox" | "checkbox" | "radio" | "switch" | "combobox")
     );
-    let activates = match tool {
+    match step.tool.trim().trim_start_matches("browser_") {
         "click" => {
             !focuses_field && matches!(step.mode.as_deref(), None | Some("click" | "double"))
         }
         "press" => matches!(step.key.as_deref(), None | Some("Enter" | "Space" | " ")),
         _ => false,
-    };
-    if activates {
-        for label in [step.find.as_deref(), step.note.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            match label_risk(label) {
-                Some("payment") => return Some("payment"),
-                Some(_) => write = true,
-                None => {}
-            }
-        }
     }
-    write.then_some("unapproved_write")
+}
+
+/// What the step's name and note say it does.
+fn named_risk(step: &PlaybookStep) -> Option<&'static str> {
+    if !activates(step) {
+        return None;
+    }
+    let link = step.role.as_deref() == Some("link") && step.tool.ends_with("click");
+    let name = if link { link_label_risk } else { label_risk };
+    let risks = [
+        step.find.as_deref().and_then(name),
+        step.note.as_deref().and_then(label_risk),
+    ];
+    if risks.contains(&Some("payment")) {
+        return Some("payment");
+    }
+    risks.into_iter().flatten().next()
+}
+
+/// What the recorder (a form's own button) or the step's author said about it. This stays, whatever
+/// the page makes of its control. A name that says so itself is left to the page.
+pub(super) fn declared_risk(step: &PlaybookStep) -> Option<&'static str> {
+    let note = step.note.as_deref().filter(|_| activates(step));
+    let marked = step.high_risk && named_risk(step).is_none();
+    note.and_then(label_risk)
+        .or(marked.then_some("unapproved_write"))
+}
+
+/// What is known without the page. During a run the live control decides (see `replay`).
+pub fn is_high_risk_step(step: &PlaybookStep) -> Option<&'static str> {
+    named_risk(step).or(step.high_risk.then_some("unapproved_write"))
 }
 
 /// A generic variable name can still be bound to a sensitive input. Apply
@@ -370,7 +479,17 @@ pub(super) fn sensitive_variables(pb: &Playbook) -> BTreeSet<String> {
     names
 }
 
-pub(super) fn protect_defaults(pb: &mut Playbook) {
+/// Applies today's rules to a playbook an earlier version saved: which defaults must not be kept,
+/// and which steps are marked high-risk.
+pub(super) fn apply_current_rules(pb: &mut Playbook) {
+    for step in &mut pb.steps {
+        let by_name = |label: &Option<String>| label.as_deref().is_some_and(marked_by_old_names);
+        if pb.risk_rules == 0 && activates(step) && (by_name(&step.find) || by_name(&step.note)) {
+            step.high_risk = false;
+        }
+        step.high_risk = is_high_risk_step(step).is_some();
+    }
+    pb.risk_rules = 1;
     let sensitive = sensitive_variables(pb);
     for var in &mut pb.variables {
         if sensitive.contains(var.name.trim()) {
@@ -382,6 +501,8 @@ pub(super) fn protect_defaults(pb: &mut Playbook) {
 
 pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcError> {
     pb.id = validate_id(&pb.id)?.to_string();
+    // What is being saved was read or written under today's rules: its marks are meant.
+    pb.risk_rules = 1;
     pb.name = truncate_utf8(pb.name.trim(), 160).to_string();
     if pb.name.is_empty() {
         return Err(invalid("playbook name is required"));
@@ -407,7 +528,7 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
             "플레이북은 최대 100단계와 50개 변수, URL 패턴 20개까지 지원합니다.",
         ));
     }
-    protect_defaults(&mut pb);
+    apply_current_rules(&mut pb);
     let mut names = std::collections::HashSet::new();
     for var in &mut pb.variables {
         var.name = var.name.trim().to_string();
@@ -469,9 +590,7 @@ pub fn sanitize_playbook(mut pb: Playbook, now_ms: u64) -> Result<Playbook, RpcE
                 rn.max_pages = rn.max_pages.clamp(1, 30);
             }
         }
-        if is_high_risk_step(step).is_some() {
-            step.high_risk = true;
-        }
+        step.high_risk = is_high_risk_step(step).is_some();
     }
     pb.markdown = truncate_utf8(&pb.markdown, 16_000).to_string();
     if pb.created_at == 0 {
@@ -566,6 +685,7 @@ pub fn from_skill_markdown(md: &str) -> Result<Playbook, RpcError> {
             if let Ok(mut pb) = serde_json::from_str::<Playbook>(raw_json) {
                 // Imported skills must never silently enable unattended writes/payments.
                 pb.allow_unattended_write = false;
+                apply_current_rules(&mut pb);
                 return Ok(pb);
             }
         }
@@ -627,6 +747,7 @@ pub fn from_skill_markdown(md: &str) -> Result<Playbook, RpcError> {
         steps: Vec::new(),
         markdown: body.to_string(),
         allow_unattended_write: false,
+        risk_rules: 1,
         created_at: 0,
         updated_at: 0,
     })

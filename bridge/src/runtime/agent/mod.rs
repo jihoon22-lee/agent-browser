@@ -451,6 +451,10 @@ impl Agent {
             client: run.client.clone(),
         })
     }
+    /// Whether this conversation is still on the list; the user may have deleted it.
+    pub(crate) fn has_session(&self, id: &str) -> bool {
+        self.state.lock_or_recover().session(id).is_ok()
+    }
     pub(crate) fn verifies_pointer(&self, launch: &str, args: &Value) -> bool {
         self.pi()
             && self

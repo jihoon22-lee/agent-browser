@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { openModel } from "./panel-controls";
 import { diagnose, setupHarness, startTurn, type Harness } from "./native-harness";
 import { getTask, TASK_IDS } from "../agent/tasks/index.mjs";
 import { Solver, solutions } from "./task-solvers";
@@ -64,8 +65,10 @@ for (const name of harnesses) {
           );
           await expect(h.panel.getByRole("combobox", { name: "에이전트", exact: true })).toHaveCount(0);
           if (name === "omp") {
+            await openModel(h.panel);
             await expect(h.panel.getByRole("combobox", { name: "OMP 모드" })).toHaveCount(1);
-            await expect(h.panel.locator(".composer-selectors").locator("..")).toContainText("좌표 조작 미지원");
+            await expect(h.panel.locator(".composer-capability")).toContainText("좌표 조작 미지원");
+            await h.panel.keyboard.press("Escape");
           }
         }
         const attached = await turn.call("browser_tabs", { action: "attach" });

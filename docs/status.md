@@ -2,9 +2,34 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
+## v0.15.0 — 화면 정리, 덜 멈추기, 기능 잇기 (2026-12-31)
+
+`main` `42878b7`와 v0.14.1 게시본을 기준으로 진행했다. 범위와 사용자 결정은 [요구사항 원장](handoff.md)의 2026-12-31 합의에, 바뀐 동작은 [변경 기록](../CHANGELOG.md)에 있다. 합성 페이지·응답, 별도 브라우저 프로필과 시험 전용 폴더를 사용했다. 실제 계정·결제·외부 제출과 실모델 평가는 포함하지 않는다. 운영 설치와 전역 하네스 설정은 변경하지 않았다.
+
+### 실제 Windows에서 확인한 것
+
+- Windows Chrome 159.0.8154.113에서 MSVC x64 release Bridge로 사이드 패널(400px 밝은 테마, 320px 어두운 테마)과 설정 여섯 묶음을 열어 화면으로 확인했다. 옮긴 기능을 [사용 안내의 표](user-guide.md#화면-구성)대로 하나씩 눌러 찾았고, 메뉴와 안내 글이 잘리지 않았으며 콘솔 오류는 없었다.
+- 공식 배포 파일의 Pi 1.10.0·OMP 19.8.0·OpenCode 2.6.3을 GitHub 해시와 대조해 임시 폴더에 두고 `native-harness.config.ts` 17건을 모두 통과했다. 응답은 로컬 합성 서버가 냈다. 탭 연결과 입력, 실행 중 이름 변경, 승인·거절·기록, 취소 뒤 늦은 승인 거절, 네 대화의 탭 소유권, 질문·권한 전달, 워커가 죽은 뒤의 복구, 모델·추론 선택을 확인했다. 하네스를 WSL에서 실행하는 조합은 Windows에서 WSL을 부르는 연결이 `Wsl/Service/0x8007274c`로 자주 끊겨 이번에는 확인하지 못했다.
+
+### 빌드와 회귀 검사
+
+- Rust 단위 405건과 통합 186건이 통과했다. 자식 프로세스 도우미 1건은 개별 실행에서 제외한다. 포맷과 Clippy 경고 0건, MSVC release 빌드가 통과했다. 플레이북과 표 실행은 가짜 확장을 붙인 새 테스트 24건으로 검사한다. 먼저 쓴 15건은 바꾸기 전 엔진에서 모두 실패했다.
+- Vitest 150개 파일 2,345건, 자동화 커버리지 대상 19개 파일 551건, 대형 표 검사 3건, Node 195건, Python 패키지 검사 4건이 통과했다. 초기 JS는 625,784B, 전체는 1,339,259B다(한도 630,000B·1,340,000B).
+- Linux Chromium 156.0.8078.4에서 기본 431건과 다운로드 3건이 통과했다. GitHub의 Windows Chrome 159.0.8154.59에서는 기본 435건, 다운로드 3건, 북마크 2건이 통과했다. Windows 설치 엔진 85건과 설치 마법사 37건, PowerShell 설치·업데이트·제거와 패키지 검사도 통과했다([검사 기록](https://github.com/jihoon22-lee/agent-browser/actions/runs/52962928361)).
+- 패널이 보내는 요청을 0.25초씩 늦춘 채 패널·자동화 121건을 Linux에서 한 번 더 실행해, 저장이 끝나기 전에 결과를 읽는 검사가 더 없는지 확인했다. 120건이 통과했다. 남은 H08에서는 표 작업 페이지가 닫히며 보내는 멈춤 신호가 지연에 묻혔고, 신호를 보내지 못한 채 사라진 페이지의 작업이 실행 중으로 남는 문제를 여기서 찾아 고쳤다.
+
+### 검사하면서 고친 문제
+
+- 기다리는 예약이 있을 때 Chrome 연결 확인이 세 번에 한 번꼴로 빠졌다. 네 번 이어지면 차례를 기다리던 예약을 놓친 예약으로 처리할 수 있어, 매 주기에 확인하게 했다.
+- 페이지가 연 새 탭이 다른 사이트의 로그인 화면이면 저장된 비밀번호를 입력할 수 있었다. 이제 플레이북의 사이트나 그 탭을 연 페이지의 사이트에서만 입력하고, 아니면 사용자에게 넘긴다. 멈춘 실행이 이어가려고 남긴 페이지 값이 목록과 알림에 실리던 것도 뺐다.
+- Windows에서 `\\localhost\C$` 같은 공유 경로로 Bridge 자신의 설정 파일을 표로 열 수 있었다. 공유로 돌아 들어와도 같은 폴더면 열지 않는다. 다른 네트워크 폴더는 그대로 열린다.
+- 새 질문 창 파일이 두 패키지 스크립트의 허용 목록에 없어 릴리스 패키지를 만들지 못했다. 목록에 넣고, Linux에서 확장을 빌드한 직후 빠진 파일을 알리는 검사를 더했다.
+- 표 작업은 확인할 행이 생기지 않는 한 그 페이지가 닫히며 보내는 신호로만 멈춤이 됐다. Chrome이 강제로 꺼지거나 행과 행 사이에 Bridge가 다시 시작돼 신호가 오지 않으면, 실행하는 페이지가 없는데도 목록에 실행 중으로 남았다. 이제 10초 넘게 다음 행을 요청하는 페이지가 없으면 멈춤으로 알리고, 잠들었던 탭이 돌아오면 그대로 이어진다. 저장된 작업은 바꾸지 않는다.
+- Windows에서만 실패한 검사 다섯 가지(B10·F4·J06·T05·K02)는 제품이 아니라 검사가 기다리지 않은 탓이었다. T05는 v0.14.0과 v0.14.1에서도 GitHub의 Windows 검사 여섯 번 중 세 번을 15초 주기의 정리에 기대어 통과했다. 이 PC에서는 사이드 패널이 0.36초에 걸쳐 닫히고 열림·닫힘 이벤트가 60번 모두 왔다. 실패한 GitHub 실행은 패널을 여닫는 데 0.2초만 썼다. 그 환경에 닫히는 애니메이션이 없어 열림 이벤트보다 먼저 닫혔을 가능성이 크지만 직접 확인하지는 못했다. 열림 이벤트를 기다린 뒤 닫게 하자 1.3초에 통과했다.
+
 ## v0.14.1 — 승인 절차와 오탐 개선, 게시 완료 (2026-12-29)
 
-[승인된 작업](plans/0141.md)은 `main` `7d6042c`와 v0.14.0 게시본을 기준으로 진행했다. 합성 페이지·응답, 별도 브라우저 프로필과 임시 설치 경로를 사용했다. 실제 계정, 결제, 외부 제출과 실모델 평가는 포함하지 않는다. 운영 설치와 전역 하네스 설정은 변경하지 않았다.
+승인된 작업은 `main` `7d6042c`와 v0.14.0 게시본을 기준으로 진행했다. 합성 페이지·응답, 별도 브라우저 프로필과 임시 설치 경로를 사용했다. 실제 계정, 결제, 외부 제출과 실모델 평가는 포함하지 않는다. 운영 설치와 전역 하네스 설정은 변경하지 않았다.
 
 ### 게시 및 검증
 
@@ -52,7 +77,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - 설치된 소유 파일 64개(`app\0.14.0-678be57ae68e\browser-bridge.exe` 포함) 전체의 SHA-256 불일치는 0건이며, 실행 중인 Bridge(`PID 60680`, `browser-bridge 0.14.0`)·설치 상태·확장 파일(`0.14.0`)이 모두 일치한다. 운영 설치의 `browser-bridge.exe doctor --json` 결과는 `ok: true`, 오류 0건, `bridge` 항목 `Authenticated Bridge 0.14.0 · 127.0.0.1:4317`, `compatibility` 항목 OpenCode `2.6.7` `verified`, `panicLog.present: false`이며, Chrome·OpenCode 미연결 경고 4건(`extension`, `opencode`, `mcp`, `model`)은 업데이트 전후 동일했다. 첫 사후 진단 도중 발생한 실제 WSL2 vsock 간헐 지연에서도 `WSL_VSOCK_TRANSIENT` 자동 백오프 재시도가 정상 동작함을 확인했다.
 - 병합한 `feat/v0.14.0-quality-and-polish` 브랜치를 로컬·원격에서 삭제하고, 임시 다운로드·압축 해제 폴더, Windows 시험 폴더(`AgentBrowser-dev\testing`), 임시 E2E 아티팩트·벤치마크 결과·`release/` 및 로컬 `target/` 산출물을 정리했다.
 
-기준선은 `main` `ce2c3a9`와 v0.13.0 게시본이다. [계획 원장](plans/0140.md), [브라우저 지원 범위](browser-capabilities.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
+기준선은 `main` `ce2c3a9`와 v0.13.0 게시본이다. 계획 원장, [브라우저 지원 범위](browser-capabilities.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
 
 ### 로컬 및 실제 Windows 검증 (2026-12-27~28)
 
@@ -93,7 +118,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - 설치된 소유 파일 54개(`app\0.13.0-43175ed036a8\browser-bridge.exe`·`docs\compatibility.md` 포함) 전체의 SHA-256 불일치는 0건이며, 실행 중인 Bridge(`PID 64820`)·설치 상태·확장 파일이 모두 `0.13.0`이다. 운영 설치의 `browser-bridge.exe doctor --json` 결과는 `ok: true`, 오류 0건이며 신규 `compatibility` 항목이 OpenCode `2.6.7`을 `verified`(`OpenCode 2.6.x 실측 검증 마이너 라인입니다.`)로 판정했다. Chrome·OpenCode 미연결 경고 4건(`extension`, `opencode`, `mcp`, `model`)은 업데이트 전후 동일했다.
 - 병합한 `feat/v0.13.0-continuous-compat` 브랜치를 로컬·원격에서 삭제하고, 임시 다운로드·압축 해제 폴더, 임시 E2E 아티팩트 및 로컬 `target/` 산출물을 정리했다.
 
-기준선은 `main` `943b7a9`와 v0.12.2 게시본이다. [계획 원장](plans/0130.md), [하네스 호환성 매트릭스](compatibility.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
+기준선은 `main` `943b7a9`와 v0.12.2 게시본이다. 계획 원장, [하네스 호환성 매트릭스](compatibility.md), [변경 기록](../CHANGELOG.md)을 함께 본다.
 
 ### 로컬 검증 (2026-12-26)
 
@@ -124,7 +149,7 @@ v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.
 - 릴리스 매니페스트의 파일 50개와 설치 관리 파일 전체 53개의 SHA-256이 각각 기록과 일치했다. 실행 중인 Bridge·설치 상태·확장 파일이 모두 0.12.2다. `doctor --json` 및 `diagnose.ps1`에서 오류 0건, Chrome·실행 환경 미연결 경고 4건(`extension`, `mcp`, `model`, `opencode`)은 업데이트 전후 동일했다. 사용자의 Chrome이 연결되지 않아 운영 프로필에 실제 로드된 버전은 확인하지 않았다.
 - 병합한 작업 브랜치를 로컬과 원격에서 삭제했다. Windows 시험 프로필·임시 설치·다운로드·압축 해제 파일, 임시 실행 경로를 사용하는 프로세스, 로컬 Rust 빌드와 E2E 임시 결과를 정리했다. 기존 개발 환경과 설치 관리자가 보존하는 데이터는 유지했다.
 
-작업 기준은 main `cd8216b`와 v0.12.1 게시본이다. [계획과 판정 기준](plans/0122.md), [실측 결과와 미달 항목](review-0.12.2.md), [재현 절차](testing.md)를 함께 본다. 주요 변경은 [변경 기록](../CHANGELOG.md)에 정리했다.
+작업 기준은 main `cd8216b`와 v0.12.1 게시본이다. 계획과 판정 기준, [실측 결과와 미달 항목](review-0.12.2.md), [재현 절차](testing.md)를 함께 본다. 주요 변경은 [변경 기록](../CHANGELOG.md)에 정리했다.
 
 ### 로컬 검사
 
@@ -161,7 +186,7 @@ v0.12.0 출시 직후 상세 코드 리뷰에서 확인한 19건의 결함(녹�
 
 ## v0.12.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-24)
 
-[PR #106](https://github.com/jihoon22-lee/agent-browser/pull/106)을 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/43dfd106574bb35321a0f8206a9f5df2401b81df)하고 `43dfd106574bb35321a0f8206a9f5df2401b81df`에 주석 태그를 붙였다. [v0.12.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.12.0)을 한국 시각 2026-12-24 11:26:34에 최신 릴리스로 한 번 게시했다. 계획 원장은 [단일 릴리스 계획](plans/0120.md)이다.
+[PR #106](https://github.com/jihoon22-lee/agent-browser/pull/106)을 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/43dfd106574bb35321a0f8206a9f5df2401b81df)하고 `43dfd106574bb35321a0f8206a9f5df2401b81df`에 주석 태그를 붙였다. [v0.12.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.12.0)을 한국 시각 2026-12-24 11:26:34에 최신 릴리스로 한 번 게시했다. 계획 원장은 단일 릴리스 계획이다.
 
 - [PR 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/51485853425)와 [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/51488360179)에서 Linux·Windows 13개 작업을 모두 통과했다. (Linux 단위/계약/린트, Linux Chromium E2E 3샤드, Windows Rust 단위/통합, Windows 릴리스 빌드/패키징, Windows Chrome E2E 2샤드, Windows PowerShell 5.1 설치/패키지 회귀, Windows 네이티브 설치기/GUI 회귀)
 - main의 Windows 빌드에서 내려받은 ZIP과 `SHA256SUMS`를 게시했다. ZIP은 5,782,213바이트이며 SHA-256은 `c2619dd23c3286ce855868f046ae03a0ca490d35b42a0d6a3ac29b1e589f49ba`이다. 두 실행 파일에는 Authenticode 서명이 없다. `gh release download v0.12.0`으로 두 파일을 다시 받아 main CI 원본·GitHub 자산 해시와 바이트 단위 일치를 확인했다. `package-manifest.json` 48개 파일(확장 25개 파일, `canvas.js`·`src/canvas/index.html`·`sidepanel.js` 포함, 불일치 0건), 확장 권한(필수 권한 불변, `optional_permissions`에 `notifications` 추가), 제3자 고지 214건(`cargo: calamine 0.40.0` 포함)을 검증했다.
@@ -173,7 +198,7 @@ v0.12.0 출시 직후 상세 코드 리뷰에서 확인한 19건의 결함(녹�
 
 ## v0.11.0 — 게시 및 이 PC 운영 배포 완료 (2026-12-22)
 
-[PR #105](https://github.com/jihoon22-lee/agent-browser/pull/105)를 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/6a98420f01a031d10facd3419306e320d0a55af9)하고 `6a98420f01a031d10facd3419306e320d0a55af9`에 주석 태그를 붙였다. [v0.11.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.11.0)을 한국 시각 2026-12-22 00:57:15에 최신 릴리스로 한 번 게시했다. 계획 원장은 [단일 릴리스 계획](plans/0110.md)이다.
+[PR #105](https://github.com/jihoon22-lee/agent-browser/pull/105)를 [main에 병합](https://github.com/jihoon22-lee/agent-browser/commit/6a98420f01a031d10facd3419306e320d0a55af9)하고 `6a98420f01a031d10facd3419306e320d0a55af9`에 주석 태그를 붙였다. [v0.11.0](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.11.0)을 한국 시각 2026-12-22 00:57:15에 최신 릴리스로 한 번 게시했다. 계획 원장은 단일 릴리스 계획이다.
 
 - [PR 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50834342228)와 [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/50836992194)에서 Linux·Windows 13개 작업을 모두 통과했다. (Linux 단위/계약/린트, Linux Chromium E2E 3샤드, Windows Rust 단위/통합, Windows 릴리스 빌드/패키징, Windows Chrome E2E 2샤드, Windows PowerShell 5.1 설치/패키지 회귀, Windows 네이티브 설치기/GUI 회귀)
 - main의 Windows 빌드에서 내려받은 ZIP과 `SHA256SUMS`를 게시했다. ZIP은 4,800,636바이트이며 SHA-256은 `120f5f488d6b2d41be5921a2727f6d0f4b0167aa464deb2b1138d86e1bc9bb8e`이다. 두 실행 파일에는 Authenticode 서명이 없다. `gh release download v0.11.0`으로 두 파일을 다시 받아 main CI 원본·GitHub 자산 해시와 바이트 단위 일치를 확인했다. `package-manifest.json` 48개 파일(확장 25개 파일, `canvas.js`·`src/canvas/index.html` 포함, 불일치 0건), 확장 권한(`contextMenus` 추가), 제3자 고지 188건을 검증했다.
@@ -197,7 +222,7 @@ v0.12.0 출시 직후 상세 코드 리뷰에서 확인한 19건의 결함(녹�
 
 ### 개발 및 호환성 검증
 
-[단일 릴리스 계획](plans/0100.md). v0.9.5 게시 ZIP과 Pi 1.10.0·OMP 19.8.0·OpenCode 2.6.3의 공식 Windows x64 파일을 각 GitHub Release 자산 SHA-256과 대조했다.
+단일 릴리스 계획. v0.9.5 게시 ZIP과 Pi 1.10.0·OMP 19.8.0·OpenCode 2.6.3의 공식 Windows x64 파일을 각 GitHub Release 자산 SHA-256과 대조했다.
 
 - 격리한 Windows 네이티브와 WSL에서 실제 Pi와 OMP에 로컬 합성 응답·시험용 stdio MCP 서버를 연결했다. Pi는 세션 확장 등록과 직접 노출로 `mcp__agentbrowser__browser_tabs`를 호출했다. 도구 인수와 progressToken만 왔고 OpenCode 세션 정보는 없었다.
 - OMP는 기본 설정에서 시험 도구가 명령 목록에만 있었다. 실행별 설정으로 `tools.commands`와 내장 브라우저를 끄니 `mcp__agentbrowser_browser_tabs`가 모델의 직접 호출 목록에 표시되고 도구 응답이 전달됐다. 두 환경에서 별도 `--session-dir`로 만든 대화는 ACP close 후 load가 실패했다. 기본 저장 위치에서는 생성·닫기·재개가 성공했다. 이 단계에서는 합성 프로토콜을 확인했다. 실제 Chrome 검증은 아래에 기록했다.
@@ -320,7 +345,7 @@ v0.9.5 게시본과 v0.10.0 로컬 패키지(`2eb1d73`)를 Windows x64의 동일
 
 ### 출시 전 검증
 
-[단일 릴리스 계획](plans/095.md)의 기준은 `main` `89141ff`와 v0.9.4 게시본이다. 아래 측정은 각 항목에 표시한 빌드를 사용했다.
+단일 릴리스 계획의 기준은 `main` `89141ff`와 v0.9.4 게시본이다. 아래 측정은 각 항목에 표시한 빌드를 사용했다.
 
 ### 조작과 패널
 
@@ -620,7 +645,7 @@ Windows Chrome에 격리된 WSL OpenCode를 연결했다. 2.5.1에서 승인한 
 
 ### 검토 및 측정 범위
 
-[개선 계획](./plans/094.md)과 [코드 리뷰](./review-0.9.4.md)에 따라 브라우저 입력 안전성, 데이터 정확도, 응답 속도, 결과 확인·복구 기능과 패널 변경을 한 버전으로 묶었다. 기준은 v0.9.3 제품 코드가 있는 `eeb69d7`이다. 이 문서에는 원시 과제나 화면 내용을 넣지 않았다.
+개선 계획과 [코드 리뷰](./review-0.9.4.md)에 따라 브라우저 입력 안전성, 데이터 정확도, 응답 속도, 결과 확인·복구 기능과 패널 변경을 한 버전으로 묶었다. 기준은 v0.9.3 제품 코드가 있는 `eeb69d7`이다. 이 문서에는 원시 과제나 화면 내용을 넣지 않았다.
 
 ### 브라우저 동작과 처리 성능
 
@@ -672,7 +697,7 @@ DOM 입력의 지연 목표 10개를 모두 달성했다. 10개 중 9개가 빨�
 
 **아래 650회는 v0.9.3 제품 코드 `eeb69d7`과 가림 후보를 보완하기 전의 중간 빌드 `9952a68`을 비교한 기록이다.** 최종 소스 `f505f74`의 별도 200회는 이 표 다음에 구분해서 기록했다.
 
-[사전 측정 규칙](./plans/094.md)에 따라 Online-Mind2Web의 고정 100개 과제를 세 번씩 실행했다. 매회 WSL의 격리된 Chromium에서 같은 시각에 각 빌드 두 개씩을 구동했다. OpenCode 2.5.1, Code Mode 끔, 같은 허용 모델, 과제당 600초 제한을 썼다. 이전에 쓰지 않은 별도 50개는 마지막에 변경 빌드로 한 번만 실행했다. 아래 성공은 같은 모델이 WebJudge 방식으로 판정한 결과다. 사람의 독립 판정이나 공식 순위와 직접 비교하지 않는다.
+사전 측정 규칙에 따라 Online-Mind2Web의 고정 100개 과제를 세 번씩 실행했다. 매회 WSL의 격리된 Chromium에서 같은 시각에 각 빌드 두 개씩을 구동했다. OpenCode 2.5.1, Code Mode 끔, 같은 허용 모델, 과제당 600초 제한을 썼다. 이전에 쓰지 않은 별도 50개는 마지막에 변경 빌드로 한 번만 실행했다. 아래 성공은 같은 모델이 WebJudge 방식으로 판정한 결과다. 사람의 독립 판정이나 공식 순위와 직접 비교하지 않는다.
 
 | 난이도 | 기존 | 변경 | 별도 과제 |
 | --- | ---: | ---: | ---: |
@@ -1198,7 +1223,7 @@ MSVC release exe를 Windows 임시 폴더에 복사해 격리 home·포트로 �
 
 ### 거절된 닫기·나가기의 사용자 확인 (2026-12-11)
 
-편집된 입력 때문에 거절한 탭 닫기와, 요청 자신의 입력이 띄운 나가기 경고 수락을 OpenCode v2에서 사용자에게 묻는다. 동작은 [protocol](./protocol.md#사용자-확인-후-다시-실행-opencode-v2)에 있다.
+편집된 입력 때문에 거절한 탭 닫기와, 요청 자신의 입력이 띄운 나가기 경고 수락을 OpenCode v2에서 사용자에게 묻는다. 동작은 [protocol](./protocol.md#사용자-확인-후-다시-실행)에 있다.
 
 - **Bridge:** 처리 번호 단위 테스트 7개, 통합 `user_confirmation` 6개, stdio의 2026-07-28 왕복 2개와 Bridge 전체 테스트·clippy 통과.
 - **확장·패널:** 전체 단위 테스트 1,137개 통과(새 확인 테스트 18개 포함), `tsc` 통과.

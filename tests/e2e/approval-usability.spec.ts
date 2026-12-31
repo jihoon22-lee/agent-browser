@@ -8,12 +8,14 @@ const samples = Number(process.env.AB_APPROVAL_SAMPLES || 1);
 if (!Number.isSafeInteger(samples) || samples < 1 || samples > 100) throw Error("AB_APPROVAL_SAMPLES must be 1..100");
 test.beforeAll(async () => {
   world = await startWorld();
+  // The question's setting is in the options, among those for work.
+  await world.adminPage.evaluate(() => { location.hash = "#work"; });
   console.log("A141", process.platform, world.runtime.browserProduct, world.runtime.browserVersion, "samples", samples);
 });
 test.afterAll(async () => { await world?.stop(); });
 test.beforeEach(() => { test.setTimeout(90_000 + 12_000 * samples); });
 const admin = (method: string, params: Record<string,unknown> = {}) => world.admin(method, params);
-const toggle = (enabled: boolean) => world.adminPage.getByRole("checkbox", { name: "제출·삭제 클릭 전 확인 요청" }).setChecked(enabled);
+const toggle = (enabled: boolean) => world.adminPage.getByRole("radiogroup", { name: "누르기 전에 물어보기" }).getByRole("radio", { name: enabled ? "제출·삭제도" : "결제·송금·주문 확정만" }).check();
 const click = (find: string) => ({tool:"click", find});
 const hits = (p: Page) => p.evaluate(() => (window as any).clicked as string[]);
 const resume = (id: string) => admin("handoff.resume", {id});
@@ -205,8 +207,7 @@ test("A141 close untouched temporary tabs and report a protected editor",async()
         }else{
           expect(out.tabId).toBeTruthy();
           expect(tabs).toEqual([out.tabId]);
-          expect(out.summary).toContain(String(out.tabId));
-          expect(out.summary).toMatch(/저장|편집/);
+          expect(out.summary).toMatch(/탭은 닫지 못했습니다: .*편집/);
         }
       }
     }
@@ -219,8 +220,9 @@ test("A141 emptying a previously edited rich text field still protects the tab",
   try {
     await page.locator("[contenteditable]").fill("초안");
     await page.locator("[contenteditable]").fill("");
-    const close=await world.mcp.call("browser_tabs",{action:"close",operationId});
-    expect(close.ok).toBe(false);
+    const closing=world.mcp.call("browser_tabs",{action:"close",operationId});
+    await world.answer(false);
+    expect((await closing).ok).toBe(false);
     expect(page.isClosed()).toBe(false);
   } finally {
     await world.mcp.call("browser_tabs",{action:"release",operationId});
@@ -320,8 +322,8 @@ test("A141 record, save and replay ordinary defaults without recording protected
   const panel=await world.context.newPage();
   try {
     await panel.goto("chrome-extension://"+world.extensionId+"/"+world.manifest.side_panel.default_path);
-    await panel.getByRole("tab",{name:"자동화",exact:true}).click();
-    await expect(panel.getByRole("button",{name:"시연 녹화 시작"})).toBeVisible();
+    await panel.getByRole("tab",{name:/^자동화/}).click();
+    await expect(panel.getByRole("button",{name:"새로 만들기"})).toBeVisible();
     await page.evaluate(labels=>{
       document.body.innerHTML=labels.map(name=>'<label>'+name+'<input></label>').join("");
     },labels);
@@ -329,11 +331,13 @@ test("A141 record, save and replay ordinary defaults without recording protected
     expect((await send("recorder-start")).ok).toBe(true);
     for(const [i,name] of labels.entries()) await page.getByLabel(name).fill("example-"+i);
     await expect.poll(async()=>(await send("recorder-status")).result.events.length).toBeGreaterThanOrEqual(2);
-    await panel.getByRole("button",{name:/녹화 중지/}).click();
-    const review=panel.getByRole("dialog",{name:"녹화 플레이북 검토 및 저장"});
-    await review.getByLabel("플레이북 이름").fill("Default fields");
-    await review.getByRole("button",{name:"플레이북 저장"}).click();
-    await expect(review).toHaveCount(0);
+    await expect(panel.getByText(/녹화 중 · [1-9]단계/)).toBeVisible();
+    await panel.getByRole("button",{name:"녹화 중지"}).click();
+    await panel.getByLabel("이름",{exact:true}).fill("Default fields");
+    await panel.getByRole("button",{name:"저장",exact:true}).click();
+    // What it can be used for next is on the page that opens.
+    await expect(panel.getByRole("heading",{name:"Default fields"})).toBeVisible();
+    await expect(panel.getByRole("button",{name:/^표로 여러 번 실행/})).toBeVisible();
     const saved=(await admin("playbook.list")).playbooks.find((p:any)=>p.name==="Default fields");
     expect(saved.variables.map((v:any)=>v.defaultValue)).toEqual(["example-0","example-1","example-2"]);
     await page.evaluate(()=>document.querySelectorAll("input").forEach(el=>el.value=""));

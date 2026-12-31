@@ -143,6 +143,7 @@ describe("automation panel", () => {
   }
   const render = (api: Partial<AgentClient> | undefined, revision = 1) => act(() => root.render(createElement(AutomationPanel, { api: api as AgentClient, revision, sessions, currentSessionId: "ses_2", directory: "/w" })));
   const open = async () => { const details = host.querySelector("details")!; details.open = true; details.dispatchEvent(new Event("toggle")); await flush(); };
+  const make = () => act(async () => { button("새로 만들기").click(); });
   const field = (label: string) => host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
   const type = (label: string, value: string) => act(() => {
     const element = field(label);
@@ -165,6 +166,23 @@ describe("automation panel", () => {
     expect(api.listAutomations).toHaveBeenCalledTimes(2);
   });
 
+  it("reads an open list again by itself, since the server announces no change, and stops when the drawer is closed", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const api = fakeApi([]);
+      const show = (visible: boolean) => act(() => root.render(createElement(AutomationPanel, { api: api as unknown as AgentClient, revision: 1, sessions, currentSessionId: "ses_2", directory: "/w", visible })));
+      await show(true); await open();
+      expect(api.listAutomations).toHaveBeenCalledTimes(1);
+      await act(async () => { vi.advanceTimersByTime(15_000); }); await flush();
+      expect(api.listAutomations).toHaveBeenCalledTimes(2);
+      await show(false);
+      await act(async () => { vi.advanceTimersByTime(60_000); window.dispatchEvent(new Event("focus")); }); await flush();
+      expect(api.listAutomations).toHaveBeenCalledTimes(2);
+      await show(true); await flush();
+      expect(api.listAutomations).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("lists nothing without a panel folder and says why, since the server would list every project's automations", async () => {
     const api = fakeApi([{ id: "aut_9", name: "다른 프로젝트", sessionID: "ses_9", trigger: { type: "every", every: "1 hour" }, tz: "UTC", action: { type: "prompt", prompt: "x" }, status: "active", runCount: 0 }]);
     await act(() => root.render(createElement(AutomationPanel, { api: api as unknown as AgentClient, revision: 1, sessions, currentSessionId: "ses_2", directory: "" })));
@@ -172,13 +190,13 @@ describe("automation panel", () => {
     expect(api.listAutomations).not.toHaveBeenCalled();
     expect(host.querySelector(".automation-row")).toBeNull();
     expect(host.textContent).toContain("작업 폴더가 정해지지 않아 자동화 목록을 표시하지 않습니다");
-    await act(async () => { button("새로 고침").click(); }); await flush();
-    expect(api.listAutomations).not.toHaveBeenCalled();
   });
 
   it("creates a prompt automation for the chosen session after checking the interval", async () => {
     const api = fakeApi([]);
     await render(api); await open();
+    expect(host.querySelector("form")).toBeNull();
+    await make();
     expect(field("지시를 받을 세션").value).toBe("ses_2");
     type("자동화 이름", "점검");
     type("보낼 지시", "상태를 점검해 줘");
@@ -192,6 +210,8 @@ describe("automation panel", () => {
     expect(host.querySelector("[role=status]")?.textContent).toContain("자동화를 만들었습니다");
     expect(api.listAutomations).toHaveBeenCalledTimes(2);
     expect(host.querySelector(".automation-row")?.textContent).toContain("2시간마다");
+    expect(host.querySelector("form")).toBeNull();
+    await make();
     expect(field("자동화 이름").value).toBe("");
   });
 
@@ -237,7 +257,7 @@ describe("automation panel", () => {
   it("shows the server's refusal and keeps the form", async () => {
     const api = fakeApi([]);
     api.createAutomation.mockRejectedValueOnce(new Error("OpenCode HTTP 400: Invalid cron expression"));
-    await render(api); await open();
+    await render(api); await open(); await make();
     type("자동화 이름", "잘못된 일정"); type("보낼 지시", "점검"); type("실행 방식", "cron"); type("cron 식", "61 * * * *");
     await act(async () => { button("자동화 만들기").click(); }); await flush();
     expect(host.querySelector("[role=alert]")?.textContent).toContain("Invalid cron expression");
@@ -247,7 +267,7 @@ describe("automation panel", () => {
   it("asks for a session first when the folder has none", async () => {
     const api = fakeApi([]);
     await act(() => root.render(createElement(AutomationPanel, { api: api as unknown as AgentClient, revision: 1, sessions: [], currentSessionId: "" })));
-    await open();
+    await open(); await make();
     expect(host.textContent).toContain("먼저 세션을 만드세요");
     expect(button("자동화 만들기").disabled).toBe(true);
   });

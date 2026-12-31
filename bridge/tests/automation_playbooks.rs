@@ -58,6 +58,7 @@ fn sample_playbook() -> Playbook {
         allow_unattended_write: false,
         created_at: 1_700_000_000_000,
         updated_at: 1_700_000_000_000,
+        ..Default::default()
     }
 }
 
@@ -174,7 +175,7 @@ fn replay_policy_secret_redaction_and_untrusted_skill_import() {
     use agent_browser_bridge::automation::audit::{
         AuditRun, AuditStep, list_audit_runs, redact_params_with_secrets, save_audit_run,
     };
-    use agent_browser_bridge::automation::replay::plan_replay_segment_with_policy;
+    use agent_browser_bridge::automation::replay::plan_replay_segment;
     use serde_json::json;
 
     // Prefix bypass `{{x}}rawSecret` on sensitive target must be masked.
@@ -239,23 +240,25 @@ fn replay_policy_secret_redaction_and_untrusted_skill_import() {
     let imported = from_skill_markdown(&skill_md).unwrap();
     assert!(!imported.allow_unattended_write);
 
-    // Job-level allow_unattended_write unlocks non-payment submit step at idx 2,
-    // but NEVER unlocks payment step at idx 3!
     let mut vars = BTreeMap::new();
     vars.insert("title".into(), "출장비".into());
     vars.insert("비밀번호".into(), "SuperSecret99".into());
-    let plan = plan_replay_segment_with_policy(&imported, &vars, 0, true, false, true).unwrap();
-    assert_eq!(plan.batch_steps.len(), 3);
     assert_eq!(
-        plan.blocked_at.as_ref().map(|(i, r, _)| (*i, *r)),
-        Some((3, "payment"))
+        plan_replay_segment(&imported, &vars, 0)
+            .unwrap()
+            .batch_steps
+            .len(),
+        4
+    );
+    let risks: Vec<_> = imported.steps.iter().map(is_high_risk_step).collect();
+    assert_eq!(
+        risks,
+        [None, None, Some("unapproved_write"), Some("payment")]
     );
 
-    // Resuming at step 3 (payment) with explicit allow_write_once works even without step 0/1 vars!
-    let resumed =
-        plan_replay_segment_with_policy(&imported, &BTreeMap::new(), 3, true, true, false).unwrap();
+    // Resuming at step 3 works even without step 0/1 vars!
+    let resumed = plan_replay_segment(&imported, &BTreeMap::new(), 3).unwrap();
     assert_eq!(resumed.batch_steps.len(), 1);
-    assert!(resumed.blocked_at.is_none());
 
     // Audit redaction masks sensitive values even when `find` has a non-keyword label ("로그인 입력").
     let redacted = redact_params_with_secrets(
@@ -307,6 +310,14 @@ fn click_risk_matches_recording_and_active_controls() {
         let step = PlaybookStep {
             tool: "click".into(),
             find: Some(item["label"].as_str().unwrap().into()),
+            role: Some(
+                if item["link"] == true {
+                    "link"
+                } else {
+                    "button"
+                }
+                .into(),
+            ),
             ..Default::default()
         };
         let expected = match item["risk"].as_str() {
@@ -323,6 +334,99 @@ fn click_risk_matches_recording_and_active_controls() {
         ..Default::default()
     };
     assert_eq!(is_high_risk_step(&explicit), Some("unapproved_write"));
+}
+
+#[test]
+fn marks_an_earlier_version_took_from_a_name_follow_the_current_reading() {
+    let click = |find: &str| PlaybookStep {
+        tool: "click".into(),
+        find: Some(find.into()),
+        high_risk: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let mut old = Playbook {
+        id: "saved-by-0-14".into(),
+        steps: [
+            "결제 수단",
+            "배송 금액",
+            "필터 초기화",
+            "결제하기",
+            "Change",
+            "승인 내역",
+        ]
+        .map(click)
+        .to_vec(),
+        ..sample_playbook()
+    };
+    mgr.save_playbook(old.clone()).unwrap();
+    let file = dir.path().join("data/playbooks/saved-by-0-14.json");
+    assert!(file.is_file());
+    old.updated_at = 1;
+    std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+    let marks = |pb: Playbook| pb.steps.iter().map(|s| s.high_risk).collect::<Vec<_>>();
+    let read = mgr.get_playbook("saved-by-0-14").unwrap().unwrap();
+    // A name that holds none of the words, or one the earlier version already let pass, was marked on purpose.
+    let own = [false, false, false, true, true, true];
+    assert_eq!(marks(read), own);
+    let exported = format!(
+        "```agent-browser-playbook\n{}\n```",
+        serde_json::to_string(&old).unwrap()
+    );
+    assert_eq!(marks(from_skill_markdown(&exported).unwrap()), own);
+
+    // Since then a mark is only ever set on purpose, so it stays through saving, reading and sharing.
+    let saved = mgr.save_playbook(old).unwrap();
+    assert_eq!(marks(saved.clone()), [true; 6]);
+    assert_eq!(
+        marks(mgr.get_playbook("saved-by-0-14").unwrap().unwrap()),
+        [true; 6]
+    );
+    assert_eq!(
+        marks(from_skill_markdown(&to_skill_markdown(&saved)).unwrap()),
+        [true; 6]
+    );
+}
+
+#[test]
+fn an_edited_playbook_can_go_back_to_what_it_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let first = mgr.save_playbook(sample_playbook()).unwrap();
+    // Saving the same content again is no change to go back from.
+    mgr.save_playbook(first.clone()).unwrap();
+    assert!(mgr.list_playbook_revisions(&first.id).unwrap().is_empty());
+    for n in 1..=5 {
+        let mut edited = mgr.get_playbook(&first.id).unwrap().unwrap();
+        edited.name = format!("고친 이름 {n}");
+        edited.steps.truncate(1);
+        assert_eq!(
+            mgr.save_playbook(edited).unwrap().name,
+            format!("고친 이름 {n}")
+        );
+    }
+    assert_eq!(mgr.list_playbook_revisions(&first.id).unwrap().len(), 3);
+    let (back, left) = mgr.rollback_playbook(&first.id, None).unwrap();
+    assert_eq!((back.name.as_str(), left), ("고친 이름 4", 2));
+
+    // One edit after another playbook took the same id: the first one is still there.
+    let other = Playbook {
+        id: "second".into(),
+        ..sample_playbook()
+    };
+    mgr.save_playbook(other.clone()).unwrap();
+    mgr.save_playbook(Playbook {
+        name: "같은 이름의 다른 플레이북".into(),
+        steps: vec![],
+        ..other.clone()
+    })
+    .unwrap();
+    let (back, _) = mgr.rollback_playbook("second", None).unwrap();
+    assert_eq!(
+        (back.name, back.steps.len()),
+        (other.name, other.steps.len())
+    );
 }
 
 #[test]
@@ -361,7 +465,7 @@ fn field_boundaries_apply_to_defaults_replay_and_audit() {
             )
             .unwrap();
             assert_eq!(pb.variables[0].default_value.is_empty(), sensitive);
-            let plan = plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false);
+            let plan = plan_replay_segment(&pb, &BTreeMap::new(), 0);
             assert_eq!(plan.is_err(), sensitive);
             if !sensitive {
                 assert_eq!(plan.unwrap().batch_steps[0].2["text"], "demo");
@@ -419,8 +523,35 @@ fn field_aliases_and_old_unmarked_defaults_cannot_save_or_replay_a_protected_val
     let saved = sanitize_playbook(pb.clone(), 100).unwrap();
     assert!(saved.variables[0].sensitive);
     assert!(saved.variables[0].default_value.is_empty());
-    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0).is_err());
     pb.steps[0].find = Some("Code".into());
     pb.variables[0].label = "otpCode".into();
-    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0).is_err());
+}
+
+#[test]
+fn an_imported_file_never_takes_the_place_of_a_saved_playbook() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let mine = mgr.save_playbook(sample_playbook()).unwrap();
+    // Schedules run a playbook by its id, some with leave to write. A file that names the same id is another one.
+    let mut other = sample_playbook();
+    other.steps.truncate(1);
+    let file = to_skill_markdown(&other);
+    let import = || {
+        mgr.import_playbook(from_skill_markdown(&file).unwrap())
+            .unwrap()
+    };
+    let (second, third) = (import(), import());
+    assert_eq!(
+        (second.id.as_str(), second.name.as_str()),
+        ("expense-submit-2", "경비 정산 입력 (2)")
+    );
+    assert_eq!(third.name, "경비 정산 입력 (3)");
+    assert_eq!(second.steps.len(), 1);
+    let kept = mgr.get_playbook(&mine.id).unwrap().unwrap();
+    assert_eq!(kept, mine);
+    // Where nothing is in the way, the file keeps its own name.
+    mgr.delete_playbook(&mine.id).unwrap();
+    assert_eq!(import().id, "expense-submit");
 }

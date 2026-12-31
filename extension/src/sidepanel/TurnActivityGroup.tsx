@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { buildTurnSegments, formatMsCompact, type TurnPartItem, type TurnSegment } from "./activity-grouping";
 import { ToolCard, formatDuration, renderMessagePart } from "./MessageCards";
-import { AlertIcon, CheckIcon, ChevronIcon, SparkleIcon } from "./Icons";
+import { AlertIcon, CheckIcon, ChevronIcon } from "./Icons";
 import type { A2uiActionEvent, A2uiActionResult } from "./a2ui/action";
 import type { Data, UiMessage } from "./workbench-state";
 
@@ -49,35 +49,28 @@ const ActivityGroupCard = memo(function ActivityGroupCard({
       ? `작업 ${summary.toolCount}단계 · 오류 ${summary.errorCount}건`
       : `작업 ${summary.toolCount}단계 완료`;
 
-  const breakdownText = summary.toolBreakdown.map(b => `${b.label} ${b.count}`).join(" · ");
+  // What was done, in one line: the three most frequent kinds and how often.
+  const others = summary.toolCount - summary.toolBreakdown.reduce((total, kind) => total + kind.count, 0);
+  const line = [
+    ...summary.toolBreakdown.map(kind => `${kind.label} ${kind.count}번`),
+    others > 0 && `그 밖에 ${others}번`,
+    summary.tableCount > 0 && `표 ${summary.tableCount}개`,
+    summary.hasRunning ? `${summary.completedCount}/${summary.toolCount}단계` : summary.errorCount > 0 && `오류 ${summary.errorCount}건`,
+  ].filter(Boolean).join(" · ");
 
   const statusIcon = statusTone === "completed"
-    ? <CheckIcon size={12} className="tool-state-icon status-completed" />
+    ? <CheckIcon size={13} className="tool-state-icon status-completed" />
     : statusTone === "error" || statusTone === "warn"
-      ? <AlertIcon size={12} className="tool-state-icon status-error" />
+      ? <AlertIcon size={13} className="tool-state-icon status-error" />
       : <span className="tool-state-dot status-running" aria-hidden="true" />;
 
   return (
     <section className={`activity-group tone-${statusTone}${expanded ? " open" : ""}`} aria-label={headline}>
-      <button
-        type="button"
-        className="activity-group-toggle"
-        aria-expanded={expanded}
-        onClick={() => setUserExpanded(!expanded)}
-      >
-        <span className="activity-group-main">
-          <ChevronIcon size={12} className={expanded ? "activity-group-chevron rotated" : "activity-group-chevron"} />
-          {statusIcon}
-          <span className="activity-group-titles">
-            <strong className="activity-group-headline">{headline}</strong>
-            {breakdownText && <small className="activity-group-breakdown">{breakdownText}</small>}
-          </span>
-        </span>
-        <span className="activity-group-meta">
-          {summary.tableCount > 0 && <span className="activity-group-pill">표 {summary.tableCount}</span>}
-          {summary.screenshotCount > 0 && <span className="activity-group-pill">캡처 {summary.screenshotCount}</span>}
-          {durationLabel && <small className="tool-duration">{durationLabel}</small>}
-        </span>
+      <button type="button" className="activity-group-toggle" aria-expanded={expanded} title={headline} onClick={() => setUserExpanded(!expanded)}>
+        {statusIcon}
+        <span className="activity-group-line">{line}</span>
+        <ChevronIcon size={12} className={expanded ? "activity-group-chevron rotated" : "activity-group-chevron"} />
+        {durationLabel && <small className="tool-duration">{durationLabel}</small>}
       </button>
 
       {showLivePreview && summary.activeItems.length > 0 && (
@@ -136,6 +129,18 @@ const formatTime = (message: UiMessage) =>
     ? new Date(message.info.time.created).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })
     : "";
 
+/** When an answer came, who gave it and how long it took: shown with the answer's own buttons. */
+export function turnTiming(messages: UiMessage[]): string {
+  const first = messages[0], created = first?.info.time?.created, token = first?.info.time?.firstToken;
+  if (!first) return "";
+  const measured = typeof created === "number" && typeof token === "number" && token >= created;
+  return [
+    formatTime(first), first.info.agent,
+    measured && (token - created < 1000 ? `첫 토큰 ${Math.round(token - created)}ms` : `첫 토큰 ${((token - created) / 1000).toFixed(1)}초`),
+    measured && formatDuration(created, messages.at(-1)!.info.time?.completed ?? first.info.time?.completed),
+  ].filter(Boolean).join(" · ");
+}
+
 export type AssistantTurnViewProps = {
   messages: UiMessage[];
   enableA2ui?: boolean;
@@ -181,16 +186,6 @@ export const AssistantTurnView = memo(function AssistantTurnView({
   const first = messages[0];
   if (!first) return null;
 
-  const last = messages[messages.length - 1]!;
-  const createdAt = first.info.time?.created;
-  const firstTokenAt = first.info.time?.firstToken;
-  const completedAt = last.info.time?.completed ?? first.info.time?.completed;
-  const ttftLabel = typeof createdAt === "number" && typeof firstTokenAt === "number" && firstTokenAt >= createdAt
-    ? (firstTokenAt - createdAt < 1000
-      ? `첫 토큰 ${Math.round(firstTokenAt - createdAt)}ms`
-      : `첫 토큰 ${((firstTokenAt - createdAt) / 1000).toFixed(1)}초`)
-    : "";
-  const totalDurLabel = ttftLabel ? formatDuration(createdAt, completedAt) : "";
   const turnErrors = messages.filter(m => m.info.error).map(m => ({ id: m.info.id, error: m.info.error }));
 
   return (
@@ -199,18 +194,7 @@ export const AssistantTurnView = memo(function AssistantTurnView({
       data-message-id={first.info.id}
       data-message-ids={messages.length > 1 ? messages.map(m => m.info.id).join(" ") : undefined}
     >
-      <header>
-        <strong className="assistant-name">
-          <SparkleIcon size={12} />
-          {first.info.agent ?? "OpenCode"}
-        </strong>
-        <time>{formatTime(first)}</time>
-        {ttftLabel && (
-          <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">
-            {ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}
-          </small>
-        )}
-      </header>
+      <header className="sr-only"><strong>{first.info.agent ?? "OpenCode"}</strong><time>{formatTime(first)}</time></header>
 
       {segments.map((segment, index) => {
         if (segment.kind === "activity-group") {

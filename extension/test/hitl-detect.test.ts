@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { classifyStepRisk, detectHitlBlocker } from "../src/content/hitl-detect";
+import { classifyStepRisk, detectHitlBlocker, readPageState } from "../src/content/hitl-detect";
 
 describe("auto-handoff HITL detector", () => {
   it("detects login redirect and password form when expected URL is not a login page", () => {
@@ -133,4 +133,39 @@ describe("active authentication and payment screens", () => {
     ["<input type=email>", "/login?return=/dashboard","login_redirect"],
     ["<main>결제 금액<button>결제하기</button></main>", "/checkout","payment"],
   ])("still detects %s", (html,path,reason) => expect(detect(html,path)).toBe(reason));
+});
+
+describe("checks and logins that need nobody", () => {
+  const read = (html: string, currentUrl = "https://portal.example/home", expectedUrl = "https://portal.example/") => {
+    document.body.innerHTML = html;
+    const { signal, signedIn } = readPageState(document, { currentUrl, expectedUrl });
+    return [signal?.reason ?? null, signedIn];
+  };
+  const anchor = (size: string) => `<iframe title="reCAPTCHA" src="https://www.google.com/recaptcha/api2/anchor?k=x&size=${size}"></iframe>`;
+
+  it("stops for a CAPTCHA only while it waits for the user", () => {
+    expect(read(`<div class="g-recaptcha" data-sitekey="x">${anchor("normal")}<textarea name="g-recaptcha-response"></textarea></div>`)[0]).toBe("captcha_2fa");
+    for (const [name, html] of Object.entries({
+      badge: `<div class="grecaptcha-badge">${anchor("invisible")}</div>`,
+      hidden: '<iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox-invisible"></iframe>',
+      "bound button": '<form><button class="g-recaptcha" data-sitekey="x" data-callback="send">보내기</button></form>',
+      invisible: '<div class="h-captcha" data-sitekey="x" data-size="invisible"></div>',
+    })) expect(read(html)[0], name).toBeNull();
+    const form = `<form><div class="g-recaptcha" data-sitekey="x">${anchor("normal")}<textarea name="g-recaptcha-response">passed</textarea></div></form>`;
+    expect(read(form)[0]).toBeNull();
+    expect(read('<div class="cf-turnstile" data-sitekey="x"><input type="hidden" name="cf-turnstile-response" value="passed"></div>')[0]).toBeNull();
+    // One passed check says nothing about another.
+    expect(read(form + '<form><div class="h-captcha" data-sitekey="y"></div></form>')[0]).toBe("captcha_2fa");
+  });
+
+  it("knows a page that is logged in", () => {
+    const login = '<form><input type="password"><button>로그인</button></form>';
+    expect(read(login)).toEqual(["login_redirect", false]);
+    for (const name of ["로그아웃", "Log out", "Sign out", "Logout"]) expect(read(`<a href="/bye">${name}</a>${login}`)).toEqual([null, true]);
+    expect(read("<button hidden>로그아웃</button><button>로그아웃 안내</button>")).toEqual([null, false]);
+    // A login address that went on to another page did so because there was nothing to log in to.
+    expect(read("<h1>업무 홈</h1>", "https://portal.example/home", "https://portal.example/login")).toEqual([null, true]);
+    expect(read(login, "https://portal.example/home", "https://portal.example/login")).toEqual(["login_redirect", false]);
+    expect(read("<h1>업무 홈</h1>")).toEqual([null, false]);
+  });
 });

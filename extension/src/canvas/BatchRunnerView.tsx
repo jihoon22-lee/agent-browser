@@ -1,426 +1,288 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "../sidepanel/automation/hub.css";
+import { Attention, type Waiting } from "../sidepanel/automation/Attention";
+import { trouble, type Message } from "../sidepanel/automation/hub";
+import { Check, Choose, Facts, Field, Form, Notice } from "../sidepanel/automation/parts";
+import { batchFacts, count, explain, outcome, runText } from "../sidepanel/automation/text";
+import { onAutomationChange } from "../sidepanel/automation-events";
 import {
-  callAutomationBridge,
-  openAutomationCanvas,
-  type BatchPage, type BatchSummary, type BatchRow,
-  type Playbook,
+  callAutomationBridge, openAutomationCanvas, type BatchPage, type BatchRow, type BatchSummary, type HandoffPause, type Playbook,
   type TabularData,
 } from "../sidepanel/automation-types";
-
-function downloadText(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  pending: "대기",
-  running: "실행 중",
-  succeeded: "성공",
-  failed: "실패",
-  paused_handoff: "확인 대기(인계)",
-  skipped: "건너뜀",
-  needs_review: "처리 여부 확인",
-};
+import { focusTab } from "../sidepanel/focus-tab";
+import { SessionMenu } from "../sidepanel/SessionActions";
+import { download } from "../sidepanel/workbench-state";
+import { ACCEPT, cleanPath, readTable } from "./table-file";
 
 const PAGE = 50;
+/** The table shows what a row is about; the rest of a wide one is only used by the playbook. */
+const COLUMNS = 6;
+const WAITS: Message = { text: "다른 작업이 브라우저를 쓰고 있어 기다립니다." };
 
-export function BatchRunnerView({ batchId }: { batchId?: string }) {
-  const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
-  const [batches, setBatches] = useState<BatchSummary[]>([]);
-  const [selectedBatchId, setSelectedBatchId] = useState(batchId ?? "");
-  const [job, setJob] = useState<BatchPage | null>(null);
-  const [offset, setOffset] = useState(0);
-  const [reload, setReload] = useState(0);
-  const parseRev = useRef(0);
-  const runRev = useRef(0);
-
-  // Builder state
-  const [name, setName] = useState("");
-  const [playbookId, setPlaybookId] = useState("");
-  const [filePath, setFilePath] = useState("");
-  const [sheetName, setSheetName] = useState("");
-  const [parsed, setParsed] = useState<TabularData | null>(null);
-  const [manualMap, setManualMap] = useState<Record<string, string>>({});
-  const [allowUnattendedWrite, setAllowUnattendedWrite] = useState(false);
-
-  // Runner state
-  const [running, setRunning] = useState(false);
-  const stopRef = useRef(false);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-
-  const refreshLists = async () => {
-    const [pbRes, bRes] = await Promise.all([
-      callAutomationBridge<{ playbooks: Playbook[] }>("playbook.list"),
-      callAutomationBridge<{ batches: BatchSummary[] }>("batch.list", {summary:true}),
-    ]);
-    setPlaybooks(pbRes.playbooks ?? []);
-    setBatches(bRes.batches ?? []);
-    if (pbRes.playbooks?.[0]) setPlaybookId(old => old || pbRes.playbooks[0]!.id);
-  };
-
-  useEffect(() => {
-    void refreshLists().catch(err => setError(err instanceof Error ? err.message : String(err)));
-    return () => {
-      stopRef.current = true;
-    };
+/** Runs a playbook once for each row of a table. */
+export function BatchRunnerView({ batchId = "", playbookId = "" }: { batchId?: string; playbookId?: string }) {
+  const [id, setId] = useState(batchId), [running, setRunning] = useState(false), [batches, setBatches] = useState<BatchSummary[]>(), [playbooks, setPlaybooks] = useState<Playbook[]>(), [problem, setProblem] = useState<Message>();
+  const load = useCallback(async () => {
+    try {
+      const [made, saved] = await Promise.all([callAutomationBridge<{ batches?: BatchSummary[] }>("batch.list", { summary: true }), callAutomationBridge<{ playbooks?: Playbook[] }>("playbook.list")]);
+      setBatches(made.batches ?? []); setPlaybooks(saved.playbooks ?? []); setProblem(undefined);
+    } catch (error) { setProblem(trouble(error)); }
   }, []);
-
   useEffect(() => {
-    if (!selectedBatchId) {
-      setJob(null);
-      return;
-    }
-    let live = true;
-    void callAutomationBridge<{ batch: BatchPage | null }>("batch.get", { id: selectedBatchId, offset, limit: PAGE })
-      .then(({batch}) => {
-        if (!live) return;
-        setJob(old => old && batch && old.id === batch.id && old.revision > batch.revision ? old : batch);
-        if (!batch) setError("배치가 삭제됐습니다.");
-      })
-      .catch(err => { if (live) setError(err instanceof Error ? err.message : String(err)); });
-    return () => { live = false; };
-  }, [selectedBatchId, offset, reload]);
-
-  useEffect(() => {
-    const refresh = () => { if (!running && selectedBatchId) setReload(n => n + 1); };
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [running, selectedBatchId]);
-
-  const selectedPlaybook = playbooks.find(p => p.id === playbookId);
-
-  // Derive defaults from the playbook selected *now*. File parsing can finish
-  // after the user has changed the playbook or selected a different sheet.
-  const columnMap = useMemo(() => {
-    const columns = parsed?.columns ?? [];
-    const next: Record<string, string> = Object.create(null);
-    for (const v of selectedPlaybook?.variables ?? []) {
-      const names = [v.name, v.label].filter(Boolean);
-      const exact = names.find(name => columns.includes(name));
-      const folded = exact ? [] : columns.filter(c => names.some(n => c.toLowerCase() === n.toLowerCase()));
-      if (exact) next[v.name] = exact;
-      else if (folded.length === 1) next[v.name] = folded[0]!;
-    }
-    return { ...next, ...manualMap };
-  }, [selectedPlaybook, parsed, manualMap]);
-
-  const discardPreview = () => {
-    setError("");
-    setStatus("");
-    setParsed(null);
-    setManualMap({});
-    setAllowUnattendedWrite(false);
-    return ++parseRev.current;
+    void load();
+    return onAutomationChange(what => { if (["", "batch", "playbook"].includes(what)) void load(); });
+  }, [load]);
+  const show = (next: string) => {
+    setId(next);
+    // Reloading the page comes back to the same job.
+    history.replaceState(null, "", `?${new URLSearchParams({ mode: "batch", ...(next && { batchId: next }) })}`);
   };
-
-  const handleFileUpload = async (file: File) => {
-    const rev = discardPreview();
-    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-    if (!name.trim()) setName(file.name.replace(/\.[^.]+$/, ""));
-    try {
-      if (file.size > 10 * 1024 * 1024) throw Error("파일은 10 MiB 이하만 읽을 수 있습니다.");
-      let res: { data: TabularData };
-      if (ext === "xlsx" || ext === "xls" || ext === "ods") {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let binary = "";
-        for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-        res = await callAutomationBridge<{ data: TabularData }>("batch.parseInline", {
-          format: ext,
-          base64: btoa(binary),
-          ...(sheetName.trim() ? { sheet: sheetName.trim() } : {}),
-        });
-      } else if (ext === "csv" || ext === "tsv" || ext === "json") {
-        const text = await file.text();
-        res = await callAutomationBridge<{ data: TabularData }>("batch.parseInline", { format: ext, text });
-      } else {
-        throw new Error("CSV, TSV, JSON, XLSX(.xls/.ods) 파일만 지원합니다.");
-      }
-      if (rev !== parseRev.current) return;
-      setParsed(res.data);
-      setStatus(`${res.data.rows.length}행 · ${res.data.columns.length}열 파싱 완료`);
-    } catch (err) {
-      if (rev === parseRev.current) setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleParseLocalPath = async () => {
-    if (!filePath.trim()) return;
-    const rev = discardPreview();
-    try {
-      const res = await callAutomationBridge<{ data: TabularData }>("batch.parseFile", {
-        path: filePath.trim(),
-        ...(sheetName.trim() ? { sheet: sheetName.trim() } : {}),
-      });
-      if (rev !== parseRev.current) return;
-      setParsed(res.data);
-      setStatus(`로컬 파일에서 ${res.data.rows.length}행을 불러왔습니다.`);
-    } catch (err) {
-      if (rev === parseRev.current) setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const createBatch = async () => {
-    if (!parsed || !playbookId) return;
-    setError("");
-    try {
-      const res = await callAutomationBridge<{ batch: BatchSummary }>("batch.create", {
-        summary: true,
-        name: name.trim() || `${selectedPlaybook?.name ?? "배치"} (${parsed.rows.length}행)`,
-        playbookId,
-        data: parsed,
-        columnMap,
-        allowUnattendedWrite,
-      });
-      setOffset(0);
-      setSelectedBatchId(res.batch.id);
-      await refreshLists();
-      setStatus(`배치 '${res.batch.name}' 생성 완료 (${res.batch.total}행)`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const runSequential = async () => {
-    if (!job || running) return;
-    const id = job.id, rev = ++runRev.current;
-    setError("");
-    setRunning(true);
-    stopRef.current = false;
-    try {
-      await callAutomationBridge("batch.control", { id, action: "resume", summary: true });
-      while (!stopRef.current) {
-        const res = await callAutomationBridge<{ batch: BatchSummary; row?: Omit<BatchRow, "values">; done?: boolean }>("batch.runNext", { id, delta: true });
-        if (rev !== runRev.current) break;
-        setJob(old => {
-          if (!old || old.id !== id || res.batch.revision < old.revision) return old;
-          const row = res.row;
-          return { ...old, ...res.batch, rows: row ? old.rows.map(r => r.index === row.index ? { ...row, values: r.values } : r) : old.rows };
-        });
-        if (res.done || res.batch.status !== "running") {
-          if (res.row && res.batch.status === "paused") setOffset(Math.floor(res.row.index / PAGE) * PAGE);
-          break;
-        }
-      }
-      await refreshLists();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setReload(n => n + 1);
-    } finally {
-      if (stopRef.current) setReload(n => n + 1);
-      setRunning(false);
-    }
-  };
-
-  const controlBatch = async (action: "pause" | "cancel" | "retryFailed" | "reviewSkip" | "reviewRetry", rowIndex?: number) => {
-    if (!job) return;
-    stopRef.current = true;
-    runRev.current++;
-    try {
-      await callAutomationBridge("batch.control", { id: job.id, action, rowIndex, summary: true });
-      setReload(n => n + 1);
-      await refreshLists();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const exportFailed = async () => {
-    if (!job) return;
-    try {
-      const res = await callAutomationBridge<{ csv: string; filename: string }>("batch.exportFailedCsv", { id: job.id });
-      downloadText(res.filename, res.csv, "text/csv;charset=utf-8");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const stopped = job?.status === "cancelled";
-
-  return (
-    <section className="batch-runner-root" aria-label="로컬 파일 웹 배치 러너">
-      <div className="canvas-toolbar">
-        <label className="canvas-select-label">
-          배치 작업 선택
-          <select value={selectedBatchId} disabled={running} onChange={e => { discardPreview(); setOffset(0); setJob(null); setSelectedBatchId(e.target.value); }}>
-            <option value="">+ 새 배치 만들기</option>
-            {batches.map(b => (
-              <option key={b.id} value={b.id}>
-                [{b.status}] {b.name} ({b.total}행)
-              </option>
-            ))}
-          </select>
-        </label>
-        {status && <span className="canvas-status">{status}</span>}
-      </div>
-
-      {error && <p className="error" role="alert">{error}</p>}
-
-      {selectedBatchId && !job ? <p role="status">{error || "배치 불러오는 중…"}</p> : !job ? (
-        <div className="batch-builder">
-          <h2>새 로컬 파일 → 웹 순차 배치</h2>
-          <p className="muted">CSV, JSON, XLSX(Rust Bridge calamine 파싱)를 읽어 단일 작업 탭에서 1행씩 안전하게 순차 실행합니다.</p>
-          <div className="batch-form-grid">
-            <label>
-              배치 이름
-              <input value={name} onChange={e => setName(e.target.value)} placeholder="예: 12월 경비 정산 일괄 입력" />
-            </label>
-            <label>
-              실행할 플레이북
-              <select
-                value={playbookId}
-                onChange={e => {
-                  setPlaybookId(e.target.value);
-                  setManualMap({});
-                  setAllowUnattendedWrite(false);
-                }}
-              >
-                {playbooks.map(pb => (
-                  <option key={pb.id} value={pb.id}>{pb.name} ({pb.steps.length}단계)</option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="batch-source-box">
-            <label>
-              파일 선택 (CSV / JSON / XLSX)
-              <input
-                type="file"
-                accept=".csv,.tsv,.json,.xlsx,.xls,.ods"
-                onChange={e => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  if (f) void handleFileUpload(f);
-                }}
-              />
-            </label>
-            <div className="batch-path-row">
-              <input
-                value={filePath}
-                onChange={e => { discardPreview(); setFilePath(e.target.value); }}
-                placeholder="또는 로컬 절대 경로 (예: C:\Work\expenses.xlsx)"
-              />
-              <input
-                value={sheetName}
-                onChange={e => { discardPreview(); setSheetName(e.target.value); }}
-                placeholder="시트명 (선택)"
-              />
-              <button type="button" onClick={() => void handleParseLocalPath()}>경로 불러오기</button>
-            </div>
-          </div>
-
-          {parsed && (
-            <div className="batch-mapping-box">
-              <h3>컬럼 ↔ 플레이북 변수 매핑 ({parsed.rows.length}행 미리보기)</h3>
-              {selectedPlaybook && selectedPlaybook.variables.length > 0 ? (
-                <div className="batch-map-list">
-                  {selectedPlaybook.variables.map(v => (
-                    <label key={v.name}>
-                      <code>{`{{${v.name}}}`}</code> ({v.label || v.name})
-                      <select
-                        value={columnMap[v.name] ?? ""}
-                        onChange={e => {
-                          const value = e.target.value;
-                          setManualMap(prev => ({ ...prev, [v.name]: value }));
-                          setAllowUnattendedWrite(false);
-                        }}
-                      >
-                        <option value="">(자동/기본값)</option>
-                        {parsed.columns.map(col => (
-                          <option key={col} value={col}>{col}</option>
-                        ))}
-                      </select>
-                    </label>
-                  ))}
-                </div>
-              ) : (
-                <p className="muted">선택한 플레이북의 변수 이름과 파일 컬럼 이름이 같으면 자동으로 대입됩니다.</p>
-              )}
-
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={allowUnattendedWrite}
-                  onChange={e => setAllowUnattendedWrite(e.target.checked)}
-                />
-                이 배치에 한해 제출·쓰기 단계 자동 실행 허용 (끄면 제출 전 일시정지)
-              </label>
-
-              <div className="canvas-toolbar-actions">
-                <button type="button" className="primary" disabled={!playbookId} onClick={() => void createBatch()}>
-                  배치 작업 생성 ({parsed.rows.length}행)
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="batch-live-view">
-          <div className="audit-summary-bar">
-            <strong>{job.name}</strong>
-            <span className="status-pill">{job.status}</span>
-            <span className="muted">성공 {job.succeeded} / 실패 {job.failed} / 전체 {job.total}행</span>
-          </div>
-          <div className="canvas-toolbar-actions">
-            <button type="button" className="primary" disabled={running || stopped || job.status === "completed" || job.needsReview > 0 || job.paused > 0} onClick={() => void runSequential()}>
-              {running ? "순차 실행 중…" : "순차 실행 / 이어서 진행"}
-            </button>
-            <button type="button" disabled={!running} onClick={() => void controlBatch("pause")}>일시정지</button>
-            <button type="button" disabled={running || stopped || job.failed === 0} onClick={() => void controlBatch("retryFailed")}>실패 행 재시도 ({job.failed})</button>
-            <button type="button" disabled={job.failed + job.paused + job.needsReview === 0} onClick={() => void exportFailed()}>실패 행 CSV 내보내기</button>
-            <button type="button" className="stop" disabled={stopped || job.status === "completed"} onClick={() => void controlBatch("cancel")}>중단</button>
-          </div>
-
-          {job.paused > 0 && <p role="status">자동화 탭의 인박스에서 인계를 확인하세요.</p>}
-          {job.needsReview > 0 && <p role="alert">처리 결과를 모르는 행이 {job.needsReview}개 있습니다. 실제 탭에서 먼저 확인하세요.</p>}
-          <div className="canvas-toolbar-actions">
-            <button type="button" disabled={running || !offset} onClick={() => setOffset(Math.max(0,offset - PAGE))}>이전</button>
-            <span>{Math.min(job.total,offset+1)}–{Math.min(job.total,offset+PAGE)} / {job.total}행</span>
-            <button type="button" disabled={running || offset + PAGE >= job.total} onClick={() => setOffset(offset + PAGE)}>다음</button>
-            <button type="button" disabled={running} onClick={() => {setOffset(Math.floor(job.currentRow / PAGE)*PAGE);setReload(n=>n+1);}}>현재 행 보기</button>
-          </div>
-          <div className="rich-table-scroll">
-            <table className="batch-progress-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>상태</th>
-                  {job.columns.slice(0, 6).map(col => <th key={col}>{col}</th>)}
-                  <th>비고 / 감사</th>
-                </tr>
-              </thead>
-              <tbody>
-                {job.rows.map(row => (
-                  <tr key={row.index}>
-                    <td>{row.index + 1}</td>
-                    <td>{STATUS_LABEL[row.status] ?? row.status}</td>
-                    {job.columns.slice(0, 6).map(col => <td key={col}>{row.values[col] ?? ""}</td>)}
-                    <td>
-                      {row.error && <span className="history-error">{row.error} </span>}
-                      {row.status === "needs_review" && !stopped && <>
-                        <button type="button" disabled={running} onClick={() => void controlBatch("reviewSkip", row.index)}>처리 확인 · 건너뛰기</button>
-                        <button type="button" disabled={running} onClick={() => void controlBatch("reviewRetry", row.index)}>미실행 확인 · 대기열 복귀</button>
-                      </>}
-                      {row.auditId && (
-                        <button type="button" className="quiet" onClick={() => openAutomationCanvas("audit", row.auditId)}>
-                          감사 보기
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </section>
-  );
+  return <section className="hub table-page" aria-label="표로 실행">
+    {!!batches?.length && <div className="page-bar">
+      <label>작업 <select value={id} disabled={running} onChange={event => show(event.target.value)}>
+        <option value="">새 작업</option>
+        {batches.map(batch => <option key={batch.id} value={batch.id}>{batch.name} · {batchFacts(batch).state} · {count(batch.total)}행</option>)}
+      </select></label>
+      {id && <button type="button" disabled={running} onClick={() => show("")}>새로 만들기</button>}
+    </div>}
+    {problem && <Notice message={{ ...problem, actions: [{ label: "다시 시도", run: () => void load() }] }} />}
+    {id ? <Job key={id} id={id} running={running} setRunning={setRunning} /> : playbooks && <NewJob playbooks={playbooks} first={playbookId} created={show} />}
+  </section>;
 }
+
+/** The column each input takes its value from: one of the same name, unless the user picks another. */
+function columnsFor(playbook: Playbook | undefined, table: TabularData | undefined): Record<string, string> {
+  const columns = table?.columns ?? [], found: Record<string, string> = Object.create(null);
+  for (const { name, label } of playbook?.variables ?? []) {
+    const names = [name, label].filter(Boolean), exact = names.find(own => columns.includes(own));
+    // Two columns that differ only in upper and lower case are no answer.
+    const alike = columns.filter(column => names.some(own => own.toLowerCase() === column.toLowerCase()));
+    if (exact) found[name] = exact; else if (alike.length === 1) found[name] = alike[0]!;
+  }
+  return found;
+}
+
+function NewJob({ playbooks, first, created }: { playbooks: Playbook[]; first: string; created: (id: string) => void }) {
+  // Without steps there is nothing to run by itself.
+  const usable = playbooks.filter(playbook => playbook.steps.length);
+  // One that is saved meanwhile changes the list, not the choice.
+  const [chosen, setChosen] = useState(() => (usable.find(({ id }) => id === first) ?? usable[0])?.id ?? ""), playbook = usable.find(({ id }) => id === chosen);
+  const [source, setSource] = useState<File | string>(), [path, setPath] = useState(""), [table, setTable] = useState<TabularData>();
+  const [picked, setPicked] = useState<Record<string, string>>({}), [allow, setAllow] = useState(false), [name, setName] = useState("");
+  const [reading, setReading] = useState(false), [problem, setProblem] = useState<Message>(), latest = useRef(0);
+  const columns = useMemo(() => ({ ...columnsFor(playbook, table), ...picked }), [playbook, table, picked]);
+  /** Leave to write was given for the table, the columns and the steps the user saw. */
+  const forget = () => { setPicked({}); setAllow(false); };
+  useEffect(() => setAllow(false), [playbook?.id, playbook?.updatedAt]);
+  const read = async (from: File | string, sheet?: string) => {
+    const mine = ++latest.current;
+    setSource(from); setTable(undefined); forget(); setProblem(undefined); setReading(true);
+    try {
+      const data = await readTable(from, sheet);
+      if (mine === latest.current) setTable(data);
+    } catch (error) { if (mine === latest.current) setProblem(trouble(error)); }
+    finally { if (mine === latest.current) setReading(false); }
+  };
+  if (!usable.length) return <p className="hub-empty">먼저 플레이북이 있어야 합니다. 사이드 패널의 자동화에서 녹화하거나 직접 만드세요.</p>;
+  const label = typeof source === "string" ? source.split(/[\\/]/).pop()! : source?.name ?? "", rows = table?.rows.length ?? 0;
+  const create = async () => {
+    if (!playbook) throw Error("실행할 플레이북을 고르세요.");
+    if (!table) throw Error("표 파일을 고르세요.");
+    if (!rows) throw Error("표에 실행할 행이 없습니다. 첫 행은 열 이름으로 씁니다.");
+    const missing = playbook.variables.find(v => v.required && !v.sensitive && !v.defaultValue?.trim() && !columns[v.name]);
+    if (missing) throw Error(`‘${missing.label || missing.name}’에 넣을 열을 고르세요.`);
+    const { batch } = await callAutomationBridge<{ batch: BatchSummary }>("batch.create", {
+      summary: true, name: name.trim() || label.replace(/\.[^.]+$/, "") || playbook.name, playbookId: playbook.id, data: table, columnMap: columns, allowUnattendedWrite: allow,
+    });
+    created(batch.id);
+  };
+  return <>
+    <h2>새 작업</h2>
+    <p className="hub-lead">표의 행마다 플레이북을 한 번씩 실행합니다. 한 탭에서 한 행씩 차례로 하고, 멈춰도 이어서 할 수 있습니다.</p>
+    <Form label={table ? `${count(rows)}행으로 작업 만들기` : "작업 만들기"} save={create}>
+      <Choose label="실행할 플레이북" value={playbook?.id ?? ""} options={[...(playbook ? [] : [["", "고르세요"] as const]), ...usable.map(({ id, name }) => [id, name] as const)]} change={id => { setChosen(id); forget(); }} />
+      <div>
+        <label className="file-drop"><span>표 파일</span>
+          <input type="file" accept={ACCEPT} onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void read(file); }} />
+          <b>{label || "파일을 여기에 놓거나 눌러서 고르세요"}</b>
+          <small role="status">{reading ? "읽는 중…" : table ? `${count(rows)}행 · ${table.columns.length}열` : "CSV, 엑셀, JSON · 5,000행, 10MB까지"}</small>
+        </label>
+        <details><summary>파일 경로로 읽기</summary><div className="page-bar">
+          <input aria-label="파일 경로" value={path} placeholder="예: C:\업무\거래처.xlsx" onChange={event => setPath(event.target.value)}
+            onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); if (cleanPath(path)) void read(cleanPath(path)); } }} />
+          <button type="button" disabled={!cleanPath(path) || reading} onClick={() => void read(cleanPath(path))}>읽기</button>
+        </div><small>네트워크 폴더(\\서버\폴더)에 있는 파일도 읽습니다.</small></details>
+        {problem && <Notice message={problem} />}
+      </div>
+      {table && <>
+        {(table.sheets?.length ?? 0) > 1 && <Choose label="시트" value={table.sheet ?? ""} options={table.sheets!.map(sheet => [sheet, sheet])} change={sheet => void read(source!, sheet)} />}
+        {rows > 0 && <Preview columns={table.columns} rows={table.rows.slice(0, 3)} />}
+        {playbook && (playbook.variables.length ? <fieldset><legend>플레이북 입력값에 넣을 열</legend>{playbook.variables.map(v => <Choose key={v.name} label={v.label || v.name} value={columns[v.name] ?? ""}
+          options={[["", v.defaultValue ? `기본값 (${v.defaultValue})` : "넣지 않음"], ...table.columns.map(column => [column, column] as const)]} change={column => { setPicked(old => ({ ...old, [v.name]: column })); setAllow(false); }} />)}</fieldset>
+          : <p className="muted">입력값이 없는 플레이북이라 행마다 똑같이 실행합니다.</p>)}
+        <Check label="확인 없이 제출·저장까지 실행" hint="끄면 제출·저장 단계에서 멈추고 확인을 기다립니다." on={allow} change={setAllow} />
+        <Field label="작업 이름"><input value={name} placeholder={label.replace(/\.[^.]+$/, "")} onChange={event => setName(event.target.value)} /></Field>
+      </>}
+    </Form>
+  </>;
+}
+
+/** The user's own columns, and how many more there are. */
+function Heads({ columns }: { columns: string[] }) {
+  const more = columns.length - COLUMNS;
+  return <>{columns.slice(0, COLUMNS).map(column => <th key={column} title={column}>{column}</th>)}{more > 0 && <th>외 {more}열</th>}</>;
+}
+const Cells = ({ columns, values }: { columns: string[]; values: Record<string, string> }) => <>
+  {columns.slice(0, COLUMNS).map(column => <td key={column} title={values[column]}>{values[column]}</td>)}{columns.length > COLUMNS && <td />}
+</>;
+
+/** What the file holds, before anything is made of it. */
+const Preview = ({ columns, rows }: TabularData) => <div className="rich-table-scroll"><table className="batch-progress-table">
+  <thead><tr><Heads columns={columns} /></tr></thead>
+  <tbody>{rows.map((row, i) => <tr key={i}><Cells columns={columns} values={row} /></tr>)}</tbody>
+</table></div>;
+
+type Row = Omit<BatchRow, "values">;
+const ROW_STATES: Partial<Record<Row["status"], string>> = { succeeded: "ok", needs_review: "execution_unknown" };
+const pageOf = (index: number) => Math.floor(index / PAGE) * PAGE;
+
+/** A job on its way. This page asks for one row after the other, so closing it pauses the job. */
+function Job({ id, running, setRunning }: { id: string; running: boolean; setRunning: (on: boolean) => void }) {
+  const [job, setJob] = useState<BatchPage | null>(), [offset, setOffset] = useState(0), [only, setOnly] = useState(false), [version, setVersion] = useState(0);
+  const [message, setMessage] = useState<Message>(), [handoffs, setHandoffs] = useState<HandoffPause[]>([]), [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  /** `turn`: the run that may still change this page. `last`: the row it finished last. `follow`: the table shows the row that is running.
+   * `held`: a row waits for the user, and the rest is to follow once it is done. */
+  const turn = useRef(0), last = useRef<Row>(undefined), follow = useRef(false), met = useRef(false), reading = useRef(0), going = useRef(false), held = useRef(false);
+  const goOn = useRef((_: BatchSummary) => {}), filtered = useRef(false);
+  filtered.current = only;
+
+  const load = useCallback(async () => {
+    const mine = ++reading.current;
+    const { batch } = await callAutomationBridge<{ batch: BatchPage | null }>("batch.get", { id, offset, limit: PAGE, ...(only && { only: "trouble" }) });
+    if (mine !== reading.current) return;
+    // A row may have finished while this page was on its way.
+    setJob(old => old && batch && old.revision > batch.revision ? { ...old, rows: batch.rows.map(row => row.index === last.current?.index ? { ...last.current, values: row.values } : row) } : batch);
+    if (batch && !met.current && batch.status !== "completed") setOffset(pageOf(batch.currentRow));
+    met.current = true;
+    if (batch) goOn.current(batch);
+  }, [id, offset, only]);
+  useEffect(() => { void load().catch(error => setMessage(trouble(error))); }, [load, version]);
+  useEffect(() => onAutomationChange(what => { if (!going.current && ["", "batch", "handoff"].includes(what)) setVersion(n => n + 1); }), []);
+
+  const waits = !!job?.paused;
+  useEffect(() => {
+    if (!waits) { setHandoffs([]); return; }
+    let live = true;
+    void callAutomationBridge<{ handoffs?: HandoffPause[] }>("handoff.list").then(({ handoffs = [] }) => { if (live) setHandoffs(handoffs); }, () => {});
+    return () => { live = false; };
+  }, [waits, version]);
+
+  const control = async (action: string, rowIndex?: number) => {
+    const { batch } = await callAutomationBridge<{ batch: BatchSummary }>("batch.control", { id, action, rowIndex, summary: true });
+    return batch;
+  };
+  const halt = () => { turn.current++; going.current = held.current = false; setRunning(false); };
+  /** Does what a button says and reads the job again; what the Bridge has against it is shown. */
+  const act = async (action: () => Promise<unknown>, ...ids: string[]) => {
+    setMessage(undefined); setBusy(new Set(ids));
+    try { await action(); } catch (error) { setMessage(trouble(error)); }
+    finally { setBusy(new Set()); setVersion(n => n + 1); }
+  };
+  const run = async (first = "resume") => {
+    if (going.current) return;
+    const mine = ++turn.current;
+    let waiting = false;
+    going.current = follow.current = true;
+    setRunning(true); setOnly(false); setMessage(undefined);
+    try {
+      if (first !== "resume") await control(first);
+      await control("resume");
+      while (mine === turn.current) {
+        const { batch, row, done, busy: taken } = await callAutomationBridge<{ batch: BatchSummary; row?: Row; done?: boolean; busy?: boolean }>("batch.runNext", { id, delta: true });
+        if (mine !== turn.current) return;
+        last.current = row;
+        setJob(old => !old || batch.revision < old.revision ? old : { ...old, ...batch, rows: row ? old.rows.map(own => own.index === row.index ? { ...row, values: own.values } : own) : old.rows });
+        const on = !done && batch.status === "running";
+        // It may belong among the rows that are listed as wrong.
+        if (row && row.status !== "succeeded") setVersion(n => n + 1);
+        if (row && (follow.current || (!on && !filtered.current))) setOffset(pageOf(on ? Math.min(row.index + 1, batch.total - 1) : row.index));
+        setMessage(old => taken ? WAITS : old === WAITS ? undefined : old);
+        if (done) setMessage({ text: batch.failed ? `끝까지 했습니다. ${count(batch.failed)}행은 실패했습니다.` : "모든 행을 마쳤습니다.", bad: !!batch.failed });
+        waiting = batch.paused > 0;
+        if (!on) break;
+      }
+    } catch (error) { if (mine === turn.current) setMessage(trouble(error)); }
+    if (mine === turn.current) { halt(); held.current = waiting; setVersion(n => n + 1); }
+  };
+  // Whoever settles the row, here or in the side panel, the job goes on where it was started.
+  goOn.current = ({ status, paused, needsReview }) => {
+    if (!held.current || paused) return;
+    held.current = false;
+    if (!needsReview && !["completed", "cancelled"].includes(status)) void run();
+  };
+  useEffect(() => {
+    const leave = () => { if (going.current) { halt(); void control("pause").catch(() => {}); } };
+    addEventListener("pagehide", leave);
+    return () => {
+      removeEventListener("pagehide", leave); leave();
+      // A row may still be on its way: nothing follows it where nobody sees it.
+      goOn.current = () => {};
+    };
+  }, [id]);
+
+  const hub: Waiting = {
+    lists: { handoffs }, busy, act,
+    say: said => setMessage(said && { text: said.text, detail: said.detail, bad: said.bad }),
+    tell: ({ status, summary = "" }) => {
+      held.current = true;
+      if (outcome(status).tone === "bad" && status !== "paused_handoff") setMessage({ ...explain(summary), bad: true });
+    },
+    reload: load,
+    showTab: tabId => void focusTab(tabId).then(shown => { if (!shown) setMessage({ text: "탭이 닫혀 있습니다.", bad: true }); }),
+  };
+
+  if (job === null) return <p className="hub-empty" role="status">삭제된 작업입니다.</p>;
+  if (!job) return message ? <Notice message={message} /> : <p className="hub-empty" role="status">불러오는 중…</p>;
+  const { status, failed, needsReview, paused, total, succeeded, columns } = job, ended = status === "cancelled", { state, tone, facts } = batchFacts(job);
+  const wrong = failed + needsReview + paused, listed = only ? wrong : total;
+  const turnTo = (next: number) => { follow.current = false; setOffset(next); };
+  return <>
+    <h2>{job.name}</h2>
+    <p className="muted"><Facts of={[<span className={tone && `hub-${tone}`}>{running ? "실행 중" : state}</span>, ...facts]} /></p>
+    <progress aria-label="진행" max={total} value={status === "completed" ? total : succeeded + failed} />
+    {message && <Notice message={message} onClose={() => setMessage(undefined)} />}
+    <Attention hub={hub} batchId={id} />
+    {waits && !handoffs.some(pause => pause.batchId === id && !pause.resolved) && <Notice message={{ text: "확인할 일이 있어 멈췄습니다.", detail: "사이드 패널의 자동화에서 확인하면 이어서 할 수 있습니다." }} />}
+    {needsReview > 0 && !ended && <Notice message={{ text: `결과를 확인할 행이 ${count(needsReview)}개 있습니다.`, detail: "작업 탭에서 처리됐는지 확인한 뒤, 행마다 어떻게 할지 고르세요." }} />}
+    <div className="hub-actions page-actions">
+      {running ? <button type="button" onClick={() => { halt(); void act(() => control("pause")); }}>잠시 멈춤</button>
+        : !ended && status !== "completed" && !blocked(job) && <button type="button" className="primary" onClick={() => void run()}>{succeeded + failed ? "이어서 실행" : "시작"}</button>}
+      {!running && !ended && failed > 0 && !blocked(job) && <button type="button" onClick={() => void run("retryFailed")}>실패한 {count(failed)}행 다시 실행</button>}
+      {wrong > 0 && <button type="button" onClick={() => void act(async () => {
+        const { csv, filename } = await callAutomationBridge<{ csv: string; filename: string }>("batch.exportFailedCsv", { id });
+        download(filename, csv, "text/csv;charset=utf-8");
+      })}>문제 있는 행 저장 (CSV)</button>}
+      {!ended && status !== "completed" && <SessionMenu label="작업 메뉴" actions={[{ label: "그만두기", confirm: "남은 행을 실행하지 않고 끝낼까요? 그만둔 작업은 이어서 할 수 없습니다.", run: () => { halt(); void act(() => control("cancel")); } }]} />}
+      {running && <small>이 탭을 닫으면 멈춥니다. 다시 열어 이어서 할 수 있습니다.</small>}
+    </div>
+    {(wrong > 0 || only || total > PAGE) && <div className="page-bar">
+      {(wrong > 0 || only) && <button type="button" aria-pressed={only} onClick={() => { setOnly(!only); turnTo(0); }}>{only ? "모든 행 보기" : `문제 있는 행만 보기 (${count(wrong)})`}</button>}
+      {listed > PAGE && <span className="pager"><button type="button" disabled={!offset} onClick={() => turnTo(offset - PAGE)}>이전</button>{count(offset + 1)}–{count(Math.min(listed, offset + PAGE))} / {count(listed)}행<button type="button" disabled={offset + PAGE >= listed} onClick={() => turnTo(offset + PAGE)}>다음</button></span>}
+    </div>}
+    <div className="rich-table-scroll"><table className="batch-progress-table">
+      <thead><tr><th>행</th><th>상태</th><Heads columns={columns} /></tr></thead>
+      <tbody>{job.rows.map(row => {
+        const { text, tone } = outcome(ROW_STATES[row.status] ?? row.status);
+        return <tr key={row.index}><td>{row.index + 1}</td><td className="row-state">
+          <span className={tone && `hub-${tone}`}>{text}</span>
+          {row.error && <p>{runText(row.error)}</p>}
+          {row.status === "needs_review" && !ended && !running && <><button type="button" onClick={() => void act(() => control("reviewSkip", row.index))}>처리됐음</button><button type="button" onClick={() => void act(() => control("reviewRetry", row.index))}>다시 실행</button></>}
+          {row.auditId && <button type="button" className="quiet" onClick={() => openAutomationCanvas("audit", row.auditId)}>기록 보기</button>}
+        </td><Cells columns={columns} values={row.values} /></tr>;
+      })}</tbody>
+    </table></div>
+  </>;
+}
+
+/** Rows whose outcome the user has to settle before the next one may run. */
+const blocked = (job: BatchSummary) => job.needsReview + job.paused > 0;

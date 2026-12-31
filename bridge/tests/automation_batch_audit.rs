@@ -15,6 +15,48 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn a_listed_run_leads_back_to_its_playbook_and_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let run = |id: &str, batch: Option<&str>| {
+        mgr.save_audit_run(AuditRun {
+            id: id.into(),
+            source: "batch".into(),
+            title: "거래처 검색".into(),
+            playbook_id: Some("search".into()),
+            batch_id: batch.map(str::to_string),
+            status: "failed".into(),
+            started_at: 1,
+            finished_at: 4_000_000_000_000,
+            summary: "버튼을 찾지 못했습니다. ".repeat(200),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    run("aud-1", Some("table"));
+    run("aud-2", None);
+    let listed = serde_json::to_value(mgr.audit_summaries().unwrap()).unwrap();
+    let of = |id: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of("aud-1")["playbookId"], "search");
+    assert_eq!(of("aud-1")["batchId"], "table");
+    assert!(of("aud-2").get("batchId").is_none());
+    let text = of("aud-1")["summary"].as_str().unwrap().to_owned();
+    assert!(
+        text.starts_with("버튼을 찾지") && text.len() <= 400,
+        "{}",
+        text.len()
+    );
+}
+
+#[test]
 fn audit_redacts_secrets_and_enforces_count_age_and_byte_retention() {
     let redacted = redact_params(&json!({
         "find": "비밀번호",
@@ -111,21 +153,18 @@ fn replay_planner_pauses_before_unapproved_write_when_unattended() {
     };
 
     // Missing required variable fails before any browser command.
-    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0, true, false).is_err());
+    assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0).is_err());
 
     let mut vars = BTreeMap::new();
     vars.insert("메모".into(), "테스트".into());
 
-    // Unattended run prepares fill step and pauses right before payment click.
-    let planned = plan_replay_segment(&pb, &vars, 0, true, false).unwrap();
-    assert_eq!(planned.batch_steps.len(), 1);
-    assert_eq!(planned.blocked_at.as_ref().unwrap().0, 1);
-    assert_eq!(planned.blocked_at.as_ref().unwrap().1, "payment");
+    // Every step is prepared. Where the run waits for the user is decided at each control.
+    let planned = plan_replay_segment(&pb, &vars, 0).unwrap();
+    assert_eq!(planned.batch_steps.len(), 2);
 
-    // Resuming with allow_write_once executes the paused step cleanly.
-    let resumed = plan_replay_segment(&pb, &vars, 1, true, true).unwrap();
+    // A resumed run needs only what the remaining steps use.
+    let resumed = plan_replay_segment(&pb, &BTreeMap::new(), 1).unwrap();
     assert_eq!(resumed.batch_steps.len(), 1);
-    assert!(resumed.blocked_at.is_none());
 }
 
 #[test]
@@ -213,6 +252,7 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             detail: "인증번호 입력 후 재개".into(),
             operation_id: Some("op-1".into()),
             tab_id: Some(7),
+            tabs: vec![],
             url: Some("https://erp.example/verify".into()),
             playbook_id: None,
             batch_id: None,
@@ -227,6 +267,9 @@ fn csv_json_failed_export_workdir_containment_and_file_handoffs() {
             target_id: None,
             manual: false,
             close_tab_on_done: false,
+            allow_unattended_write: false,
+            owner: None,
+            extracted: vec![],
             resuming: false,
             created_at: 1000,
             resolved: false,
@@ -403,6 +446,105 @@ fn tsv_duplicate_headers_unclosed_quotes_and_path_hardening() {
     let secret_cfg = home.path().join("config.json");
     std::fs::write(&secret_cfg, b"{}").unwrap();
     assert!(assert_not_sensitive_location(&secret_cfg, home.path()).is_err());
+}
+
+/// A table is only read, so it opens wherever the user can open it themselves: a network folder or a
+/// folder reached through a link. What the Bridge keeps secret stays closed on every way there.
+#[test]
+fn a_table_opens_from_network_folders_and_through_links() {
+    use agent_browser_bridge::automation::batch::read_tabular_file;
+    use std::path::{Path, PathBuf};
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.json"), b"[{\"a\":\"1\"}]").unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let table = work.path().join("비용.csv");
+    std::fs::write(&table, "부서,금액\n플랫폼팀,45000\n").unwrap();
+    let read = |path: &Path| read_tabular_file(path, None, home.path());
+    let opened = |path: &Path| read(path).unwrap().rows[0]["금액"].clone();
+
+    assert_eq!(opened(&table), "45000");
+    // The same file by its network name: \\localhost\C$ where Windows shares it, // anywhere else.
+    let network = |path: &Path| {
+        let full = path.to_string_lossy().into_owned();
+        PathBuf::from(if cfg!(windows) {
+            format!("\\\\localhost\\{}", full.replacen(':', "$", 1))
+        } else {
+            format!("/{full}")
+        })
+    };
+    let shared = network(&table);
+    if std::fs::metadata(&shared).is_ok() {
+        assert_eq!(opened(&shared), "45000");
+        assert!(read(&network(&home.path().join("config.json"))).is_err());
+    }
+    // A share shows the same folder under a path that says nothing about it. What is in it does.
+    let share = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        home.path().join("config.json"),
+        share.path().join("config.json"),
+    )
+    .unwrap();
+    std::fs::create_dir(share.path().join("data")).unwrap();
+    std::fs::copy(&table, share.path().join("data/비용.csv")).unwrap();
+    assert!(read(&share.path().join("data/비용.csv")).is_err());
+    std::fs::write(share.path().join("config.json"), "{}").unwrap();
+    assert_eq!(opened(&share.path().join("data/비용.csv")), "45000");
+    #[cfg(unix)]
+    {
+        let link = work.path().join("link");
+        std::os::unix::fs::symlink(work.path(), &link).unwrap();
+        assert_eq!(opened(&link.join("비용.csv")), "45000");
+        std::os::unix::fs::symlink(home.path(), work.path().join("inside")).unwrap();
+        assert!(read(&work.path().join("inside/config.json")).is_err());
+    }
+    for refused in [
+        home.path().join("config.json"),
+        PathBuf::from(format!("{}:hidden", table.display())),
+        PathBuf::from("\\\\.\\PhysicalDrive0"),
+        work.path().join("NUL.csv"),
+        work.path().join("missing.csv"),
+        work.path().to_path_buf(),
+    ] {
+        assert!(read(&refused).is_err(), "{}", refused.display());
+    }
+}
+
+/// Excel in Korean Windows saves "CSV" in the Windows code page and "유니코드 텍스트" in UTF-16.
+#[test]
+fn a_table_opens_in_the_encoding_excel_saved_it_in() {
+    use agent_browser_bridge::automation::batch::read_tabular_file;
+
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let read = |name: &str, bytes: &[u8]| {
+        let path = work.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        read_tabular_file(&path, None, home.path())
+    };
+    let team = |name: &str, bytes: &[u8]| read(name, bytes).unwrap().rows[0]["부서"].clone();
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+
+    assert_eq!(
+        team("plain.csv", "부서,금액\n기획팀,45000\n".as_bytes()),
+        "기획팀"
+    );
+    assert_eq!(
+        team("bom.csv", "\u{feff}부서,금액\n기획팀,45000\n".as_bytes()),
+        "기획팀"
+    );
+    assert_eq!(
+        team(
+            "windows.csv",
+            b"\xba\xce\xbc\xad,\xb1\xdd\xbe\xd7\r\n\x94\xee\xb1\xe2\xc8\xb9\xc6\xc0,45000\r\n"
+        ),
+        "뷁기획팀"
+    );
+    assert_eq!(
+        team("unicode.tsv", &utf16("\u{feff}부서\t금액\n기획팀\t45000\n")),
+        "기획팀"
+    );
+    assert!(read("broken.csv", b"a,b\n\xff\xff\xff,1\n").is_err());
 }
 
 #[test]

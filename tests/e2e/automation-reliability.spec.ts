@@ -193,6 +193,37 @@ test("A122 scheduled v2 prompts use compatible IDs, honor directory and report d
   }finally{await api.close();}
 });
 
+test("a job that keeps its conversation gets another one when that is gone or belongs to another environment", async () => {
+  const work = await startOpenCodeV2Fixture(), home = await startOpenCodeV2Fixture();
+  try {
+    const use = (id: string, api: typeof work) => admin("profile.save", { profile: { id, name: id, kind: "external", baseUrl: api.origin, username: api.username, password: api.password, directory: api.directory }, makeDefault: true });
+    const id = "morning", run = () => admin("schedule.runNow", { id }), has = (api: typeof work, session: string) => api.state.sessions.some((s: any) => s.id === session);
+    await use("work", work);
+    await admin("schedule.save", { schedule: { id, name: id, prompt: "fixture", trigger: { type: "every", minutes: 20 }, sessionIsolation: "dedicated" } });
+    const first = await run();
+    expect(first).toMatchObject({ dispatched: true, profileId: "work" });
+    expect((await run()).sessionId).toBe(first.sessionId);
+
+    // The user has deleted that conversation.
+    work.state.sessions = work.state.sessions.filter((s: any) => s.id !== first.sessionId);
+    const second = await run();
+    expect(second.dispatched).toBe(true);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(has(work, second.sessionId)).toBe(true);
+
+    // The job goes to the default environment, and that is another one now.
+    await use("home", home);
+    const third = await run();
+    expect(third).toMatchObject({ dispatched: true, profileId: "home" });
+    expect(has(home, third.sessionId)).toBe(true);
+    const kept = { dedicatedSessionId: third.sessionId, dedicatedProfileId: "home", lastStatus: "dispatched" };
+    expect((await admin("schedule.list")).schedules.find((job: any) => job.id === id)).toMatchObject(kept);
+    // The record leads to the conversation in its own environment.
+    expect((await admin("inbox.list")).items[0]).toMatchObject({ kind: "schedule", sessionId: third.sessionId, profileId: "home" });
+    await admin("schedule.delete", { id });
+  } finally { await work.close(); await home.close(); }
+});
+
 test("A122 recorded role and row context identify only the matching button",async()=>{
   const p=await world.open("quality.html");
   const tabId=await world.tabId(p);
@@ -208,10 +239,37 @@ test("A122 recorded role and row context identify only the matching button",asyn
   await p.close();
 });
 
+test("a step waits for what the page shows a moment later, unless it may be skipped", async () => {
+  const p = await world.open("quality.html"), tabId = await world.tabId(p);
+  await p.evaluate(() => {
+    document.body.innerHTML = "<button id=more>더 보기</button><p id=out></p>";
+    const later = (html: string) => setTimeout(() => document.body.insertAdjacentHTML("beforeend", html), 1500);
+    document.querySelector<HTMLElement>("#more")!.onclick = () => later("<label>메모<input id=memo></label>");
+    document.body.addEventListener("change", () => later("<button onclick='out.textContent = memo.value'>붙이기</button>"));
+  });
+  await save("late", [{ tool: "click", find: "더 보기" }, { tool: "fill", find: "메모", text: "확인" }, { tool: "click", find: "붙이기", role: "button" }]);
+  const run = await admin("playbook.run", { playbookId: "late", tabId });
+  expect(run.status, JSON.stringify(run)).toBe("ok");
+  await expect(p.locator("#out")).toHaveText("확인");
+
+  // Recorded when a list inside its label was still named with its choices.
+  await p.evaluate(() => { document.body.insertAdjacentHTML("beforeend", "<label>연도 <select id=year><option>2025</option><option>2026</option></select></label>"); });
+  await save("list", [{ tool: "select", find: "연도 20252026", role: "combobox", option: "2026" }]);
+  expect((await admin("playbook.run", { playbookId: "list", tabId })).status).toBe("ok");
+  await expect(p.locator("#year")).toHaveValue("2026");
+
+  const started = Date.now();
+  await save("gone", [{ tool: "click", find: "공지 닫기", optional: true }, { tool: "click", find: "더 보기" }]);
+  expect((await admin("playbook.run", { playbookId: "gone", tabId })).status).toBe("ok");
+  expect(Date.now() - started).toBeLessThan(4000);
+  await p.close();
+});
+
 test("A122 inbox counts and audit metadata omit action payloads and reflect replacements", async () => {
   const brief = await admin("inbox.list", { summary: true });
   expect(brief.items).toBeUndefined();
-  expect(brief.unread).toBe((await admin("inbox.list")).items.filter((x: any) => !x.read).length);
+  // A waiting run counts once, as the pause itself.
+  expect(brief.unread).toBe((await admin("inbox.list")).items.filter((x: any) => !x.read && !x.handoffId).length);
   expect(brief.pending).toBe((await admin("handoff.list")).handoffs.filter((x: any) => !x.resolved).length);
   const run = { id: "audit-compact", source: "qa", title: "Audit", status: "ok", startedAt: 0, finishedAt: 0 };
   const step = { index: 0, atMs: Date.now(), kind: "write", tool: "fill", paramsRedacted: { text: "fixture" }, thumbnailDataUrl: "data:image/png;base64," + "A".repeat(160000) };
@@ -220,7 +278,14 @@ test("A122 inbox counts and audit metadata omit action payloads and reflect repl
   expect(await read()).toMatchObject({ title: run.title, stepCount: 1 });
   expect((await read()).steps).toBeUndefined();
   expect((await admin("audit.get", { id: run.id })).run.steps[0].thumbnailDataUrl).toBe(step.thumbnailDataUrl);
+  // The lists have no refresh button: every saved run says so by itself.
+  const told = world.adminPage.evaluate(id => new Promise(resolve => {
+    const runtime = (globalThis as any).chrome.runtime;
+    const listen = (msg: any) => { if (msg?.data?.kind === "audit.saved" && msg.data.id === id) { runtime.onMessage.removeListener(listen); resolve(msg.data.status); } };
+    runtime.onMessage.addListener(listen);
+  }), run.id);
   await admin("audit.record", { run: { ...run, title: "Revised", steps: [step, step] } });
+  expect(await told).toBe("ok");
   expect(await read()).toMatchObject({ title: "Revised", stepCount: 2 });
   await world.restartBridge();
   expect(await read()).toMatchObject({ title: "Revised", stepCount: 2 });
@@ -237,7 +302,7 @@ test("A122 failed audit writes surface a warning without repeating the browser a
     await writeFile(dir, "unwritable fixture");
     const result = await admin("playbook.run", { playbookId: "audit-warning", tabId });
     expect(result.status).toBe("ok");
-    expect(result.summary).toContain("감사 기록 실패");
+    expect(result.summary).toContain("실행 기록을 남기지 못했습니다");
     expect(result.auditId).toBeFalsy();
     expect(await page.evaluate(() => (window as any).quality.counts.change)).toBe(1);
   } finally {

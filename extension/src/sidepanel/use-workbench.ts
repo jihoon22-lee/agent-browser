@@ -15,6 +15,8 @@ const STREAM_LOST = "OpenCode 서버와 연결이 끊겼습니다. 서버 상태
 // Measured on v2: the first GET /api/vcs after a location boots is empty and the branch is there about 3 s later.
 const VCS_RETRY_MS = 3_000;
 const SERVER_STOPPED = "설정에서 이 실행 환경의 서버를 중지했습니다. 다시 사용하려면 [다시 시도]를 누르세요.";
+/** The conversation is not in this environment, or not any more. */
+export const sessionGone = (value: unknown) => value instanceof SessionNotFound || (value instanceof OpenCodeApiError && value.status === 404);
 
 export function useWorkbench() {
   const [state, dispatch] = useReducer(workbenchReducer, initialWorkbench);
@@ -431,7 +433,7 @@ export function useWorkbench() {
       let api = makeClient();
       if (restored && !workdir) {
         const session = await api.getSession(restored).catch(value => {
-          if (!(value instanceof SessionNotFound) && (!(value instanceof OpenCodeApiError) || value.status !== 404)) throw value;
+          if (!sessionGone(value)) throw value;
           return undefined;
         });
         if (revision !== epoch.current) return;

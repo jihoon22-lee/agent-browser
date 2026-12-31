@@ -76,7 +76,7 @@ describe("P4 version mismatch banner and browser brand detection", () => {
         result: { authVersion: 1, serverName: "agent-browser", serverNonce, serverProof },
       }),
     });
-    await new Promise(r => setTimeout(r, 20));
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
     const prove = JSON.parse(sent[1]!);
     expect(prove.method).toBe("auth.prove");
 
@@ -89,10 +89,9 @@ describe("P4 version mismatch banner and browser brand detection", () => {
         result: { authVersion: 1, serverVersion: "0.13.0", bridgeVersion: "0.13.0" },
       }),
     });
-    await new Promise(r => setTimeout(r, 10));
+    await vi.waitFor(() => expect(statuses.at(-1)!.state).toBe("connected"));
 
     const last = statuses.at(-1)!;
-    expect(last.state).toBe("connected");
     expect(last.bridgeVersion).toBe("0.13.0");
     expect(last.extensionVersion).toBe("0.14.0");
     expect(last.versionMismatch).toBe(true);

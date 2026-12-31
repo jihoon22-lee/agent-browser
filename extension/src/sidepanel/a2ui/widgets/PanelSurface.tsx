@@ -3,7 +3,7 @@ import type { WidgetTone } from "./Charts";
 
 /**
  * Lightweight `origin: "panel"` surface wrapper and shared visual primitives used by
- * panel-trusted surfaces (tool results, ActivityPanel, UsagePanel, RecoveryCard, PageDiffPanel)
+ * panel-trusted surfaces (tool results, ActivityPanel, UsagePanel, PageDiffPanel)
  * without eagerly loading `@a2ui/web_core`.
  */
 export function PanelSurface({
@@ -55,23 +55,6 @@ export function StatCardView({
       </div>
       {caption && <small className="a2ui-stat-caption">{caption}</small>}
     </div>
-  );
-}
-
-export function KeyValueView({
-  items,
-}: {
-  items: Array<{ label: string; value: string; mono?: boolean }>;
-}) {
-  return (
-    <dl className="a2ui-kv">
-      {items.map((item, idx) => (
-        <div className="a2ui-kv-row" key={idx}>
-          <dt>{item.label}</dt>
-          <dd className={item.mono ? "mono" : undefined}>{item.value}</dd>
-        </div>
-      ))}
-    </dl>
   );
 }
 

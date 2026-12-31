@@ -123,9 +123,9 @@ describe("Local page snapshot diff engine and storage lifecycle", () => {
       };
     });
     vi.stubGlobal("chrome", { runtime: { sendMessage }, storage });
-    const onAnalyze = vi.fn();
+    const onAnalyze = vi.fn(), onWatch = vi.fn();
 
-    await act(async () => root.render(createElement(PageDiffPanel, { onAnalyzeDiff: onAnalyze })));
+    await act(async () => root.render(createElement(PageDiffPanel, { onAnalyzeDiff: onAnalyze, onWatch })));
     const summary = host.querySelector("summary")!;
     await act(async () => {
       const details = host.querySelector<HTMLDetailsElement>("details")!;
@@ -134,7 +134,7 @@ describe("Local page snapshot diff engine and storage lifecycle", () => {
     });
     expect(summary.textContent).toContain("페이지 전·후 비교");
 
-    const captureBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("기준점 저장"))!;
+    const captureBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "지금 화면 기억하기")!;
     await act(async () => captureBtn.click());
     expect(host.textContent).toContain("상태 페이지");
 
@@ -145,5 +145,9 @@ describe("Local page snapshot diff engine and storage lifecycle", () => {
     const askBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("에이전트에게 분석"))!;
     await act(async () => askBtn.click());
     expect(onAnalyze).toHaveBeenCalledWith(expect.stringContaining("서비스: 점검"));
+
+    const watchBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "바뀌면 알림 받기")!;
+    await act(async () => watchBtn.click());
+    expect(onWatch).toHaveBeenCalledWith({ url: "https://example.test/status", title: "상태 페이지" });
   });
 });

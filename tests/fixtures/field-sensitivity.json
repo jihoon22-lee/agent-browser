@@ -1,4 +1,4 @@
 {
-  "ordinary": ["Shipping address", "Shopping list", "Grouping", "shippingAddress", "shopping_list", "spin", "opinion", "hotpot", "shippingPostalCode", "배송 방법"],
-  "protected": ["PIN", "pwd", "OTP", "cc-cvv", "userPIN", "newPinCode", "accountPINCode", "otpCode", "otp_code", "totp", "loginPwd2", "cardNumber", "CC Number", "credit_card_number", "카드 번호", "보안 코드", "Verification code", "인증번호", "비밀번호", "api_token", "passcode"]
+  "ordinary": ["Shipping address", "Shopping list", "Grouping", "shippingAddress", "shopping_list", "spin", "opinion", "hotpot", "shippingPostalCode", "배송 방법", "암호화폐", "암호화 방식", "설비번호", "장비번호", "정비 번호", "예비번호", "Secretary name"],
+  "protected": ["PIN", "pwd", "OTP", "cc-cvv", "userPIN", "newPinCode", "accountPINCode", "otpCode", "otp_code", "totp", "loginPwd2", "cardNumber", "CC Number", "credit_card_number", "카드 번호", "보안 코드", "Verification code", "인증번호", "비밀번호", "api_token", "passcode", "암호", "인증서 암호", "비번", "새 비번", "passphrase", "API key"]
 }

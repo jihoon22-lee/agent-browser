@@ -245,8 +245,7 @@ it("uses another visible point when the center of a control is covered", async (
   let clicked: number[] = [];
   button.addEventListener("click", e => { clicked = [e.clientX, e.clientY]; });
   try {
-    await runAction("click", { ref, generation: 10,
-      userConfirmed:{kind:"highRiskClick",ref,risk:"payment",url:location.href,name:"결제"} });
+    await runAction("click", { ref, generation: 10, confirmClicks: "none" });
     expect(clicked).toEqual([25, 20]);
   } finally { delete (document as any).elementFromPoint; vi.restoreAllMocks(); }
 });

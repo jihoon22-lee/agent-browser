@@ -363,9 +363,9 @@ function toV1Bindings(value: unknown, isValueMap = false): unknown {
  */
 export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   const text = raw.trim();
-  if (!text) return { ok: false, error: "빈 A2UI 페이로드입니다." };
+  if (!text) return { ok: false, error: "빈 카드입니다." };
   if (text.length > MAX_PAYLOAD_BYTES) {
-    return { ok: false, error: `A2UI 페이로드가 최대 크기(${MAX_PAYLOAD_BYTES.toLocaleString()}자)를 초과했습니다.` };
+    return { ok: false, error: `카드가 너무 큽니다(${MAX_PAYLOAD_BYTES.toLocaleString()}자까지).` };
   }
 
   const warnings: string[] = [];
@@ -388,7 +388,7 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
         try {
           parsedLines.push(JSON.parse(stripTrailingCommasAndComments(line)));
         } catch (err) {
-          return { ok: false, error: `A2UI JSON 파싱 오류: ${err instanceof Error ? err.message : String(err)}` };
+          return { ok: false, error: `카드의 JSON이 올바르지 않습니다: ${err instanceof Error ? err.message : String(err)}` };
         }
       }
       items = parsedLines;
@@ -545,7 +545,7 @@ export function parseA2uiBlock(raw: string): ParsedA2uiPayload {
   }
 
   if (!messages.length) {
-    return { ok: false, error: "유효한 A2UI 메시지(createSurface / updateComponents / updateDataModel)가 없습니다." };
+    return { ok: false, error: "카드를 만드는 내용(createSurface / updateComponents / updateDataModel)이 없습니다." };
   }
 
   // A v0.9 label on a surface that was created as v1.0 (inline components) would mismatch its later messages: follow the surface.

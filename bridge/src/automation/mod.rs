@@ -1,13 +1,17 @@
 //! Unified Bridge automation subsystem: playbooks, site notes, hybrid replay, scheduler,
 //! watches, inbox, HITL handoffs, visual audit log, and local CSV/TSV/JSON/XLSX batch runner.
+mod action_label;
 pub mod audit;
 pub mod batch;
 mod batch_runner;
 mod batch_store;
 pub mod cron;
 pub mod handoff;
+mod login;
 pub mod playbook;
 pub mod replay;
+#[cfg(test)]
+mod run_tests;
 pub mod scheduler;
 pub mod site_notes;
 pub mod store;
@@ -22,8 +26,8 @@ use audit::{
 use batch::{
     BatchJob, BatchRow, BatchRowStatus, MAX_TABULAR_BYTES, TabularData,
     assert_not_sensitive_location, assert_within_allowed_roots, copy_handoff_download_to_workdir,
-    export_failed_rows_csv, parse_csv, parse_delimited, parse_json_tabular, parse_tabular_file,
-    parse_xlsx_bytes, read_approved_upload_file, sanitize_batch_job, write_workdir_export,
+    export_failed_rows_csv, parse_csv, parse_delimited, parse_json_tabular, parse_xlsx_bytes,
+    read_approved_upload_file, read_tabular_file, sanitize_batch_job, write_workdir_export,
 };
 use handoff::{HandoffPause, load_handoffs, record_handoff, resolve_handoff};
 use playbook::{
@@ -31,8 +35,8 @@ use playbook::{
 };
 use replay::{ReplayRequest, run_playbook_hybrid};
 use scheduler::{
-    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job, sanitize_schedule,
-    sanitize_watch,
+    Conversation, InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job,
+    sanitize_schedule, sanitize_watch,
 };
 use serde_json::{Value, json};
 use site_notes::{
@@ -41,7 +45,7 @@ use site_notes::{
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::AtomicBool};
 use store::{
     MAX_STORE_ITEMS, check_store_capacity, delete_json_file, invalid, list_json_dir, read_json,
     truncate_utf8, validate_id, write_json_atomic,
@@ -53,13 +57,27 @@ pub struct AutomationManager {
     audits: Mutex<audit::AuditIndex>,
     active_handoffs: Mutex<std::collections::HashSet<String>>,
     schedule_lane: tokio::sync::Mutex<()>,
+    /// A schedule or a watch waits for the browser. A table lets it go first, between two of its rows.
+    turn_wanted: AtomicBool,
+    reach: Mutex<Reach>,
     io_lock: Mutex<()>,
 }
+
+/// Since when Chrome can be reached, and when it last was.
+#[derive(Default)]
+struct Reach {
+    since: u64,
+    seen: u64,
+}
+/// The scheduler looks for Chrome every 15 seconds. Longer without one: Chrome was closed or the PC slept.
+const REACH_GAP_MS: u64 = 60_000;
 
 impl AutomationManager {
     pub fn new(home: PathBuf) -> Self {
         Self {
             schedule_lane: tokio::sync::Mutex::new(()),
+            turn_wanted: AtomicBool::new(false),
+            reach: Mutex::default(),
             batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
             audits: Mutex::default(),
@@ -70,6 +88,16 @@ impl AutomationManager {
 
     pub fn home_dir(&self) -> &Path {
         &self.home
+    }
+
+    /// Chrome is there at `now`. Returns since when it has been, without a break.
+    pub(crate) fn browser_seen(&self, now: u64) -> u64 {
+        let mut reach = self.reach.lock_or_recover();
+        if now.saturating_sub(reach.seen) > REACH_GAP_MS {
+            reach.since = now;
+        }
+        reach.seen = now;
+        reach.since
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -103,7 +131,7 @@ impl AutomationManager {
     // --- Playbooks ---
     pub fn list_playbooks(&self) -> Result<Vec<Playbook>, RpcError> {
         let mut list: Vec<Playbook> = list_json_dir(&self.playbooks_dir(), MAX_STORE_ITEMS)?;
-        list.iter_mut().for_each(playbook::protect_defaults);
+        list.iter_mut().for_each(playbook::apply_current_rules);
         list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         Ok(list)
     }
@@ -113,21 +141,72 @@ impl AutomationManager {
         let mut saved: Option<Playbook> =
             read_json(&self.playbooks_dir().join(format!("{id}.json")))?;
         if let Some(pb) = &mut saved {
-            playbook::protect_defaults(pb);
+            playbook::apply_current_rules(pb);
         }
         Ok(saved)
     }
 
+    /// Saving over a playbook keeps the version it replaces, as a patch does.
     pub fn save_playbook(&self, pb: Playbook) -> Result<Playbook, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
         let mut clean = sanitize_playbook(pb, now_ms())?;
-        if let Some(old) = self.get_playbook(&clean.id)? {
+        let old = self.get_playbook(&clean.id)?;
+        if let Some(old) = &old {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
         check_store_capacity(&self.playbooks_dir(), &clean.id, MAX_STORE_ITEMS)?;
-        let path = self.playbooks_dir().join(format!("{}.json", clean.id));
-        write_json_atomic(&path, &clean)?;
+        let same = |old: &Playbook| {
+            Playbook {
+                created_at: old.created_at,
+                updated_at: old.updated_at,
+                ..clean.clone()
+            } == *old
+        };
+        match old.filter(|old| !same(old)) {
+            Some(old) => {
+                self.replace_playbook(&old, &clean)?;
+            }
+            None => write_json_atomic(
+                &self.playbooks_dir().join(format!("{}.json", clean.id)),
+                &clean,
+            )?,
+        }
         Ok(clean)
+    }
+
+    /// Adds a playbook that came as a file. One that is already here keeps its place: schedules and
+    /// watches run it by its id, some of them with leave to write.
+    pub fn import_playbook(&self, mut pb: Playbook) -> Result<Playbook, RpcError> {
+        let (id, name) = (pb.id.trim().to_string(), pb.name.trim().to_string());
+        let mut copy = 1;
+        while self.get_playbook(&pb.id)?.is_some() {
+            copy += 1;
+            pb.id = format!("{}-{copy}", truncate_utf8(&id, 70));
+            pb.name = format!("{} ({copy})", truncate_utf8(&name, 150));
+        }
+        self.save_playbook(pb)
+    }
+
+    /// Writes `new` over `old` and keeps `old` among the last three versions. Returns the kept version's id.
+    fn replace_playbook(&self, old: &Playbook, new: &Playbook) -> Result<String, RpcError> {
+        let dir = self.playbook_revisions_dir(&new.id);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
+        // The file name is also the rollback order. Several edits in one millisecond
+        // must sort by version, never by the random suffix.
+        let kept = format!("{:016}-{}", new.updated_at, uuid::Uuid::new_v4().simple());
+        let backup = dir.join(format!("{kept}.json"));
+        write_json_atomic(&backup, old)?;
+        if let Err(error) =
+            write_json_atomic(&self.playbooks_dir().join(format!("{}.json", new.id)), new)
+        {
+            let _ = delete_json_file(&backup);
+            return Err(error);
+        }
+        for oldest in self.list_playbook_revisions(&new.id)?.iter().skip(3) {
+            let _ = delete_json_file(&dir.join(format!("{oldest}.json")));
+        }
+        Ok(kept)
     }
 
     pub fn delete_playbook(&self, id: &str) -> Result<bool, RpcError> {
@@ -178,25 +257,9 @@ impl AutomationManager {
         }
         let mut patched = pb.clone();
         patched.steps[step_index] = patched_step;
-        // The revision filename is also the rollback order. Multiple edits
-        // in one millisecond must sort by version, never by the random suffix.
         let version = now_ms().max(pb.updated_at.saturating_add(1));
         let clean = sanitize_playbook(patched, version)?;
-        let rev_dir = self.playbook_revisions_dir(id);
-        std::fs::create_dir_all(&rev_dir)
-            .map_err(|e| invalid(format!("Cannot create playbook revision dir: {e}")))?;
-        let rev_id = format!("{version:016}-{}", uuid::Uuid::new_v4().simple());
-        let backup = rev_dir.join(format!("{rev_id}.json"));
-        write_json_atomic(&backup, &pb)?;
-        if let Err(error) =
-            write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &clean)
-        {
-            let _ = delete_json_file(&backup);
-            return Err(error);
-        }
-        for oldest in self.list_playbook_revisions(id)?.iter().skip(3) {
-            let _ = delete_json_file(&rev_dir.join(format!("{oldest}.json")));
-        }
+        let rev_id = self.replace_playbook(&pb, &clean)?;
         let remaining_revs = self.list_playbook_revisions(id)?.len();
         Ok((clean, rev_id, remaining_revs))
     }
@@ -230,7 +293,7 @@ impl AutomationManager {
             read_json(&rev_path)?.ok_or_else(|| invalid("Backup revision file is missing"))?;
         let current_updated = self.get_playbook(id)?.map_or(0, |p| p.updated_at);
         restored.updated_at = now_ms().max(current_updated.saturating_add(1));
-        playbook::protect_defaults(&mut restored);
+        playbook::apply_current_rules(&mut restored);
         write_json_atomic(&self.playbooks_dir().join(format!("{id}.json")), &restored)?;
         let _ = delete_json_file(&rev_path);
         let remaining = self.list_playbook_revisions(id)?.len();
@@ -279,6 +342,23 @@ impl AutomationManager {
             .collect())
     }
 
+    /// A playbook's sensitive inputs are typed by the user or skipped, never kept with a schedule or
+    /// watch, whatever they are called.
+    fn drop_sensitive(
+        &self,
+        playbook_id: Option<&str>,
+        variables: &mut BTreeMap<String, String>,
+    ) -> Result<(), RpcError> {
+        if let Some(id) = playbook_id
+            && !variables.is_empty()
+            && let Some(pb) = self.get_playbook(id)?
+        {
+            let sensitive = playbook::sensitive_variables(&pb);
+            variables.retain(|name, _| !sensitive.contains(name));
+        }
+        Ok(())
+    }
+
     // --- Schedules ---
     pub fn list_schedules(&self) -> Result<Vec<ScheduleJob>, RpcError> {
         let mut list: Vec<ScheduleJob> = list_json_dir(&self.schedules_dir(), MAX_STORE_ITEMS)?;
@@ -317,14 +397,21 @@ impl AutomationManager {
             .map(|old| old.last_status.clone())
             .unwrap_or_default();
         let mut clean = sanitize_schedule(job, now)?;
-        clean.dedicated_session_id = previous
+        self.drop_sensitive(clean.playbook_id.as_deref(), &mut clean.variables)?;
+        (clean.dedicated_session_id, clean.dedicated_profile_id) = previous
             .as_ref()
             .filter(|old| {
                 clean.session_isolation == scheduler::SessionIsolation::Dedicated
                     && old.session_isolation == clean.session_isolation
                     && old.profile_id == clean.profile_id
             })
-            .and_then(|old| old.dedicated_session_id.clone());
+            .map(|old| {
+                (
+                    old.dedicated_session_id.clone(),
+                    old.dedicated_profile_id.clone(),
+                )
+            })
+            .unwrap_or_default();
         if let Some(old) = previous {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
@@ -373,18 +460,39 @@ impl AutomationManager {
 
     pub fn save_watch(&self, watch: PageWatch) -> Result<PageWatch, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
-        let mut clean = sanitize_watch(watch, now_ms())?;
-        if let Some(old) = self.get_watch(&clean.id)? {
+        let now = now_ms();
+        let mut clean = sanitize_watch(watch, now)?;
+        self.drop_sensitive(clean.playbook_id.as_deref(), &mut clean.variables)?;
+        // What has happened so far belongs to the Bridge, not to the form that is saved.
+        let old = self.get_watch(&clean.id)?;
+        let kept = old.as_ref();
+        clean.created_at = kept.map_or(now, |old| old.created_at);
+        clean.last_checked_at = kept.and_then(|old| old.last_checked_at);
+        clean.last_changed_at = kept.and_then(|old| old.last_changed_at);
+        clean.trigger_count = kept.map_or(0, |old| old.trigger_count);
+        clean.last_status = kept.map_or_else(String::new, |old| old.last_status.clone());
+        clean.last_summary = kept.map_or_else(String::new, |old| old.last_summary.clone());
+        clean.recent_events = kept.map_or_else(Vec::new, |old| old.recent_events.clone());
+        (clean.dedicated_session_id, clean.dedicated_profile_id) = kept
+            .filter(|old| old.profile_id == clean.profile_id)
+            .map(|old| {
+                (
+                    old.dedicated_session_id.clone(),
+                    old.dedicated_profile_id.clone(),
+                )
+            })
+            .unwrap_or_default();
+        // A change that waits for the browser is followed up by the watch that saw it, not by another one.
+        clean.pending_change = kept
+            .filter(|old| {
+                clean.enabled && (&old.url, &old.playbook_id) == (&clean.url, &clean.playbook_id)
+            })
+            .and_then(|old| old.pending_change.clone());
+        if clean.pending_change.is_none() {
+            clean.last_summary = clean.last_summary.replace(scheduler::LATER, "");
+        }
+        if let Some(old) = old {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
-            clean.recent_events = old.recent_events;
-            clean.dedicated_session_id = if clean.profile_id == old.profile_id {
-                old.dedicated_session_id
-            } else {
-                None
-            };
-        } else {
-            clean.recent_events.clear();
-            clean.dedicated_session_id = None;
         }
         check_store_capacity(&self.watches_dir(), &clean.id, MAX_STORE_ITEMS)?;
         let path = self.watches_dir().join(format!("{}.json", clean.id));
@@ -421,17 +529,25 @@ impl AutomationManager {
     pub fn list_inbox(&self) -> Result<Vec<InboxItem>, RpcError> {
         let mut items = read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default();
         // A resolved handoff remains in history, but no longer needs attention.
-        if items.iter().any(|i| !i.read && i.kind == "handoff") {
+        if items.iter().any(|i| !i.read && i.handoff_id.is_some()) {
             let pauses = self.list_handoffs()?;
             for item in &mut items {
-                if item.kind == "handoff"
-                    && let Some(id) = &item.handoff_id
-                {
+                if let Some(id) = &item.handoff_id {
                     item.read |= !pauses.iter().any(|h| h.id == *id && !h.resolved);
                 }
             }
         }
         Ok(items)
+    }
+
+    /// What the user has not seen yet, and what waits for them. A waiting run is counted by its
+    /// pause; the line about it in the records is not a second thing to look at.
+    pub fn attention(&self) -> Result<(usize, usize), RpcError> {
+        let unread = |i: &&InboxItem| !i.read && i.handoff_id.is_none();
+        Ok((
+            self.list_inbox()?.iter().filter(unread).count(),
+            self.list_handoffs()?.iter().filter(|h| !h.resolved).count(),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -446,9 +562,10 @@ impl AutomationManager {
         audit_id: Option<String>,
         handoff_id: Option<String>,
         playbook_id: Option<String>,
-        session_id: Option<String>,
+        conversation: Option<Conversation>,
     ) -> Result<InboxItem, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
+        let (session_id, profile_id) = conversation.map(|c| (c.session, c.profile)).unzip();
         let item = InboxItem {
             id: format!("inb-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
             kind: kind.to_string(),
@@ -463,6 +580,7 @@ impl AutomationManager {
             handoff_id,
             playbook_id,
             session_id,
+            profile_id: profile_id.flatten(),
         };
         let mut items = read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default();
         items.insert(0, item.clone());
@@ -547,6 +665,28 @@ pub(crate) fn emit_automation_event(state: &ServerState, data: Value) {
     state
         .registry
         .broadcast(&crate::rpc::Envelope::evt("automation.event", data).to_text());
+}
+
+fn control_batch(state: &ServerState, id: &str, params: &Value) -> Result<Value, RpcError> {
+    let reply = batch_runner::control(state, id, params)?;
+    if params["action"] == "cancel" {
+        handoff::retire_batch(state, id)?;
+        state.broadcast_status();
+    }
+    batch_changed(state, id);
+    Ok(reply)
+}
+
+fn batch_changed(state: &ServerState, id: &str) {
+    emit_automation_event(state, json!({"kind": "batch.changed", "id": id}));
+}
+
+/// Any run can end while the panel shows the records: the user's, an agent's, a schedule's or a table's.
+fn audit_saved(state: &ServerState, run: &AuditRun) {
+    emit_automation_event(
+        state,
+        json!({"kind": "audit.saved", "id": run.id, "playbookId": run.playbook_id, "status": run.status}),
+    );
 }
 
 fn ensure_selected_browser(state: &ServerState, client_id: Option<&str>) -> Result<(), RpcError> {
@@ -653,6 +793,8 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
+            // What runs it stops first: if that or the deletion fails, the user can try again.
+            scheduler::release_playbook(state, validate_id(id)?)?;
             let deleted = mgr.delete_playbook(id)?;
             if deleted {
                 emit_automation_event(state, json!({ "kind": "playbook.deleted", "id": id }));
@@ -681,18 +823,16 @@ pub async fn handle_rpc(
                 .as_str()
                 .ok_or_else(|| invalid("markdown is required"))?;
             let parsed = from_skill_markdown(markdown)?;
-            let saved = mgr.save_playbook(parsed)?;
+            let id = parsed.id.clone();
+            let saved = mgr.import_playbook(parsed)?;
             emit_automation_event(state, json!({ "kind": "playbook.saved", "id": saved.id }));
-            Ok(json!({ "playbook": saved }))
+            Ok(json!({ "renamed": saved.id != id.trim(), "playbook": saved }))
         }
         "playbook.run" => {
             ensure_selected_browser(state, client_id)?;
             let req: ReplayRequest = serde_json::from_value(params.clone())
                 .map_err(|e| invalid(format!("Invalid replay request: {e}")))?;
-            if req.batch_id.is_some()
-                || req.batch_row_index.is_some()
-                || req.allow_write_once
-                || req.resume_from_step != 0
+            if req.batch_id.is_some() || req.batch_row_index.is_some() || req.resume_from_step != 0
             {
                 return Err(invalid("인계 ID를 사용해 대기 중인 단계를 재개하세요."));
             }
@@ -780,7 +920,8 @@ pub async fn handle_rpc(
             let choices: Vec<_> = mgr
                 .list_playbooks()?
                 .into_iter()
-                .map(|pb| json!({"id": pb.id, "name": pb.name}))
+                .filter(|pb| !pb.steps.is_empty())
+                .map(|pb| json!({"id": pb.id, "name": pb.name, "variables": pb.variables}))
                 .collect();
             Ok(json!({ "schedules": mgr.list_schedules()?, "choices": choices }))
         }
@@ -790,13 +931,19 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("schedule").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid schedule: {e}")))?;
             let saved = mgr.save_schedule(job)?;
+            emit_automation_event(state, json!({"kind": "schedule.saved", "id": saved.id}));
             Ok(json!({ "schedule": saved }))
         }
         "schedule.delete" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_schedule(id)? }))
+            let deleted = mgr.delete_schedule(id)?;
+            if deleted {
+                scheduler::retire_runs(state, "schedule", id)?;
+                emit_automation_event(state, json!({"kind": "schedule.deleted", "id": id}));
+            }
+            Ok(json!({ "deleted": deleted }))
         }
         "schedule.toggle" => {
             let id = params["id"]
@@ -829,6 +976,7 @@ pub async fn handle_rpc(
             if let Some(err) = next_err {
                 return Err(err);
             }
+            emit_automation_event(state, json!({"kind": "schedule.saved", "id": saved.id}));
             Ok(json!({ "schedule": saved }))
         }
         "schedule.runNow" => {
@@ -840,19 +988,31 @@ pub async fn handle_rpc(
                 RpcError::new(
                     ErrorCode::BrowserBusy,
                     Retry::Safe,
-                    "예약 실행이 진행 중입니다.",
+                    "다른 예약이나 감시가 실행 중입니다. 끝난 뒤 다시 실행하세요.",
                 )
             })?;
+            let before = mgr
+                .get_schedule(id)?
+                .ok_or_else(|| invalid("Schedule not found"))?;
+            // The run that waits for an answer is only given up for one that can begin.
+            if !scheduler::may_begin(
+                state,
+                before.playbook_id.as_deref(),
+                before.profile_id.as_deref(),
+            ) {
+                return Err(replay::occupied());
+            }
+            scheduler::retire_runs(state, "schedule", id)?;
             let job = mgr
                 .update_schedule_if_exists(id, |job| {
                     job.run_count = job.run_count.saturating_add(1);
                     job.last_run_at = Some(now_ms());
                     job.last_status = "running".into();
-                    job.last_summary = "예약 수동 실행 중".into();
+                    job.last_summary = "실행 중".into();
                     job.updated_at = now_ms().max(job.updated_at.saturating_add(1));
                 })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
-            execute_schedule_job(state, job, false).await
+            execute_schedule_job(state, &before, job, false).await
         }
 
         "watch.list" => Ok(json!({ "watches": mgr.list_watches()? })),
@@ -861,13 +1021,19 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("watch").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid page watch: {e}")))?;
             let saved = mgr.save_watch(watch)?;
+            emit_automation_event(state, json!({"kind": "watch.saved", "id": saved.id}));
             Ok(json!({ "watch": saved }))
         }
         "watch.delete" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "deleted": mgr.delete_watch(id)? }))
+            let deleted = mgr.delete_watch(id)?;
+            if deleted {
+                scheduler::retire_runs(state, "watch", id)?;
+                emit_automation_event(state, json!({"kind": "watch.deleted", "id": id}));
+            }
+            Ok(json!({ "deleted": deleted }))
         }
         "watch.reportChange" => {
             ensure_selected_browser(state, client_id)?;
@@ -875,8 +1041,7 @@ pub async fn handle_rpc(
         }
 
         "inbox.list" if params["summary"] == true => {
-            let unread = mgr.list_inbox()?.iter().filter(|i| !i.read).count();
-            let pending = mgr.list_handoffs()?.iter().filter(|h| !h.resolved).count();
+            let (unread, pending) = mgr.attention()?;
             Ok(json!({ "unread": unread, "pending": pending }))
         }
         "inbox.list" => Ok(json!({ "items": mgr.list_inbox()? })),
@@ -902,10 +1067,15 @@ pub async fn handle_rpc(
                 serde_json::from_value(params.get("run").cloned().unwrap_or(Value::Null))
                     .map_err(|e| invalid(format!("Invalid audit run: {e}")))?;
             let saved = mgr.save_audit_run(run)?;
+            audit_saved(state, &saved);
             Ok(json!({ "run": saved }))
         }
 
-        "handoff.list" => Ok(json!({ "handoffs": mgr.list_handoffs()? })),
+        "handoff.list" => {
+            let mut handoffs = mgr.list_handoffs()?;
+            handoffs.iter_mut().for_each(HandoffPause::hide_pages);
+            Ok(json!({ "handoffs": handoffs }))
+        }
         "handoff.report" => {
             let pause: HandoffPause =
                 serde_json::from_value(params.get("handoff").cloned().unwrap_or(Value::Null))
@@ -942,6 +1112,9 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let resolved = handoff::close(mgr, id, params["review"] == true)?;
             if let Some(ref h) = resolved {
+                if let Some(owner) = &h.owner {
+                    scheduler::given_up(mgr, owner)?;
+                }
                 emit_automation_event(state, json!({"kind": "handoff.resolved", "handoff": h}));
             }
             Ok(json!({ "handoff": resolved }))
@@ -952,9 +1125,7 @@ pub async fn handle_rpc(
                 .as_str()
                 .ok_or_else(|| invalid("path is required"))?;
             let sheet = params.get("sheet").and_then(Value::as_str);
-            let p = Path::new(path);
-            assert_not_sensitive_location(p, mgr.home_dir())?;
-            let data = parse_tabular_file(p, sheet)?;
+            let data = read_tabular_file(Path::new(path), sheet, mgr.home_dir())?;
             Ok(json!({ "data": data }))
         }
         "batch.parseInline" => {
@@ -1013,13 +1184,15 @@ pub async fn handle_rpc(
             } else {
                 mgr.batches.list(|job| batch_store::view(job, params))?
             };
-            Ok(json!({ "batches": batches }))
+            let batches = batches.into_iter().map(|job| mgr.batches.told(job));
+            Ok(json!({ "batches": batches.collect::<Vec<_>>() }))
         }
         "batch.get" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "batch": mgr.batches.get(id,|job|batch_store::view(job,params))? }))
+            let batch = mgr.batches.get(id, |job| batch_store::view(job, params))?;
+            Ok(json!({ "batch": batch.map(|job| mgr.batches.told(job)) }))
         }
         "batch.create" => {
             let name = params["name"]
@@ -1069,6 +1242,7 @@ pub async fn handle_rpc(
                 updated_at: 0,
             };
             let saved = mgr.save_batch(job)?;
+            batch_changed(state, &saved.id);
             Ok(json!({ "batch": batch_store::view(&saved,params) }))
         }
         "batch.delete" => {
@@ -1077,6 +1251,7 @@ pub async fn handle_rpc(
                 .ok_or_else(|| invalid("id is required"))?;
             let deleted = mgr.delete_batch(id)?;
             handoff::retire_batch(state, id)?;
+            batch_changed(state, id);
             Ok(json!({ "deleted": deleted }))
         }
         "batch.control" => {
@@ -1084,19 +1259,19 @@ pub async fn handle_rpc(
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            let reply = batch_runner::control(state, id, params)?;
-            if params["action"] == "cancel" {
-                handoff::retire_batch(state, id)?;
-                state.broadcast_status();
-            }
-            Ok(reply)
+            control_batch(state, id, params)
         }
         "batch.runNext" => {
             ensure_selected_browser(state, client_id)?;
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            batch_runner::run_next(state, id, params).await
+            let reply = batch_runner::run_next(state, id, params).await;
+            // Rows follow each other quickly; other screens only need to know when they stop.
+            if !matches!(&reply, Ok(out) if out["batch"]["status"] == "running") {
+                batch_changed(state, id);
+            }
+            reply
         }
         "batch.exportFailedCsv" => {
             let id = params["id"]
@@ -1272,7 +1447,7 @@ mod p5_patch_and_flexibility_tests {
         assert_eq!(pb.steps[1].save_as.as_deref(), Some("order_code"));
         assert_eq!(pb.steps[1].repeat_next.as_ref().unwrap().max_pages, 30);
 
-        let planned = plan_replay_segment(&pb, &BTreeMap::new(), 0, false, false).unwrap();
+        let planned = plan_replay_segment(&pb, &BTreeMap::new(), 0).unwrap();
         assert_eq!(planned.batch_steps.len(), 3);
         assert_eq!(
             planned.batch_steps[2].2["text"],

@@ -17,7 +17,7 @@ export function formatErrorLogContext(summary: DebugSummary): string {
     `콘솔 에러 ${summary.errors.length}건 (전체 로그 ${summary.totalConsole}건 · 헤더/본문 미수집):`,
   ];
   if (!summary.attached) {
-    lines.push("- 디버거 미연결 상태(설정에서 고급 기능+신뢰 입력을 켜면 실시간 수집)");
+    lines.push("- 디버거 미연결 상태(설정에서 정밀 조작을 켜면 실시간 수집)");
   } else if (!summary.errors.length) {
     lines.push("- 기록된 콘솔 에러 없음");
   } else {
@@ -34,7 +34,7 @@ export function formatFailedRequestsContext(summary: DebugSummary): string {
     `실패/4xx/5xx 요청 ${summary.failedRequests.length}건 (전체 ${summary.totalNetwork}건 · 메서드·URL·상태코드만 수집):`,
   ];
   if (!summary.attached) {
-    lines.push("- 디버거 미연결 상태(설정에서 고급 기능+신뢰 입력을 켜면 실시간 수집)");
+    lines.push("- 디버거 미연결 상태(설정에서 정밀 조작을 켜면 실시간 수집)");
   } else if (!summary.failedRequests.length) {
     lines.push("- 기록된 실패 요청 없음");
   } else {

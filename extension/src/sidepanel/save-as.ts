@@ -75,13 +75,15 @@ function verification(form:SaveForm) {
   ].join("\n");
 }
 
+/** The composer answers these itself, before it looks for a command of the server. */
+export const PANEL_COMMANDS = ["new", "sessions", "models", "skills", "commands", "ui", "export"];
+
 export function savePlan(form: SaveForm, directory: string | undefined): SavePlan {
   const name = form.name.trim(), description = form.description.trim();
   if (!name) throw new Error("이름을 입력하세요.");
   if (name.length > 64 || !NAME.test(name)) throw new Error("이름은 영문 소문자·숫자와 하이픈(-)만 써서 64자 이하로 입력하세요. 예: weekly-report");
-  // The composer intercepts these built-in commands before looking up server commands.
   if (name === "compact") throw new Error("compact는 패널이 대화 압축에 쓰는 이름입니다. 다른 이름을 고르세요.");
-  if (form.kind === "command" && ["new", "sessions", "models", "skills", "commands"].includes(name)) {
+  if (form.kind === "command" && PANEL_COMMANDS.includes(name)) {
     throw new Error(`/${name}은(는) 패널 내장 명령과 겹치는 이름입니다. 다른 이름을 고르세요.`);
   }
   // On a Windows server these open a device, not a file (as a file name and as a skill's folder alike).

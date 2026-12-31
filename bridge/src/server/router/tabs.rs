@@ -149,11 +149,13 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
             // Read lock blocks browser.use (write lock) during tabs.get, while allowing concurrent request.begin (try_read).
             let _selection = state.selection.read().await;
             let client = state.registry.selected_client().unwrap_or_default();
-            let target = match state.ops.request_target(
-                args["requestId"].as_str(),
-                &client,
-                args["tabId"].as_i64(),
-            ) {
+            let (request, tab) = (args["requestId"].as_str(), args["tabId"].as_i64());
+            let target = if caller.own_run {
+                Ok(tab)
+            } else {
+                state.ops.request_target(request, &client, tab)
+            };
+            let target = match target {
                 Ok(target) => target,
                 Err(e) => return ToolOutcome::rejected(NAME, None, e),
             };
@@ -186,10 +188,12 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
                     ),
                 );
             };
-            match state
-                .ops
-                .attach_request(tab_id, &client, args["requestId"].as_str())
-            {
+            let attached = if caller.own_run {
+                state.ops.begin_own(Some(tab_id), &client)
+            } else {
+                state.ops.attach_request(tab_id, &client, request)
+            };
+            match attached {
                 Ok(op) => ToolOutcome::success(
                     NAME,
                     Some(&op.id),
@@ -225,7 +229,12 @@ pub(super) async fn run_tabs(state: &ServerState, caller: &Caller, args: &Value)
                 id
             } else {
                 let client = state.registry.selected_client().unwrap_or_default();
-                match state.ops.reserve_new(&client, args["requestId"].as_str()) {
+                let reserved = if caller.own_run {
+                    state.ops.begin_own(None, &client)
+                } else {
+                    state.ops.reserve_new(&client, args["requestId"].as_str())
+                };
+                match reserved {
                     Ok(op) => {
                         new_id = op.id;
                         reservation.id = Some(new_id.clone());

@@ -16,14 +16,14 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   panel = await world.context.newPage();
   await panel.setViewportSize({ width: 320, height: 900 });
   await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
-  await expect(panel.getByText("연결됨")).toBeVisible();
+  await expect(panel.getByText("Bridge 연결됨")).toBeVisible();
 
   // 1. Verify 4 top-level tabs and zero horizontal overflow at 320px width.
   for (const label of ["대화", "자동화", "세션", "브라우저"]) {
     await expect(panel.getByRole("tab", { name: label, exact: true })).toBeVisible();
   }
   await panel.getByRole("tab", { name: "자동화", exact: true }).click();
-  await expect(panel.getByRole("heading", { name: "자동화 · 워크플로" })).toBeVisible();
+  await expect(panel.getByRole("tablist", { name: "자동화 보기" }).getByRole("tab")).toHaveText(["플레이북", "예약·감시", "표로 실행", "기록", "사이트"]);
   const overflow320 = await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow320).toBeLessThanOrEqual(1);
 
@@ -120,7 +120,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   const auditPage = await world.context.newPage();
   await auditPage.setViewportSize({ width: 1024, height: 800 });
   await auditPage.goto(`chrome-extension://${world.extensionId}/src/canvas/index.html?mode=audit&auditId=${encodeURIComponent(replay.auditId)}`);
-  await expect(auditPage.getByRole("heading", { name: "시각 감사 리플레이" })).toBeVisible();
+  await expect(auditPage.getByRole("heading", { name: "실행 기록" })).toBeVisible();
   await expect(auditPage.getByText("합성 검색 플레이북", { exact: true })).toBeVisible();
   await auditPage.close();
 
@@ -150,7 +150,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   const batchPage = await world.context.newPage();
   await batchPage.setViewportSize({ width: 1024, height: 800 });
   await batchPage.goto(`chrome-extension://${world.extensionId}/src/canvas/index.html?mode=batch&batchId=${encodeURIComponent(created.batch.id)}`);
-  await expect(batchPage.getByRole("heading", { name: "로컬 파일 · 웹 배치 러너" })).toBeVisible();
+  await expect(batchPage.getByRole("heading", { name: "표로 실행" })).toBeVisible();
   await expect(batchPage.getByText("합성 CSV 배치", { exact: true })).toBeVisible();
   await expect(batchPage.getByText("Alpha")).toBeVisible();
   await batchPage.close();
@@ -189,6 +189,9 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
     });
     return (st?.result?.events ?? []).filter(e => e.kind === "click" && e.name === "녹화 테스트 버튼").length;
   }, { timeout: 5000 }).toBeGreaterThan(0);
+  // Another window's panel that starts one as well gets the recording that is running.
+  const again = await panel.evaluate(() => (globalThis as unknown as { chrome: ExtChrome }).chrome.runtime.sendMessage({ kind: "recorder-start" }));
+  expect(again.result?.events?.some(e => e.name === "녹화 테스트 버튼")).toBe(true);
   const recStop = await panel.evaluate(() => {
     const ext = (globalThis as unknown as { chrome: ExtChrome }).chrome;
     return ext.runtime.sendMessage({ kind: "recorder-stop" });

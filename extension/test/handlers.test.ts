@@ -137,6 +137,14 @@ it('lists tabs with attachability and returns flat tab metadata', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     expect(await h(request('browser.tabs.list'))).toMatchObject({ tabs: [{ tabId: 1, attachable: true }, { tabId: 2, attachable: true }, { tabId: 3, attachable: false }] });
     expect(await h(request('browser.tabs.get', { tabId: undefined }))).toMatchObject({ tabId: 1 });
+    // The window that asks a question is in front only to be answered; a page's own popup is what the user looks at.
+    const { tabsQuery } = w.api, popup = { id: 7, windowId: 20, active: true, url: 'chrome-extension://abc/src/ask/index.html' } as chrome.tabs.Tab;
+    w.api.tabsQuery = async q => q.lastFocusedWindow ? [popup] : tabsQuery(q);
+    w.api.lastWindow = async () => 10;
+    expect(await h(request('browser.tabs.get', { tabId: undefined }))).toMatchObject({ tabId: 1 });
+    popup.url = 'https://example.test/popup';
+    expect(await h(request('browser.tabs.get', { tabId: undefined }))).toMatchObject({ tabId: 7 });
+    w.api.tabsQuery = tabsQuery;
     await firstRef(h);
     expect(await h(request('browser.tabs.create', { url: 'https://example.test/new' }))).toMatchObject({ tabId: 9, active: false });
 });
@@ -246,6 +254,27 @@ it('screenshot never captures an inactive tab and discards a switch-away-and-bac
 it('returns only PNG payload for a stable active tab', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     expect(await h(request('browser.screenshot'))).toEqual({ mimeType: 'image/png', base64: 'AQID' });
+});
+it('makes a picture for a run record small enough to be kept, and leaves the others alone', async () => {
+    const sizes: string[] = [], close = vi.fn();
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 2560, height: 1440, close }));
+    vi.stubGlobal('OffscreenCanvas', class {
+        constructor(public width: number, public height: number) {}
+        getContext() { return { drawImage: () => {} }; }
+        async convertToBlob({ type }: { type: string }) { sizes.push(`${this.width}x${this.height}`); return new Blob([new Uint8Array(this.width * 150)], { type }); }
+    });
+    try {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        const kept = await h(request('browser.screenshot', { record: true })) as { mimeType: string; base64: string };
+        // 1280 wide was still too large.
+        expect(sizes).toEqual(['1280x720', '960x540']);
+        expect(kept.mimeType).toBe('image/webp');
+        expect(atob(kept.base64)).toHaveLength(960 * 150);
+        expect(close).toHaveBeenCalledOnce();
+        expect(await h(request('browser.screenshot', {}, 'plain'))).toEqual({ mimeType: 'image/png', base64: 'AQID' });
+        vi.stubGlobal('createImageBitmap', async () => { throw new Error('not an image'); });
+        expect(await h(request('browser.screenshot', { record: true }, 'odd'))).toEqual({ mimeType: 'image/png', base64: 'AQID' });
+    } finally { vi.unstubAllGlobals(); }
 });
 it('navigation waits for completion and records the resulting page', async () => {
     const w = world();
@@ -629,10 +658,35 @@ it('F6 snapshot waits briefly for a newly created blank loading tab to commit',a
     expect(settled).toMatchObject({loading:true,frames:[{text:{content:'fixture'}}]});
   }finally{h.disconnect();await work;vi.useRealTimers();}
 });
-it('F9 explains why an operation-created blank tab is preserved',async()=>{
-  const w=world(),h=createHandlers(w.api,memorySessionStore());w.tabs.get(1)!.url='about:blank';
-  await expect(h(request('browser.tabs.close'))).rejects.toMatchObject({code:'UNSUPPORTED_PAGE',message:expect.stringContaining('Blank tabs cannot be safely checked')});
-  expect(w.sent).toHaveLength(0);
+const closable=(w:ReturnType<typeof world>)=>{
+  let onRemoved:((id:number)=>void)|undefined;const closed:number[]=[];
+  w.api.onTabRemoved=fn=>{onRemoved=fn;return()=>{};};
+  w.api.tabsRemove=async id=>{closed.push(id);onRemoved?.(id);};
+  return closed;
+};
+it.each([['a blank tab','about:blank'],["one of Chrome's own pages",'chrome://settings']])('the check before a step finds nothing to stop for on %s',async(_,url)=>{
+  const w=world(),inject=vi.fn(async(_id:number,frame:FrameInfo)=>frame);w.api.inject=inject;
+  w.tabs.get(1)!.url=url;w.frames.set(1,[{frameId:0,documentId:'blank',url}]);
+  const h=createHandlers(w.api,memorySessionStore());
+  expect(await h(request('browser.hitlCheck'))).toEqual({tabId:1,url,documentId:'blank',signal:null,signedIn:false});
+  expect(inject).not.toHaveBeenCalled();
+  // On its way to a page, it says nothing yet.
+  Object.assign(w.tabs.get(1)!,{pendingUrl:'https://example.test/1',status:'loading'});
+  await expect(h(request('browser.hitlCheck'))).rejects.toMatchObject({code:'FRAME_UNAVAILABLE'});
+});
+it.each([['a blank tab it opened','about:blank',{}],["Chrome's own error page",'https://example.test/gone',{errorOccurred:true}]])('F9 closes %s, which nobody can have typed into',async(_,url,frame)=>{
+  const w=world(),closed=closable(w),h=createHandlers(w.api,memorySessionStore());
+  w.tabs.get(1)!.url=url;w.frames.set(1,[{frameId:0,documentId:'own',url,...frame}]);
+  w.api.inject=async()=>{throw Error('Cannot access contents of the page');};
+  await expect(h(request('browser.tabs.close'))).resolves.toEqual({closed:true});
+  expect(closed).toEqual([1]);expect(w.sent).toHaveLength(0);
+});
+it('F9 checks a blank tab that a page wrote a form into',async()=>{
+  const w=world(),closed=closable(w),h=createHandlers(w.api,memorySessionStore());
+  w.tabs.get(1)!.url='about:blank';w.frames.set(1,[{frameId:0,documentId:'written',url:'about:blank'}]);
+  w.api.sendToFrame=async()=>({ok:false,error:{code:'ELEMENT_NOT_INTERACTABLE',message:'edited',retry:'never',details:{unsavedInput:true}}});
+  await expect(h(request('browser.tabs.close',{mayConfirm:true}))).rejects.toMatchObject({details:{confirm:{kind:'closeUnsaved',documents:['written']}}});
+  expect(closed).toEqual([]);
 });
 it('review R1 never reads the outgoing HTTP document while navigation is pending',async()=>{
   const w=world(),h=createHandlers(w.api,memorySessionStore());

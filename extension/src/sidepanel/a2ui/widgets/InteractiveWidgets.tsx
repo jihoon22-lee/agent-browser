@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ExternalIcon, SparkleIcon, TabIcon } from "../../Icons";
+import { focusTab } from "../../focus-tab";
 import { safeLink } from "../../safe-link";
 import { download } from "../../workbench-state";
 import { isSafeRasterDataUrl } from "../action";
@@ -89,14 +90,6 @@ async function triggerHighlightElement(params: { tabId?: number; ref?: string; q
   }
 }
 
-function triggerFocusTab(tabId: number): void {
-  if (typeof chrome === "undefined" || !chrome.tabs?.update) return;
-  void chrome.tabs.get(tabId).then(tab => {
-    if (tab.windowId !== undefined) void chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
-    return chrome.tabs.update(tabId, { active: true });
-  }).catch(() => {});
-}
-
 export function ActionBarWidget({
   actions,
   onDraftPrompt,
@@ -131,7 +124,7 @@ export function ActionBarWidget({
       return;
     }
     if (action.kind === "focusTab" && typeof action.tabId === "number" && action.tabId > 0) {
-      triggerFocusTab(action.tabId);
+      void focusTab(action.tabId);
       return;
     }
     if (action.kind === "highlightElement") {
@@ -185,7 +178,7 @@ export function ElementLinkWidget({
       return;
     }
     if (typeof tabId === "number" && tabId > 0) {
-      triggerFocusTab(tabId);
+      void focusTab(tabId);
       setStatus("탭으로 이동함");
       return;
     }

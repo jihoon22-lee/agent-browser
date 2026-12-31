@@ -15,7 +15,7 @@ import { interruptPicker, pickerAt, startPicker, stopPicker } from "./picker";
 import { PICKER_SINK_PATH } from "../protocol/picker";
 import { pageTools } from "./webmcp";
 import { attachDomRecorder } from "./recorder";
-import { detectHitlBlocker } from "./hitl-detect";
+import { readPageState } from "./hitl-detect";
 import { createSomOverlay } from "./som-overlay";
 
 declare global { interface Window { __agentBrowserContent?: boolean } }
@@ -67,11 +67,11 @@ if (!window.__agentBrowserContent) {
     }
     if (msg?.kind === "hitl-check") {
       try {
-        const signal = detectHitlBlocker(document, {
+        const state = readPageState(document, {
           currentUrl: location.href,
           ...(typeof msg.expectedUrl === "string" ? { expectedUrl: msg.expectedUrl } : {}),
         });
-        sendResponse({ ok: true, signal });
+        sendResponse({ ok: true, ...state });
       } catch {
         sendResponse({ ok: false });
       }

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { openTools } from "./panel-controls";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 // Tools drawer connection features against the synthetic v2 fixture: MCP status rows, VCS badge, automations, resume & exports.
@@ -14,8 +15,8 @@ async function openPanel(_version = "v2", width = 440) {
   await panel.goto(`chrome-extension://${world.extensionId}/${world.manifest.side_panel.default_path}`);
   await expect(panel.getByText(/OpenCode 2\.4\.5 연결됨/)).toBeVisible();
 }
-async function openTools(section: string) {
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+async function openSection(section: string) {
+  await openTools(panel);
   await panel.locator(".control-panel").getByText(section, { exact: true }).click();
 }
 const mcpRow = (name: string) => panel.getByRole("list", { name: "MCP 서버 상태" }).getByRole("listitem").filter({ has: panel.locator(".mcp-name", { hasText: name }) });
@@ -26,7 +27,7 @@ async function fit(width: number, selector: string) {
     const limit = document.documentElement.clientWidth;
     const bad: string[] = [];
     for (const element of document.querySelectorAll<HTMLElement>(selector)) {
-      if (!element.getClientRects().length || element.closest("[hidden]")) continue;
+      if (!element.getClientRects().length || element.closest("[hidden], .sr-only")) continue;
       const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
       const name = `${element.tagName.toLowerCase()}.${element.className}(${element.textContent?.trim().slice(0, 24)})`;
       if (rect.right > limit + 0.5 || rect.left < -0.5) bad.push(`outside ${name}`);
@@ -35,12 +36,12 @@ async function fit(width: number, selector: string) {
     return { overflow: document.documentElement.scrollWidth - limit, bad };
   }, selector);
 }
-/** Whether the header's profile name, connection line and branch badge show their whole text at a width. */
+/** Whether the header's profile name and connection line show their whole text at a width. */
 async function headerWhole(width: number) {
   await panel.setViewportSize({ width, height: 820 });
   return panel.evaluate(() => {
     const whole = (selector: string) => { const element = document.querySelector<HTMLElement>(selector); return !!element && element.scrollWidth <= element.clientWidth + 1; };
-    return { profile: whole(".workspace-identity .control-chip > strong"), line: whole(".workspace-meta-row .connection-line"), badge: whole(".workspace-identity .vcs-pill") };
+    return { profile: whole(".workspace-identity .control-chip > strong"), line: whole(".workspace-identity .connection-line") };
   });
 }
 
@@ -66,7 +67,7 @@ test("T02 v2 MCP rows follow mcp.status.changed after a reconnect, fit 320px/440
   );
   v2.state.mcpBroken.add("broken");
   await openPanel("v2");
-  await openTools("커맨드·스킬·MCP");
+  await openSection("커맨드·스킬·MCP");
   await expect(mcpRow("broken").locator(".mcp-status")).toHaveText("실패");
   await expect(mcpRow("synthetic-긴-이름").locator(".mcp-status")).toHaveText("인증 필요");
   await mcpRow("broken").getByRole("button", { name: "broken 다시 연결", exact: true }).click();
@@ -98,14 +99,15 @@ test("T02 v2 MCP rows follow mcp.status.changed after a reconnect, fit 320px/440
   }
 });
 
-test("T04 v2 branch badge reads an empty first GET /api/vcs again, follows vcs.branch.updated and fits 320px", async ({}, info) => {
-  const badge = () => panel.locator(".workspace-identity .vcs-pill");
+test("T04 the environment drawer's branch reads an empty first GET /api/vcs again, follows vcs.branch.updated and fits 320px", async ({}, info) => {
+  const badge = () => panel.locator(".env-branch .vcs-pill");
   const reads = (from: number) => v2.state.requests.slice(from).filter(request => request.path === "/api/vcs").length;
   const from = v2.state.requests.length;
   // Real 2.4.5/2.5.1 answer the first read after boot without a branch (measured); the panel reads once more ~3 s later.
   v2.state.vcsEmptyReads = 1;
   await openPanel("v2");
   await expect.poll(() => reads(from)).toBeGreaterThanOrEqual(1);
+  await panel.getByRole("button", { name: "실행 설정", exact: true }).click();
   await expect(badge()).toHaveText("feat/v2-preview · 1", { timeout: 8_000 });
   expect(reads(from)).toBe(2);
   expect(v2.state.vcsEmptyReads).toBe(0);
@@ -116,11 +118,11 @@ test("T04 v2 branch badge reads an empty first GET /api/vcs again, follows vcs.b
   v2.emit("vcs.branch.updated", { branch });
   await expect(badge()).toHaveText(`${branch} · 1`);
   for (const width of [440, 320]) {
-    // A long branch name gives way first: the profile name and connection status stay whole, the badge ends in an ellipsis.
-    expect(await headerWhole(width), `${width}px header`).toEqual({ profile: true, line: true, badge: false });
-    const check = await fit(width, ".workspace-identity, .workspace-identity *");
+    // The branch has its own line in the drawer, so a long one takes nothing from the header.
+    expect(await headerWhole(width), `${width}px header`).toEqual({ profile: true, line: true });
+    const check = await fit(width, ".workspace-identity, .workspace-identity *, .workspace-bar, .env-branch, .env-branch *");
     expect(check.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
-    expect(check.bad, `${width}px header row`).toEqual([]);
+    expect(check.bad, `${width}px header and branch`).toEqual([]);
     const shot = info.outputPath(`vcs-v2-${width}.png`);
     await panel.screenshot({ path: shot });
     await info.attach(`vcs-v2-${width}`, { path: shot, contentType: "image/png" });
@@ -131,8 +133,11 @@ test("T04 v2 branch badge reads an empty first GET /api/vcs again, follows vcs.b
 test("T05 closing the real side panel keeps a running reply's browser reservation and ends a finished one at once", async () => {
   const worker = world.context.serviceWorkers().find(candidate => new URL(candidate.url()).host === world.extensionId)!;
   const events = await worker.evaluate(() => {
-    const sidePanel = (globalThis as any).chrome.sidePanel;
-    return { supported: typeof sidePanel.onClosed?.addListener === "function", opened: !!sidePanel.onOpened?.hasListeners(), closed: !!sidePanel.onClosed?.hasListeners() };
+    const scope = globalThis as any, sidePanel = scope.chrome.sidePanel;
+    const found = { supported: typeof sidePanel.onClosed?.addListener === "function", opened: !!sidePanel.onOpened?.hasListeners(), closed: !!sidePanel.onClosed?.hasListeners() };
+    scope.panelsShown = 0;
+    sidePanel.onOpened?.addListener(() => { scope.panelsShown++; });
+    return found;
   });
   test.skip(!events.supported, `Chromium ${world.runtime.browserVersion} has no sidePanel.onClosed (Chrome 142+); the periodic cleanup covers it`);
   expect(events).toEqual({ supported: true, opened: true, closed: true });
@@ -148,6 +153,10 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   const held = () => world.adminPage.evaluate(async id => [(await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? []].flat().some((saved: any) => saved?.requestId === id), lease.requestId);
   // page.evaluate counts as a user gesture, which sidePanel.open() needs (measured on Chromium 151+).
   const sidePanel = (action: "open" | "close") => world.adminPage.evaluate(async action => { const chrome = (globalThis as any).chrome; const { id } = await chrome.windows.getCurrent(); await chrome.sidePanel[action]({ windowId: id }); }, action);
+  // The panel's page exists about 25 ms before Chrome says the panel is open. On CI's Windows a close in between seems to
+  // leave neither event (probably for want of a closing animation), and only the poll would look.
+  const shown = () => worker.evaluate(() => (globalThis as any).panelsShown as number);
+  const openPanelShown = async () => { const before = await shown(); await sidePanel("open"); await expect.poll(shown).toBe(before + 1); };
   const panels = () => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length);
   const reads = (from: number) => v2.state.requests.slice(from).filter(request => request.path === `/api/session/${session.id}/message`).length;
   v2.state.active.add(session.id);
@@ -156,8 +165,8 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   expect(await held()).toBe(true);
 
   // A reply still running keeps its reservation through open and close; nothing is interrupted.
-  await sidePanel("open");
-  await expect.poll(panels).toBe(1);
+  await openPanelShown();
+  expect(await panels()).toBe(1);
   let from = v2.state.requests.length;
   await sidePanel("close");
   await expect.poll(panels).toBe(0);
@@ -168,8 +177,8 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   expect(v2.state.requests.some(request => request.path.endsWith("/interrupt"))).toBe(false);
 
   // Finished while the panel was open: closing it lets the reservation go right away, not at the next poll.
-  await sidePanel("open");
-  await expect.poll(panels).toBe(1);
+  await openPanelShown();
+  expect(await panels()).toBe(1);
   v2.saveMessage(session.id, { id: lease.messageId, type: "user", text: "요청", time: { created: Date.now() } });
   v2.saveMessage(session.id, { id: `msg_panel_close_reply_${run}`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: Date.now(), completed: Date.now() }, finish: "stop", content: [{ type: "text", text: "완료" }] });
   v2.state.active.delete(session.id);
@@ -188,7 +197,7 @@ test("T06 v2 automations are made for a session and listed, paused, resumed, run
   const automationRequests = () => v2.state.requests.filter(request => request.path.startsWith("/api/experimental/automation"));
   const posts = () => automationRequests().filter(request => request.method === "POST" && request.path === "/api/experimental/automation");
   await openPanel("v2");
-  await openTools("자동화");
+  await openSection("OpenCode 서버 예약");
   const section = panel.locator(".automation-section");
   await expect(section).toContainText("OpenCode 서버가 켜져 있는 동안만 실행");
   await expect(section).toContainText("만든 자동화가 없습니다.");
@@ -196,6 +205,7 @@ test("T06 v2 automations are made for a session and listed, paused, resumed, run
 
   const create = async (name: string, prompt: string) => {
     const before = posts().length;
+    if (!await section.getByLabel("자동화 이름").count()) await section.getByRole("button", { name: "새로 만들기", exact: true }).click();
     await section.getByLabel("자동화 이름").fill(name);
     await section.getByLabel("지시를 받을 세션").selectOption(target.id);
     await section.getByLabel("보낼 지시").fill(prompt);
@@ -204,19 +214,26 @@ test("T06 v2 automations are made for a session and listed, paused, resumed, run
     expect(posts()).toHaveLength(before + 1);
     return posts().at(-1)!;
   };
+  // The list comes first; the form opens only for a new one and closes when it is made.
+  await expect(section.locator("form")).toHaveCount(0);
+  await section.getByRole("button", { name: "새로 만들기", exact: true }).click();
   await section.getByLabel("반복 간격").fill("30");
   await section.getByLabel("반복 단위").selectOption("minute");
   expect((await create("합성 점검", "합성 페이지의 상태를 점검해 줘")).body).toEqual({ name: "합성 점검", sessionID: target.id, trigger: { type: "every", every: "30 minutes" }, action: { type: "prompt", prompt: "합성 페이지의 상태를 점검해 줘" } });
+  await expect(section.locator("form")).toHaveCount(0);
+  await section.getByRole("button", { name: "새로 만들기", exact: true }).click();
   await section.getByLabel("실행 방식").selectOption("cron");
   await section.getByLabel("cron 식").fill("0 9 * * 1-5");
   await section.getByLabel("시간대").fill("Asia/Seoul");
   expect((await create("합성 평일 아침", "평일 아침 합성 요약")).body.trigger).toEqual({ type: "cron", cron: "0 9 * * 1-5", tz: "Asia/Seoul" });
+  await section.getByRole("button", { name: "새로 만들기", exact: true }).click();
   await section.getByLabel("실행 방식").selectOption("at");
   await section.getByLabel("실행 시각").fill("2026-12-31T09:30");
   expect((await create("합성 한 번 알림", "한 번만 보내는 합성 지시")).body.trigger).toEqual({ type: "at", at: "2026-12-31T09:30", tz: "Asia/Seoul" });
   expect(automationRequests().every(request => !Object.keys(request.query).some(key => key.startsWith("location")))).toBe(true);
 
   // Under a minute never reaches the server.
+  await section.getByRole("button", { name: "새로 만들기", exact: true }).click();
   await section.getByLabel("실행 방식").selectOption("every");
   await section.getByLabel("자동화 이름").fill("너무 잦은 합성 자동화");
   await section.getByLabel("반복 간격").fill("0");
@@ -247,10 +264,9 @@ test("T06 v2 automations are made for a session and listed, paused, resumed, run
   expect(v2.state.automationRuns).toEqual([id]);
   expect(automationRequests().filter(request => request.method === "POST" && request.path.startsWith(`/api/experimental/automation/${id}/`)).map(request => request.path.split("/").at(-1))).toEqual(["pause", "resume", "run"]);
 
-  // No automation event exists: a change made elsewhere shows after 새로 고침.
+  // The server announces no change; an open list still shows one made elsewhere, by itself.
   v2.state.automations.find(item => item.name === "합성 평일 아침")!.status = "paused";
-  await section.getByRole("button", { name: "새로 고침", exact: true }).click();
-  await expect(section.locator(".automation-row").filter({ hasText: "합성 평일 아침" }).locator(".automation-status")).toHaveText("일시 정지됨");
+  await expect(section.locator(".automation-row").filter({ hasText: "합성 평일 아침" }).locator(".automation-status")).toHaveText("일시 정지됨", { timeout: 20_000 });
 
   // The widest form shows with a one-time run: the date-time control and the time zone.
   await section.getByLabel("실행 방식").selectOption("at");
@@ -306,7 +322,7 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     const read = card.getByRole("button",{name:"현재 화면 확인"});
     const resume = card.getByRole("button",{name:"새 요청으로 이어가기"});
     await read.click();
-    await expect(card).toContainText("탭 "+tabId);
+    await expect(card).toContainText(new URL(page.url()).host);
     await expect(resume).toBeDisabled();
     await card.getByLabel("이어갈 작업").fill("남은 수량만 읽어줘");
     await page.reload();
@@ -330,7 +346,7 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
       document.querySelector("time")!.textContent="11:17:11";
     });
     await resume.scrollIntoViewIfNeeded();
-    expect(await fit(320,".resume-card, .resume-card :is(button, label, textarea, p, strong, div)")).toEqual({overflow:0,bad:[]});
+    expect(await fit(320,".resume-card, .resume-card :is(button, label, textarea, p, strong, dt, dd, div)")).toEqual({overflow:0,bad:[]});
     await resume.scrollIntoViewIfNeeded();
     await panel.screenshot({path:info.outputPath("review-320.png")});
     await resume.click();
@@ -340,29 +356,31 @@ test("T07 a manual resume reviews the chosen document, keeps drafts and sends on
     expect(prompts()[0]!.body.text).not.toMatch(/old-op|old-ref|처음 지시|기존 초안/);
     await expect(draft).toHaveValue("기존 초안");
     await expect(card).toHaveCount(0);
-    await openTools("브라우저 작업 성과");
+    await openSection("브라우저 작업 성과");
     await expect(panel.locator(".browser-activity")).toContainText("94ms");
     expect(await fit(320,".browser-activity, .browser-activity :is(summary, p, dt, dd, div, li)")).toEqual({overflow:0,bad:[]});
   } finally { await page.close(); }
 });
 
-test("T08 the side panel and options share the opt-in high-risk click setting", async () => {
-  await world.adminPage.evaluate(() => (globalThis as any).chrome.storage.local.remove("confirmHighRisk"));
-  await openPanel("v2", 320);
-  await openTools("고위험 액션 사전 확인");
-  const toggle = panel.getByRole("checkbox", {name:"제출·삭제 클릭 전 확인 요청"});
-  await expect(toggle).not.toBeChecked();
-  await toggle.check();
-  await expect.poll(() => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.storage.local.get("confirmHighRisk")).confirmHighRisk)).toBe(true);
+test("T08 the options say what is asked before a click, and keep the choice of an earlier version", async () => {
+  const storage = (values: Record<string, unknown> | null) => world.adminPage.evaluate(async values => {
+    const local = (globalThis as any).chrome.storage.local;
+    if (values) await local.set(values); else await local.remove(["confirmClicks", "confirmHighRisk"]);
+    return local.get(["confirmClicks", "confirmHighRisk"]);
+  }, values);
+  await storage(null);
   const options = await world.context.newPage();
   try {
-    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
-    const mirror = options.getByRole("checkbox", {name:"제출·삭제 클릭 전 확인 요청"});
-    await expect(mirror).toBeChecked();
-    await mirror.uncheck();
-  } finally { await options.close(); }
-  await expect(toggle).not.toBeChecked();
-  expect(await fit(320,".risk-confirmation, .risk-confirmation label")).toEqual({overflow:0,bad:[]});
+    await options.setViewportSize({ width: 400, height: 700 });
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}#work`);
+    const choice = (name: string) => options.getByRole("radiogroup", { name: "누르기 전에 물어보기" }).getByRole("radio", { name });
+    await expect(choice("결제·송금·주문 확정만")).toBeChecked();
+    await storage({ confirmHighRisk: true });
+    await expect(choice("제출·삭제도")).toBeChecked();
+    await choice("묻지 않음").check();
+    await expect.poll(async () => (await storage({})).confirmClicks).toBe("none");
+    await expect(choice("제출·삭제도")).not.toBeChecked();
+  } finally { await options.close(); await storage(null); }
 });
 
 test("T09 table downloads keep both tab IDs and headers while local diagnostics omit the data", async () => {
@@ -389,7 +407,7 @@ test("T09 table downloads keep both tab IDs and headers while local diagnostics 
     await openPanel("v2",320);
     await panel.getByRole("tab",{name:"세션",exact:true}).click();
     await panel.getByRole("button",{name:/내보내기 합성 세션/}).first().click();
-    await openTools("브라우저 작업 성과");
+    await openSection("브라우저 작업 성과");
     const read = async (name:string) => {
       const pending = panel.waitForEvent("download");
       await panel.getByRole("button",{name,exact:true}).click();
@@ -416,14 +434,15 @@ test("T09 table downloads keep both tab IDs and headers while local diagnostics 
   } finally { await first.close(); }
 });
 
-test("T10 compatibility badge opens feature matrix, contracts, and timeline drawer cleanly at 320px/440px", async () => {
+test("T10 the environment drawer leads to the feature matrix, contracts and timeline, which fit 320px/440px", async () => {
   await openPanel("v2", 320);
-  const badge = panel.locator(".workspace-meta-row button.compat-pill");
-  await expect(badge).toBeVisible();
-  await expect(badge).toHaveText("검증됨");
-  await badge.click();
+  // A version that works needs no badge in the header.
+  await expect(panel.locator(".workspace-identity .compat-pill")).toHaveCount(0);
+  await panel.getByRole("button", { name: "실행 설정", exact: true }).click();
+  await expect(panel.locator(".env-compat-link .compat-pill")).toHaveText("검증됨");
+  await panel.getByRole("button", { name: "지원 기능과 버전 보기", exact: true }).click();
   const drawer = panel.locator(".control-panel");
-  await expect(drawer.getByRole("heading", { name: "버전 호환성 · 지원 기능" })).toBeVisible();
+  await expect(drawer.getByRole("heading", { name: "지원 기능과 버전" })).toBeVisible();
   await expect(drawer).toContainText("OpenCode 2.4.5");
   await expect(drawer).toContainText("공식 기준선");
   await expect(drawer).toContainText("2.2.0+");

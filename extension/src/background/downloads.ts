@@ -1,3 +1,4 @@
+import { NEEDS_PRECISE } from '../agents/capabilities';
 import { ProtocolError } from '../protocol/errors';
 import { aborted, interruptible } from './tabs';
 import { clipText } from '../content/text';
@@ -22,13 +23,13 @@ export function pdfFileName(title:unknown){
 export type PdfPrinter={ensure(tabId:number):Promise<boolean>;print(tabId:number):Promise<string>};
 /** `active` names the operation a new download belongs to: only when exactly one of this browser's
  * operations runs, since Chrome does not say which tab started a download. `live` says whether an operation still runs. */
-export function downloads(active:()=>string|undefined,enabled:()=>boolean,live:(operationId:string)=>boolean=operationId=>active()===operationId,printer?:PdfPrinter) {
+export function downloads(active:()=>string|undefined,live:(operationId:string)=>boolean=operationId=>active()===operationId,printer?:PdfPrinter) {
  let queue:Promise<unknown>=Promise.resolve();
  const serial=<T>(fn:()=>Promise<T>)=>{const p=queue.then(fn);queue=p.catch(()=>{});return p;};
  const read=async():Promise<TrackedDownload[]>=>{const data=(await chrome.storage.session.get(KEY))[KEY];return Array.isArray(data)?data.filter(d=>Date.now()-d.at<3600000).slice(-30):[];};
  const save=(items:TrackedDownload[])=>chrome.storage.session.set({[KEY]:items.slice(-30)});
- const granted=async()=>{if(!enabled()||!await chrome.permissions.contains({permissions:['downloads']}))throw new ProtocolError('FORBIDDEN_METHOD','Enable advanced browser features and allow download access in Settings.');};
- const created=(item:chrome.downloads.DownloadItem)=>{const op=active();if(!op||!enabled())return;void serial(async()=>{await granted();const items=await read();if(!items.some(d=>d.id===item.id)){items.push({id:item.id,operationId:op,bound:false,at:Date.now()});await save(items);}}).catch(()=>{});};
+ const granted=async()=>{if(!await chrome.permissions.contains({permissions:['downloads']}))throw new ProtocolError('FORBIDDEN_METHOD','Ask the user to turn on "다운로드 확인" (download access) in AgentBrowser Settings.');};
+ const created=(item:chrome.downloads.DownloadItem)=>{const op=active();if(!op)return;void serial(async()=>{await granted();const items=await read();if(!items.some(d=>d.id===item.id)){items.push({id:item.id,operationId:op,bound:false,at:Date.now()});await save(items);}}).catch(()=>{});};
  let source:typeof chrome.downloads.onCreated|undefined;
  const listen=()=>{const next=chrome.downloads?.onCreated;if(next&&next!==source){source?.removeListener(created);next.addListener(created);source=next;}};
  listen();chrome.permissions.onAdded?.addListener(listen);
@@ -61,7 +62,7 @@ export function downloads(active:()=>string|undefined,enabled:()=>boolean,live:(
   async savePdf(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void,waitMs=PDF_WAIT_MS) {
    const op=String(p.operationId),tabId=Number(p.tabId);
    await granted();
-   if(!printer||!await printer.ensure(tabId))throw new ProtocolError('FORBIDDEN_METHOD','savePdf prints through Chrome\'s debugger, which only trusted input attaches. Turn on trusted input in Settings, or Chrome\'s debugger is unavailable for this tab.');
+   if(!printer||!await printer.ensure(tabId))throw new ProtocolError('FORBIDDEN_METHOD',NEEDS_PRECISE+' If it is on, the debugger is unavailable for this tab.');
    aborted(signal);
    const before=await page.topDocument();
    const data=await interruptible(printer.print(tabId),signal);

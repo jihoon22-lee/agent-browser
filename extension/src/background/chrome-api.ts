@@ -36,6 +36,8 @@ export type FrameInfo = {
 export interface ChromeApi {
     bookmarks?: BookmarkAccess;
     windowsList?(): Promise<chrome.windows.Window[]>;
+    /** The browser window used last, passing over popups. */
+    lastWindow?(): Promise<number | undefined>;
     tabsQuery(query: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
     tabsGet(id: number): Promise<chrome.tabs.Tab>;
     tabsCreate(params: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
@@ -62,6 +64,7 @@ export const realChromeApi: ChromeApi = {
         search: query => chrome.bookmarks.search(query),
     },
     windowsList: () => chrome.windows.getAll({windowTypes:['normal','popup']}),
+    lastWindow: async () => (await chrome.windows.getLastFocused({windowTypes:['normal']})).id,
     tabsRemove: id => chrome.tabs.remove(id),
     tabsQuery: q => chrome.tabs.query(q), tabsGet: id => chrome.tabs.get(id), tabsCreate: p => chrome.tabs.create(p),
     tabsUpdate: async (id, p) => { const tab = await chrome.tabs.update(id, p); if (!tab)

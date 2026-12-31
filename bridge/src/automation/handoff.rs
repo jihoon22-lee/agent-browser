@@ -2,7 +2,8 @@
 use super::store::{read_json, truncate_utf8, validate_id, write_json_atomic};
 use super::{
     batch_runner::Claim,
-    replay::{ReplayOutcome, ReplayRequest, run_protected},
+    replay::{ReplayOutcome, ReplayRequest, run_protected, stopped_midway},
+    scheduler::{self, RunOwner},
     store::invalid,
 };
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
     server::{conn::ServerState, now_ms},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -35,6 +37,9 @@ pub struct HandoffPause {
     pub operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<i64>,
+    /// All tabs of the run when it had more than `tab_id`, the one it began in first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +71,14 @@ pub struct HandoffPause {
     pub manual: bool,
     #[serde(default)]
     pub close_tab_on_done: bool,
+    /// The run may submit and change data without asking, as its schedule, watch or caller allowed.
+    #[serde(default)]
+    pub allow_unattended_write: bool,
+    /// The schedule or watch that waits for this run, and what the run has read for it so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<RunOwner>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted: Vec<Value>,
     #[serde(default)]
     pub resuming: bool,
     pub created_at: u64,
@@ -73,6 +86,20 @@ pub struct HandoffPause {
     pub resolved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<u64>,
+}
+
+impl HandoffPause {
+    /// Nothing continues from here: drop what was kept for it.
+    fn forget(&mut self) {
+        self.resume_variables.clear();
+        self.extracted.clear();
+    }
+    /// What pages wrote stays on disk, for the run that goes on. The question goes around without it.
+    pub(super) fn hide_pages(&mut self) {
+        self.extracted.clear();
+        self.resume_variables
+            .retain(|name, _| !name.starts_with("steps."));
+    }
 }
 
 const MAX_HANDOFFS: usize = 60;
@@ -94,14 +121,14 @@ pub fn record_handoff(path: &Path, mut pause: HandoffPause) -> Result<HandoffPau
         .iter()
         .any(|item| item.id == pause.id && !item.resolved)
     {
-        return Err(invalid("기존 인계가 대기 중입니다."));
+        return Err(invalid("이미 확인을 기다리는 실행입니다."));
     }
     list.retain(|item| item.id != pause.id);
     list.insert(0, pause.clone());
     while list.len() > MAX_HANDOFFS {
         let Some(i) = list.iter().rposition(|h| h.resolved) else {
             return Err(invalid(
-                "처리할 인계가 너무 많습니다. 기존 대기 항목을 먼저 확인하세요.",
+                "확인을 기다리는 실행이 너무 많습니다. 자동화 탭에서 먼저 처리하세요.",
             ));
         };
         list.remove(i);
@@ -144,7 +171,7 @@ pub(super) fn retire_batch(state: &ServerState, batch_id: &str) -> Result<(), Rp
     {
         h.resolved = true;
         h.resolved_at = Some(now_ms());
-        h.resume_variables.clear();
+        h.forget();
         changed = true;
     }
     if changed {
@@ -163,7 +190,7 @@ pub(super) fn close(
     let _lock = mgr.io_lock.lock_or_recover();
     if mgr.active_handoffs.lock_or_recover().contains(id) {
         return Err(invalid(
-            "인계가 실행 중입니다. 결과를 확인한 다음 종료하세요.",
+            "이어서 실행하는 중입니다. 결과를 확인한 다음 끝내세요.",
         ));
     }
     let mut list = mgr.list_handoffs()?;
@@ -171,7 +198,7 @@ pub(super) fn close(
         return Ok(None);
     };
     if (item.resuming || item.playbook_id.is_some()) && !review {
-        return Err(invalid("작업 결과를 직접 확인하고 인계를 종료하세요."));
+        return Err(invalid("어디까지 처리됐는지 직접 확인한 뒤 끝내세요."));
     }
     if let (Some(batch), Some(index)) = (&item.batch_id, item.batch_row_index)
         && mgr.batches.get(batch, |_| ())?.is_some()
@@ -181,7 +208,7 @@ pub(super) fn close(
     item.resuming = false;
     item.resolved = true;
     item.resolved_at = Some(now_ms());
-    item.resume_variables.clear();
+    item.forget();
     let done = item.clone();
     write_json_atomic(&mgr.handoffs_path(), &list)?;
     Ok(Some(done))
@@ -213,7 +240,7 @@ fn reserve<'a>(
     let h = list
         .iter_mut()
         .find(|h| h.id == id && !h.resolved && !h.resuming)
-        .ok_or_else(|| invalid("이미 처리했거나 재개 중인 인계입니다."))?;
+        .ok_or_else(|| invalid("이미 처리했거나 이어서 실행하는 중입니다."))?;
     if h.playbook_id.is_none()
         || h.tab_id.is_none()
         || h.resume_step.is_none()
@@ -222,7 +249,7 @@ fn reserve<'a>(
         || h.browser_id != state.registry.selected_client()
     {
         return Err(invalid(
-            "인계 대상이나 버전이 변경됐습니다. 탭과 플레이북을 다시 확인하세요.",
+            "기다리는 동안 탭이나 플레이북이 바뀌었습니다. 확인한 뒤 다시 실행하세요.",
         ));
     }
     h.resuming = true;
@@ -258,11 +285,16 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
             tab_id: h.tab_id,
             unattended: !h.manual,
             close_tab_on_done: h.close_tab_on_done,
-            allow_write_once: h.approve_step,
             resume_from_step: h.resume_step.ok_or_else(|| invalid("Missing step"))?,
             batch_id: h.batch_id.clone(),
             batch_row_index: h.batch_row_index,
             variables: h.resume_variables.clone(),
+            allow_unattended_write: h.allow_unattended_write
+                && match &h.owner {
+                    Some(owner) => scheduler::may_still_write(state, owner)?,
+                    None => true,
+                },
+            owner: h.owner.clone(),
             source: Some("handoff".into()),
             ..Default::default()
         };
@@ -291,7 +323,7 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
     // awaiting review) owns any remaining work. Only pre-dispatch errors
     // such as a missing login can keep the same handoff open.
     let resolved = out.is_ok()
-        || matches!(&out, Err(e) if expired(e))
+        || matches!(&out, Err(e) if expired(e) || stopped_midway(e))
         || (h.batch_id.is_some()
             && matches!(&out, Err(e) if matches!(e.code, ErrorCode::Cancelled | ErrorCode::ExecutionUnknown)));
     {
@@ -302,12 +334,15 @@ pub(super) async fn resume(state: &ServerState, id: &str) -> Result<ReplayOutcom
             saved.resuming = uncertain && !resolved;
             saved.resolved |= resolved;
             if resolved {
-                saved.resume_variables.clear();
+                saved.forget();
             }
             saved.resolved_at = saved.resolved.then(now_ms);
             write_json_atomic(&mgr.handoffs_path(), &list)?;
         }
     }
     super::emit_automation_event(state, serde_json::json!({"kind":"handoff.updated","id":id}));
-    out
+    match &h.owner {
+        Some(owner) if resolved => scheduler::finish_resumed(state, owner, out).await,
+        _ => out,
+    }
 }

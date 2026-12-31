@@ -42,9 +42,18 @@ describe("which forms are the Bridge's confirmations", () => {
     expect(awaitsConfirmation(call("browser_browser_dialog", { action: "respond", dialogId: "d", accept: false }))).toBe(false);
     expect(awaitsConfirmation(call("browser_browser_click", { ref: "e1" }))).toBe(true);
     expect(awaitsConfirmation(call("browser_click", { find: "Delete" }))).toBe(true);
+    expect(awaitsConfirmation(call("browser_click", { ref: "e1", mode: "double" }))).toBe(true);
+    expect(awaitsConfirmation(call("browser_browser_press", { key: "Enter" }))).toBe(true);
     expect(awaitsConfirmation(call("browser_click", { ref: "e1", mode: "hover" }))).toBe(false);
     expect(awaitsConfirmation(call("browser_click", { ref: "e1", newTab: true }))).toBe(false);
     expect(awaitsConfirmation(call("other_browser_tabs", { action: "close" }))).toBe(false);
+    // The question says which of the two it is about.
+    const asked = (message: string) => form({ metadata: { kind: "mcp-elicitation", server: "browser", message } });
+    const click = asked("「송금」 버튼을 누르려고 합니다. 이 클릭을 한 번 허용할까요?"), press = asked("「송금」에서 Enter 키를 누르려고 합니다. 이 키 입력을 한 번 허용할까요?");
+    expect(awaitsConfirmation(call("browser_press", { key: "Enter" }), press)).toBe(true);
+    expect(awaitsConfirmation(call("browser_click", { ref: "e1" }), press)).toBe(false);
+    expect(awaitsConfirmation(call("browser_click", { ref: "e1", mode: "double" }), click)).toBe(true);
+    expect(awaitsConfirmation(call("browser_press", { key: "Enter" }), click)).toBe(false);
     expect(awaitsConfirmation([])).toBe(false);
     expect(awaitsConfirmation([{ info: { id: "m0", role: "user" } }])).toBe(false);
   });

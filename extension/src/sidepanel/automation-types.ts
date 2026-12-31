@@ -1,3 +1,5 @@
+import { focusTab } from "./focus-tab";
+
 export type PlaybookVariable = {
   name: string;
   label: string;
@@ -38,6 +40,8 @@ export type Playbook = {
   steps: PlaybookStep[];
   markdown: string;
   allowUnattendedWrite: boolean;
+  /** Which rules judged the stored steps; the Bridge fills it in. */
+  riskRules?: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -74,7 +78,9 @@ export type ScheduleJob = {
   lastRunAt?: number;
   lastStatus: string;
   lastSummary: string;
+  /** The conversation it keeps to, and the environment that holds it. */
   dedicatedSessionId?: string;
+  dedicatedProfileId?: string;
   runCount: number;
   createdAt: number;
   updatedAt: number;
@@ -90,7 +96,11 @@ export type PageWatchRecord = {
   profileId?: string;
   playbookId?: string;
   prompt: string;
+  variables: Record<string, string>;
+  allowUnattendedWrite: boolean;
   sessionIsolation: "per_run" | "dedicated";
+  dedicatedSessionId?: string;
+  dedicatedProfileId?: string;
   lastCheckedAt?: number;
   lastChangedAt?: number;
   lastStatus: string;
@@ -114,6 +124,8 @@ export type InboxItem = {
   handoffId?: string;
   playbookId?: string;
   sessionId?: string;
+  /** The environment of that conversation. */
+  profileId?: string;
 };
 
 export type HandoffPause = {
@@ -129,6 +141,8 @@ export type HandoffPause = {
   batchRowIndex?: number;
   resumeStep?: number;
   resumeVariables?: Record<string, string>;
+  /** Going on means doing the step that waits, not only leaving the page as it is. */
+  approveStep?: boolean;
   createdAt: number;
   resuming?: boolean;
   resolved: boolean;
@@ -153,6 +167,7 @@ export type AuditRun = {
   source: string;
   title: string;
   playbookId?: string;
+  batchId?: string;
   operationId?: string;
   status: string;
   startedAt: number;
@@ -161,7 +176,7 @@ export type AuditRun = {
   steps: AuditStep[];
 };
 
-export type AuditSummary = Pick<AuditRun, "id" | "source" | "title" | "status" | "startedAt" | "finishedAt"> & { stepCount: number };
+export type AuditSummary = Omit<AuditRun, "operationId" | "steps"> & { stepCount: number };
 
 export type TabularData = {
   columns: string[];
@@ -231,21 +246,9 @@ export function missingRequiredVariables(pb: Playbook): PlaybookVariable[] {
   return (pb.variables ?? []).filter(v => v.required && (v.sensitive || !v.defaultValue.trim()));
 }
 
-export function formatSelfHealPrompt(out: ReplayOutcome): string {
-  const sh = out.selfHeal;
-  if (!sh?.prompt) return "";
-  const parts = [sh.prompt];
-  if (typeof out.tabId === "number") {
-    parts.push(`\n대상 탭 ID: ${out.tabId}`);
-  }
-  if (sh.snapshot && typeof sh.snapshot === "object") {
-    const raw = JSON.stringify(sh.snapshot);
-    if (raw && raw !== "null" && raw !== "{}") {
-      parts.push(`\n[실패 시점 스냅샷 요약]\n${raw.slice(0, 3000)}`);
-    }
-  }
-  return parts.join("\n");
-}
+/** What asks an agent to go on where a run failed; empty when there is nothing to ask. The agent reads the page itself. What the page said when the run stopped does not belong among the user's words. */
+export const formatSelfHealPrompt = ({ status, selfHeal, tabId }: Partial<ReplayOutcome>): string =>
+  status === "needs_self_heal" && selfHeal?.prompt ? selfHeal.prompt + (typeof tabId === "number" ? `\n작업 탭 ID: ${tabId}` : "") : "";
 
 export async function callAutomationBridge<T = Record<string, unknown>>(
   method: string,
@@ -259,10 +262,14 @@ export async function callAutomationBridge<T = Record<string, unknown>>(
   return response.result as T;
 }
 
-export function openAutomationCanvas(mode: "audit" | "batch", id?: string): void {
+/** Shows a record or a table job in a full tab; `playbookId` starts a new table job with that playbook.
+ * The tab that has it already comes to the front: a table only runs in one. */
+export async function openAutomationCanvas(mode: "audit" | "batch", id?: string, playbookId?: string): Promise<void> {
   if (typeof chrome === "undefined" || !chrome.tabs?.create || !chrome.runtime?.getURL) return;
   const qp = new URLSearchParams({ mode });
   if (id) qp.set(mode === "audit" ? "auditId" : "batchId", id);
+  if (playbookId) qp.set("playbookId", playbookId);
   const url = chrome.runtime.getURL(`src/canvas/index.html?${qp.toString()}`);
-  void chrome.tabs.create({ url });
+  const [there] = id ? await chrome.tabs.query({ url }).catch(() => []) : [];
+  if (there?.id === undefined || !await focusTab(there.id)) await chrome.tabs.create({ url });
 }

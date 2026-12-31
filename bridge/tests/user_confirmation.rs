@@ -1,4 +1,5 @@
-//! Asking the user to confirm an action the browser refused (MCP 2026-07-28 input-required retry).
+//! Asking the user to confirm an action the browser refused: through an MCP client that can ask
+//! (2026-07-28 input-required retry), or in AgentBrowser's own panel for one that cannot.
 //! Synthetic extension and MCP link only: no browser or model is involved.
 mod common;
 use agent_browser_bridge::rpc::{Envelope, ErrorCode, Retry, RpcError};
@@ -12,6 +13,8 @@ const PAGE: &str = "https://shop.example/cart?item=7";
 const DIALOG: &str = "dlg-1";
 
 type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+/// What the panel answers, one per question. With none left it is a browser that cannot ask.
+type Answers = Arc<Mutex<std::collections::VecDeque<&'static str>>>;
 
 /// A browser whose tab has edited input and an open leave-page dialog this request caused. It marks a
 /// refusal confirmable only when serve says it may, and runs the action once serve says the user confirmed.
@@ -19,6 +22,7 @@ struct Browser {
     outbound:
         tokio::sync::mpsc::UnboundedSender<(Envelope, tokio::sync::oneshot::Sender<Envelope>)>,
     seen: Seen,
+    answers: Answers,
 }
 
 fn answer(method: &str, params: &Value) -> Result<Value, RpcError> {
@@ -105,6 +109,8 @@ impl Browser {
         )>();
         let seen: Seen = Arc::default();
         let log = seen.clone();
+        let answers: Answers = Arc::default();
+        let panel = answers.clone();
         tokio::spawn(async move {
             let mut waiting = std::collections::HashMap::new();
             loop {
@@ -119,7 +125,13 @@ impl Browser {
                         match envelope {
                             Envelope::Req { id, method, params, .. } => {
                                 log.lock().unwrap().push((method.clone(), params.clone()));
-                                let reply = match answer(&method, &params) { Ok(value) => Envelope::ok(id, value), Err(error) => Envelope::err(id, error) };
+                                let said = if method == "browser.confirm" { panel.lock().unwrap().pop_front() } else { None };
+                                let result = match said {
+                                    Some(said) => Ok(json!({"answer": said})),
+                                    None if method == "browser.confirm" => Err(RpcError::new(ErrorCode::ForbiddenMethod, Retry::Never, "Unknown browser method")),
+                                    None => answer(&method, &params),
+                                };
+                                let reply = match result { Ok(value) => Envelope::ok(id, value), Err(error) => Envelope::err(id, error) };
                                 ws.send(tokio_tungstenite::tungstenite::Message::text(reply.to_text())).await.unwrap();
                             }
                             Envelope::Res { ref id, .. } => { if let Some(reply) = waiting.remove(id.as_str()) { let _ = reply.send(envelope); } }
@@ -130,7 +142,11 @@ impl Browser {
                 }
             }
         });
-        Self { outbound, seen }
+        Self {
+            outbound,
+            seen,
+            answers,
+        }
     }
 
     async fn begin(&self, request: &str, session: &str) {
@@ -142,6 +158,11 @@ impl Browser {
         self.outbound.send((begin, reply)).unwrap();
         let begun = response.await.unwrap();
         assert!(matches!(begun, Envelope::Res { ok: true, .. }), "{begun:?}");
+    }
+
+    /// What the user says to the next questions in the panel.
+    fn will_say(&self, answers: &[&'static str]) {
+        self.answers.lock().unwrap().extend(answers);
     }
 
     /// The parameters of every command with this method, in order.
@@ -383,7 +404,7 @@ async fn an_accept_after_the_current_tab_changed_closes_nothing() {
 }
 
 #[tokio::test]
-async fn nothing_is_offered_to_a_client_that_cannot_ask_or_outside_the_panel_request() {
+async fn an_offer_is_made_only_to_a_client_that_can_ask_for_its_own_panel_request() {
     let mut f = setup().await;
     attach(&mut f).await;
     let plain = call_tool(
@@ -408,13 +429,115 @@ async fn nothing_is_offered_to_a_client_that_cannot_ask_or_outside_the_panel_req
     .await;
     assert_eq!(foreign["ok"], false, "{foreign}");
     assert!(foreign.get("confirmation").is_none(), "{foreign}");
+}
+
+#[tokio::test]
+async fn the_panel_asks_for_a_client_that_cannot() {
+    let mut f = setup().await;
+    attach(&mut f).await;
+    f.browser.will_say(&["accepted"]);
+    let closed = call_tool(
+        &mut f.mcp,
+        "browser_tabs",
+        json!({"action": "close"}),
+        "ses_a",
+        json!({}),
+    )
+    .await;
+    assert_eq!(closed["ok"], true, "{closed}");
+    assert_eq!(closed["executed"], "yes", "{closed}");
+    assert!(closed.get("confirmation").is_none(), "{closed}");
+    let closes = f.browser.sent("browser.tabs.close");
+    assert_eq!(closes.len(), 2);
+    assert_eq!(closes[0]["mayConfirm"], true);
+    assert_eq!(
+        closes[1]["userConfirmed"],
+        json!({"kind": "closeUnsaved", "url": PAGE, "documents": ["doc-1"]})
+    );
+    let asked = f.browser.sent("browser.confirm");
+    assert_eq!(asked.len(), 1);
     assert!(
-        f.browser
-            .sent("browser.tabs.close")
-            .iter()
-            .all(|params| params.get("mayConfirm").is_none()),
-        "{:?}",
-        f.browser.sent("browser.tabs.close")
+        asked[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("shop.example")
+            && !asked[0]["message"].as_str().unwrap().contains("item=7"),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(asked[0]["operationId"], closed["operationId"]);
+    assert_eq!(asked[0]["tabId"], 11);
+    let wait = asked[0]["waitMs"].as_u64().unwrap();
+    assert!((1_000..=40_000).contains(&wait), "{wait}");
+}
+
+#[tokio::test]
+async fn the_model_hears_how_the_question_in_the_panel_ended() {
+    let mut f = setup().await;
+    attach(&mut f).await;
+    let _ = call_tool(
+        &mut f.mcp,
+        "browser_snapshot",
+        json!({}),
+        "ses_a",
+        json!({}),
+    )
+    .await;
+    let mut delete = async |browser: &Browser, says: &[&'static str]| {
+        browser.will_say(says);
+        call_tool(
+            &mut f.mcp,
+            "browser_click",
+            json!({"ref": "e_del"}),
+            "ses_a",
+            json!({}),
+        )
+        .await
+    };
+    let declined = delete(&f.browser, &["declined"]).await;
+    let text = declined["error"]["message"].as_str().unwrap();
+    assert!(
+        text.contains("High-risk delete click") && text.contains("declined"),
+        "{declined}"
+    );
+    assert!(
+        declined["error"]["details"].get("confirm").is_none(),
+        "{declined}"
+    );
+    let open = delete(&f.browser, &["open"]).await;
+    assert!(
+        open["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("repeat this same call"),
+        "{open}"
+    );
+    // An extension from before this question existed: the refusal is the one it always was.
+    let older = delete(&f.browser, &[]).await;
+    assert_eq!(
+        older["error"]["message"],
+        "High-risk delete click requires user confirmation before proceeding."
+    );
+    assert_eq!(
+        f.browser.sent("browser.click").len(),
+        3,
+        "none of these ran the click"
+    );
+    // The answer to the open question arrives with the repeated call.
+    let done = delete(&f.browser, &["accepted"]).await;
+    assert_eq!(done["ok"], true, "{done}");
+    let clicks = f.browser.sent("browser.click");
+    assert_eq!(clicks.len(), 5);
+    assert_eq!(clicks[4]["userConfirmed"]["ref"], "e_del");
+    let keys: Vec<_> = f
+        .browser
+        .sent("browser.confirm")
+        .iter()
+        .map(|asked| asked["key"].clone())
+        .collect();
+    assert!(
+        keys.iter().all(|key| key == &keys[0]) && !keys[0].as_str().unwrap().contains("e_del"),
+        "one button is one question, whatever ref names it: {keys:?}"
     );
 }
 
@@ -541,8 +664,7 @@ async fn a_model_cannot_supply_the_confirmation_in_its_arguments() {
         .collect();
     assert!(
         sent.iter()
-            .all(|params| params.get("userConfirmed").is_none()
-                && params.get("mayConfirm").is_none()),
+            .all(|params| params.get("userConfirmed").is_none()),
         "{sent:?}"
     );
     let unknown = call_tool(
@@ -633,7 +755,7 @@ async fn high_risk_click_confirms_once_rejects_decline_and_blocks_forgery() {
         f.browser
             .sent("browser.click")
             .iter()
-            .all(|p| p.get("userConfirmed").is_none() && p.get("mayConfirm").is_none())
+            .all(|p| p.get("userConfirmed").is_none())
     );
     // Elicitation-capable client gets a one-time confirmation offer.
     let offered = call_tool(
@@ -651,7 +773,9 @@ async fn high_risk_click_confirms_once_rejects_decline_and_blocks_forgery() {
         .to_string();
     let msg = offered["confirmation"]["message"].as_str().unwrap_or("");
     assert!(
-        msg.contains("shop.example") && msg.contains("삭제·제거"),
+        msg.contains("shop.example")
+            && msg.contains("삭제·제거")
+            && msg.ends_with("이 클릭을 한 번 허용할까요?"),
         "{msg}"
     );
     assert!(

@@ -1,5 +1,6 @@
 import { test, expect, type Frame, type Locator, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { pressIn } from "./panel-controls";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 // The composer's element picker against a synthetic page: top document, open shadow root, a same-origin,
@@ -34,7 +35,7 @@ const frameOf = (page: Page, side: "same" | "cross") => page.frames().find(frame
 /** The picker's host sits in each document's DOM, outside <body>. */
 const picking = (frame: Page | Frame) => frame.evaluate(() => !!document.getElementById("agent-browser-picker"));
 async function startPick(...frames: Array<Page | Frame>) {
-  await panel.getByRole("button", { name: "요소 선택", exact: true }).click();
+  await pressIn(panel, "대화에 넣기", "요소 선택");
   await expect(panel.getByRole("button", { name: "선택 취소", exact: true })).toBeVisible();
   await expect(panel.getByRole("status").filter({ hasText: "페이지에서 요소를 클릭하세요 · Esc로 취소" })).toBeVisible();
   for (const frame of frames) {
@@ -68,12 +69,14 @@ async function pointAt(page: Page, x: number, y: number) {
     return !!last && Math.abs(last[0] - x) <= 2 && Math.abs(last[1] - y) <= 2;
   }).toBe(true);
 }
+/** The line that says a pick is running, with its cancel button, is gone. */
+const pickEnded = () => expect(panel.getByRole("button", { name: "선택 취소", exact: true })).toHaveCount(0);
 async function pickAt(page: Page, target: Locator) {
   const { x, y } = await middle(target);
   await pointAt(page, x, y);
   await page.mouse.down();
   await page.mouse.up();
-  await expect(panel.getByRole("button", { name: "요소 선택", exact: true })).toBeVisible();
+  await pickEnded();
 }
 /** Horizontal fit at a width: the page, and every visible element in `selector`. */
 async function fit(width: number, selector: string) {
@@ -164,7 +167,7 @@ test("K01 picks in the top document, an open shadow root and same- and cross-ori
   await expect(chips.first()).toHaveAttribute("title", /페이지 내용: 다음 합성 페이지/);
 
   for (const width of [320, 440]) {
-    const check = await fit(width, ".composer-tools, .composer-tools > *, .attachments, .pick-chip, .pick-chip > *");
+    const check = await fit(width, ".composer-bar, .composer-bar > *, .attachments, .pick-chip, .pick-chip > *");
     expect(check.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
     expect(check.bad, `${width}px composer`).toEqual([]);
     const shot = info.outputPath(`picker-chips-${width}.png`);
@@ -206,7 +209,7 @@ test("K02 Esc in the page or the panel cancels and gives the page its clicks bac
   const page = await sitePage();
   await startPick(page);
   await panel.setViewportSize({ width: 320, height: 820 });
-  const check = await fit(320, ".composer-tools, .composer-tools > *");
+  const check = await fit(320, ".composer-bar, .composer-bar > *, .pick-strip, .pick-strip > *");
   expect(check.overflow, "320px page overflow while picking").toBeLessThanOrEqual(0);
   expect(check.bad, "320px composer while picking").toEqual([]);
   const shot = info.outputPath("picker-picking-320.png");
@@ -215,7 +218,7 @@ test("K02 Esc in the page or the panel cancels and gives the page its clicks bac
   await panel.setViewportSize({ width: 440, height: 900 });
 
   await page.keyboard.press("Escape");
-  await expect(panel.getByRole("button", { name: "요소 선택", exact: true })).toBeVisible();
+  await pickEnded();
   await expect(panel.getByRole("status").filter({ hasText: "요소 선택을 취소했습니다." })).toBeVisible();
   await expect.poll(() => picking(page)).toBe(false);
   await page.getByRole("button", { name: "일반 버튼" }).click();
@@ -223,7 +226,7 @@ test("K02 Esc in the page or the panel cancels and gives the page its clicks bac
 
   await startPick(page);
   await panel.keyboard.press("Escape");
-  await expect(panel.getByRole("button", { name: "요소 선택", exact: true })).toBeVisible();
+  await pickEnded();
   await expect.poll(() => picking(page)).toBe(false);
   await page.getByRole("button", { name: "그림자 안 버튼" }).click();
   await expect(page.locator("#out")).toHaveText("그림자 버튼 눌림");
@@ -315,7 +318,7 @@ test("K04 the agent's input in the tab ends a running pick, reaches the page, an
       const clicked = await world.ok("browser_click", { operationId, ref: plainRef });
       if (trusted) expect(clicked.verified!.trusted).toBe(true);
       await expect(page.locator("#out")).toHaveText("일반 버튼 눌림");
-      await expect(panel.getByRole("button", { name: "요소 선택", exact: true })).toBeVisible();
+      await pickEnded();
       await expect(interrupted).toBeVisible();
       await expect.poll(() => picking(page)).toBe(false);
       await expect.poll(() => !!sinkOf(page)).toBe(false);
@@ -324,7 +327,7 @@ test("K04 the agent's input in the tab ends a running pick, reaches the page, an
     await startPick(page);
     await world.ok("browser_click", { operationId, ref: plainRef });
     await expect(interrupted).toBeVisible();
-    const check = await fit(320, ".workspace-notices, .workspace-notices .notice, .composer-tools, .composer-tools > *");
+    const check = await fit(320, ".workspace-notices, .workspace-notices .notice, .composer-bar, .composer-bar > *");
     expect(check.overflow, "320px page overflow with the notice").toBeLessThanOrEqual(0);
     expect(check.bad, "320px notice").toEqual([]);
   } finally {

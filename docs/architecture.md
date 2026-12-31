@@ -7,7 +7,7 @@ Windows Chrome / Microsoft Edge
   └─ Chromium Extension (MV3, 자체 순수 React A2UI 런타임)
        ├─ Side Panel ── HTTP + SSE ──> OpenCode serve (v2.2+, Basic 인증)
        │                               Windows / WSL / 기존 외부 서버
-       ├─ Options / Service Worker
+       ├─ Options / 표 작업·기록 페이지 / 확인 창 / Service Worker
        │    ↕ ws://127.0.0.1:4317/extension
        │  browser-bridge.exe serve   (3세대 회전 로그·패닉 훅·자동화 스케줄러)
        │    ├─ 프로필 저장, 관리 OpenCode 시작·재사용·종료·진단
@@ -30,7 +30,7 @@ Windows Chrome / Microsoft Edge
 | CLI와 패널 병행 | Bridge `attach --profile` → 같은 관리 OpenCode 서버에 기존 CLI 연결 |
 | 설치·로그인 시작 | PowerShell 설치 스크립트 → 사용자 Startup 바로가기 → Bridge `start` |
 
-Bridge는 LLM을 직접 호출하거나 별도 에이전트 하네스를 구현하지 않는다. Extension은 설정된 loopback Bridge에 접속하며 MCP 서버를 자동 검색하지 않는다. HTTP/SSE 어댑터는 서버 버전에 따라 하나만 고른다. v1(1.18~1.19) 서버에는 non-`/api` 경로만, v2(2.4+) 서버에는 `/api/*` 경로만 쓰고, `/tui/*`와 공유 API는 어느 쪽에서도 쓰지 않는다.
+Bridge는 LLM을 직접 호출하거나 별도 에이전트 하네스를 구현하지 않는다. Extension은 설정된 loopback Bridge에 접속하며 MCP 서버를 자동 검색하지 않는다. OpenCode 서버에는 v2의 `/api/*` 경로만 쓰고 `/tui/*`와 공유 API는 쓰지 않는다. v1 서버와 실행 파일은 업그레이드 안내와 함께 거부한다.
 
 ## 실행 프로필과 프로세스 수명
 
@@ -44,11 +44,11 @@ Bridge는 LLM을 직접 호출하거나 별도 에이전트 하네스를 구현�
 |---|---|
 | Windows | 지정된 기존 OpenCode exe 또는 `.cmd` 런처를 절대 작업 경로에서 실행. PID·생성 시각·실행 경로와 listener의 소유 관계 확인 |
 | WSL | 명시한 배포판·선택적 사용자·Linux 절대 경로로 실행. 별도 프로세스 그룹, PID·시작 tick·instance 표식, Linux listener 및 Windows WSL 전달 프로세스 확인 |
-| 외부 서버 | 사용자가 실행한 서버의 v1 또는 v2 API와 인증 확인. Bridge가 시작·종료하지 않음. 원격은 HTTPS, loopback은 HTTP도 허용 |
+| 외부 서버 | 사용자가 실행한 서버의 v2 API와 인증 확인. Bridge가 시작·종료하지 않음. 원격은 HTTPS, loopback은 HTTP도 허용 |
 
-`runtime.ensure`는 소유권과 인증된 health/API 명세(v1 `/global/health`·`/doc`, v2 `/api/info`·`/openapi.json`)를 확인한 서버를 재사용한다. 관리 서버가 없으면 `127.0.0.1`에 시작하며 기본 4096 포트가 사용 중이면 빈 포트를 선택한다. 사용자가 지정한 포트의 충돌은 오류다. 요청한 서버가 60초 내 검증되지 않으면 관리 프로세스 정리를 시도하고 원인을 보고한다. 오류는 고정 문장 뒤에 `Last check: <마지막으로 실패한 확인>.`을 붙인다(응답 없음은 서버가 앞서 돌려준 사유를 덮지 않는다). 이름만 같거나 포트만 열린 다른 프로세스를 관리 서버로 간주하지 않는다.
+`runtime.ensure`는 소유권과 인증된 상태·API 명세(`/api/info`·`/openapi.json`)를 확인한 서버를 재사용한다. 관리 서버가 없으면 `127.0.0.1`에 시작하며 기본 4096 포트가 사용 중이면 빈 포트를 선택한다. 사용자가 지정한 포트의 충돌은 오류다. 요청한 서버가 60초 내 검증되지 않으면 관리 프로세스 정리를 시도하고 원인을 보고한다. 오류는 고정 문장 뒤에 `Last check: <마지막으로 실패한 확인>.`을 붙인다(응답 없음은 서버가 앞서 돌려준 사유를 덮지 않는다). 이름만 같거나 포트만 열린 다른 프로세스를 관리 서버로 간주하지 않는다.
 
-관리 서버에는 임의의 Basic 인증 비밀번호와 페어링된 확장 Origin의 CORS 설정을 전달한다. `--pure`는 OpenCode v1의 순수 v1 서버 경로를 쓰기 위한 옵션이며 v2에는 붙이지 않는다. `OPENCODE_CONFIG_CONTENT` overlay는 기존 모델·provider·인증·다른 MCP 설정을 유지하면서 해당 관리 프로세스의 브라우저 MCP를 구성한다(v1 `mcp.browser`, v2 `mcp.servers.browser`). WSL 프로필은 같은 항목에 interop 보호 래퍼를 적용한다. 전역 OpenCode 설정 파일을 쓰지 않는다. WSL에서도 MCP는 설치된 Windows Bridge exe를 호출한다.
+관리 서버에는 임의의 Basic 인증 비밀번호와 페어링된 확장 Origin의 CORS 설정을 전달한다. `OPENCODE_CONFIG_CONTENT` overlay는 기존 모델·provider·인증·다른 MCP 설정을 유지하면서 해당 관리 프로세스의 브라우저 MCP(`mcp.servers.browser`)를 구성한다. WSL 프로필은 같은 항목에 interop 보호 래퍼를 적용한다. 전역 OpenCode 설정 파일을 쓰지 않는다. WSL에서도 MCP는 설치된 Windows Bridge exe를 호출한다.
 
 Bridge가 종료되어도 관리 OpenCode는 유지되므로 Bridge 재시작·업데이트 뒤 같은 서버를 재사용할 수 있다. 명시적 중지·프로필 삭제·제품 제거는 소유권이 확인된 관리 프로세스만 종료한다. 종료를 확인할 수 없으면 소유권 기록을 남겨 후속 진단·재시도를 가능하게 한다. 단 `wsl.exe --list --quiet`가 응답했고 그 목록에 배포판이 없으면(등록 해제) 기록과 표식을 지우고 `reason: distribution-unregistered`로 끝낸다. CLI의 `runtime stop-all`·`profile delete`는 상주 Bridge가 상태 확인 등으로 프로필을 잡고 있으면 최대 10초 기다린다(상주 Bridge 안에서는 기다리지 않는다). `runtime start`를 부르는 곳(설치 관리자·제거 스크립트의 프로필 재시작, 마법사의 연결 확인, 확장의 `runtime.ensure`)은 모두 150초를 준다. 외부 서버의 MCP 등록은 그 서버의 설정에서 별도로 수행한다.
 
@@ -80,7 +80,7 @@ Bridge가 종료되어도 관리 OpenCode는 유지되므로 Bridge 재시작·�
 
 | 결정 | 근거 |
 |---|---|
-| OpenCode v1(non-`/api`)·v2(`/api/*`) 어댑터를 서버 버전으로 자동 선택 | 설치된 1.18.29·2.4.5 명세 및 handoff 요구사항(2026-12-06 사용자 결정) |
+| OpenCode는 v2(`/api/*`)만 사용 | v0.13.0부터 v1 지원 종료(2026-12-26 사용자 결정) |
 | Windows exe를 WSL에서 cargo-xwin(msvc)으로 빌드 | Windows용 단일 Bridge 산출물. 실제 Windows 검증은 별도 기록 |
 | 고정 확장 ID `icgmjjcpnaenpfjfoggnaodeaidbnihl` | manifest의 공개 `key`로 압축해제 로드의 Origin 유지. 개인키는 저장하지 않음 |
 | 기존 하네스와 설정 사용 | 제품이 하네스를 재설치·업그레이드하거나 런타임 의존성을 다운로드하지 않음 |

@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import { InteractiveTable } from "../RichResultViewers";
 import { AlertIcon, CheckIcon, ExternalIcon, TabIcon } from "../Icons";
+import { focusTab } from "../focus-tab";
 import { safeLink } from "../safe-link";
 import { ArtifactCard } from "../ArtifactCard";
 import { AGENT_BROWSER_CATALOG_ID } from "./action";
@@ -205,10 +206,7 @@ const CUSTOM_COMPONENTS: CatalogComponent[] = [
 
       const activateTab = () => {
         if (!canJumpTab || typeof tabId !== "number") return;
-        void chrome.tabs.get(tabId).then(tab => {
-          if (tab.windowId !== undefined) void chrome.windows?.update?.(tab.windowId, { focused: true }).catch(() => {});
-          return chrome.tabs.update(tabId, { active: true });
-        }).catch(() => {});
+        void focusTab(tabId);
       };
 
       const title = asStr(props.title);

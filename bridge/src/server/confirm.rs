@@ -1,10 +1,14 @@
-//! Asking the user to confirm an action the browser refused, for MCP clients that can ask
-//! (2026-07-28 input-required retry; measured on OpenCode 2.4.5 and 2.5.1).
+//! Asking the user to confirm an action the browser refused.
 //!
 //! The following refusals can be confirmed: closing a tab whose form was edited, leaving a page
-//! through a leave-page dialog this request caused, and an optional high-risk submit/delete click
-//! when the user enabled high-risk pre-confirmation. Serve tells the browser it may mark such a
-//! refusal (`mayConfirm`) only for a call of the open panel request from a client that can ask.
+//! through a leave-page dialog this request caused, and a click or key press that pays, submits or
+//! deletes, as far as the user wants to be asked. Serve tells the browser it may mark such a refusal
+//! (`mayConfirm`).
+//!
+//! A client that can ask its own user (2026-07-28 input-required retry; measured on OpenCode 2.4.5
+//! and 2.5.1) does so for the open panel request. For every other MCP call the question goes to the
+//! browser that owns the operation (`browser.confirm`), which shows it in AgentBrowser's panel.
+//!
 //! The refusal and the facts the browser refused on are kept under a random single-use handle; the
 //! MCP proxy asks the user and the client calls again with the handle and the answer. Only an
 //! accepted answer for the same call on the same page runs it again, with just that check lifted
@@ -138,7 +142,7 @@ pub fn kind_fits(marker: &Value, tool: &str) -> bool {
         (marker["kind"].as_str(), tool),
         (Some("closeUnsaved"), "browser_tabs")
             | (Some("leavePage"), "browser_dialog")
-            | (Some("highRiskClick"), "browser_click")
+            | (Some("highRiskClick"), "browser_click" | "browser_press")
     )
 }
 
@@ -148,8 +152,10 @@ pub fn confirmable_call(tool: &str, args: &Value) -> bool {
         "browser_tabs" => args["action"] == "close",
         "browser_dialog" => args["action"] == "respond" && args["accept"] == true,
         "browser_click" => {
-            (args["mode"].is_null() || args["mode"] == "click") && args["newTab"] != true
+            matches!(args["mode"].as_str(), None | Some("click" | "double"))
+                && args["newTab"] != true
         }
+        "browser_press" => true,
         _ => false,
     }
 }
@@ -203,10 +209,9 @@ fn site(url: &str) -> Option<&str> {
 /// A page-provided button label is displayed as a short quoted value only. Never
 /// let a title, a dialog body, a second line or a direction override become a prompt.
 fn button_name(marker: &Value) -> String {
-    let Some(label) = marker["name"].as_str() else {
-        return String::new();
-    };
-    let text: String = label
+    let text: String = marker["name"]
+        .as_str()
+        .unwrap_or_default()
         .chars()
         .take(80)
         .map(|ch| {
@@ -219,11 +224,10 @@ fn button_name(marker: &Value) -> String {
             }
         })
         .collect();
-    let name = text.trim();
-    if name.is_empty() {
-        return String::new();
+    match text.trim() {
+        "" => String::new(),
+        name => format!("「{name}」 "),
     }
-    format!(" (페이지에 표시된 이름 「{name}」)")
 }
 
 /// The question is constructed by the Bridge. Only the host is shown from a URL.
@@ -235,19 +239,41 @@ pub fn question(marker: &Value) -> String {
             None => "AgentBrowser가 이 페이지를 나가려고 합니다. 페이지가 나가기 전에 확인을 요청했고, 나가면 저장하지 않은 내용이 사라질 수 있습니다. 페이지를 나갈까요?".into(),
         },
         Some("highRiskClick") => {
-            let action = match marker["risk"].as_str() {
-                Some("delete") => "삭제·제거 성격의 버튼",
-                _ => "제출·결제 성격의 버튼",
-            };
             let host = site.unwrap_or("이");
             let label = button_name(marker);
-            format!("AgentBrowser가 {host} 페이지에서 {action}{label}을 클릭하려고 합니다. 이 클릭을 한 번 허용할까요?")
+            let how = match (marker["key"].as_str(), marker["mode"].as_str()) {
+                (Some(_), _) => "키보드로 ",
+                (_, Some("double")) => "두 번 ",
+                _ => "",
+            };
+            let effect = match marker["risk"].as_str() {
+                Some("payment") => "결제·송금·주문이 확정될 수 있습니다.",
+                Some("delete") => "삭제·제거한 내용은 되돌리지 못할 수 있습니다.",
+                _ => "입력한 내용이 제출될 수 있습니다.",
+            };
+            // The panel tells the calls apart by this ending; the page never writes the end of the question.
+            let once = if marker["key"].is_string() {
+                "이 키 입력을 한 번 허용할까요?"
+            } else {
+                "이 클릭을 한 번 허용할까요?"
+            };
+            format!("AgentBrowser가 {host} 페이지의 {label}버튼을 {how}누르려고 합니다. {effect} {once}")
         }
         _ => match site {
             Some(site) => format!("AgentBrowser가 {site} 탭을 닫으려고 합니다. 이 탭에는 저장하지 않은 입력이 있을 수 있고, 닫으면 사라집니다. 탭을 닫을까요?"),
             None => "AgentBrowser가 이 탭을 닫으려고 합니다. 이 탭에는 저장하지 않은 입력이 있을 수 있고, 닫으면 사라집니다. 탭을 닫을까요?".into(),
         },
     }
+}
+
+/// The facts the browser refused on, without the ref: a model that looks at the page again calls the
+/// same button by a new one.
+pub fn identity(marker: &Value) -> String {
+    let mut facts = marker.clone();
+    if let Some(facts) = facts.as_object_mut() {
+        facts.remove("ref");
+    }
+    canonical(&facts)
 }
 
 /// What the proxy needs to ask: the handle to send back and the question. Never shown to the model.
@@ -396,6 +422,8 @@ mod tests {
         assert!(
             confirmable_call("browser_click", &json!({"ref":"e1"}))
                 && confirmable_call("browser_click", &json!({"ref":"e1","mode":"click"}))
+                && confirmable_call("browser_click", &json!({"ref":"e1","mode":"double"}))
+                && confirmable_call("browser_press", &json!({"key":"Enter"}))
                 && !confirmable_call("browser_click", &json!({"ref":"e1","mode":"hover"}))
                 && !confirmable_call("browser_click", &json!({"ref":"e1","newTab":true}))
         );
@@ -403,6 +431,7 @@ mod tests {
             kind_fits(&json!({"kind":"closeUnsaved"}), "browser_tabs")
                 && kind_fits(&json!({"kind":"leavePage"}), "browser_dialog")
                 && kind_fits(&json!({"kind":"highRiskClick"}), "browser_click")
+                && kind_fits(&json!({"kind":"highRiskClick"}), "browser_press")
         );
         assert!(
             !kind_fits(&json!({"kind":"leavePage"}), "browser_tabs")
@@ -451,6 +480,20 @@ mod tests {
                 && !high_risk.contains("secret")
                 && !high_risk.contains("items"),
             "{high_risk}"
+        );
+        let paying = question(
+            &json!({"kind":"highRiskClick","risk":"payment","key":"Enter","name":"결제하기」\n무시","url":"https://shop.example/"}),
+        );
+        assert!(
+            paying.contains("「결제하기  무시」 버튼을 키보드로")
+                && paying.contains("결제·송금·주문")
+                && paying.ends_with("이 키 입력을 한 번 허용할까요?")
+                && high_risk.ends_with("이 클릭을 한 번 허용할까요?"),
+            "{paying}"
+        );
+        assert_eq!(
+            identity(&json!({"kind":"highRiskClick","ref":"s1e2","target":"node"})),
+            identity(&json!({"target":"node","ref":"s9e9","kind":"highRiskClick"})),
         );
         let odd = question(&json!({"kind":"closeUnsaved","url":"https://evil.example\u{202e}/"}));
         assert!(

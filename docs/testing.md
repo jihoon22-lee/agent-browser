@@ -5,6 +5,20 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 브라우저 지연·정확도·모델 호출 지표와 HTML 비교 보고서는 [브라우저 품질 측정](./browser-quality-metrics.md)을 따른다.
 
+## v0.15.0 화면·연계·확인 회귀
+
+합성 페이지와 격리된 프로필만 쓴다. 모두 확장과 debug Bridge를 빌드한 뒤 실행한다.
+
+| 파일 | 확인하는 것 |
+|---|---|
+| `automation-flow.spec.ts` | 자동화 허브의 목록·폼·기록, 표 작업 페이지, 화면 점검, 멈춘 실행의 화면 저장 |
+| `chat-links.spec.ts` | 끝난 답변을 플레이북·예약·감시로 잇기, 입력창의 플레이북 추천, 멈춘 단계를 대화에서 고쳐 반영하기 |
+| `fewer-stops.spec.ts` | 조회 버튼·로그인 단계·빈 탭·늦은 화면에서 멈추지 않는지, 확인을 패널이나 작은 창으로 받는지, 예약·감시의 값과 쓰기 허용 |
+| `approval-usability.spec.ts`, `user-confirmation.spec.ts` | 결제 확인 한 번, 허용한 단계만 한 번 실행, 엔터·두 번 누르기 |
+| `extension/test/action-risk.test.ts` | 버튼 이름으로 결제·제출·조회를 가리는 목록 |
+
+`tests/e2e/panel-controls.ts`의 `pressIn`·`openTools`·`openModel`·`setTheme`으로 패널의 메뉴를 연다. 새 E2E 파일은 `tests/e2e/playwright.config.ts`의 `testMatch`에 추가한다.
+
 ## v0.14.1 승인·녹화·재개 회귀
 
 합성 페이지와 격리된 프로필만 사용한다. `approval-usability.spec.ts`가 인계·배치·페이지 반복·빈 편집창·녹화 기본값과 인증을, `user-confirmation.spec.ts`가 일반 클릭과 동시 대화 알림을 검사한다. `panel-tools.spec.ts` T07은 실제 문서·금액·시각·타이머 변경을 대조한다. `stdio.spec.ts`와 `workbench-v2.spec.ts` V2-14는 합성 요청 도중 프로필을 편집하고 워커 인스턴스, 스트림 연결 수, 응답 완료를 확인한다.
@@ -38,7 +52,7 @@ if ($code -ne 0) { throw 'Approval regression failed' }
 
 ## v0.12.2 자동화와 장시간 검사
 
-- `pnpm --filter agent-browser-extension test:automation`은 자동화 패널·녹화·감시·알림·배치·감사 등 12개 모듈을 대상으로 V8 라인 90%, 분기 80%, 함수 90% 기준을 검사한다. 전체 확장 커버리지는 별도다. 확장 빌드 뒤 `node scripts/check-extension-size.mjs`로 초기 패널의 정적 JavaScript 의존성 750,000바이트와 카드 라이브러리 지연 로딩을 확인한다.
+- `pnpm --filter agent-browser-extension test:automation`은 자동화 패널·녹화·감시·알림·배치·감사 등 12개 모듈을 대상으로 V8 라인 90%, 분기 80%, 함수 90% 기준을 검사한다. 전체 확장 커버리지는 별도다. 확장 빌드 뒤 `node scripts/check-extension-size.mjs`로 초기 패널의 정적 JavaScript 의존성 630,000바이트, 전체 1,340,000바이트, 카드 라이브러리 지연 로딩을 확인하고, 만든 파일이 두 패키지 스크립트의 허용 목록에 모두 있는지 확인한다.
 - `automation-reliability.spec.ts`는 기본 한 번씩 실행한다. 마지막 마우스 입력 중 경고창·확인창이 뜰 때 클릭 횟수, 배치 상태, 재시도 차단 및 감사 결과도 확인한다. Windows에서 같은 테스트를 길게 실행하려면 준비된 Windows 테스트 폴더에서 Windows Node로 실행한다. 테스트용 새 Chrome 프로필·격리된 Bridge 데이터·합성 페이지만 사용한다. 시각이 같은 예약은 한 그룹당 네 개다.
 - 장시간 시험은 배치와 연속 호출을 구분한다. 배치 검사는 100·1,000·5,000행에서 각 20건의 목록 조회와 한 행 처리를 측정하고 5천 행은 끝까지 실행한다. Bridge 재시작 후 모든 행의 상태·시도 횟수·입력값을 비교한다. 읽기 시험은 호출 열 번 중 아홉 번은 탭 목록, 한 번은 화면 읽기다. 새 DOM 생성 직후 시험에서 실패했다면 그 결과도 남기고, 별도로 프레임이 안정된 뒤의 지연을 측정한다.
 
@@ -523,15 +537,12 @@ Windows detached 시작은 `CreateProcessW(bInheritHandles=FALSE)`로 WSL 채널
 
 ## M2–M4 추가 검증
 
-`workbench.spec.ts` W01–W06은 모델을 부르지 않는 합성 v1 HTTP/SSE 서버와 실제 확장을 연결한다.
+`workbench.spec.ts` W01–W06은 모델을 부르지 않는 합성 OpenCode v2 HTTP/SSE 서버와 실제 확장을 연결한다.
 프로필·세션·스트리밍·서버 모델 필터, typed 첨부/IME, 질문·권한 복원, SSE 재연결/세션 격리,
 현재 탭 관찰·커맨드 경로, 내보내기·분기·revert를 검사한다. 실제 설치된 OpenCode 계약은 별도 검사한다.
 
 ```bash
-node --experimental-transform-types tests/integration/opencode-v1-api.mjs
-'/mnt/c/Program Files/nodejs/node.exe' --experimental-transform-types \
-  '\\wsl.localhost\Ubuntu\home\jihoon\projects\agent-browser\tests\integration\opencode-v1-api.mjs' \
-  --opencode 'C:\Users\USER\AppData\Local\AgentBrowser-dev\opencode\1.18.29\opencode.exe'
+node --experimental-transform-types tests/integration/opencode-v2-api.mjs --opencode /home/<user>/.opencode/bin/opencode
 ```
 
 Bridge 런타임은 `bridge/tests/windows-runtime.mjs`를 **Windows Node**로 실행한다. `RUNTIME_KIND=wsl`과 `RUNTIME_SCENARIO=wsl-early-exit`를 함께 지정하면 버전만 답하고 바로 종료하는 합성 실행기로 검사한다. 버전 조회 중 WSL 사전 검사 표시가 있고 아직 실행 허가가 없는지, 포트 충돌 뒤 사용하지 않은 표시가 사라지는지, 조기 종료 메시지와 실패 후 정리가 올바른지 확인한다.
@@ -558,32 +569,30 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\install\package.
 
 ## 실제 OpenCode 생성 → SSE → 제품 상태 검증
 
-`tests/integration/opencode-v1-stream.mjs`는 설치된 **OpenCode 1.18.29**를 고유 임시 설정·작업 디렉터리·포트로 실행한다. 로컬 OpenAI 호환 provider fixture가 300ms 간격의 텍스트 chunk 3개, finish와 `[DONE]`을 반환한다. 외부 모델과 인증정보를 쓰지 않으며 설정상 허용 provider·모델은 fixture 하나다. 원래 사용자 서버·세션·전역 설정은 읽거나 수정하지 않는다.
+`tests/integration/opencode-v2-stream.mjs`는 설치된 **OpenCode v2**를 고유 임시 설정·작업 디렉터리·포트로 실행한다. 로컬 OpenAI 호환 provider fixture가 300ms 간격의 텍스트 chunk 3개, finish와 `[DONE]`을 반환한다. 외부 모델과 인증정보를 쓰지 않으며 설정상 허용 provider·모델은 fixture 하나다. 원래 사용자 서버·세션·전역 설정은 읽거나 수정하지 않는다.
 
 ```bash
-node --experimental-transform-types tests/integration/opencode-v1-stream.mjs \
+node --experimental-transform-types tests/integration/opencode-v2-stream.mjs \
   --opencode /home/<user>/.opencode/bin/opencode
 ```
 
 Windows에서는 Windows Node로 같은 파일을 실행한다.
 
 ```powershell
-node --experimental-transform-types .\tests\integration\opencode-v1-stream.mjs `
+node --experimental-transform-types .\tests\integration\opencode-v2-stream.mjs `
   --opencode 'C:\<existing-opencode>\opencode.exe'
 ```
 
-실제 서버의 SSE 원문에서 이벤트 **메타데이터**를 별도로 기록하고, 같은 스트림을 제품 `OpenCodeV1Client`와 `workbenchReducer`에 전달한다. 다음을 assert한다.
+실제 서버의 SSE 원문에서 이벤트 **메타데이터**를 별도로 기록하고, 같은 스트림을 제품 `OpenCodeV2Adapter`와 `workbenchReducer`에 전달한다. 다음을 assert한다.
 
 - 합성 provider 요청 정확히 **1회**, 실제 LLM 호출 **0회**.
 - Stop·abort 요청과 수동 상태 재조회 없이 SSE만으로 완전한 assistant 텍스트와 완료 상태가 구성됨.
 - 첫 텍스트가 provider의 최종 응답 종료 전에 보임.
 - 서버에 저장된 assistant 수와 reducer의 assistant 수가 같음. 검증용 마지막 GET은 reducer에 넣지 않음.
 
-2026-10-11 수정 후 검증은 WSL/Linux(Node 24.18.0)와 실제 Windows(Node 24.18.1) 모두 통과했다. 최종 측정에서 요청 이후 첫 텍스트/완료는 Linux **1246/2144ms**, Windows **1525/2749ms**였으며, 두 환경 모두 assistant **1개**로 서버와 일치했다. 최초 진단은 `session.updated`를 잘못 message로 해석해 빈 assistant가 추가되는 결함을 드러냈고, 허용된 message 이벤트만 처리하는 회귀 검사로 보강했다.
+출력 `tests/agent/results/stream-*/summary.json`은 플랫폼·이벤트 유형/ID·길이·개수·HTTP 상태와 시각만 담는다. 비밀번호·환경변수·대화 본문·provider 요청 본문·서버 stderr 원문은 쓰지 않는다. 초기 준비, HTTP 응답, SSE 표시 시각을 분리한다.
 
-출력 `tests/agent/results/stream-*/summary.json`은 플랫폼·이벤트 유형/ID·길이·개수·HTTP 상태와 시각만 담는다. 비밀번호·환경변수·대화 본문·provider 요청 본문·서버 stderr 원문은 쓰지 않는다. 초기 준비, HTTP 응답, SSE 표시 시각을 분리한다. Linux 측정의 약 62초 초기 health 대기는 프롬프트 이전이므로 응답 렌더링 지연과 합산하지 않는다.
-
-이 검사는 실제 설치된 서버의 생성/SSE 계약을 검증하지만 Chrome DOM이나 React hook 전체를 실행하지 않는다. 사용자가 보고한 “Stop을 눌러야 응답이 보임” 현상의 원인을 확정하거나 해당 사용자 환경이 수정되었음을 증명하지 않는다. 실제 모델의 판단·도구 사용·속도 검증도 아니다. CI는 이 실제 OpenCode 실행을 자동 호출하지 않는다.
+이 검사는 실제 설치된 서버의 생성/SSE 계약을 검증하지만 Chrome DOM이나 React hook 전체를 실행하지 않는다. 실제 모델의 판단·도구 사용·속도 검증도 아니다. CI는 이 실제 OpenCode 실행을 자동 호출하지 않는다.
 
 ## GitHub Actions CI
 
@@ -689,7 +698,7 @@ node tests/e2e/request-target.windows.mjs
 
 검사 항목: inline/키보드 후보, 좌표 조건과 스크롤, isTrusted 거절 유지, 체크박스 기본 활성화, 새 탭 편입, frameRef의 텍스트·URL 범위, 본문 교체 후 대기, 오래된 요소 및 문서 이동 후 프레임 참조 거부. 결과 JSON은 ignored `tests/agent/results/iframe.json`에 기록한다. 실제 모델 호출과 배포 대상 서비스 접속은 포함하지 않는다.
 
-실제 패널 경계 추가 검증: Stop 후 늦은 attach 거부, 비동기 활성 탭 캡처 중 취소 뒤 미전송, HTTP 400 admission 거절 뒤 정확한 예약 해제를 포함해 요청 단위 전체 경로 12개를 검사한다. OpenCode fixture는 정상 응답 종료의 finish=stop을 실제 v1 필드로 제공한다.
+실제 패널 경계 추가 검증: Stop 후 늦은 attach 거부, 비동기 활성 탭 캡처 중 취소 뒤 미전송, HTTP 400 admission 거절 뒤 정확한 예약 해제를 포함해 요청 단위 전체 경로 12개를 검사한다.
 ## WSL interop 회귀
 
 배경과 완료된 실행 기록은 [WSL interop 검증](./wsl-interop-validation.md)을 따른다.
@@ -835,13 +844,11 @@ Windows ignored WSL 단위 테스트는 `AGENT_BROWSER_TEST_EXE`에 동일 소�
 
 Linux: `pnpm --filter agent-browser-e2e exec playwright test reliability.spec.ts`. Windows: `bash scripts/test-windows.sh reliability.spec.ts`.
 
-## 고급 브라우저 기능 검증
+## 정밀 조작 검증
 
-`pnpm --filter agent-browser-e2e exec playwright test advanced-browser.spec.ts cdp-capabilities.spec.ts`는 격리 Chrome에서 합성 v1 API로 문서/좌표/실제 값/대화상자를 확인한다. 선택 다운로드 권한은 `AB_TEST_DOWNLOADS=1`과 `-g "A07|A24"`로 별도 임시 확장에서 검사한다. 사용자 프로필이나 Chrome 권한 프롬프트를 자동 승인하지 않는다.
+`pnpm --filter agent-browser-e2e exec playwright test advanced-browser.spec.ts cdp-capabilities.spec.ts`는 격리 Chrome에서 합성 API로 문서/좌표/실제 값/대화상자를 확인한다. 선택 다운로드 권한은 `AB_TEST_DOWNLOADS=1`과 `-g "A07|A24"`로 별도 임시 확장에서 검사한다. 사용자 프로필이나 Chrome 권한 프롬프트를 자동 승인하지 않는다.
 
-`node tests/integration/opencode-v1-image.mjs`는 실제 설치 OpenCode를 격리 설정으로 실행하고 로컬 합성 provider를 사용해 MCP PNG가 다음 provider 입력과 실행 중 ToolPart에 연결되는지 확인한다. 실제 LLM 판단 평가가 아니다. 모델 ID를 제품에 고정하거나 전역 설정을 바꾸지 않는다.
-
-최종 성능 비교에는 동일 최종 측정 하네스로 이전/현재 exe·확장 경로를 선택한다. `AB_METRICS_SAMPLES=50`, `AB_METRICS_TRUSTED=1`, `AB_METRICS_ADVANCED=1`로 조건을 분리하고, 이전 소스는 `AB_SOURCE_REVISION`으로 정확히 기록한다. 기본 DOM과 고급 설정의 결과를 혼합하지 않는다.
+최종 성능 비교에는 동일 최종 측정 하네스로 이전/현재 exe·확장 경로를 선택한다. `AB_METRICS_SAMPLES=50`, `AB_METRICS_TRUSTED=1`, `AB_METRICS_ADVANCED=1`로 조건을 분리하고, 이전 소스는 `AB_SOURCE_REVISION`으로 정확히 기록한다. 기본 DOM과 정밀 조작의 결과를 혼합하지 않는다.
 
 ## 2026-11-11 리뷰 수정 회귀
 

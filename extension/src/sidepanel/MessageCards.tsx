@@ -2,7 +2,8 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import { SafeMarkdown, safeLink } from "./SafeMarkdown";
 import { batchSteps, problem, reportedOutcome } from "./browser-activity";
 import { download, type Data, type UiMessage } from "./workbench-state";
-import { nestedToolCalls, targetText, toolLabel } from "./tool-names";
+import { callText, nestedToolCalls, toolLabel } from "./tool-names";
+import { pageError } from "./error-text";
 import { CopyButton } from "./CopyButton";
 import { AlertIcon, CheckIcon, SparkleIcon, StepsIcon } from "./Icons";
 import { ImagePreview, InteractiveTable } from "./RichResultViewers";
@@ -77,13 +78,12 @@ function BatchStepsPreview({ steps, outcome }: { steps: Data[]; outcome: Data | 
     <ol className="batch-steps" aria-label="묶음 실행 단계">
       {steps.map((step, index) => {
         const tool = typeof step?.tool === "string" ? step.tool : "단계";
-        const name = toolLabel(tool) ?? toolLabel("browser_" + tool) ?? tool;
-        const hint = toolHint(step);
+        const { title, hint } = callText(toolLabel("browser_" + tool) ? "browser_" + tool : tool, step);
         const status = states[index]!;
         return (
           <li key={index} className={status === "verified" ? "done" : status}>
             <span className="batch-step-index">{index + 1}</span>
-            <strong>{name}</strong>
+            <strong>{title}</strong>
             {hint && <span className="batch-step-hint">{hint}</span>}
             <span className="batch-step-state">{labels[status]}</span>
           </li>
@@ -99,7 +99,8 @@ export function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: D
   const [open, setOpen] = useState(status === "error" && autoExpandError);
   // Auto-open a newly failed call ONLY when it isn't already superseded by a later completed step.
   useEffect(() => { if (status === "error" && autoExpandError) setOpen(true); }, [status, autoExpandError]);
-  const hint = (typeof state.progress?.message === "string" && state.progress.message) || toolHint(state.input) || (state.streaming && typeof state.raw === "string" ? state.raw.trim().slice(0, 64) : "");
+  const call = callText(part.tool, state.input);
+  const hint = (typeof state.progress?.message === "string" && state.progress.message) || call.hint || (state.streaming && typeof state.raw === "string" ? state.raw.trim().slice(0, 64) : "");
   const duration = formatDuration(state.time?.start, state.time?.end);
   const pct = typeof state.progress?.percent === "number" ? Math.max(0, Math.min(100, Math.round(state.progress.percent))) : undefined;
   const statusIcon = status === "completed"
@@ -118,7 +119,7 @@ export function ToolCard({ part, autoExpandError = true, onOpenFile }: { part: D
         ? "코드 실행 중"
         : ({ pending: "대기", running: "실행 중", completed: "완료", error: "오류", interrupted: "중단" } as Data)[status] ?? status;
   const nested = nestedToolCalls(state);
-  const card = <details className={`tool-card ${status ?? "pending"}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary><span className="tool-summary-main">{statusIcon}<span className="tool-summary-text"><span className="tool-summary-title">{state.title || toolLabel(part.tool) || part.tool || "도구"}</span>{hint && <small className="tool-hint">{hint}</small>}</span></span><span className="tool-meta">{duration && <small className="tool-duration">{duration}</small>}<span className={`tool-status-badge status-${status ?? "pending"}`}>{statusText}</span></span></summary>
+  const card = <details className={`tool-card ${status ?? "pending"}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}><summary><span className="tool-summary-main">{statusIcon}<span className="tool-summary-text"><span className="tool-summary-title">{state.title || call.title}</span>{hint && <small className="tool-hint">{hint}</small>}</span></span><span className="tool-meta">{duration && <small className="tool-duration">{duration}</small>}<span className={status === "completed" ? "sr-only" : `tool-status-badge status-${status ?? "pending"}`}>{statusText}</span></span></summary>
     {open && <ToolDetails part={part} raw={raw} outcome={outcome} onOpenFile={onOpenFile} />}
   </details>;
   if (!nested.length) return card;
@@ -139,10 +140,9 @@ function ToolDetails({ part, raw, outcome, onOpenFile }: { part: Data; raw: unkn
   let details = output;
   if (error) { try { details = JSON.stringify(JSON.parse(output), null, 2); } catch { /* Plain OpenCode errors need no JSON decoding. */ } }
   return <>
-    <p className="muted">{part.tool}</p>
     {batchSteps && batchSteps.length > 0 && <BatchStepsPreview steps={batchSteps} outcome={outcome} />}
-    <details><summary>입력</summary><pre>{JSON.stringify(state.input ?? {}, null, 2)}</pre></details>
-    {error && <><p role="alert">{error.code ? `${error.code}: ` : ""}{error.message}</p>{error.code === "UNSUPPORTED_PAGE" && <p>일반 HTTP/HTTPS 페이지를 열고 해당 탭의 URL이나 제목을 지정해 다시 요청하세요. Chrome 설정·새 탭·확장 프로그램 페이지는 브라우저 도구로 읽거나 조작할 수 없습니다.</p>}</>}
+    <details><summary>입력</summary><p className="muted">{part.tool}</p><pre>{JSON.stringify(state.input ?? {}, null, 2)}</pre></details>
+    {error && <><p role="alert">{pageError(String(error.message ?? ""), error.code)}</p>{error.code === "UNSUPPORTED_PAGE" && <p>일반 HTTP/HTTPS 페이지를 열고 해당 탭의 URL이나 제목을 지정해 다시 요청하세요. Chrome 설정·새 탭·확장 프로그램 페이지는 브라우저 도구로 읽거나 조작할 수 없습니다.</p>}</>}
     {covered && <p className="covered-guidance">
       {typeof target?.name === "string" && target.name ? "‘"+target.name.slice(0,80)+"’" : "선택한 대상"} 위에 다른 요소가 있습니다.
       {controls.length > 0 && " 가린 영역의 버튼과 항목은 "+controls.join(", ")+"입니다."} 동의 또는 제출이 필요한지 직접 확인하세요. 화면을 다시 읽은 뒤 진행하세요.
@@ -152,13 +152,6 @@ function ToolDetails({ part, raw, outcome, onOpenFile }: { part: Data; raw: unkn
     <div className="toolbar"><CopyButton text={output} label="결과 복사" /><button onClick={() => download("tool-result.txt", output)}>결과 내보내기</button></div>
     {(state.attachments ?? []).map((attachment: Data, index: number) => <FileResult key={attachment.id ?? index} part={attachment} onOpenFile={onOpenFile} />)}
   </>;
-}
-const HINT_KEYS = ["url", "ref", "find", "text", "query", "action", "selector", "command", "filePath", "path", "pattern", "description"];
-// One short argument tells which page, element or file a call touched without opening the card.
-function toolHint(input: unknown): string {
-  if (!input || typeof input !== "object") return "";
-  for (const key of HINT_KEYS) { const value = (input as Data)[key]; if (typeof value === "string" && value.trim()) return targetText(key, value, 80); }
-  return "";
 }
 const hasText = (part: Data) => typeof part.text === "string" && part.text.trim() !== "" && !part.synthetic && !part.ignored;
 function parseA2uiActionText(text: string): Data | null {
@@ -291,17 +284,18 @@ export const MessageCard = memo(function MessageCard({ canEditHistory = true, me
     ? (message.info.metadata?.source === "a2ui" ? (message.info.metadata as Data) : parseA2uiActionText(messageText(message)))
     : null;
   return <article className={`message ${user ? "user" : "assistant"}${continued ? " continued" : ""}${a2uiMeta ? " a2ui-action-msg" : ""}`} data-message-id={message.info.id}>
-    {!continued && <header><strong className={user ? undefined : "assistant-name"}>{!user && <SparkleIcon size={12} />}{user ? "나" : message.info.agent ?? "OpenCode"}</strong>{user && commandLabel && <span className="command-badge" title="이 패널에서 보낸 커맨드">{commandLabel}</span>}<time>{time(message)}</time>
-      {ttftLabel && <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">{ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}</small>}
-      {user && canEditHistory && <span className="message-actions"><button onClick={() => onFork(message.info.id)}>여기서 분기</button><button onClick={() => setConfirmRevert(true)}>이전으로 되돌리기</button></span>}</header>}
+    {!continued && (user
+      ? <header><strong className="sr-only">나</strong>{commandLabel && <span className="command-badge" title="이 패널에서 보낸 커맨드">{commandLabel}</span>}
+        <span className="message-actions"><time>{time(message)}</time>{canEditHistory && <><button onClick={() => onFork(message.info.id)}>여기서 분기</button><button onClick={() => setConfirmRevert(true)}>이전으로 되돌리기</button></>}</span></header>
+      : <header><strong className="assistant-name"><SparkleIcon size={12} />{message.info.agent ?? "OpenCode"}</strong><time>{time(message)}</time>
+        {ttftLabel && <small className="message-timing" title="첫 토큰 응답 시간 및 단계 소요 시간">{ttftLabel}{totalDurLabel ? ` · ${totalDurLabel}` : ""}</small>}</header>)}
     {confirmRevert && <div className="inline-confirm" role="group" aria-label="되돌리기 확인" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setConfirmRevert(false); } }}><p>이 메시지 이전으로 대화·서버 파일 변경을 되돌릴까요? 이미 완료된 웹사이트 작업은 되돌리지 않습니다.</p><div className="toolbar"><button className="stop" onClick={() => { setConfirmRevert(false); onRevert(message.info.id); }}>되돌리기 확인</button><button autoFocus onClick={() => setConfirmRevert(false)}>취소</button></div></div>}
     {a2uiMeta ? (
       <details className="a2ui-action-chip">
         <summary>
           <SparkleIcon size={12} />
-          <span className="a2ui-badge tone-ai">A2UI 액션</span>
+          <span className="a2ui-badge tone-ai">카드에서 보냄</span>
           <strong>{String(a2uiMeta.actionName ?? "action")}</strong>
-          {typeof a2uiMeta.surfaceId === "string" && a2uiMeta.surfaceId && <small className="muted">({a2uiMeta.surfaceId})</small>}
         </summary>
         {a2uiMeta.context && Object.keys(a2uiMeta.context).length > 0 ? (
           <pre>{JSON.stringify(a2uiMeta.context, null, 2)}</pre>

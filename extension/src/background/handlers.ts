@@ -1,3 +1,4 @@
+import { NEEDS_PRECISE } from '../agents/capabilities';
 import { frameSource } from '../protocol/overlay';
 import type { InputRecovery } from './input-recovery';
 import { advancedMethod, type AdvancedBrowser } from './advanced-browser';
@@ -13,9 +14,11 @@ import { clipText } from '../content/text';
 import { getTab, describeTab, requireWeb, isWeb, loadedTab, aborted, interruptible } from './tabs';
 import { readBookmarks } from './bookmarks';
 import { trackCreatedTabs } from './tab-routing';
+import type { ConfirmClicks } from '../protocol/confirm-clicks';
 import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol/conditions';
 import { readSnapshot, type LastSnapshotCache } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
+import { forRecord } from './record-picture';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
 const CONTENT = new Set(['browser.replayCheck', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
 /** How long a page's own WebMCP tool may run before its outcome is reported as unknown. */
@@ -117,7 +120,7 @@ function confirmsClose(confirmed: unknown, documents: FrameInfo[]): boolean {
     return named.size === answer.documents.length && named.size === documents.length && documents.every(frame => named.has(frame.documentId));
 }
 
-export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>;supplementAx?(tabId:number,existingElements:Array<{role?:string;name?:string}>):Promise<unknown[]>},webmcp?:()=>boolean,confirmHighRisk?:()=>boolean) {
+export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: TrustedHooks, attachment?: AttachmentLookup, advanced?:AdvancedBrowser, download?:{handle(p:Record<string,unknown>,signal:AbortSignal):Promise<unknown>;savePdf?(p:Record<string,unknown>,page:{title?:string;topDocument():Promise<string|undefined>},signal:AbortSignal,started:()=>void):Promise<unknown>},recovery?:InputRecovery,debugReads?:{handle(req:Req,signal:AbortSignal):Promise<unknown>;supplementAx?(tabId:number,existingElements:Array<{role?:string;name?:string}>):Promise<unknown[]>},webmcp?:()=>boolean,confirmClicks?:()=>ConfirmClicks) {
     const frames = frameRouter(api, store), running = new Map<string, Running>(), lastSnapshots: LastSnapshotCache = new Map();
     /** Every message to a page is bounded: a page blocked by alert/confirm/prompt answers nothing,
      * not even the injection or probe before a command. Once the time is spent it is not started. */
@@ -425,8 +428,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         if(req.method==='browser.wait'&&p.match==='all'&&p.refGone!==undefined)
             throw new ProtocolError('INVALID_PARAMS','match=all supports text, textGone and urlIncludes. Wait for refGone separately.');
         if(req.method==='browser.downloads'){
-            if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced features require Chrome 125+ and Settings activation.');
-            return download!.handle(p,signal);
+            if(!download)throw new ProtocolError('FORBIDDEN_METHOD','Downloads are not available here.');
+            return download.handle(p,signal);
         }
         if (req.method.startsWith('browser.webmcp.') && !webmcp?.())
             throw new ProtocolError('FORBIDDEN_METHOD', 'Page WebMCP tools are an experimental setting that is off. Turn on page WebMCP tools in Settings.');
@@ -459,15 +462,17 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         const tab = await getTab(api, Number(p.tabId));
         if (req.method === 'browser.hitlCheck') {
-            if (!tab.id || !tab.url || !isWeb(tab.url) || tab.pendingUrl)
+            if (!tab.id || !tab.url || tab.pendingUrl)
                 throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면을 확인할 수 없습니다.');
             const top = (await interruptible(frames.list(tab.id), signal)).find(f => f.frameId === 0);
             if (!top?.documentId) throw new ProtocolError('FRAME_UNAVAILABLE', '작업 문서를 확인할 수 없습니다.');
+            // A blank tab and Chrome's own pages take no script, and ask nothing of the user.
+            if (!isWeb(tab.url)) return { tabId: tab.id, url: tab.url, documentId: top.documentId, signal: null, signedIn: false };
             await onPage(run, () => frames.inject(tab.id!, top));
-            const res = await onPage(run, () => api.sendToFrame(tab.id!, top, { kind: 'hitl-check', expectedUrl: p.expectedUrl })) as { ok?: boolean; signal?: unknown } | null;
+            const res = await onPage(run, () => api.sendToFrame(tab.id!, top, { kind: 'hitl-check', expectedUrl: p.expectedUrl })) as { ok?: boolean; signal?: unknown; signedIn?: unknown } | null;
             if (!res?.ok || res.signal === undefined)
                 throw new ProtocolError('FRAME_UNAVAILABLE','현재 화면 검사를 마치지 못했습니다.');
-            return { tabId: tab.id, url: tab.url, documentId: top.documentId, signal: res.signal };
+            return { tabId: tab.id, url: tab.url, documentId: top.documentId, signal: res.signal, signedIn: res.signedIn === true };
         }
         const goto = req.method === 'browser.navigate' && (p.action ?? 'goto') === 'goto';
         if(req.method==='browser.snapshot'&&(tab.pendingUrl||(!isWeb(tab.url)&&tab.status==='loading'))){
@@ -476,9 +481,8 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             await interruptible(new Promise(r=>setTimeout(r,50)),signal);
             return dispatch(run,snapshotAttempt,snapshotDeadline);
         }
-        if(req.method==='browser.tabs.close'&&tab.url==='about:blank')
-            throw new ProtocolError('UNSUPPORTED_PAGE','Blank tabs cannot be safely checked and are left open; navigate to an HTTP(S) page before closing, or leave the tab open.');
-        if (!goto) requireWeb(tab.url);
+        const blankClose = req.method === 'browser.tabs.close' && tab.url === 'about:blank';
+        if (!goto && !blankClose) requireWeb(tab.url);
         await check(req, signal);
         const tabId = tab.id!;
         // Chrome unloaded the tab to save memory (Memory Saver): no document is left to read. A read
@@ -504,13 +508,13 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
         }
         // savePdf prints this page through Chrome's debugger and saves it with Chrome's downloads.
         if (req.method === 'browser.downloads.savePdf') {
-            if (!advanced?.enabled() || !download?.savePdf) throw new ProtocolError('FORBIDDEN_METHOD', 'Advanced features require Chrome 125+ and Settings activation.');
+            if (!advanced?.enabled() || !download?.savePdf) throw new ProtocolError('FORBIDDEN_METHOD', NEEDS_PRECISE);
             const topDocument = async () => (await api.listFrames(tabId).catch(() => [] as FrameInfo[])).find(f => f.frameId === 0)?.documentId;
             return download.savePdf(p, { title: tab.title, topDocument }, signal, () => { run.started = true; });
         }
         const advancedCapture=advanced?.enabled()&&req.method==='browser.screenshot'&&await trusted?.ensure(tabId).catch(()=>false);
         if(advancedMethod(req.method,p,!!advancedCapture)) {
-          if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD','Advanced browser features require Chrome 125+ and Settings activation.');
+          if(!advanced?.enabled())throw new ProtocolError('FORBIDDEN_METHOD',NEEDS_PRECISE);
           return advanced.handle(req,signal,()=>{run.started=true;});
         }
         // Console, network and accessibility come from Chrome's debugger, not from the page.
@@ -523,7 +527,10 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const documents = (await frames.list(tabId)).map(frame => ({...frame}));
             const top = documents.find(f => f.frameId === 0);
             if (!top) throw new ProtocolError('FRAME_UNAVAILABLE', 'Cannot check the document before closing.');
-            await requireSnapshot(p, tabId, top.documentId);
+            // Chrome's own blank or error page takes no script, so nobody can have typed into it. A page
+            // that wrote into a blank tab does take one, and is checked like any other below.
+            const untouchable = (blankClose || top.errorOccurred) && !await onPage(run, () => frames.inject(tabId, top)).then(() => true, error => { if (unanswered(error)) throw error; return false; });
+            if (!untouchable && !blankClose) await requireSnapshot(p, tabId, top.documentId);
             // Edited input refuses the close. The Bridge may ask the user (mayConfirm): the refusal
             // then names the documents this check saw, and a re-run the user confirmed
             // (userConfirmed) tolerates edited input in exactly those documents. A frame that
@@ -550,11 +557,12 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
                 if (liveDocuments.length !== documents.length || documents.some(frame => !liveDocuments.some(live => live.frameId === frame.frameId && live.documentId === frame.documentId)))
                     throw new ProtocolError('FRAME_UNAVAILABLE', 'A document changed during the close check. Preserve the tab and inspect a fresh snapshot.');
             };
-            // Chrome's error page in a subframe (unreachable host) cannot be injected and holds
-            // nothing a person could have edited. Only that case is skipped: a failed navigation
-            // that left the old document in place still injects and is checked like any frame.
+            // Chrome's error page (unreachable host) cannot be injected and holds nothing a person
+            // could have edited. Only that case is skipped: a failed navigation that left the old
+            // document in place still injects and is checked like any frame.
             const checkable: FrameInfo[] = [], first: ('clean' | 'edited')[] = [];
             for (const frame of documents) {
+                if (untouchable && frame === top) continue;
                 try { await onPage(run, () => frames.inject(tabId, frame)); }
                 catch (error) { if (frame.frameId !== 0 && frame.errorOccurred) continue; throw error; }
                 checkable.push(frame);
@@ -725,7 +733,7 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             const baseParams = file ? { ...p, file: undefined, panelRequestId: undefined, name: file.name, mime: file.mime, dataUrl: file.dataUrl }
                 : req.method === 'browser.webmcp.call' ? { ...p, timeoutMs: PAGE_TOOL_MS }
                 : p;
-            const clickParams = (req.method === 'browser.click' || req.method === 'browser.replayCheck') && confirmHighRisk?.() ? { ...baseParams, confirmHighRisk: true } : baseParams;
+            const clickParams = ['browser.click', 'browser.press', 'browser.replayCheck'].includes(req.method) ? { ...baseParams, confirmClicks: confirmClicks?.() } : baseParams;
             const result = await send(tabId, frame, req.method.slice('browser.'.length), clickParams, run);
             if(result?.verified?.dialogPending)return result;
             if(expected)run.confirmed=result;
@@ -780,7 +788,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             }
             if (req.method === 'browser.snapshot' && typeof req.params.settleMs === 'number')
                 await settled(Number(req.params.tabId), req.params.settleMs, run);
-            const result = await interruptible(dispatch(run), controller.signal);
+            let result = await interruptible(dispatch(run), controller.signal);
+            if (req.method === 'browser.screenshot' && req.params.record === true)
+                result = await interruptible(forRecord(result as { mimeType: string; base64: string }), controller.signal);
             if (claimed)
                 await store.saveResult(req.id, { ok: true, result });
             return result;

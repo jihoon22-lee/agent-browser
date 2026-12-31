@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { test, expect, type Page } from "@playwright/test";
 import { startWorld, type World } from "./harness";
+import { openModel, openTools, pressIn, setTheme } from "./panel-controls";
 import { startOpenCodeV2Fixture } from "../fixtures/opencode-v2.mjs";
 
 let world: World, api: Awaited<ReturnType<typeof startOpenCodeV2Fixture>>, panel: Page;
@@ -41,15 +42,21 @@ test.afterAll(async () => { await world?.stop(); await api?.close(); });
 
 test("W01 runtime profile, session creation, streamed Markdown and server model filtering", async () => {
   const id = await createSession();
+  // The button names what the next message uses; the choices open behind it.
+  await expect(panel.getByRole("combobox", { name: "모델", exact: true })).toHaveCount(0);
+  await openModel(panel);
+  await expect(panel.getByRole("combobox", { name: "모델", exact: true })).toBeFocused();
   await expect(panel.getByRole("combobox", { name: "모델", exact: true })).toHaveValue("fixture/fixture");
   await expect(panel.getByRole("combobox", { name: "모델", exact: true }).locator("option")).not.toContainText(["노출 금지 v2 모델"]);
   await panel.getByRole("combobox", { name: "모델 variant·추론 옵션", exact: true }).selectOption("deep");
+  await expect(panel.getByRole("button", { name: /^모델과 추론/ })).toContainText("추론 deep");
   await send("합성 작업을 수행해줘");
+  await expect(panel.getByRole("combobox", { name: "모델", exact: true })).toHaveCount(0);
   const modelReq = api.state.requests.findLast(item => item.path === `/api/session/${id}/model`)!;
   expect(modelReq.body.model).toEqual({ providerID: "fixture", id: "fixture", variant: "deep" });
   await expect(panel.locator(".message.assistant strong").filter({ hasText: "안전한 Markdown" })).toBeVisible();
   await expect(panel.locator("img[src=x]")).toHaveCount(0);
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
+  await openTools(panel);
   await panel.getByText("사용량·컨텍스트", { exact: true }).click();
   await expect(panel.getByText(/입력 24 · 출력 11 · 추론 3/).first()).toBeVisible();
   expect(api.state.modelsCalled).toBe(0);
@@ -106,7 +113,7 @@ test("W05 current-tab reference is an explicit typed observation and user comman
   const id = await createSession();
   const page = await world.open("search.html"); await page.bringToFront();
   // The side panel remains associated with the browser window; its own test page is not the target tab.
-  await panel.getByRole("button", { name: "현재 탭", exact: true }).click();
+  await pressIn(panel, "대화에 넣기", "현재 탭");
   await expect(panel.getByRole("button", { name: "현재탭.txt 첨부 제거", exact: true })).toBeVisible();
   await send("첨부한 관찰을 확인해줘");
   const body = api.state.requests.findLast(item => item.path === `/api/session/${id}/prompt`)!.body;
@@ -124,7 +131,7 @@ test("W05 current-tab reference is an explicit typed observation and user comman
 test("W06 exports, message fork, revert and session search remain usable", async () => {
   const id = await createSession(); await send("분기할 합성 메시지");
   await expect(panel.getByLabel("세션 이름", { exact: true })).toHaveCount(0);
-  const sessionMenu = panel.getByRole("button", { name: "현재 세션 작업", exact: true });
+  const sessionMenu = panel.getByRole("button", { name: "대화 메뉴", exact: true });
   await sessionMenu.click(); await panel.getByRole("button", { name: "이름 변경", exact: true }).click();
   await panel.getByLabel("세션 이름", { exact: true }).fill("검색할 합성 제목"); await panel.keyboard.press("Enter");
   await expect.poll(() => api.state.sessions.find(session => session.id === id)!.title).toBe("검색할 합성 제목");
@@ -144,7 +151,7 @@ test("W06 exports, message fork, revert and session search remain usable", async
   await panel.getByRole("button", { name: "되돌리기 취소", exact: true }).click();
   await expect.poll(() => api.state.sessions.find(session => session.id === id)!.revert).toBeUndefined();
   const previous = api.state.sessions.length;
-  await panel.locator("article.message.user").first().getByRole("button", { name: "여기서 분기" }).click();
+  await userMessage.hover(); await userMessage.getByRole("button", { name: "여기서 분기" }).click();
   await expect.poll(() => api.state.sessions.length).toBe(previous + 1);
   await expect(panel.getByRole("textbox", { name: "메시지", exact: true })).toHaveValue("분기할 합성 메시지");
   await panel.getByRole("tab", { name: "세션", exact: true }).click();
@@ -165,11 +172,10 @@ async function renderedContrast() {
       const style = getComputedStyle(element), score = ratio(style.color, background(element));
       if (score < 4.5) failures.push(`${element.tagName}.${element.className}: ${score.toFixed(2)} (${style.color} / ${background(element)})`);
     }
-    const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="메시지"]')!, style = getComputedStyle(composer);
-    const control = ratio(style.borderTopColor, background(composer));
-    const focus = ratio(style.outlineColor, background(composer));
+    const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="메시지"]')!, box = composer.closest<HTMLElement>(".composer")!, style = getComputedStyle(box);
     const placeholder = ratio(getComputedStyle(composer, '::placeholder').color, background(composer));
-    return { failures, control, focus, placeholder, outline: style.outlineStyle, outlineWidth: parseFloat(style.outlineWidth) };
+    // The box around the message is the control: its edge must stand out from what is on both sides of it.
+    return { failures, edge: Math.min(ratio(style.borderTopColor, background(box)), ratio(style.borderTopColor, background(box.parentElement!))), border: style.borderTopColor, ring: style.boxShadow, placeholder };
   });
 }
 
@@ -186,30 +192,32 @@ test("W07 twelve rendered theme/width combinations retain readable content, inde
   }
   const lastID = `msg_error_${id}`;
   pushMsg(id, { id: lastID, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: Date.now(), completed: Date.now() }, content: [{ type: "tool", id: `prt_error_${id}`, name: "browser_browser_tabs", time: { created: Date.now(), ran: Date.now(), completed: Date.now() }, state: { status: "error", input: { action: "attach", tabId: 99 }, error: { message: JSON.stringify({ ok: false, tool: "browser_tabs", error: { code: "UNSUPPORTED_PAGE", message: "합성 제한 페이지입니다." } }) } } }] });
-  await expect(panel.getByText("UNSUPPORTED_PAGE: 합성 제한 페이지입니다.")).toBeVisible();
+  await expect(panel.getByRole("alert").filter({ hasText: "합성 제한 페이지입니다." })).toBeVisible();
+  await expect(panel.getByText("UNSUPPORTED_PAGE", { exact: false })).toBeHidden();
   const composer = panel.getByRole("textbox", { name: "메시지", exact: true });
   await composer.fill("탭과 테마를 바꿔도 유지할 합성 초안");
   const checks = [];
-  for (const width of [320, 400, 600]) for (const theme of ["latte", "frappe", "macchiato", "mocha"]) {
+  for (const width of [320, 400, 600]) for (const theme of ["latte", "frappe", "macchiato", "mocha"] as const) {
     await panel.setViewportSize({ width, height: 900 });
-    await panel.getByRole("button", { name: "화면 테마 선택" }).click();
-    await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption(theme);
-    await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
-    await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", theme);
+    await setTheme(panel, theme);
     await expect(composer).toHaveValue("탭과 테마를 바꿔도 유지할 합성 초안");
+    await composer.blur();
+    const resting = await renderedContrast();
+    expect(resting.edge, `edge ${theme}/${width}`).toBeGreaterThanOrEqual(3); expect(resting.ring).toBe("none");
     await composer.focus(); await panel.keyboard.press("Tab"); await panel.keyboard.press("Shift+Tab");
     await expect(composer).toBeFocused();
     const contrast = await renderedContrast();
     expect(contrast.failures, `${theme}/${width}`).toEqual([]);
-    expect(contrast.control).toBeGreaterThanOrEqual(3); expect(contrast.focus).toBeGreaterThanOrEqual(3); expect(contrast.placeholder).toBeGreaterThanOrEqual(4.5);
-    expect(contrast.outline).not.toBe("none"); expect(contrast.outlineWidth).toBeGreaterThanOrEqual(2);
+    expect(contrast.edge, `focused edge ${theme}/${width}`).toBeGreaterThanOrEqual(3); expect(contrast.placeholder).toBeGreaterThanOrEqual(4.5);
+    // Focus shows as another color on a line twice as thick.
+    expect(contrast.border).not.toBe(resting.border); expect(contrast.ring).toContain("0px 0px 0px 1px");
     const layout = await panel.evaluate(() => {
       const viewport = document.querySelector<HTMLElement>(".message-viewport")!, composer = document.querySelector<HTMLElement>(".composer")!;
       const rect = composer.getBoundingClientRect(); viewport.scrollTop = 0;
       return { documentHeight: document.documentElement.scrollHeight, documentWidth: document.documentElement.scrollWidth, height: innerHeight, width: innerWidth, composerBottom: rect.bottom, composerTop: rect.top, viewportHeight: viewport.clientHeight, scrollHeight: viewport.scrollHeight };
     });
     expect(layout.documentHeight).toBeLessThanOrEqual(layout.height + 1); expect(layout.documentWidth).toBeLessThanOrEqual(layout.width + 1);
-    expect(layout.composerBottom).toBeLessThanOrEqual(layout.height); expect(layout.viewportHeight).toBeGreaterThan(150); expect(layout.scrollHeight).toBeGreaterThan(layout.viewportHeight);
+    expect(layout.composerBottom).toBeLessThanOrEqual(layout.height); expect(layout.viewportHeight).toBeGreaterThan(600); expect(layout.scrollHeight).toBeGreaterThan(layout.viewportHeight);
     // No browser operation runs in this world, so the header Stop button is not shown.
     await expect(panel.getByRole("button", { name: "브라우저 작업 중단", exact: true })).toHaveCount(0);
     await panel.locator(".message-viewport").evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -235,23 +243,21 @@ test("W07 twelve rendered theme/width combinations retain readable content, inde
 
 test("W08 System follows browser appearance, chosen themes persist and Options stays in sync", async ({}, info) => {
   await panel.setViewportSize({ width: 400, height: 900 });
-  await panel.getByRole("button", { name: "화면 테마 선택" }).click();
-  await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption("system");
-  await panel.emulateMedia({ colorScheme: "dark" }); await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "mocha");
-  await panel.emulateMedia({ colorScheme: "light" }); await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "latte");
-  await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption("frappe");
-  await panel.reload(); await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "frappe");
   const options = await world.context.newPage();
   try {
     await options.setViewportSize({ width: 400, height: 900 });
-    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
-    await expect(options.getByRole("combobox", { name: "테마", exact: true })).toHaveValue("frappe");
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}#display`);
+    await options.getByRole("combobox", { name: "테마", exact: true }).selectOption("system");
+    await panel.emulateMedia({ colorScheme: "dark" }); await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "mocha");
+    await panel.emulateMedia({ colorScheme: "light" }); await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "latte");
+    await options.getByRole("combobox", { name: "테마", exact: true }).selectOption("frappe");
+    await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "frappe");
+    await panel.reload(); await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "frappe");
+    await options.reload(); await expect(options.getByRole("combobox", { name: "테마", exact: true })).toHaveValue("frappe");
     await options.getByRole("combobox", { name: "테마", exact: true }).selectOption("macchiato");
     await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", "macchiato");
     await expect(options.locator("html")).toHaveAttribute("data-resolved-theme", "macchiato");
     const image = info.outputPath("options-macchiato-400.png"); await options.screenshot({ path: image }); await info.attach("options-theme", { path: image, contentType: "image/png" });
-    await panel.getByRole("button", { name: "화면 테마 선택" }).click();
-    const picker = info.outputPath("theme-picker-400.png"); await panel.screenshot({ path: picker }); await info.attach("theme-picker", { path: picker, contentType: "image/png" });
   } finally { await options.close(); }
   expect(api.state.modelsCalled).toBe(0);
 });
@@ -357,16 +363,18 @@ test("W13 deleting a session removes only that row and keeps the rest of the lis
   expect(api.state.sessions.some(session => session.id === keep.id)).toBe(true);
 });
 
-test('W14 composer choices remain visible at narrow widths and Windows display scale factors',async({},info)=>{
- await createSession();const cdp=await world.context.newCDPSession(panel);
+test('W14 the choices behind the model button fit narrow widths and Windows display scale factors',async({},info)=>{
+ await createSession();await openModel(panel);const cdp=await world.context.newCDPSession(panel);
  try {for(const width of [320,400,600])for(const scale of [1,1.25,1.5]){
   await panel.setViewportSize({width,height:900});
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:scale,mobile:false});
   expect(await panel.evaluate(()=>({width:innerWidth,scale:devicePixelRatio}))).toEqual({width,scale});
   await expect(panel.getByRole('combobox',{name:'모델',exact:true})).toBeVisible();
   await expect(panel.getByRole('combobox',{name:'에이전트',exact:true})).toBeVisible();
-  const bounds=await panel.locator('.composer').evaluate(el=>({right:el.getBoundingClientRect().right,bottom:el.getBoundingClientRect().bottom,width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth}));
-  expect(bounds.right).toBeLessThanOrEqual(bounds.width);expect(bounds.bottom).toBeLessThanOrEqual(bounds.height);expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.width);
+  for(const box of ['.composer','.composer-settings']){
+   const bounds=await panel.locator(box).evaluate(el=>{const r=el.getBoundingClientRect();return{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth}});
+   expect(bounds.left).toBeGreaterThanOrEqual(0);expect(bounds.top).toBeGreaterThanOrEqual(0);expect(bounds.right).toBeLessThanOrEqual(bounds.width);expect(bounds.bottom).toBeLessThanOrEqual(bounds.height);expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.width);
+  }
   const path=info.outputPath(`composer-${width}-${scale}.png`);const capture=await cdp.send('Page.captureScreenshot',{format:'png'});const bytes=Buffer.from(capture.data,'base64');expect(bytes.readUInt32BE(16)).toBe(Math.round(width*scale));await writeFile(path,bytes);await info.attach(`composer-${width}-${scale}`,{path,contentType:'image/png'});
  }}finally{await cdp.send('Emulation.clearDeviceMetricsOverride');await cdp.detach();}
 });
@@ -381,23 +389,58 @@ test("W15 short panels keep a usable message area and the Send button on screen"
   }
   api.emit("session.inbox.delivered", { sessionID: id }, id);
   await expect(panel.getByText("짧은 패널 합성 메시지 12", { exact: true })).toBeVisible();
-  // The fixture model offers variants, so the reasoning choice is shown: the tallest composer.
-  await expect(panel.getByRole("combobox", { name: "모델 variant·추론 옵션", exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /^모델과 추론/ })).toBeVisible();
   const send = panel.getByRole("button", { name: "보내기", exact: true }), checks = [];
-  for (const [width, height] of [[400, 640], [400, 700], [400, 760], [320, 700]] as const) {
+  for (const [width, height, room] of [[400, 640, 380], [400, 700, 440], [400, 760, 500], [320, 700, 440]] as const) {
     await panel.setViewportSize({ width, height });
     const layout = await panel.evaluate(() => {
       const viewport = document.querySelector<HTMLElement>(".message-viewport")!, composer = document.querySelector<HTMLElement>(".composer")!.getBoundingClientRect();
       return { viewportHeight: viewport.clientHeight, composerHeight: Math.round(composer.height), viewportTop: Math.round(viewport.getBoundingClientRect().top), windowHeight: innerHeight, documentHeight: document.documentElement.scrollHeight };
     });
     checks.push({ width, height, ...layout });
-    expect(layout.viewportHeight, `${width}x${height} message area`).toBeGreaterThanOrEqual(200);
+    expect(layout.viewportHeight, `${width}x${height} message area`).toBeGreaterThanOrEqual(room);
     expect(layout.documentHeight).toBeLessThanOrEqual(layout.windowHeight + 1);
     await expect(send).toBeInViewport({ ratio: 1 });
     const image = info.outputPath(`short-${width}x${height}.png`); await panel.screenshot({ path: image }); await info.attach(`short-${width}x${height}`, { path: image, contentType: "image/png" });
   }
   const path = info.outputPath("short-panel-layout.json"); await writeFile(path, JSON.stringify(checks, null, 2));
   await info.attach("short-panel-layout", { path, contentType: "application/json" });
+});
+
+test("W22 body text keeps the product's size on every extension page, never Chrome's smaller extension default", async () => {
+  const id = await createSession(), now = Date.now();
+  api.saveMessage(id, { id: `msg_type_${id}`, type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" }, time: { created: now, completed: now }, content: [{ type: "text", text: "합성 본문 글자 크기" }] });
+  api.emit("session.inbox.delivered", { sessionID: id }, id);
+  const size = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+  await expect(panel.getByText("합성 본문 글자 크기", { exact: true })).toBeVisible();
+  // Chrome styles the body of every extension page with font-size: 75%, which had shrunk messages to 9.75px.
+  expect(await size(panel, ".message .markdown p")).toBe(13);
+  const canvas = "src/canvas/index.html";
+  for (const [path, expected] of [[world.manifest.options_page, 14], [`${canvas}?mode=batch`, 13], [`${canvas}?mode=audit`, 13]] as const) {
+    const page = await world.context.newPage();
+    try {
+      await page.goto(`chrome-extension://${world.extensionId}/${path}`);
+      expect(await size(page, "body"), path).toBe(expected);
+    } finally { await page.close(); }
+  }
+});
+
+test("W23 hidden message actions leave no empty line in a narrow panel and still open on hover", async () => {
+  const id = await createSession();
+  api.saveMessage(id, { id: `msg_narrow_${id}`, type: "user", text: "좁은 패널 합성 요청", time: { created: Date.now() } });
+  api.emit("session.inbox.delivered", { sessionID: id }, id);
+  const message = panel.locator("article.message.user").first(), actions = message.locator(".message-actions");
+  await expect(message.getByText("좁은 패널 합성 요청", { exact: true })).toBeVisible();
+  for (const width of [320, 400]) {
+    await panel.setViewportSize({ width, height: 700 });
+    await panel.mouse.move(0, 0); await expect(actions).toHaveCSS("opacity", "0");
+    const gap = await message.evaluate(element => element.querySelector("header")!.nextElementSibling!.getBoundingClientRect().top - element.querySelector("header strong")!.getBoundingClientRect().bottom);
+    expect(gap, `${width}px gap between the name and the text`).toBeLessThan(16);
+    await message.hover(); await expect(actions).toHaveCSS("opacity", "1");
+    await expect(actions).toBeInViewport({ ratio: 1 });
+    await actions.getByRole("button", { name: "여기서 분기" }).click({ trial: true });
+    await actions.getByRole("button", { name: "이전으로 되돌리기" }).click({ trial: true });
+  }
 });
 
 test("W16 an empty conversation offers example requests that only fill the composer", async ({}, info) => {
@@ -419,6 +462,9 @@ test("W17 Options folds the paired connection and lists real diagnostics as a ch
     await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}`);
     await expect(options.getByRole("status").filter({ hasText: "Bridge에 연결되었습니다" })).toBeVisible();
     await expect(options.getByLabel("페어링 코드", { exact: true })).toBeHidden();
+    // An environment exists, so the form for another one stays closed.
+    await expect(options.getByLabel("작업 디렉터리", { exact: true })).toHaveCount(0);
+    await options.getByRole("link", { name: "문제 해결", exact: true }).click();
     await options.getByRole("button", { name: "진단 실행", exact: true }).click();
     const checks = options.locator(".doctor-checks > li");
     await expect(checks.first()).toBeVisible({ timeout: 30_000 });
@@ -453,23 +499,20 @@ test("W19 a tab of a popup-type window chosen in the panel becomes the request's
     await expect.poll(async () => (await world.adminPage.evaluate(id => (globalThis as any).chrome.tabs.get(id), tabId)).status).toBe("complete");
     await createSession();
     const picker = panel.getByRole("combobox", { name: "작업 대상", exact: true });
-    // With the automatic target the send row stays one row at a common panel width: the picker beside 보내기,
-    // under one row of the four attach tools (파일·이미지 … 요소 선택).
+    // The tab stands above the message; adding things, the model and 보내기 share the one row below it.
     await panel.setViewportSize({ width: 440, height: 900 });
-    const firstTool = await panel.getByRole("button", { name: "현재 탭", exact: true }).boundingBox(), lastTool = await panel.getByRole("button", { name: "요소 선택", exact: true }).boundingBox();
-    const targetBox = await picker.boundingBox(), sendButton = await panel.getByRole("button", { name: "보내기", exact: true }).boundingBox();
-    expect(Math.abs(firstTool!.y - lastTool!.y)).toBeLessThan(8);
-    expect(Math.abs(targetBox!.y + targetBox!.height / 2 - (sendButton!.y + sendButton!.height / 2))).toBeLessThan(8);
-    expect(sendButton!.y).toBeLessThan(lastTool!.y + lastTool!.height + 40);
+    const middle = async (button: ReturnType<Page["locator"]>) => { const box = (await button.boundingBox())!; return box.y + box.height / 2; };
+    const sendRow = await middle(panel.getByRole("button", { name: "보내기", exact: true }));
+    expect(Math.abs(await middle(panel.getByRole("button", { name: "대화에 넣기", exact: true })) - sendRow)).toBeLessThan(4);
+    expect(Math.abs(await middle(panel.getByRole("button", { name: /^모델과 추론/ })) - sendRow)).toBeLessThan(4);
+    expect(await middle(picker)).toBeLessThan((await panel.getByRole("textbox", { name: "메시지", exact: true }).boundingBox())!.y);
     await expect(picker.locator("optgroup", { hasText: "Board" })).toHaveAttribute("label", /팝업 창/);
     await picker.selectOption(String(tabId));
     for (const width of [320, 440]) {
       await panel.setViewportSize({ width, height: 700 });
       const image = info.outputPath(`target-picker-${width}.png`); await panel.screenshot({ path: image });
       await info.attach(`target-picker-${width}`, { path: image, contentType: "image/png" });
-      // The picker shares the send row; it must not push 보내기 off the composer.
-      const send = await panel.getByRole("button", { name: "보내기", exact: true }).boundingBox();
-      expect(send && send.x + send.width).toBeLessThanOrEqual(width);
+      for (const box of [await picker.boundingBox(), await panel.getByRole("button", { name: "보내기", exact: true }).boundingBox()]) expect(box!.x + box!.width).toBeLessThanOrEqual(width);
     }
     const before = api.state.requests.length;
     await send("이 팝업의 내용을 요약해 줘");
@@ -624,10 +667,7 @@ test("W21 @a2ui/react streams skeleton, renders custom & basic catalog, enforces
   // Verify layout & contrast across Latte 440px, Mocha 440px, and Mocha 320px.
   for (const [theme, width] of [["latte", 440], ["mocha", 440], ["mocha", 320]] as const) {
     await panel.setViewportSize({ width, height: 900 });
-    await panel.getByRole("button", { name: "화면 테마 선택" }).click();
-    await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption(theme);
-    await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
-    await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", theme);
+    await setTheme(panel, theme);
     const contrast = await renderedContrast();
     expect(contrast.failures, `a2ui ${theme}/${width}`).toEqual([]);
     const overflow = await panel.evaluate(() => document.documentElement.scrollWidth - innerWidth);
@@ -649,12 +689,13 @@ test("W21 @a2ui/react streams skeleton, renders custom & basic catalog, enforces
   expect(api.state.instructions.get(id)?.["agent-browser-a2ui"]?.value ?? "").toContain("Interactive A2UI cards are enabled");
   await expect(shell.locator(".a2ui-action-sent")).toContainText("전송됨 · open_selected");
 
-  // Disabling A2UI in 작업 도구 removes A2UI system prompt and falls back to raw code block.
-  await panel.getByRole("button", { name: "작업 도구", exact: true }).click();
-  await panel.getByText("A2UI 생성형 카드", { exact: true }).click();
-  await panel.locator(".a2ui-toggle-label input[type=checkbox]").uncheck();
-  await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
-  await expect(panel.locator(".a2ui-shell")).toHaveCount(0);
+  // Switching the cards off on the settings page removes the A2UI system prompt and falls back to the raw code block.
+  const options = await world.context.newPage();
+  try {
+    await options.goto(`chrome-extension://${world.extensionId}/${world.manifest.options_page}#display`);
+    await options.getByRole("combobox", { name: "답변을 카드로 보기", exact: true }).selectOption("off");
+    await expect(panel.locator(".a2ui-shell")).toHaveCount(0);
+  } finally { await options.close(); }
   const beforePlain = api.state.requests.filter(r => r.path === `/api/session/${id}/prompt`).length;
   await panel.getByRole("textbox", { name: "메시지", exact: true }).fill("일반 텍스트로만 답해줘");
   await panel.getByRole("button", { name: "보내기", exact: true }).click();
@@ -664,8 +705,8 @@ test("W21 @a2ui/react streams skeleton, renders custom & basic catalog, enforces
 
 test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px panels", async ({}, info) => {
   test.setTimeout(120_000);
-  // W21 ends with A2UI switched off, and the switch persists.
-  await panel.evaluate(() => (globalThis as any).chrome.storage.local.set({ a2uiEnabled: true }));
+  // W21 ends with the cards switched off, and the choice persists.
+  await panel.evaluate(() => (globalThis as any).chrome.storage.local.set({ a2uiMode: "auto", a2uiEnabled: true }));
   const id = await createSession();
   const shotDir = process.env.AB_A2UI_SHOTS;
   const shoot = async (name: string, target: Page | ReturnType<Page["locator"]>) => {
@@ -693,12 +734,6 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
     const [a, b] = [lum(getComputedStyle(el).color), lum(bg)];
     return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
   });
-  const setTheme = async (theme: "latte" | "mocha") => {
-    await panel.getByRole("button", { name: "화면 테마 선택" }).click();
-    await panel.getByRole("combobox", { name: "테마", exact: true }).selectOption(theme);
-    await panel.getByRole("button", { name: "대화로 돌아가기", exact: true }).click();
-    await expect(panel.locator("html")).toHaveAttribute("data-resolved-theme", theme);
-  };
   const catalogId = "https://agent-browser.local/catalogs/v1";
   say("form", { version: "1.0", createSurface: { surfaceId: "form", catalogId, components: [
     { id: "root", component: "Column", children: ["title", "name", "memo", "agree", "plan", "budget", "when", "details", "help", "submit"] },
@@ -735,10 +770,10 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
   say("deepdata", '{"version":"1.0","createSurface":{"surfaceId":"deep","components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","context":{"v":' +
     "[".repeat(20_000) + "1" + "]".repeat(20_000) + '}}}},{"id":"t","component":"Text","text":"깊은 데이터"}]}}');
   api.emit("session.inbox.delivered", { sessionID: id }, id);
-  const chain = panel.locator(".a2ui-shell").filter({ has: panel.locator("a2ui-basic-column a2ui-basic-column") }).filter({ hasText: "중첩 깊이" });
-  await expect(chain.locator(".a2ui-warning-note")).toContainText("중첩 깊이가 상한(50단계)");
+  const chain = panel.locator(".a2ui-shell").filter({ has: panel.locator("a2ui-basic-column a2ui-basic-column") }).filter({ hasText: "너무 깊게 겹친" });
+  await expect(chain.locator(".a2ui-warning-note")).toContainText("너무 깊게 겹친 부분은 생략했습니다(50단계까지)");
   expect(await chain.locator("a2ui-basic-column").count()).toBe(50);
-  await expect(panel.locator(".a2ui-fallback-note").filter({ hasText: "중첩 깊이가 상한(50단계)" })).toHaveCount(1);
+  await expect(panel.locator(".a2ui-fallback-note").filter({ hasText: "너무 깊게 겹쳐 있어 그리지 않았습니다(50단계까지)" })).toHaveCount(1);
   await expect(panel.getByText("call stack")).toHaveCount(0);
 
   const form = panel.locator(".a2ui-shell").filter({ hasText: "예약 정보 입력" });
@@ -746,16 +781,20 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
   await expect(form.locator(".a2ui-field-input").first()).toHaveValue("김예약");
   await expect(text.locator(".a2ui-text-caption")).toHaveCount(2);
   await expect(text.locator(".a2ui-text .md-h1")).toHaveText(/h1 —/);
-  const sizes = await text.locator(".md-h1, .md-h2, .md-h3, .md-h4").evaluateAll(els => els.map(el => parseFloat(getComputedStyle(el).fontSize)));
-  const body = await text.locator(".a2ui-text-body").first().evaluate(el => parseFloat(getComputedStyle(el.querySelector("p") ?? el).fontSize));
-  expect(sizes.slice(0, 3), "heading sizes shrink from h1 to h3 and stay above body").toEqual([...sizes.slice(0, 3)].sort((a, b) => b - a));
-  expect(sizes[2]!).toBeGreaterThan(body);
+  const looks = (els: Element[]) => els.map(el => { const style = getComputedStyle(el); return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight) }; });
+  const headings = await text.locator(".md-h1, .md-h2, .md-h3").evaluateAll(looks);
+  const [body] = await text.locator(".a2ui-text-body").first().evaluateAll(looks);
+  // Three sizes of text in the whole panel: the first two headings are larger, the third stands out by its weight.
+  expect(headings.map(h => h.size), "heading sizes shrink from h1 to h3").toEqual(headings.map(h => h.size).sort((a, b) => b - a));
+  expect(headings[1]!.size).toBeGreaterThan(body!.size);
+  expect(headings[2]!.size).toBeGreaterThanOrEqual(body!.size);
+  expect(headings[2]!.weight).toBeGreaterThan(body!.weight);
   const prompts = () => api.state.requests.filter(r => r.path === `/api/session/${id}/prompt`).length;
 
   // Mocha (dark) at both widths is where the library's light-dark()/#999 defaults failed; Latte checks the light side.
   for (const [theme, width] of [["mocha", 320], ["mocha", 400], ["latte", 320]] as const) {
     await panel.setViewportSize({ width, height: 760 });
-    await setTheme(theme);
+    await setTheme(panel, theme);
     const tag = `${theme}-${width}`;
     expect(await panel.evaluate(() => document.documentElement.scrollWidth - innerWidth), `overflow ${tag}`).toBeLessThanOrEqual(1);
     expect(await contrastOf(text.locator(".a2ui-text-caption").first()), `caption contrast ${tag}`).toBeGreaterThanOrEqual(4.5);

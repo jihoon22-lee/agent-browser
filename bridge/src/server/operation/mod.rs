@@ -274,32 +274,7 @@ impl OperationGate {
                 "This requestId belongs to a request that already ended. A new panel request provides a new requestId.",
             ));
         }
-        let beside = concurrent && g.requests.iter().all(|r| r.concurrent);
-        if beside && g.requests.len() >= g.limit {
-            return Err(RpcError::new(
-                ErrorCode::BrowserBusy,
-                Retry::Never,
-                format!(
-                    "{} browser requests are already running. Wait for one to finish or stop it.",
-                    g.limit
-                ),
-            ));
-        }
-        if !g.requests.is_empty() && !beside || g.requests.len() >= g.limit {
-            return Err(RpcError::new(
-                ErrorCode::BrowserBusy,
-                Retry::Never,
-                "Another user request owns the browser. Wait for it to finish or stop it.",
-            ));
-        }
-        // An operation outside the panel holds the browser until it ends.
-        if g.ops.iter().any(|op| op.request.is_none()) || g.ops.len() >= g.limit {
-            return Err(RpcError::new(
-                ErrorCode::BrowserBusy,
-                Retry::Never,
-                "Finish or stop the previous browser operation before starting a new request.",
-            ));
-        }
+        Self::room(&g, concurrent)?;
         let overlapped = !g.requests.is_empty();
         for other in &mut g.requests {
             other.overlapped = true;
@@ -314,6 +289,42 @@ impl OperationGate {
             overlapped,
         });
         Ok(())
+    }
+
+    /// Whether another panel request may run now, beside those that already do.
+    fn room(g: &GateInner, concurrent: bool) -> Result<(), RpcError> {
+        let busy =
+            |message: &str| Err(RpcError::new(ErrorCode::BrowserBusy, Retry::Never, message));
+        let beside = concurrent && g.requests.iter().all(|r| r.concurrent);
+        if beside && g.requests.len() >= g.limit {
+            return busy(&format!(
+                "{} browser requests are already running. Wait for one to finish or stop it.",
+                g.limit
+            ));
+        }
+        if !g.requests.is_empty() && !beside || g.requests.len() >= g.limit {
+            return busy(
+                "Another user request owns the browser. Wait for it to finish or stop it.",
+            );
+        }
+        // An operation outside the panel holds the browser until it ends.
+        if g.ops.iter().any(|op| op.request.is_none()) || g.ops.len() >= g.limit {
+            return busy(
+                "Finish or stop the previous browser operation before starting a new request.",
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a conversation that runs beside others could begin a request now.
+    pub(crate) fn has_room(&self) -> bool {
+        Self::room(&self.inner.lock_or_recover(), true).is_ok()
+    }
+
+    /// Nothing runs in the browser, and no panel request is open.
+    pub(crate) fn idle(&self) -> bool {
+        let g = self.inner.lock_or_recover();
+        g.ops.is_empty() && g.requests.is_empty()
     }
 
     /// The panel request that owns this active operation, if any: only its attachments may be uploaded.
@@ -596,7 +607,8 @@ impl OperationGate {
         true
     }
 
-    fn request_matches(g: &GateInner, id: Option<&str>, client: &str) -> Result<(), RpcError> {
+    /// An agent whose request the user stopped does not go on by itself.
+    fn not_stopped(g: &GateInner, id: Option<&str>, client: &str) -> Result<(), RpcError> {
         if g.requests.is_empty()
             && id.is_none()
             && g.stopped_clients
@@ -609,6 +621,10 @@ impl OperationGate {
                 "A panel request was stopped. Unscoped attach is blocked for 30 seconds; wait for a new user request.",
             ));
         }
+        Ok(())
+    }
+
+    fn request_matches(g: &GateInner, id: Option<&str>, client: &str) -> Result<(), RpcError> {
         match id {
             None if g.requests.is_empty() => Ok(()),
             Some(id) if g.request(id).is_some_and(|r| r.client == client) => Ok(()),
@@ -637,6 +653,7 @@ impl OperationGate {
         explicit: Option<i64>,
     ) -> Result<Option<i64>, RpcError> {
         let g = self.inner.lock_or_recover();
+        Self::not_stopped(&g, id, client)?;
         Self::request_matches(&g, id, client)?;
         if explicit.is_some() {
             return Ok(explicit);
@@ -713,7 +730,17 @@ impl OperationGate {
         client_id: &str,
         request_id: Option<&str>,
     ) -> Result<Operation, RpcError> {
-        self.begin(Some(tab_id), client_id, request_id)
+        self.begin(Some(tab_id), client_id, request_id, false)
+    }
+
+    /// For a run of the Bridge itself, in this tab or one it is about to open: the user started or
+    /// planned it, whatever was stopped a moment ago.
+    pub(crate) fn begin_own(
+        &self,
+        tab_id: Option<i64>,
+        client_id: &str,
+    ) -> Result<Operation, RpcError> {
+        self.begin(tab_id, client_id, None, true)
     }
 
     pub fn reserve_new(
@@ -721,7 +748,7 @@ impl OperationGate {
         client_id: &str,
         request_id: Option<&str>,
     ) -> Result<Operation, RpcError> {
-        self.begin(None, client_id, request_id)
+        self.begin(None, client_id, request_id, false)
     }
 
     fn begin(
@@ -729,8 +756,12 @@ impl OperationGate {
         tab_id: Option<i64>,
         client_id: &str,
         request_id: Option<&str>,
+        own: bool,
     ) -> Result<Operation, RpcError> {
         let mut g = self.inner.lock_or_recover();
+        if !own {
+            Self::not_stopped(&g, request_id, client_id)?;
+        }
         Self::request_matches(&g, request_id, client_id)?;
         if let Some(op) = request_id.and_then(|id| {
             g.ops

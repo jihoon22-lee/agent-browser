@@ -43,6 +43,9 @@ pub struct AuditRun {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playbook_id: Option<String>,
+    /// The table whose row this run was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
     pub status: String, // "ok" | "paused_handoff" | "failed" | "cancelled"
@@ -216,12 +219,23 @@ pub struct AuditSummary {
     status: String,
     started_at: u64,
     finished_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    playbook_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_id: Option<String>,
+    #[serde(default, deserialize_with = "one_line")]
+    summary: String,
     #[serde(
         default,
         rename(deserialize = "steps"),
         deserialize_with = "count_steps"
     )]
     step_count: usize,
+}
+
+/// A list shows one line of it; the whole text comes with the run.
+fn one_line<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(|text| truncate_utf8(text.trim(), 400).to_string())
 }
 
 fn count_steps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {

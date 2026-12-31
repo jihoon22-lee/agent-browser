@@ -959,7 +959,7 @@ async fn serve_mcp(ws: &mut Ws, state: &ServerState, caller: &router::Caller) {
                 if let Some(client_name) = params["clientName"].as_str() {
                     state.note_mcp_client(client_name);
                 }
-                let caller = router::Caller { session, elicit, answer, ..caller.clone() };
+                let caller = router::Caller { session, elicit, answer, ask_panel: true, ..caller.clone() };
                 pending.push(async move {
                     let result = Abortable::new(router::call_tool_as(state, &caller, &name, arguments), registration).await;
                     (id, result)

@@ -87,7 +87,7 @@ test('J05 existing + two new details: compare -> close background detail -> cont
 });
 test('J06 close initial existing tab -> switch to existing survivor -> continue editing',async()=>{
  const a=await world.open('journey-detail.html?id=A'),b=await world.open('journey.html');const survivor=await world.tabId(b),operationId=await attach(a);
- await close(operationId);expect(a.isClosed()).toBe(true);await select(operationId,survivor);await editAndSave(operationId,'비교 메모','계속 작업');
+ await close(operationId);await expect.poll(()=>a.isClosed()).toBe(true);await select(operationId,survivor);await editAndSave(operationId,'비교 메모','계속 작업');
 });
 test('J07 close last operation tab -> create a replacement -> navigate and continue',async()=>{
  await begin(null);const first=await create();await close(first.operationId);const second=await create(first.operationId,'journey-detail.html?id=B');
@@ -111,7 +111,7 @@ test('J10 current tab closes manually -> stale reads fail -> switch existing sur
 });
 for(const field of ['input','iframe','contenteditable'] as const)test(`J11 ${field}: refuse unsaved tab close, return to catalog, preserve user edits`,async()=>{
  const page=await world.open('journey.html'),original=await world.tabId(page),operationId=await attach(page),child=await create(operationId);
- const target=world.context.pages().find(p=>p.url()===url('journey-detail.html?id=A'))!;
+ const target=await world.opened(url('journey-detail.html?id=A'));
  if(field==='input')await ok('browser_fill',{operationId,ref:find(await snap(operationId),'상세 메모'),text:'미저장'});
  if(field==='contenteditable')await target.evaluate(()=>{const div=document.createElement('div');div.contentEditable='true';div.textContent='미저장';document.body.append(div);});
  if(field==='iframe'){await target.evaluate(()=>{const f=document.createElement('iframe');f.src='journey.html';document.body.append(f);});await expect(target.frameLocator('iframe').locator('#note')).toBeVisible();await target.frameLocator('iframe').locator('#note').fill('미저장');}
@@ -135,9 +135,9 @@ test('J14 two new tabs in one request use the existing operation; a repeated boo
  const duplicate=await call('browser_tabs',{action:'new',requestId:lease,url:url('journey-detail.html?id=B')});expect(duplicate.error?.code).toBe('BROWSER_BUSY');expect((await tabs()).length).toBe(before);
  const second=await create(first.operationId,'journey-detail.html?id=B');await select(first.operationId,first.id);await editAndSave(first.operationId,'상세 메모','A 유지');await select(first.operationId,second.id);await close(first.operationId);
 });
-test('J15 blank tab -> snapshot/close rejected -> navigate -> edit/save -> close',async()=>{
+test('J15 blank tab -> snapshot rejected -> navigate -> edit/save -> close',async()=>{
  await begin(null);const blank=await ok('browser_tabs',{action:'new',requestId:lease}),operationId=blank.operationId!;
- expect((await call('browser_snapshot',{operationId})).error?.code).toBe('UNSUPPORTED_PAGE');expect((await call('browser_tabs',{action:'close',operationId})).error?.code).toBe('UNSUPPORTED_PAGE');
+ expect((await call('browser_snapshot',{operationId})).error?.code).toBe('UNSUPPORTED_PAGE');
  await ok('browser_navigate',{operationId,url:url('journey-detail.html?id=A')});await editAndSave(operationId,'상세 메모','이동 후 사용');await close(operationId);
 });
 test('J16 navigation history: A -> B -> back A -> forward B -> reload -> saved note',async()=>{
@@ -213,7 +213,7 @@ for(const kind of ['link-tab','popup-window','nested-popup'] as const)test(`J23 
 for(const initial of ['existing','created'] as const)test(`J24 ${initial}: native beforeunload cancellation preserves tab and operation, then continue elsewhere`,async()=>{
  const catalog=await world.open('journey.html');let page:Page,operationId:string;
  if(initial==='existing'){page=await world.open('journey-detail.html?id=A');operationId=await attach(page);}
- else{operationId=await attach(catalog);await create(operationId);page=world.context.pages().find(p=>p.url()===url('journey-detail.html?id=A'))!;}
+ else{operationId=await attach(catalog);await create(operationId);page=await world.opened(url('journey-detail.html?id=A'));}
  await snap(operationId);await page.getByRole('heading').click();await page.evaluate(()=>{window.onbeforeunload=e=>{e.preventDefault();e.returnValue='';};});
  const before=await world.admin('status.get'),dialog=page.waitForEvent('dialog'),closing=call('browser_tabs',{operationId,action:'close'});
  const warning=await dialog;expect(warning.type()).toBe('beforeunload');await warning.dismiss();

@@ -4,7 +4,7 @@ export type InputDocument = {tabId:number;documentId:string;sourceDocumentId?:st
 type Entry={tabId:number;documentId:string;pending:string[];blocked?:boolean;superseded?:boolean};
 type Storage={get(key:string):Promise<Record<string,unknown>>;set(value:Record<string,unknown>):Promise<void>};
 const KEY='inputRecovery';
-export const recoveryMessage='An interrupted input left this page in an uncertain state. Inspect and save the page manually, then reload it before automated input. Do not repeat the original action.';
+export const recoveryMessage='An earlier input on this page was interrupted, so it is not known how much of it arrived. Read the page to see where it stands, and tell the user what you found. Input works again once they press "확인했어요, 계속" in the AgentBrowser side panel, or reload the page. Do not repeat the original action unless the page shows that it did not happen.';
 export interface InputRecovery {
  capture(tabId:number,sourceDocumentId?:string):Promise<InputDocument>;
  current(document:InputDocument):Promise<boolean>;
@@ -12,6 +12,8 @@ export interface InputRecovery {
  finish(document:InputDocument,id:string,uncertain:boolean):Promise<void>;
  assertWritable(tabId:number,allowMissingDocument?:boolean):Promise<void>;
  status(tabId:number):Promise<{required:boolean;message?:string;pending?:boolean}>;
+ /** The user has looked at the page and lets input go on. */
+ clear(tabId:number):Promise<void>;
  removeTab(tabId:number):Promise<void>;
 }
 const storageCache = new WeakMap<Storage, Entry[]>();
@@ -65,6 +67,12 @@ export function inputRecovery(storage:Storage,frames:(tabId:number)=>Promise<Fra
    }
   },
   async status(tabId){const d=await capture(tabId);await queue;const entries=await read();return blocked(d,entries)?{required:true,message:recoveryMessage}:{required:false,pending:entries.some(e=>e.tabId===tabId&&e.documentId===d.documentId&&e.pending.length>0)};},
+  clear:tabId=>serial(async()=>{
+   for(const key of [...memoryBlocked])if(key.startsWith(`${tabId}:`))memoryBlocked.delete(key);
+   const entries=await read();
+   for(const e of entries)if(e.tabId===tabId){delete e.blocked;e.pending=e.pending.filter(id=>active.has(id));}
+   await write(entries.filter(e=>e.blocked||e.pending.length));
+  }),
   removeTab:tabId=>{removedTabs.add(tabId);for(const key of memoryBlocked)if(key.startsWith(`${tabId}:`))memoryBlocked.delete(key);return serial(async()=>{const entries=await read();for(const e of entries)if(e.tabId===tabId){for(const id of e.pending)active.delete(id);memoryBlocked.delete(`${tabId}:${e.documentId}`);}await write(entries.filter(e=>e.tabId!==tabId));});},
  };
 }

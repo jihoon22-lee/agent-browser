@@ -152,22 +152,31 @@ pub struct BatchJob {
 /// Rejects Windows UNC/device prefixes, NUL bytes, NTFS ADS (`:`), and Windows reserved device names.
 pub fn reject_unsafe_path_syntax(path: &Path) -> Result<(), RpcError> {
     let raw = path.to_string_lossy();
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(invalid("Network/UNC paths are not allowed"));
+    }
+    check_path_names(path)
+}
+
+/// What no path may name, on a local disk or a network folder: devices, streams and NUL bytes.
+fn check_path_names(path: &Path) -> Result<(), RpcError> {
+    let raw = path.to_string_lossy();
     if raw.contains('\0') {
         return Err(invalid("NUL byte in path"));
     }
-    if raw.starts_with("\\\\") || raw.starts_with("//") {
-        return Err(invalid("Network/UNC paths are not allowed"));
+    if raw.starts_with("\\\\.\\") {
+        return Err(invalid("Device paths are not allowed"));
     }
     for comp in path.components() {
         match comp {
             Component::Prefix(p) => match p.kind() {
-                Prefix::UNC(_, _)
-                | Prefix::VerbatimUNC(_, _)
-                | Prefix::DeviceNS(_)
-                | Prefix::Verbatim(_) => {
-                    return Err(invalid("UNC and device paths are not allowed"));
+                Prefix::DeviceNS(_) | Prefix::Verbatim(_) => {
+                    return Err(invalid("Device paths are not allowed"));
                 }
-                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+                Prefix::Disk(_)
+                | Prefix::VerbatimDisk(_)
+                | Prefix::UNC(_, _)
+                | Prefix::VerbatimUNC(_, _) => {}
             },
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
@@ -212,20 +221,37 @@ fn ensure_no_symlink_ancestors(path: &Path) -> Result<(), RpcError> {
 /// Rejects reading/writing Bridge secret data (`home`) or well-known credential folders (`.ssh`, `.aws`, `.gnupg`).
 pub fn assert_not_sensitive_location(path: &Path, bridge_home: &Path) -> Result<(), RpcError> {
     reject_unsafe_path_syntax(path)?;
+    refuse_secret_folders(path, bridge_home)
+}
+
+/// A share is another way to the same folder, and its path does not tell. The Bridge's own configuration
+/// has a token that no other folder has.
+fn leads_home(path: &Path, bridge_home: &Path) -> bool {
+    let Ok(own) = std::fs::read(bridge_home.join("config.json")) else {
+        return false;
+    };
+    path.ancestors().skip(1).any(|folder| {
+        let config = folder.join("config.json");
+        std::fs::metadata(&config).is_ok_and(|meta| meta.len() == own.len() as u64)
+            && std::fs::read(&config).is_ok_and(|other| other == own)
+    })
+}
+
+fn refuse_secret_folders(path: &Path, bridge_home: &Path) -> Result<(), RpcError> {
     let canon_home = std::fs::canonicalize(bridge_home).ok();
     let canon_target = std::fs::canonicalize(path).or_else(|_| {
         path.parent()
             .ok_or_else(|| std::io::Error::other("no parent"))
             .and_then(std::fs::canonicalize)
     });
-    if let (Some(home), Ok(target)) = (canon_home, canon_target.as_ref())
-        && target.starts_with(&home)
+    let check_path = canon_target.as_deref().unwrap_or(path);
+    if canon_home.is_some_and(|home| check_path.starts_with(home))
+        || leads_home(check_path, bridge_home)
     {
         return Err(invalid(
             "Bridge internal configuration and data paths cannot be accessed via batch file RPCs",
         ));
     }
-    let check_path = canon_target.as_deref().unwrap_or(path);
     for comp in check_path.components() {
         if let Component::Normal(part) = comp {
             let lower = part.to_string_lossy().to_ascii_lowercase();
@@ -698,11 +724,31 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
     })
 }
 
-pub fn parse_tabular_file(path: &Path, sheet: Option<&str>) -> Result<TabularData, RpcError> {
-    let path = path.to_path_buf();
+/// Excel in Korean Windows saves CSV in the Windows code page and "Unicode text" in UTF-16.
+fn decode_text(bytes: &[u8]) -> Result<String, RpcError> {
+    let (text, _, broken) = encoding_rs::UTF_8.decode(bytes);
+    if !broken {
+        return Ok(text.into_owned());
+    }
+    encoding_rs::EUC_KR
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .map(|text| text.into_owned())
+        .ok_or_else(|| invalid("The file must be valid UTF-8, UTF-16 or Windows Korean text"))
+}
+
+/// Reads a table the user named. It opens wherever Windows opens it for them, network folders and linked
+/// folders included; only the Bridge's own data and credential folders stay closed.
+pub fn read_tabular_file(
+    path: &Path,
+    sheet: Option<&str>,
+    bridge_home: &Path,
+) -> Result<TabularData, RpcError> {
+    let (path, home) = (path.to_path_buf(), bridge_home.to_path_buf());
     let sheet = sheet.map(str::to_string);
+    // A network folder can take its time, also to say that it is not there.
     crate::blocking_io(move || {
-        ensure_no_symlink_ancestors(&path)?;
+        check_path_names(&path)?;
+        refuse_secret_folders(&path, &home)?;
         let meta = std::fs::metadata(&path).map_err(|e| io_err("cannot read tabular file", e))?;
         if !meta.is_file() {
             return Err(invalid("Selected path is not a regular file"));
@@ -714,21 +760,9 @@ pub fn parse_tabular_file(path: &Path, sheet: Option<&str>) -> Result<TabularDat
             .unwrap_or("")
             .to_ascii_lowercase();
         match ext.as_str() {
-            "csv" => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("CSV file must be valid UTF-8"))?;
-                parse_csv(&text)
-            }
-            "tsv" => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("TSV file must be valid UTF-8"))?;
-                parse_delimited(&text, '\t')
-            }
-            "json" => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("JSON file must be valid UTF-8"))?;
-                parse_json_tabular(&text)
-            }
+            "csv" => parse_csv(&decode_text(&bytes)?),
+            "tsv" => parse_delimited(&decode_text(&bytes)?, '\t'),
+            "json" => parse_json_tabular(&decode_text(&bytes)?),
             "xlsx" | "xls" | "xlsb" | "ods" => parse_xlsx_bytes(&bytes, sheet.as_deref()),
             _ => Err(invalid(format!(
                 "Unsupported batch file format '.{ext}'; use .csv, .tsv, .json, or .xlsx"
@@ -848,7 +882,7 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
         || columns.len() != job.columns.len()
         || columns.iter().any(|c| c.trim().is_empty() || c.len() > 120)
     {
-        return Err(invalid("배치 입력 행 수, 열 수 또는 열 이름을 확인하세요."));
+        return Err(invalid("표의 행 수, 열 수, 열 이름을 확인하세요."));
     }
     if job.column_map.len() > MAX_TABULAR_COLS
         || job
@@ -856,7 +890,7 @@ pub fn sanitize_batch_job(mut job: BatchJob, now: u64) -> Result<BatchJob, RpcEr
             .iter()
             .any(|(k, v)| k.len() > 64 || (!v.is_empty() && !columns.contains(v.as_str())))
     {
-        return Err(invalid("배치 열 매핑을 확인하세요."));
+        return Err(invalid("플레이북 입력값에 연결한 열을 확인하세요."));
     }
     for (idx, row) in job.rows.iter_mut().enumerate() {
         row.index = idx;
