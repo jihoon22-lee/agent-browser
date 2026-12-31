@@ -110,6 +110,8 @@ pub(super) fn summary(job: &BatchJob) -> Value {
             BatchRowStatus::Succeeded => succeeded += 1,
             BatchRowStatus::Failed => failed += 1,
             BatchRowStatus::PausedHandoff => paused += 1,
+            // Going on from its pause: the rest of the table still waits for this row.
+            BatchRowStatus::Running if job.pending_handoff_id.is_some() => paused += 1,
             BatchRowStatus::NeedsReview => review += 1,
             _ => {}
         }

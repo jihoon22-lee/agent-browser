@@ -66,6 +66,7 @@ fn scheduler_respects_chrome_connection_and_missed_run_policies() {
         last_status: String::new(),
         last_summary: String::new(),
         dedicated_session_id: None,
+        dedicated_profile_id: None,
         run_count: 0,
         created_at: base,
         updated_at: base,
@@ -76,11 +77,13 @@ fn scheduler_respects_chrome_connection_and_missed_run_policies() {
         make_job("skip-job", MissedPolicy::Skip, base),
         make_job("run-job", MissedPolicy::RunOnce, base),
     ];
-    let offline_actions = evaluate_due_schedules(&mut jobs, base + 600_000, false);
+    let waiting = jobs.clone();
+    let now = base + 600_000;
+    let offline_actions = evaluate_due_schedules(&mut jobs, now, None);
     assert!(offline_actions.is_empty());
 
     // Reconnected 10 minutes late -> Skip skips, RunOnce runs once as late.
-    let online_actions = evaluate_due_schedules(&mut jobs, base + 600_000, true);
+    let online_actions = evaluate_due_schedules(&mut jobs, now, Some(now));
     assert_eq!(online_actions.len(), 2);
     assert_eq!(
         online_actions[0],
@@ -98,7 +101,18 @@ fn scheduler_respects_chrome_connection_and_missed_run_policies() {
     );
     assert_eq!(jobs[0].run_count, 0);
     assert_eq!(jobs[1].run_count, 1);
-    assert!(jobs[0].next_due_at.unwrap() > base + 600_000);
+    assert!(jobs[0].next_due_at.unwrap() > now);
+
+    // Chrome was there when they were due and they only waited for their turn: nothing was missed.
+    let mut jobs = waiting;
+    let late = |id: &str| ScheduleAction::Run {
+        job_id: id.into(),
+        late: true,
+    };
+    assert_eq!(
+        evaluate_due_schedules(&mut jobs, now, Some(base - 60_000)),
+        [late("skip-job"), late("run-job")]
+    );
 }
 
 #[test]
@@ -126,6 +140,8 @@ fn watch_and_inbox_persistence_and_read_tracking() {
             last_summary: String::new(),
             recent_events: vec![],
             dedicated_session_id: None,
+            dedicated_profile_id: None,
+            pending_change: None,
             trigger_count: 0,
             created_at: 0,
             updated_at: 0,

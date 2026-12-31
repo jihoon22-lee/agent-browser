@@ -2,8 +2,8 @@
 //! cancellation to the actual browser operation before the first replay step.
 use super::{
     batch::{BatchJob, BatchRowStatus as Status},
-    batch_store::{Handle, busy, view},
-    replay::{ReplayOutcome, ReplayRequest, run_protected},
+    batch_store::{Handle, Slot, busy, view},
+    replay::{ReplayOutcome, ReplayRequest, is_occupied, run_protected},
     store::{invalid, truncate_utf8},
 };
 use crate::{
@@ -12,6 +12,12 @@ use crate::{
     server::conn::ServerState,
 };
 use serde_json::{Value, json};
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+use tokio::time::{Instant, sleep};
+
+/// How long a row waits for the browser before the caller hears that it is in use.
+const TURN_WAIT: Duration = Duration::from_secs(2);
+const TURN_POLL: Duration = Duration::from_millis(250);
 
 fn refresh(job: &mut BatchJob) {
     if job.status == "cancelled" {
@@ -87,9 +93,8 @@ impl Claim {
                 let row = &mut job.rows[i];
                 let (status, error) = match out {
                     Ok(res) => {
-                        if let Some(tid) = res.tab_id {
-                            job.tab_id = Some(tid);
-                        }
+                        // The next row begins where this one did, not in a tab it went on to.
+                        job.tab_id = res.home;
                         row.audit_id.clone_from(&res.audit_id);
                         job.pending_handoff_id = res.handoff.as_ref().map(|h| h.id.clone());
                         match res.status.as_str() {
@@ -113,6 +118,11 @@ impl Claim {
                         (Status::NeedsReview, Some(&e.message))
                     }
                     Err(e) if resuming => (Status::PausedHandoff, Some(&e.message)),
+                    // Something else was quicker. The row has not begun and waits for its turn.
+                    Err(e) if is_occupied(e) => {
+                        row.attempts = row.attempts.saturating_sub(1);
+                        (Status::Pending, None)
+                    }
                     Err(e) => (Status::Failed, Some(&e.message)),
                 };
                 row.status = status;
@@ -134,8 +144,10 @@ impl Claim {
         {
             reply["outcome"] = json!(res);
         }
-        if let Err(e) = out {
-            reply["error"] = json!(e.message);
+        match out {
+            Err(e) if is_occupied(e) => reply["busy"] = json!(true),
+            Err(e) => reply["error"] = json!(e.message),
+            Ok(_) => {}
         }
         Ok(reply)
     }
@@ -289,63 +301,82 @@ pub(super) fn control(state: &ServerState, id: &str, params: &Value) -> Result<V
     Ok(json!({"batch":view(slot.read()?,params)}))
 }
 
+/// Runs the next row. While something else uses the browser the row waits, and after a while the caller
+/// hears that it does (`busy`) and asks again.
 pub(super) async fn run_next(
     state: &ServerState,
     id: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
     let h = state.automation.batches.slot(id)?;
-    let (claim, request) = {
-        let mut slot = h.lock_or_recover();
-        if slot.active.is_some() {
-            return Err(busy());
-        }
-        let job = slot.read()?;
-        let index = job.rows.iter().position(|r| r.status == Status::Pending);
-        if matches!(job.status.as_str(), "paused" | "cancelled") || index.is_none() {
-            return Ok(
-                json!({"batch":view(job,params),"done":index.is_none()||job.status=="cancelled"}),
-            );
-        }
-        let i = index.ok_or_else(|| invalid("No pending row"))?;
-        let req = slot.update(|job| {
-            let row = &mut job.rows[i];
-            let mut variables = row.values.clone();
-            for (key, col) in &job.column_map {
-                if let Some(value) = row.values.get(col) {
-                    variables.insert(key.clone(), value.clone());
-                }
+    let until = Instant::now() + TURN_WAIT;
+    let (claim, request) = loop {
+        {
+            let mut slot = h.lock_or_recover();
+            if slot.active.is_some() {
+                return Err(busy());
             }
-            row.status = Status::Running;
-            row.attempts = row.attempts.saturating_add(1);
-            job.current_row = i;
-            job.status = "running".into();
-            Ok((
-                ReplayRequest {
-                    playbook_id: job.playbook_id.clone(),
-                    variables,
-                    unattended: true,
-                    tab_id: params["tabId"].as_i64().or(job.tab_id),
-                    allow_unattended_write: job.allow_unattended_write,
-                    source: Some("batch".into()),
-                    batch_id: Some(id.into()),
-                    batch_row_index: Some(i),
-                    ..Default::default()
-                },
-                vec![i],
-            ))
-        })?;
-        let generation = slot.read()?.revision;
-        slot.active = Some(generation);
-        (
-            Claim {
-                handle: h.clone(),
-                generation,
-                index: i,
-            },
-            req,
-        )
+            let job = slot.read()?;
+            let index = job.rows.iter().position(|r| r.status == Status::Pending);
+            let Some(index) =
+                index.filter(|_| !matches!(job.status.as_str(), "paused" | "cancelled"))
+            else {
+                let done = index.is_none() || job.status == "cancelled";
+                return Ok(json!({"batch":view(job,params),"done":done}));
+            };
+            if state.ops.idle() && !state.automation.turn_wanted.load(Relaxed) {
+                break claim_row(&h, &mut slot, id, index, params)?;
+            }
+            if Instant::now() >= until {
+                return Ok(json!({"batch":view(job,params),"done":false,"busy":true}));
+            }
+        }
+        sleep(TURN_POLL).await;
     };
     let out = run_protected(state, request, Some(&claim), None).await;
     claim.finish(&out, params, false)
+}
+
+fn claim_row(
+    handle: &Handle,
+    slot: &mut Slot,
+    id: &str,
+    index: usize,
+    params: &Value,
+) -> Result<(Claim, ReplayRequest), RpcError> {
+    let request = slot.update(|job| {
+        let row = &mut job.rows[index];
+        let mut variables = row.values.clone();
+        for (key, col) in &job.column_map {
+            match row.values.get(col) {
+                Some(value) => variables.insert(key.clone(), value.clone()),
+                // Left at its default, whatever the table calls its columns.
+                None => variables.remove(key),
+            };
+        }
+        row.status = Status::Running;
+        row.attempts = row.attempts.saturating_add(1);
+        job.current_row = index;
+        job.status = "running".into();
+        let request = ReplayRequest {
+            playbook_id: job.playbook_id.clone(),
+            variables,
+            unattended: true,
+            tab_id: params["tabId"].as_i64().or(job.tab_id),
+            allow_unattended_write: job.allow_unattended_write,
+            source: Some("batch".into()),
+            batch_id: Some(id.into()),
+            batch_row_index: Some(index),
+            ..Default::default()
+        };
+        Ok((request, vec![index]))
+    })?;
+    let generation = slot.read()?.revision;
+    slot.active = Some(generation);
+    let claim = Claim {
+        handle: handle.clone(),
+        generation,
+        index,
+    };
+    Ok((claim, request))
 }

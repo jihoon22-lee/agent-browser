@@ -10,6 +10,8 @@ pub mod handoff;
 mod login;
 pub mod playbook;
 pub mod replay;
+#[cfg(test)]
+mod run_tests;
 pub mod scheduler;
 pub mod site_notes;
 pub mod store;
@@ -33,8 +35,8 @@ use playbook::{
 };
 use replay::{ReplayRequest, run_playbook_hybrid};
 use scheduler::{
-    InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job, sanitize_schedule,
-    sanitize_watch,
+    Conversation, InboxItem, MAX_INBOX_ITEMS, PageWatch, ScheduleJob, execute_schedule_job,
+    sanitize_schedule, sanitize_watch,
 };
 use serde_json::{Value, json};
 use site_notes::{
@@ -43,7 +45,7 @@ use site_notes::{
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::AtomicBool};
 use store::{
     MAX_STORE_ITEMS, check_store_capacity, delete_json_file, invalid, list_json_dir, read_json,
     truncate_utf8, validate_id, write_json_atomic,
@@ -55,13 +57,27 @@ pub struct AutomationManager {
     audits: Mutex<audit::AuditIndex>,
     active_handoffs: Mutex<std::collections::HashSet<String>>,
     schedule_lane: tokio::sync::Mutex<()>,
+    /// A schedule or a watch waits for the browser. A table lets it go first, between two of its rows.
+    turn_wanted: AtomicBool,
+    reach: Mutex<Reach>,
     io_lock: Mutex<()>,
 }
+
+/// Since when Chrome can be reached, and when it last was.
+#[derive(Default)]
+struct Reach {
+    since: u64,
+    seen: u64,
+}
+/// The scheduler looks for Chrome every 15 seconds. Longer without one: Chrome was closed or the PC slept.
+const REACH_GAP_MS: u64 = 60_000;
 
 impl AutomationManager {
     pub fn new(home: PathBuf) -> Self {
         Self {
             schedule_lane: tokio::sync::Mutex::new(()),
+            turn_wanted: AtomicBool::new(false),
+            reach: Mutex::default(),
             batches: batch_store::BatchStore::new(home.join("data/batches")),
             home,
             audits: Mutex::default(),
@@ -72,6 +88,16 @@ impl AutomationManager {
 
     pub fn home_dir(&self) -> &Path {
         &self.home
+    }
+
+    /// Chrome is there at `now`. Returns since when it has been, without a break.
+    pub(crate) fn browser_seen(&self, now: u64) -> u64 {
+        let mut reach = self.reach.lock_or_recover();
+        if now.saturating_sub(reach.seen) > REACH_GAP_MS {
+            reach.since = now;
+        }
+        reach.seen = now;
+        reach.since
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -372,14 +398,20 @@ impl AutomationManager {
             .unwrap_or_default();
         let mut clean = sanitize_schedule(job, now)?;
         self.drop_sensitive(clean.playbook_id.as_deref(), &mut clean.variables)?;
-        clean.dedicated_session_id = previous
+        (clean.dedicated_session_id, clean.dedicated_profile_id) = previous
             .as_ref()
             .filter(|old| {
                 clean.session_isolation == scheduler::SessionIsolation::Dedicated
                     && old.session_isolation == clean.session_isolation
                     && old.profile_id == clean.profile_id
             })
-            .and_then(|old| old.dedicated_session_id.clone());
+            .map(|old| {
+                (
+                    old.dedicated_session_id.clone(),
+                    old.dedicated_profile_id.clone(),
+                )
+            })
+            .unwrap_or_default();
         if let Some(old) = previous {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
@@ -441,9 +473,24 @@ impl AutomationManager {
         clean.last_status = kept.map_or_else(String::new, |old| old.last_status.clone());
         clean.last_summary = kept.map_or_else(String::new, |old| old.last_summary.clone());
         clean.recent_events = kept.map_or_else(Vec::new, |old| old.recent_events.clone());
-        clean.dedicated_session_id = kept
+        (clean.dedicated_session_id, clean.dedicated_profile_id) = kept
             .filter(|old| old.profile_id == clean.profile_id)
-            .and_then(|old| old.dedicated_session_id.clone());
+            .map(|old| {
+                (
+                    old.dedicated_session_id.clone(),
+                    old.dedicated_profile_id.clone(),
+                )
+            })
+            .unwrap_or_default();
+        // A change that waits for the browser is followed up by the watch that saw it, not by another one.
+        clean.pending_change = kept
+            .filter(|old| {
+                clean.enabled && (&old.url, &old.playbook_id) == (&clean.url, &clean.playbook_id)
+            })
+            .and_then(|old| old.pending_change.clone());
+        if clean.pending_change.is_none() {
+            clean.last_summary = clean.last_summary.replace(scheduler::LATER, "");
+        }
         if let Some(old) = old {
             clean.updated_at = clean.updated_at.max(old.updated_at.saturating_add(1));
         }
@@ -515,9 +562,10 @@ impl AutomationManager {
         audit_id: Option<String>,
         handoff_id: Option<String>,
         playbook_id: Option<String>,
-        session_id: Option<String>,
+        conversation: Option<Conversation>,
     ) -> Result<InboxItem, RpcError> {
         let _guard = self.io_lock.lock_or_recover();
+        let (session_id, profile_id) = conversation.map(|c| (c.session, c.profile)).unzip();
         let item = InboxItem {
             id: format!("inb-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
             kind: kind.to_string(),
@@ -532,6 +580,7 @@ impl AutomationManager {
             handoff_id,
             playbook_id,
             session_id,
+            profile_id: profile_id.flatten(),
         };
         let mut items = read_json::<Vec<InboxItem>>(&self.inbox_path())?.unwrap_or_default();
         items.insert(0, item.clone());
@@ -939,9 +988,20 @@ pub async fn handle_rpc(
                 RpcError::new(
                     ErrorCode::BrowserBusy,
                     Retry::Safe,
-                    "이 예약은 이미 실행 중입니다.",
+                    "다른 예약이나 감시가 실행 중입니다. 끝난 뒤 다시 실행하세요.",
                 )
             })?;
+            let before = mgr
+                .get_schedule(id)?
+                .ok_or_else(|| invalid("Schedule not found"))?;
+            // The run that waits for an answer is only given up for one that can begin.
+            if !scheduler::may_begin(
+                state,
+                before.playbook_id.as_deref(),
+                before.profile_id.as_deref(),
+            ) {
+                return Err(replay::occupied());
+            }
             scheduler::retire_runs(state, "schedule", id)?;
             let job = mgr
                 .update_schedule_if_exists(id, |job| {
@@ -952,7 +1012,7 @@ pub async fn handle_rpc(
                     job.updated_at = now_ms().max(job.updated_at.saturating_add(1));
                 })?
                 .ok_or_else(|| invalid("Schedule not found"))?;
-            execute_schedule_job(state, job, false).await
+            execute_schedule_job(state, &before, job, false).await
         }
 
         "watch.list" => Ok(json!({ "watches": mgr.list_watches()? })),

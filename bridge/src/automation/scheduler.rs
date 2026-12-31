@@ -2,7 +2,7 @@
 use super::{
     cron::{ScheduleTrigger, next_due_ms, validate_trigger},
     handoff,
-    replay::{ReplayOutcome, ReplayRequest, run_playbook_hybrid},
+    replay::{ReplayOutcome, ReplayRequest, is_occupied, occupied, run_playbook_hybrid},
     store::{checked_field, invalid, truncate_utf8, validate_id},
 };
 use crate::rpc::{ErrorCode, RpcError};
@@ -10,11 +10,16 @@ use crate::server::{conn::ServerState, now_ms, operation::RequestScope, registry
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::Duration;
 
 pub const MAX_INBOX_ITEMS: usize = 200;
 const MISSED_THRESHOLD_MS: u64 = 120_000;
+const TICK: Duration = Duration::from_secs(15);
+/// How long an instruction with what a playbook has just read waits for a place beside other conversations.
+const AGENT_WAIT: Duration = Duration::from_secs(60);
+/// Said about a change while something else uses the browser.
+pub(super) const LATER: &str = " · 브라우저를 쓰는 다른 작업이 끝나면 이어서 처리합니다.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +69,9 @@ pub struct ScheduleJob {
     pub last_summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_session_id: Option<String>,
+    /// The environment that conversation belongs to: `profile_id`, or the default one of that time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_profile_id: Option<String>,
     #[serde(default)]
     pub run_count: u64,
     #[serde(default)]
@@ -110,6 +118,11 @@ pub struct PageWatch {
     pub recent_events: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedicated_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_profile_id: Option<String>,
+    /// A change that came while something else used the browser: its playbook or instruction is still to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_change: Option<String>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -141,6 +154,16 @@ pub struct InboxItem {
     pub playbook_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The environment of that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+}
+
+/// A conversation with an agent, and the environment it belongs to if that is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    pub session: String,
+    pub profile: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -297,16 +320,17 @@ pub enum ScheduleAction {
     SkippedMissed { job_id: String, due_at: u64 },
 }
 
-/// Evaluates due jobs against `now_ms`. Never dispatches while Chrome is disconnected; when
-/// Chrome reconnects, missed runs follow each job's `MissedPolicy` (`Skip` vs `RunOnce`).
+/// Evaluates due jobs against `now`. `reachable_since` tells since when Chrome has been there without a
+/// break, and nothing is dispatched while it is not. A job that was due before that was missed and follows
+/// its `MissedPolicy` (`Skip` vs `RunOnce`); one that only had to wait for its turn runs late.
 pub fn evaluate_due_schedules(
     jobs: &mut [ScheduleJob],
     now: u64,
-    browser_connected: bool,
+    reachable_since: Option<u64>,
 ) -> Vec<ScheduleAction> {
-    if !browser_connected {
+    let Some(since) = reachable_since else {
         return Vec::new();
-    }
+    };
     let mut actions = Vec::new();
     for job in jobs.iter_mut() {
         if !job.enabled {
@@ -318,7 +342,7 @@ pub fn evaluate_due_schedules(
         if due > now {
             continue;
         }
-        let missed = now.saturating_sub(due) > MISSED_THRESHOLD_MS;
+        let missed = since.saturating_sub(due) > MISSED_THRESHOLD_MS;
         let next = next_due_ms(&job.trigger, now).ok().flatten();
         job.next_due_at = next;
         if matches!(job.trigger, ScheduleTrigger::At { .. }) {
@@ -338,7 +362,7 @@ pub fn evaluate_due_schedules(
             job.updated_at = now;
             actions.push(ScheduleAction::Run {
                 job_id: job.id.clone(),
-                late: missed,
+                late: now.saturating_sub(due) > MISSED_THRESHOLD_MS,
             });
         }
     }
@@ -363,6 +387,7 @@ fn recover_interrupted(state: &ServerState) -> Result<(), RpcError> {
             current.last_summary = summary.into();
             current.updated_at = now_ms().max(current.updated_at.saturating_add(1));
         })?;
+        let kept = Work::from(&job).kept;
         mgr.push_inbox_item(
             "schedule",
             &format!("실행 결과 확인 필요 · {}", job.name),
@@ -373,7 +398,7 @@ fn recover_interrupted(state: &ServerState) -> Result<(), RpcError> {
             None,
             None,
             job.playbook_id,
-            job.dedicated_session_id,
+            kept,
         )?;
     }
     Ok(())
@@ -388,7 +413,7 @@ pub fn spawn_scheduler_loop(
         tracing::warn!(code=?err.code, "cannot restore an interrupted schedule");
     }
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Skip immediate startup tick so connections can establish first.
         ticker.tick().await;
@@ -402,6 +427,7 @@ pub fn spawn_scheduler_loop(
                 _ = ticker.tick() => {
                     tokio::select! {
                         _ = shutdown.changed() => break,
+                        _ = keep_seeing(&state) => {}
                         _ = tick_once(&state) => {}
                     }
                 }
@@ -410,18 +436,51 @@ pub fn spawn_scheduler_loop(
     });
 }
 
-// Browser operations outside the panel are exclusive. The queue is the list
-// of due jobs itself: leave unclaimed work on disk while the user holds the gate.
-async fn tick_once(state: &ServerState) {
-    let Some(client) = state
-        .registry
-        .selected_client()
-        .filter(|id| state.registry.has_client(id))
-    else {
-        return;
-    };
-    let Ok(mut jobs) = state.automation.list_schedules() else {
-        return;
+fn connected(state: &ServerState) -> Option<String> {
+    let selected = state.registry.selected_client();
+    selected.filter(|id| state.registry.has_client(id))
+}
+
+/// Chrome is there while something runs as well, so a schedule that waits for its turn is not a missed one.
+async fn keep_seeing(state: &ServerState) {
+    loop {
+        if connected(state).is_some() {
+            state.automation.browser_seen(now_ms());
+        }
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// Whether this work could begin now. A playbook needs the browser to itself; an agent that the Bridge runs
+/// needs a place beside the conversations that are open.
+pub(super) fn may_begin(
+    state: &ServerState,
+    playbook_id: Option<&str>,
+    profile_id: Option<&str>,
+) -> bool {
+    if playbook_id.is_some() {
+        return state.ops.idle();
+    }
+    let own_agent = |id: String| state.runtime.agents.get(&id).is_some();
+    !environment(state, profile_id).is_ok_and(own_agent) || state.ops.has_room()
+}
+
+pub(super) async fn tick_once(state: &ServerState) {
+    let mut waits = false;
+    if let Some(client) = connected(state) {
+        waits |= run_due(state, &client).await;
+        waits |= follow_up_changes(state, &client).await;
+    }
+    state.automation.turn_wanted.store(waits, Relaxed);
+}
+
+/// Browser operations outside the panel are exclusive. The queue is the list of due jobs itself: unclaimed
+/// work stays on disk while something else holds the gate. Returns whether some of it still waits.
+async fn run_due(state: &ServerState, client: &str) -> bool {
+    let mgr = &state.automation;
+    let mut waits = false;
+    let Ok(mut jobs) = mgr.list_schedules() else {
+        return waits;
     };
     jobs.sort_by_key(|j| j.next_due_at);
     for original in jobs {
@@ -431,59 +490,56 @@ async fn tick_once(state: &ServerState) {
         {
             continue;
         }
-        let _permit = state.automation.schedule_lane.lock().await;
-        if state.registry.selected_client().as_ref() != Some(&client)
-            || !state.registry.has_client(&client)
-        {
+        let _permit = mgr.schedule_lane.lock().await;
+        if connected(state).as_deref() != Some(client) {
             break;
         }
-        if original.playbook_id.is_some()
-            && (state.ops.current().is_some() || !state.ops.scoped_requests().is_empty())
-        {
+        if !may_begin(
+            state,
+            original.playbook_id.as_deref(),
+            original.profile_id.as_deref(),
+        ) {
+            waits = true;
             continue;
         }
         if original.playbook_id.is_some() && waiting_run(state, "schedule", &original.id).await {
-            let _ = state
-                .automation
-                .update_schedule_if_exists(&original.id, |current| {
-                    let now = now_ms();
-                    current.next_due_at = next_due_ms(&current.trigger, now).ok().flatten();
-                    current.enabled &= current.next_due_at.is_some();
-                    current.last_summary =
-                        "이전 실행이 확인을 기다리고 있어 이번에는 실행하지 않았습니다.".into();
-                    current.updated_at = now.max(current.updated_at.saturating_add(1));
-                });
+            let _ = mgr.update_schedule_if_exists(&original.id, |current| {
+                let now = now_ms();
+                current.next_due_at = next_due_ms(&current.trigger, now).ok().flatten();
+                current.enabled &= current.next_due_at.is_some();
+                current.last_summary =
+                    "이전 실행이 확인을 기다리고 있어 이번에는 실행하지 않았습니다.".into();
+                current.updated_at = now.max(current.updated_at.saturating_add(1));
+            });
             super::emit_automation_event(
                 state,
                 json!({"kind":"schedule.skipped","jobId":original.id,"name":original.name}),
             );
             continue;
         }
+        let now = now_ms();
+        let since = Some(mgr.browser_seen(now));
         let mut action = None;
-        let Ok(Some(job)) = state
-            .automation
-            .update_schedule_if_exists(&original.id, |current| {
-                if *current != original {
-                    return;
-                }
-                action =
-                    evaluate_due_schedules(std::slice::from_mut(current), now_ms(), true).pop();
-                if matches!(action, Some(ScheduleAction::Run { .. })) {
-                    current.last_status = "running".into();
-                    current.last_summary = "예약 실행 중".into();
-                }
-            })
-        else {
+        let Ok(Some(job)) = mgr.update_schedule_if_exists(&original.id, |current| {
+            if *current != original {
+                return;
+            }
+            action = evaluate_due_schedules(std::slice::from_mut(current), now, since).pop();
+            if matches!(action, Some(ScheduleAction::Run { .. })) {
+                current.last_status = "running".into();
+                current.last_summary = "예약 실행 중".into();
+            }
+        }) else {
             continue;
         };
         match action {
             Some(ScheduleAction::Run { late, .. }) => {
-                if let Err(err) = execute_schedule_job(state, job, late).await {
+                if let Err(err) = execute_schedule_job(state, &original, job, late).await {
                     tracing::warn!(code=?err.code,"scheduled execution did not complete");
                 }
             }
             Some(ScheduleAction::SkippedMissed { .. }) => {
-                let _ = state.automation.push_inbox_item(
+                let _ = mgr.push_inbox_item(
                     "schedule",
                     &format!("놓친 예약 건너뜀: {}", job.name),
                     &job.last_summary,
@@ -493,7 +549,7 @@ async fn tick_once(state: &ServerState) {
                     None,
                     None,
                     job.playbook_id.clone(),
-                    job.dedicated_session_id.clone(),
+                    Work::from(&job).kept,
                 );
                 super::emit_automation_event(
                     state,
@@ -503,40 +559,83 @@ async fn tick_once(state: &ServerState) {
             None => {}
         }
     }
+    waits
+}
+
+/// What watches still have to do about a change that came while something else used the browser.
+/// Returns whether one of them has to wait again.
+async fn follow_up_changes(state: &ServerState, client: &str) -> bool {
+    let mgr = &state.automation;
+    let mut waits = false;
+    let Ok(watches) = mgr.list_watches() else {
+        return waits;
+    };
+    for id in watches
+        .into_iter()
+        .filter(|w| w.pending_change.is_some())
+        .map(|w| w.id)
+    {
+        let _permit = mgr.schedule_lane.lock().await;
+        if connected(state).as_deref() != Some(client) {
+            break;
+        }
+        let Ok(Some(watch)) = mgr.get_watch(&id) else {
+            continue;
+        };
+        let Some(change) = watch.pending_change.clone().filter(|_| watch.enabled) else {
+            continue;
+        };
+        let work = Work::about(&watch, &change);
+        if !work.may_begin(state) {
+            waits = true;
+            continue;
+        }
+        // Off the disk before it begins: whatever happens to this run, it is not done twice.
+        if work.follow_later(mgr, None).is_err() {
+            continue;
+        }
+        let recorded = match work.after_change(state, &change).await {
+            Some(done) => record_watch(state, &work, &done, None, &watch.url).map(|_| ()),
+            None => work.follow_later(mgr, Some(&change)),
+        };
+        if let Err(err) = recorded {
+            tracing::warn!(code=?err.code, "cannot record what followed a page change");
+        }
+    }
+    waits
 }
 
 fn message_id() -> String {
     format!("msg_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// The environment a job's instructions go to: its own, or the default one.
+fn environment(state: &ServerState, profile_id: Option<&str>) -> Result<String, RpcError> {
+    let listed = state.runtime.list()?;
+    let first = || listed["profiles"].get(0)?["id"].as_str();
+    profile_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| listed["defaultProfileId"].as_str())
+        .or_else(first)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            invalid("지시를 실행할 환경이 없습니다. 설정의 연결에서 OpenCode, Pi 또는 OMP를 먼저 등록하세요.")
+        })
+}
+
 /// Dispatches an isolated prompt directly into the configured OpenCode v1/v2, Pi, or OMP profile
-/// from Bridge so scheduled/watch prompts work even when the Chrome Side Panel is closed.
-pub async fn dispatch_isolated_prompt(
+/// from Bridge so scheduled/watch prompts work even when the Chrome Side Panel is closed. `kept` is the
+/// conversation the job goes on in. If it is gone, or belongs to another environment, the job gets a new one.
+async fn dispatch_isolated_prompt(
     state: &ServerState,
     title: &str,
     profile_id: Option<&str>,
     prompt: &str,
-    isolation: SessionIsolation,
-    dedicated_session_id: Option<&str>,
+    kept: Option<&Conversation>,
     allow_unattended_write: bool,
-) -> Result<(String, String), RpcError> {
-    let listed = state.runtime.list()?;
-    let chosen_profile = profile_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| listed["defaultProfileId"].as_str().map(str::to_string))
-        .or_else(|| {
-            listed["profiles"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|p| p["id"].as_str())
-                .map(str::to_string)
-        })
-        .ok_or_else(|| {
-            invalid("지시를 실행할 환경이 없습니다. 설정의 연결에서 OpenCode, Pi 또는 OMP를 먼저 등록하세요.")
-        })?;
-
+) -> Result<Conversation, RpcError> {
+    let chosen_profile = environment(state, profile_id)?;
     let ensured = state
         .runtime
         .ensure(&chosen_profile, "http://127.0.0.1")
@@ -547,6 +646,8 @@ pub async fn dispatch_isolated_prompt(
             .unwrap_or("에이전트 실행 환경을 시작하지 못했습니다.");
         return Err(invalid(msg));
     }
+    let here = |c: &&Conversation| c.profile.as_ref().is_none_or(|p| *p == chosen_profile);
+    let kept = kept.filter(here).map(|c| c.session.clone());
 
     let safety_note = if allow_unattended_write {
         "[자동 예약 실행 — 이 작업에 한해 쓰기/제출이 허용됨]"
@@ -562,10 +663,12 @@ pub async fn dispatch_isolated_prompt(
             .registry
             .selected_client()
             .unwrap_or_else(|| "scheduler".into());
-        let session_id = if isolation == SessionIsolation::Dedicated
-            && let Some(existing) = dedicated_session_id.filter(|s| !s.is_empty())
-        {
-            existing.to_string()
+        // Before a conversation is made: a try that has to wait leaves none behind.
+        if !state.ops.has_room() {
+            return Err(occupied());
+        }
+        let session_id = if let Some(existing) = kept.filter(|id| agent.has_session(id)) {
+            existing
         } else {
             let created = agent
                 .request(
@@ -594,7 +697,11 @@ pub async fn dispatch_isolated_prompt(
         };
         state
             .ops
-            .begin_request_with(&request_id, &client_id, None, Some(scope), true)?;
+            .begin_request_with(&request_id, &client_id, None, Some(scope), true)
+            .map_err(|error| match error.code {
+                ErrorCode::BrowserBusy => occupied(),
+                _ => error,
+            })?;
         let sent = agent
             .request(
                 "agent.send",
@@ -614,10 +721,10 @@ pub async fn dispatch_isolated_prompt(
             let _ = state.ops.end_request(&request_id, &client_id);
             return Err(err);
         }
-        return Ok((
-            session_id.clone(),
-            "에이전트에게 지시를 전달했습니다.".into(),
-        ));
+        return Ok(Conversation {
+            session: session_id,
+            profile: Some(chosen_profile),
+        });
     }
 
     // Path B: OpenCode v1 / v2 HTTP runtime.
@@ -654,11 +761,7 @@ pub async fn dispatch_isolated_prompt(
         Ok::<_, RpcError>(request)
     };
 
-    let session_id = if isolation == SessionIsolation::Dedicated
-        && let Some(existing) = dedicated_session_id.filter(|s| !s.is_empty())
-    {
-        existing.to_string()
-    } else {
+    let create = async || {
         let create_url = if api_v2 {
             format!("{base_url}/api/session")
         } else {
@@ -683,44 +786,50 @@ pub async fn dispatch_isolated_prompt(
             .json()
             .await
             .map_err(|e| invalid(format!("에이전트의 답을 읽지 못했습니다: {e}")))?;
-        body["data"]["id"]
-            .as_str()
-            .or_else(|| body["id"].as_str())
-            .ok_or_else(|| invalid("에이전트 대화를 만들지 못했습니다."))?
-            .to_string()
+        let id = body["data"]["id"].as_str().or_else(|| body["id"].as_str());
+        id.map(str::to_string)
+            .ok_or_else(|| invalid("에이전트 대화를 만들지 못했습니다."))
     };
-
-    let msg_id = message_id();
-    let (send_url, payload) = if api_v2 {
-        (
-            format!("{base_url}/api/session/{session_id}/prompt"),
-            json!({ "id": msg_id, "text": full_prompt }),
-        )
-    } else {
-        (
-            format!("{base_url}/session/{session_id}/prompt_async"),
-            json!({
-                "messageID": msg_id,
-                "system": safety_note,
-                "parts": [{ "type": "text", "text": full_prompt }],
-            }),
-        )
+    let send = async |session_id: &str| {
+        let msg_id = message_id();
+        let (send_url, payload) = if api_v2 {
+            (
+                format!("{base_url}/api/session/{session_id}/prompt"),
+                json!({ "id": msg_id, "text": full_prompt }),
+            )
+        } else {
+            (
+                format!("{base_url}/session/{session_id}/prompt_async"),
+                json!({
+                    "messageID": msg_id,
+                    "system": safety_note,
+                    "parts": [{ "type": "text", "text": full_prompt }],
+                }),
+            )
+        };
+        let sent = post(&send_url)?.json(&payload).send().await;
+        sent.map(|resp| resp.status())
+            .map_err(|e| invalid(format!("에이전트에게 지시를 전달하지 못했습니다: {e}")))
     };
-    let send_resp = post(&send_url)?
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| invalid(format!("에이전트에게 지시를 전달하지 못했습니다: {e}")))?;
-    if !send_resp.status().is_success() {
+    let (mut session_id, reused) = match kept {
+        Some(id) => (id, true),
+        None => (create().await?, false),
+    };
+    let mut status = send(&session_id).await?;
+    // The user has deleted the conversation this job went on in.
+    if reused && status == reqwest::StatusCode::NOT_FOUND {
+        session_id = create().await?;
+        status = send(&session_id).await?;
+    }
+    if !status.is_success() {
         return Err(invalid(format!(
-            "에이전트에게 지시를 전달하지 못했습니다: HTTP {}",
-            send_resp.status()
+            "에이전트에게 지시를 전달하지 못했습니다: HTTP {status}"
         )));
     }
-    Ok((
-        session_id.clone(),
-        "에이전트에게 지시를 전달했습니다.".into(),
-    ))
+    Ok(Conversation {
+        session: session_id,
+        profile: Some(chosen_profile),
+    })
 }
 
 /// The schedule or watch a playbook run belongs to. It hears how the run ended, however often the run
@@ -747,9 +856,19 @@ struct Work {
     playbook_id: Option<String>,
     variables: BTreeMap<String, String>,
     prompt: String,
-    isolation: SessionIsolation,
-    dedicated_session_id: Option<String>,
+    /// The conversation its instructions go on in.
+    kept: Option<Conversation>,
     allow_unattended_write: bool,
+}
+
+fn kept(
+    isolation: SessionIsolation,
+    session: &Option<String>,
+    profile: &Option<String>,
+) -> Option<Conversation> {
+    let session = session.clone().filter(|id| !id.is_empty())?;
+    let profile = profile.clone();
+    (isolation == SessionIsolation::Dedicated).then_some(Conversation { session, profile })
 }
 
 impl From<&ScheduleJob> for Work {
@@ -766,8 +885,11 @@ impl From<&ScheduleJob> for Work {
             playbook_id: job.playbook_id.clone(),
             variables: job.variables.clone(),
             prompt: job.prompt.clone(),
-            isolation: job.session_isolation,
-            dedicated_session_id: job.dedicated_session_id.clone(),
+            kept: kept(
+                job.session_isolation,
+                &job.dedicated_session_id,
+                &job.dedicated_profile_id,
+            ),
             allow_unattended_write: job.allow_unattended_write,
         }
     }
@@ -787,8 +909,11 @@ impl From<&PageWatch> for Work {
             playbook_id: watch.playbook_id.clone(),
             variables: watch.variables.clone(),
             prompt: watch.prompt.clone(),
-            isolation: watch.session_isolation,
-            dedicated_session_id: watch.dedicated_session_id.clone(),
+            kept: kept(
+                watch.session_isolation,
+                &watch.dedicated_session_id,
+                &watch.dedicated_profile_id,
+            ),
             allow_unattended_write: watch.allow_unattended_write,
         }
     }
@@ -799,7 +924,8 @@ impl From<&PageWatch> for Work {
 struct Progress {
     status: String,
     summary: String,
-    session: Option<String>,
+    /// Where the instruction went.
+    sent: Option<Conversation>,
     /// The playbook's part of it.
     replay: Option<ReplayOutcome>,
     error: Option<RpcError>,
@@ -807,12 +933,17 @@ struct Progress {
 
 impl Progress {
     fn failed(error: RpcError) -> Self {
+        let stopped = error.code == ErrorCode::Cancelled;
         Self {
-            status: "failed".into(),
+            status: if stopped { "cancelled" } else { "failed" }.into(),
             summary: error.message.clone(),
             error: Some(error),
             ..Default::default()
         }
+    }
+    /// Something else uses the browser, and nothing has been done yet.
+    fn has_to_wait(&self) -> bool {
+        self.error.as_ref().is_some_and(is_occupied)
     }
     fn tab_id(&self) -> Option<i64> {
         self.replay.as_ref().and_then(|r| r.tab_id)
@@ -827,6 +958,61 @@ impl Progress {
 }
 
 impl Work {
+    /// What a watch does about this change.
+    fn about(watch: &PageWatch, change: &str) -> Self {
+        let mut work = Self::from(watch);
+        work.owner.change = format!(
+            "[페이지 감시 변화 감지: {} ({})]\n변경 요약: {change}",
+            watch.name, watch.url
+        );
+        work
+    }
+
+    /// Notes the change this watch still has to act on, or that there is none. One that was edited or saw
+    /// another change meanwhile is left as it is.
+    fn follow_later(
+        &self,
+        mgr: &super::AutomationManager,
+        change: Option<&str>,
+    ) -> Result<(), RpcError> {
+        mgr.update_watch_if_exists(&self.owner.id, |w| {
+            if w.enabled && w.trigger_count == self.owner.run && w.playbook_id == self.playbook_id {
+                w.pending_change = change.map(str::to_string);
+            }
+        })
+        .map(|_| ())
+    }
+
+    fn may_begin(&self, state: &ServerState) -> bool {
+        may_begin(
+            state,
+            self.playbook_id.as_deref(),
+            self.profile_id.as_deref(),
+        )
+    }
+
+    /// Does what the watch is there for. None: something else uses the browser, and that has to follow later.
+    async fn after_change(&self, state: &ServerState, change: &str) -> Option<Progress> {
+        let mut done = Progress {
+            status: "changed".into(),
+            summary: change.into(),
+            ..Default::default()
+        };
+        if self.playbook_id.is_some() && waiting_run(state, "watch", &self.owner.id).await {
+            done.summary += " · 이전 실행이 확인을 기다리고 있어 다시 실행하지 않았습니다.";
+        } else if self.playbook_id.is_some() || !self.prompt.trim().is_empty() {
+            if !self.may_begin(state) {
+                return None;
+            }
+            done = self.run(state).await;
+            if done.has_to_wait() {
+                return None;
+            }
+            done.summary = format!("{change} · {}", done.summary);
+        }
+        Some(done)
+    }
+
     async fn run(&self, state: &ServerState) -> Progress {
         let Some(playbook_id) = self.playbook_id.clone() else {
             return self.instruct(state, &[]).await;
@@ -859,13 +1045,20 @@ impl Work {
             ..Default::default()
         };
         if done.status == "ok" && !self.prompt.trim().is_empty() {
-            let sent = self.instruct(state, &res.extracted).await;
+            let until = tokio::time::Instant::now() + AGENT_WAIT;
+            let sent = loop {
+                let sent = self.instruct(state, &res.extracted).await;
+                if !sent.has_to_wait() || tokio::time::Instant::now() >= until {
+                    break sent;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
             if sent.error.is_some() {
                 done.status = "partial_failure".into();
                 done.summary += " · 에이전트에게 지시를 전달하지 못했습니다: ";
             } else {
                 done.status = sent.status;
-                done.session = sent.session;
+                done.sent = sent.sent;
                 done.summary += " · ";
             }
             done.summary += &sent.summary;
@@ -890,16 +1083,15 @@ impl Work {
             &self.name,
             self.profile_id.as_deref(),
             &prompt,
-            self.isolation,
-            self.dedicated_session_id.as_deref(),
+            self.kept.as_ref(),
             self.allow_unattended_write,
         )
         .await;
         match sent {
-            Ok((session, summary)) => Progress {
+            Ok(conversation) => Progress {
                 status: "dispatched".into(),
-                summary,
-                session: Some(session),
+                summary: "에이전트에게 지시를 전달했습니다.".into(),
+                sent: Some(conversation),
                 ..Default::default()
             },
             Err(error) => Progress::failed(error),
@@ -922,7 +1114,7 @@ fn from_page(read: &str) -> String {
 fn severity(status: &str) -> &'static str {
     match status {
         "ok" => "ok",
-        "changed" | "dispatched" => "info",
+        "changed" | "dispatched" | "cancelled" => "info",
         "paused_handoff" | "partial_failure" => "warn",
         _ => "error",
     }
@@ -944,19 +1136,20 @@ fn record_schedule(
         }
         cur.last_status.clone_from(&done.status);
         cur.last_summary = truncate_utf8(&done.summary, 800).into();
-        if done.session.is_some()
+        if let Some(sent) = &done.sent
             && cur.profile_id == work.profile_id
             && cur.session_isolation == SessionIsolation::Dedicated
         {
-            cur.dedicated_session_id.clone_from(&done.session);
+            cur.dedicated_session_id = Some(sent.session.clone());
+            cur.dedicated_profile_id.clone_from(&sent.profile);
         }
         cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
     })?;
     if !done.waits() {
-        let verb = if done.error.is_some() {
-            "실패"
-        } else {
-            "실행"
+        let verb = match done.status.as_str() {
+            "cancelled" => "중지",
+            _ if done.error.is_some() => "실패",
+            _ => "실행",
         };
         let _ = state.automation.push_inbox_item(
             "schedule",
@@ -968,9 +1161,7 @@ fn record_schedule(
             done.audit_id(),
             None,
             work.playbook_id.clone(),
-            done.session
-                .clone()
-                .or_else(|| work.dedicated_session_id.clone()),
+            done.sent.clone().or_else(|| work.kept.clone()),
         );
     }
     super::emit_automation_event(
@@ -983,20 +1174,41 @@ fn record_schedule(
             "summary": done.summary,
             "auditId": done.audit_id(),
             "tabId": done.tab_id(),
-            "sessionId": done.session,
+            "sessionId": done.sent.as_ref().map(|c| &c.session),
+            "profileId": done.sent.as_ref().and_then(|c| c.profile.as_ref()),
         }),
     );
     Ok(())
 }
 
-pub async fn execute_schedule_job(
+/// `before`: the job as it was before this run was written down.
+pub(super) async fn execute_schedule_job(
     state: &ServerState,
+    before: &ScheduleJob,
     job: ScheduleJob,
     late: bool,
 ) -> Result<Value, RpcError> {
     let work = Work::from(&job);
     super::emit_automation_event(state, json!({"kind": "schedule.started", "jobId": job.id}));
     let mut done = work.run(state).await;
+    if done.has_to_wait() {
+        // Something else was quicker. The run has not begun, and the job is as due as it was.
+        state.automation.update_schedule_if_exists(&job.id, |cur| {
+            if cur.created_at != job.created_at || cur.run_count != job.run_count {
+                return;
+            }
+            if (cur.enabled, cur.next_due_at) == (job.enabled, job.next_due_at) {
+                (cur.enabled, cur.next_due_at) = (before.enabled, before.next_due_at);
+            }
+            cur.run_count = before.run_count;
+            cur.last_run_at = before.last_run_at;
+            cur.last_status.clone_from(&before.last_status);
+            cur.last_summary.clone_from(&before.last_summary);
+            cur.updated_at = now_ms().max(cur.updated_at.saturating_add(1));
+        })?;
+        super::emit_automation_event(state, json!({"kind": "schedule.saved", "id": job.id}));
+        return Err(occupied());
+    }
     if late {
         done.summary = format!("늦게 실행했습니다. {}", done.summary);
     }
@@ -1011,9 +1223,10 @@ pub async fn execute_schedule_job(
     reply["jobId"] = json!(job.id);
     reply["status"] = json!(done.status);
     reply["summary"] = json!(done.summary);
-    if let Some(session) = done.session {
+    if let Some(sent) = done.sent {
         reply["dispatched"] = json!(true);
-        reply["sessionId"] = json!(session);
+        reply["sessionId"] = json!(sent.session);
+        reply["profileId"] = json!(sent.profile);
     }
     Ok(reply)
 }
@@ -1179,6 +1392,7 @@ pub(super) fn release_playbook(state: &ServerState, id: &str) -> Result<(), RpcE
             watch.playbook_id = None;
             watch.variables.clear();
             watch.prompt.clear();
+            watch.pending_change = None;
             watch.allow_unattended_write = false;
             watch.updated_at = now_ms().max(watch.updated_at.saturating_add(1));
         })?;
@@ -1233,6 +1447,7 @@ pub(super) async fn report_change(
             w.last_changed_at = Some(now);
             w.last_status = "changed".into();
             w.last_summary = summary.into();
+            w.pending_change = None;
             w.trigger_count = w.trigger_count.saturating_add(1);
             w.updated_at = now.max(w.updated_at.saturating_add(1));
         })?
@@ -1243,22 +1458,19 @@ pub(super) async fn report_change(
     if duplicate {
         return Ok(json!({"duplicate":true,"watch":watch}));
     }
-    let mut work = Work::from(&watch);
-    work.owner.change = format!(
-        "[페이지 감시 변화 감지: {} ({})]\n변경 요약: {summary}",
-        watch.name, watch.url
-    );
-    let mut done = Progress {
-        status: "changed".into(),
-        summary: summary.into(),
-        ..Default::default()
+    let work = Work::about(&watch, summary);
+    let done = match work.after_change(state, summary).await {
+        Some(done) => done,
+        None => {
+            // The change is news already. Only the newest one is followed up.
+            work.follow_later(mgr, Some(summary))?;
+            Progress {
+                status: "changed".into(),
+                summary: format!("{summary}{LATER}"),
+                ..Default::default()
+            }
+        }
     };
-    if watch.playbook_id.is_some() && waiting_run(state, "watch", id).await {
-        done.summary += " · 이전 실행이 확인을 기다리고 있어 다시 실행하지 않았습니다.";
-    } else if watch.playbook_id.is_some() || !watch.prompt.trim().is_empty() {
-        done = work.run(state).await;
-        done.summary = format!("{summary} · {}", done.summary);
-    }
     let item = record_watch(state, &work, &done, params["tabId"].as_i64(), &watch.url)?;
     if let Some(saved) = mgr.get_watch(id)? {
         watch = saved;
@@ -1281,11 +1493,12 @@ fn record_watch(
         }
         w.last_status.clone_from(&done.status);
         w.last_summary = truncate_utf8(&done.summary, 800).into();
-        if done.session.is_some()
+        if let Some(sent) = &done.sent
             && w.profile_id == work.profile_id
             && w.session_isolation == SessionIsolation::Dedicated
         {
-            w.dedicated_session_id.clone_from(&done.session);
+            w.dedicated_session_id = Some(sent.session.clone());
+            w.dedicated_profile_id.clone_from(&sent.profile);
         }
         w.updated_at = now_ms().max(w.updated_at.saturating_add(1));
     })?;
@@ -1304,7 +1517,7 @@ fn record_watch(
         done.audit_id(),
         None,
         work.playbook_id.clone(),
-        done.session.clone(),
+        done.sent.clone(),
     )?;
     super::emit_automation_event(
         state,
