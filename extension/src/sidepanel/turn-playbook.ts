@@ -12,17 +12,30 @@ const bytes = (text: string) => new TextEncoder().encode(text).length;
 const fold = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 const words = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
-/** An address as it may be kept: without what signs someone in, and without a query too long for the Bridge. */
+/** The name of a value in an address that is good for one visit only. */
+const ONE_TIME = /^(?:.*sess(?:ion)?_?id|sso\w*|ticket|saml\w*|sig|signature|x-(?:amz|goog)-.*|auth)$/i;
+/** A query or fragment without what signs someone in. "code" is mostly an item's number, but with a "state" it is a login's. */
+function lasting(part: string): string {
+  const pairs = part.slice(1).split("&"), names = pairs.map(pair => {
+    const name = pair.split("=")[0]!;
+    try { return decodeURIComponent(name); } catch { return name; }
+  });
+  const login = names.includes("code") && names.includes("state") ? ["code", "state"] : [];
+  return pairs.filter((_, i) => !sensitiveName(names[i]!) && !ONE_TIME.test(names[i]!) && !login.includes(names[i]!)).join("&");
+}
+/** An address as it may be kept: without what signs someone in, without a query too long for the Bridge, and with nothing a run would fill in. */
 function address(raw: string): string {
   try {
     const url = new URL(raw);
     url.username = url.password = "";
     url.pathname = url.pathname.replace(/;[^/]*/g, path => path.replace(/;[^;=]*session[^;]*/gi, ""));
-    url.search = url.search.slice(1).split("&").filter(pair => !sensitiveName(decodeURIComponent(pair.split("=")[0]!.replace(/%(?![0-9a-f]{2})/gi, "")))).join("&");
-    if (sensitiveName(url.hash)) url.hash = "";
-    return bytes(url.href) > 2000 ? url.origin + url.pathname : url.href;
+    url.search = lasting(url.search);
+    if (url.hash.includes("=")) url.hash = lasting(url.hash);
+    return (bytes(url.href) > 2000 ? url.origin + url.pathname : url.href).replace(/[{}]/g, encodeURIComponent);
   } catch { return ""; }
 }
+/** What a page or an agent said, kept from asking a run for one of the user's values. */
+const literal = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll("{{", "{ {"));
 
 /** A step of the answer. `names`: whatever its target was called. `typed`: the text that becomes a value to change. */
 type Made = { step: PlaybookStep; names: string[]; typed?: { text: string; secret: boolean } };
@@ -64,9 +77,12 @@ function workOf(turn: UiMessage[], before: UiMessage[]): Work {
   // `at`: where a replay would be now. `closed`: the agent went on in another tab, without saying which page that shows.
   let start = "", at = "", closed = false, scrolls: Made[] = [];
   const add = (step: Partial<PlaybookStep> & { tool: string }, more: Omit<Made, "step"> = { names: [] }) => {
-    made.push({ step: { id: "", highRisk: classifyStepRisk(step) !== null, ...step }, ...more });
+    made.push({ step: literal({ id: "", highRisk: classifyStepRisk(step) !== null, ...step }), ...more });
     if (step.tool !== "scroll") scrolls = [];
   };
+  /** A password field is the one whose text the browser gives neither in a page nor after typing. */
+  const secret = (names: string[], verified: unknown) => names.some(sensitiveName) || (!!verified && "matches" in (verified as Data) && !("value" in (verified as Data)))
+    || [...seen].some(([ref, el]) => el.tag === "input" && el.role === "textbox" && !("value" in el) && names.some(name => name === ref || fold(name) === fold(String(el.name))));
   const same = (a: Made | undefined, tool: string, names: string[]) => a?.step.tool === tool && a.names.some(name => names.some(other => fold(name) === fold(other)));
   const go = (to: string) => {
     const last = made.at(-1)?.step;
@@ -85,10 +101,9 @@ function workOf(turn: UiMessage[], before: UiMessage[]): Work {
     } else if (tool === "click") {
       add({ tool, ...target, mode: mode === "click" ? undefined : mode as PlaybookStep["mode"], waitFor: conditions(input.waitFor ?? {}, input.waitFor?.match) }, { names });
     } else if (tool === "fill" || tool === "type") {
-      const text = String(input.text ?? input.value ?? ""), verified = call.result?.verified;
+      const text = String(input.text ?? input.value ?? "");
       if (same(made.at(-1), "fill", names)) made.pop();
-      // A password field is the one whose text the browser does not report back.
-      add({ tool: "fill", ...target, text }, { names, typed: text ? { text, secret: (!!verified && "matches" in verified && !("value" in verified)) || sensitiveName(target.find ?? "") } : undefined });
+      add({ tool: "fill", ...target, text }, { names, typed: text ? { text, secret: secret(names, call.result?.verified) } : undefined });
     } else if (tool === "select" || tool === "check" || tool === "uncheck") {
       const checked = tool === "select" ? input.checked : tool === "check", option = checked === undefined ? input.option ?? input.label ?? input.value : undefined;
       if (same(made.at(-1), "select", names)) made.pop();

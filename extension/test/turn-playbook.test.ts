@@ -83,6 +83,23 @@ describe("a playbook from an answer", () => {
       { name: "암호", label: "암호", defaultValue: "", required: true, sensitive: true }, { name: "PIN_번호", label: "PIN 번호", defaultValue: "", required: true, sensitive: true },
     ]);
     expect(JSON.stringify(draft)).not.toMatch(/hunter2|1234/);
+    // A script tells nothing of its results; the page it had read before shows every field's text but a password's.
+    const typed = (find: string, text: string) => playbookOf("로그인해 주세요", [answer(script(["fill", { find, text }]))], [answer(read(HOME, "포털", [{ role: "textbox", name: "열쇠" }, { role: "textbox", name: "암호화폐", value: "" }]))]).draft.variables[0]!;
+    expect([typed("열쇠", "hunter2"), typed("비번", "hunter2"), typed("암호화폐", "비트코인")].map(v => [v.defaultValue, v.sensitive])).toEqual([["", true], ["", true], ["비트코인", false]]);
+  });
+
+  it("keeps out of an address what is only good for one visit", () => {
+    const start = (query: string) => make("읽어 주세요", read(`https://demo.test/a${query}`, "A")).draft.startUrl.slice("https://demo.test/a".length);
+    expect(start("?code=005930&menu=2")).toBe("?code=005930&menu=2");
+    expect(start("?code=abc&state=xyz&menu=2")).toBe("?menu=2");
+    expect(start("?ticket=ST-1&id=3&X-Amz-Signature=ff&PHPSESSID=9&SAMLResponse=abc&apiKey=1")).toBe("?id=3");
+    expect(start("#tab=2")).toBe("#tab=2");
+    expect(start("?id=3#code=abc&state=xyz")).toBe("?id=3");
+  });
+
+  it("takes what a page says as it is, never as the place of a value", () => {
+    const { draft } = make("읽어 주세요", read("https://demo.test/a?q={{비밀번호}}#{{비밀번호}}", "A", [{ role: "link", name: "{{비밀번호}}", tag: "a" }]), call("click", { ref: "s1f0e1" }), call("select", { find: "{{비밀번호}}", option: "{{비밀번호}}" }));
+    expect(JSON.stringify([draft.startUrl, draft.steps])).not.toContain("{{");
   });
 
   it("keeps the last of several tries at one field, and only what really happened", () => {

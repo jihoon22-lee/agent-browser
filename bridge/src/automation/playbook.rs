@@ -341,6 +341,7 @@ pub fn matches_url_pattern(url: &str, pattern: &str) -> bool {
 struct SensitiveNames {
     tokens: Vec<String>,
     phrases: Vec<String>,
+    neutral: Vec<String>,
 }
 
 /// Same identifier boundaries as the recorder, including userPIN and OTPCode.
@@ -349,11 +350,14 @@ pub fn is_sensitive_name(name: &str) -> bool {
         serde_json::from_str(include_str!("../../../protocol/sensitive-fields.json"))
             .expect("bundled field vocabulary")
     });
-    let compact: String = name
+    let mut compact: String = name
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_'))
         .map(|c| c.to_ascii_lowercase())
         .collect();
+    for word in &WORDS.neutral {
+        compact = compact.replace(word, "");
+    }
     if WORDS.phrases.iter().any(|p| compact.contains(p)) {
         return true;
     }

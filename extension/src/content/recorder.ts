@@ -35,10 +35,11 @@ export type PlaybookStepDraft = PlaybookStep;
 /** A playbook that has not been saved yet; without an id it becomes a new one. */
 export type PlaybookDraft = Omit<Playbook, "riskRules" | "createdAt" | "updatedAt">;
 
+const NEUTRAL = new RegExp(sensitiveFields.neutral.join("|"), "g");
 /** Short names are identifier components, not letters inside shipping or grouping. */
 export function sensitiveName(value: string | null) {
   if (!value) return false;
-  const compact = value.toLowerCase().replace(/[\s_-]+/g, "");
+  const compact = value.toLowerCase().replace(/[\s_-]+/g, "").replace(NEUTRAL, "");
   if (sensitiveFields.phrases.some(phrase => compact.includes(phrase))) return true;
   return value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .toLowerCase().split(/[^a-z]+/).some(part => sensitiveFields.tokens.includes(part));
