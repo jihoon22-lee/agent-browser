@@ -153,8 +153,8 @@ test("T05 closing the real side panel keeps a running reply's browser reservatio
   const held = () => world.adminPage.evaluate(async id => [(await (globalThis as any).chrome.storage.local.get("panelBrowserRequest")).panelBrowserRequest ?? []].flat().some((saved: any) => saved?.requestId === id), lease.requestId);
   // page.evaluate counts as a user gesture, which sidePanel.open() needs (measured on Chromium 151+).
   const sidePanel = (action: "open" | "close") => world.adminPage.evaluate(async action => { const chrome = (globalThis as any).chrome; const { id } = await chrome.windows.getCurrent(); await chrome.sidePanel[action]({ windowId: id }); }, action);
-  // The panel's page exists about 25 ms before Chrome says the panel is open. Without a closing animation (CI's Windows),
-  // a close in between leaves neither event, and only the poll would look.
+  // The panel's page exists about 25 ms before Chrome says the panel is open. On CI's Windows a close in between seems to
+  // leave neither event (probably for want of a closing animation), and only the poll would look.
   const shown = () => worker.evaluate(() => (globalThis as any).panelsShown as number);
   const openPanelShown = async () => { const before = await shown(); await sidePanel("open"); await expect.poll(shown).toBe(before + 1); };
   const panels = () => world.adminPage.evaluate(async () => (await (globalThis as any).chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })).length);
