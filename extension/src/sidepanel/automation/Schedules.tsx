@@ -196,8 +196,8 @@ export function WatchForm({ hub, record, preset }: { hub: Hub; record?: PageWatc
   const set = (part: Partial<typeof form>) => setForm(old => ({ ...old, ...part }));
   const input = (label: string, key: keyof typeof form, more = {}, hint?: string) => <Field label={label} hint={hint}><input value={form[key]} {...more} onChange={event => set({ [key]: event.target.value })} /></Field>;
   useEffect(() => {
-    // Mostly it is the page in front of the user. What is there already stays.
-    if (!record) void currentPage().then(page => { if (page) setForm(old => ({ ...old, url: old.url || page.url, name: old.name || page.title })); });
+    // Mostly it is the page in front of the user. What is there already stays, and another page does not get this one's name.
+    if (!record) void currentPage().then(page => { if (page) setForm(old => old.url && old.url !== page.url ? old : { ...old, url: page.url, name: old.name || page.title }); });
   }, []);
 
   const save = async () => {

@@ -119,6 +119,14 @@ summary { cursor: pointer; line-height: 1.5; }
 .message-actions, .turn-actions { display: flex; align-items: center; gap: 2px; opacity: 0; }
 .message-actions button, .turn-actions button { font-size: 12px; min-height: 24px; padding: 2px 6px; border-color: transparent; background: transparent; color: var(--muted); white-space: nowrap; }
 .turn-actions { margin: 4px 0 0 -6px; }
+/* What a finished answer leads to. */
+.turn-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.turn-links button { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; text-align: left; }
+.turn-fix { margin-top: 12px; padding: 11px 13px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); overflow-wrap: anywhere; }
+.turn-fix p { margin: 0 0 8px; }
+.turn-fix dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 8px 0 11px; }
+.turn-fix dt { color: var(--muted); }
+.turn-fix dd { margin: 0; }
 .turn:hover .turn-actions, .turn:focus-within .turn-actions, .message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; }
 /* A sent message's time and actions float under its bubble, so they take no room while they are out of sight. */
 .message.user .message-actions { position: absolute; z-index: 1; top: 100%; right: 0; padding: 1px 2px 1px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
@@ -212,7 +220,7 @@ code, pre { font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regul
 .tool-state-dot.status-running { background: var(--ai); }
 .tool-card .tool-hint { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.tool-duration { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tool-duration { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tool-status-badge { font-size: 11px; padding: 0 7px; border-radius: 99px; background: var(--canvas); color: var(--muted); }
 .tool-status-badge.status-running { background: var(--ai-surface); color: var(--ai); }
 .tool-status-badge.status-error { color: var(--danger); }

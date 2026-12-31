@@ -3,7 +3,7 @@ import "./automation/hub.css";
 import { buildPlaybookDraftFromEvents, type RecordedEvent } from "../content/recorder";
 import { Attention } from "./automation/Attention";
 import { BatchList } from "./automation/Batches";
-import { messageOf, needs, SUB_TABS, trouble, useLists, type Hub, type Message, type Page, type SourceName, type SubTab } from "./automation/hub";
+import { messageOf, needs, SUB_TABS, trouble, useLists, type Hub, type HubRequest, type Message, type Page, type SourceName, type SubTab } from "./automation/hub";
 import { Notice, PageHead } from "./automation/parts";
 import { PlaybookForm } from "./automation/PlaybookForm";
 import { ImportPage, PlaybookList, PlaybookPage, RunPage } from "./automation/Playbooks";
@@ -12,7 +12,7 @@ import { ScheduleForm, ScheduleList, WatchForm } from "./automation/Schedules";
 import { NoteForm, SiteView } from "./automation/Site";
 import { explain, outcome, proseRequest } from "./automation/text";
 import { onAutomationChange } from "./automation-events";
-import { callAutomationBridge, missingRequiredVariables, openAutomationCanvas, rememberSelfHeal, selfHealOffer } from "./automation-types";
+import { callAutomationBridge, formatSelfHealPrompt, missingRequiredVariables, openAutomationCanvas } from "./automation-types";
 import { focusTab } from "./focus-tab";
 import { RecordIcon } from "./Icons";
 
@@ -21,6 +21,7 @@ type Props = {
   visible: boolean;
   /** News not seen yet, marked on the records tab. */
   unread: number;
+  request?: HubRequest;
   /** Sends at once. */
   onSendPromptToChat: (text: string) => void;
   /** Leaves the text in the chat's input. */
@@ -29,8 +30,8 @@ type Props = {
 };
 
 /** The automation tab: five lists, with a page over them for whatever is opened from one. */
-export function AutomationHub({ connected, visible, unread, onSendPromptToChat, onDraftToChat, onOpenSession }: Props) {
-  const [sub, setSub] = useState<SubTab>("playbooks"), [pages, setPages] = useState<Page[]>([]), page = pages.at(-1);
+export function AutomationHub({ connected, visible, unread, request, onSendPromptToChat, onDraftToChat, onOpenSession }: Props) {
+  const [sub, setSub] = useState<SubTab>("playbooks"), [pages, setPages] = useState<Page[]>([]), [asked, setAsked] = useState(0), page = pages.at(-1);
   const { lists, failed, reload } = useLists(connected && visible, needs(sub, page));
   const [message, setMessage] = useState<Message>(), [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const root = useRef<HTMLDivElement>(null), places = useRef<number[]>([]), depth = useRef(0), met = useRef(false);
@@ -48,6 +49,14 @@ export function AutomationHub({ connected, visible, unread, onSendPromptToChat, 
   };
   const back = () => { setPages(old => old.slice(0, -1)); moveOn(); };
   const show = (tab: SubTab) => { setSub(tab); moveOn(); };
+  useEffect(() => {
+    if (!request) return;
+    // It takes the place of whatever was open; behind it is the list it will be saved to.
+    setSub(["schedule", "watch"].includes(request.page.name) ? "schedules" : "playbooks");
+    setPages([request.page]);
+    setAsked(request.id);
+    setMessage(request.message);
+  }, [request?.id]);
   useLayoutEffect(() => {
     const view = scroller(), returned = pages.length < depth.current;
     depth.current = pages.length;
@@ -65,9 +74,9 @@ export function AutomationHub({ connected, visible, unread, onSendPromptToChat, 
   const tell: Hub["tell"] = out => {
     // The card at the top says that it waits, and for what.
     if (out.status === "paused_handoff") { scroller()?.scrollTo?.({ top: 0 }); return; }
-    const offer = selfHealOffer(out), { auditId, sessionId, summary = "실행했습니다." } = out;
+    const repair = formatSelfHealPrompt(out), { auditId, sessionId, summary = "실행했습니다." } = out;
     setMessage({ ...explain(summary), bad: outcome(out.status).tone === "bad", actions: [
-      ...(offer ? [{ label: "대화에서 고치기", primary: true, run: () => { rememberSelfHeal(offer); setMessage(undefined); onSendPromptToChat(offer.prompt); } }] : []),
+      ...(repair ? [{ label: "대화에서 고치기", primary: true, run: () => { setMessage(undefined); onSendPromptToChat(repair); } }] : []),
       ...(auditId ? [{ label: "기록 보기", run: () => openAutomationCanvas("audit", auditId) }] : []),
       ...(sessionId && onOpenSession ? [{ label: "대화 열기", run: () => onOpenSession(sessionId) }] : []),
     ] });
@@ -118,7 +127,7 @@ export function AutomationHub({ connected, visible, unread, onSendPromptToChat, 
       {message && <Notice message={message} onClose={() => setMessage(undefined)} />}
       {recorded !== undefined && <div className="hub-recording"><RecordIcon size={15} /><span><strong>녹화 중 · {recorded}단계</strong><small>Chrome 탭에서 평소처럼 해 보이세요.</small></span><button type="button" className="stop" onClick={() => void finish()}>녹화 중지</button></div>}
     </div>
-    {page ? <OpenPage key={pages.length + page.name + ("id" in page ? page.id : "")} hub={hub} page={page} /> : <>
+    {page ? <OpenPage key={[asked, pages.length, page.name, "id" in page && page.id].join()} hub={hub} page={page} /> : <>
       <h2 className="sr-only">자동화</h2>
       <Attention hub={hub} />
       <div className="hub-tabs" role="tablist" aria-label="자동화 보기" onKeyDown={event => {

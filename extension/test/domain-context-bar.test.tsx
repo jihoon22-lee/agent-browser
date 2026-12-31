@@ -1,6 +1,6 @@
 import { act, type ComponentProps } from "react";
 import { DomainContextBar } from "../src/sidepanel/DomainContextBar";
-import { button, calls, changed, click, host, methods, params, render, serve, session, setField, text } from "./automation-fixture";
+import { button, calls, changed, click, host, methods, params, render, serve, setField, text } from "./automation-fixture";
 
 const context = vi.fn(), notice = vi.fn(), repair = vi.fn(), dismiss = vi.fn(), draft = vi.fn(), automation = vi.fn();
 const bar = (props: Partial<ComponentProps<typeof DomainContextBar>> = {}) => <DomainContextBar connected activeTabId={17} activeUrl="https://demo.test/"
@@ -80,7 +80,6 @@ it("tells what came of a run even when the run has left the page it started on",
   expect(repair).not.toHaveBeenCalled();
   await click("대화에서 고치기");
   expect(repair).toHaveBeenCalledWith("진단 요청\n작업 탭 ID: 53");
-  expect(session.pendingSelfHeal).toEqual(failed.selfHeal);
   expect(button("대화에서 고치기")).toBeUndefined();
 });
 

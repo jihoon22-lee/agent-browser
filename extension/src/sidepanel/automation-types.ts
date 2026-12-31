@@ -238,22 +238,9 @@ export function missingRequiredVariables(pb: Playbook): PlaybookVariable[] {
   return (pb.variables ?? []).filter(v => v.required && (v.sensitive || !v.defaultValue.trim()));
 }
 
-/** The agent reads the page itself. What the page said when the run stopped does not belong among the user's words. */
-export const formatSelfHealPrompt = ({ selfHeal, tabId }: Partial<ReplayOutcome>): string =>
-  selfHeal?.prompt ? selfHeal.prompt + (typeof tabId === "number" ? `\n작업 탭 ID: ${tabId}` : "") : "";
-
-export type SelfHealOffer = { prompt: string; context: SelfHealContext };
-
-/** What a failed replay offers: a prompt for the agent, and the failed step the chat needs to propose a playbook fix afterwards. */
-export function selfHealOffer(out: Partial<ReplayOutcome>): SelfHealOffer | null {
-  return out.status === "needs_self_heal" && out.selfHeal?.prompt
-    ? { prompt: formatSelfHealPrompt(out), context: out.selfHeal } : null;
-}
-
-/** Leaves the failed step where the chat looks once the agent has finished. Call it whenever the user accepts an offer. */
-export function rememberSelfHeal(offer: SelfHealOffer): void {
-  void chrome.storage?.session?.set?.({ pendingSelfHeal: offer.context }).catch(() => {});
-}
+/** What asks an agent to go on where a run failed; empty when there is nothing to ask. The agent reads the page itself. What the page said when the run stopped does not belong among the user's words. */
+export const formatSelfHealPrompt = ({ status, selfHeal, tabId }: Partial<ReplayOutcome>): string =>
+  status === "needs_self_heal" && selfHeal?.prompt ? selfHeal.prompt + (typeof tabId === "number" ? `\n작업 탭 ID: ${tabId}` : "") : "";
 
 export async function callAutomationBridge<T = Record<string, unknown>>(
   method: string,

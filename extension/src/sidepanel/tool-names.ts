@@ -22,7 +22,8 @@ export function toolLabel(tool: string | undefined): string | undefined {
   if (!tool) return undefined;
   return OPENCODE_TOOLS[tool] ?? BROWSER_TOOLS[browserTool(tool) ?? ""];
 }
-const browserTool = (tool: string) => Object.keys(BROWSER_TOOLS).find(name => tool === name || tool.endsWith(`_${name}`) || tool.endsWith(`.${name}`));
+/** The browser tool behind a name a harness has added its own prefix to. */
+export const browserTool = (tool: string) => Object.keys(BROWSER_TOOLS).find(name => tool === name || tool.endsWith(`_${name}`) || tool.endsWith(`.${name}`));
 
 export type NestedToolCall = { tool: string; status?: string; input?: unknown };
 /**

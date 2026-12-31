@@ -4,6 +4,7 @@ import { controlRisk } from "./action-risk";
 import { classifyStepRisk, isOtpField } from "./hitl-detect";
 import { recordText } from "./record-context";
 import { clipText } from "./text";
+import type { Playbook, PlaybookStep, PlaybookVariable } from "../sidepanel/automation-types";
 
 export type ElementDescriptor = {
   role: string;
@@ -29,46 +30,13 @@ export type RecordedEvent = {
   inIframe?: boolean;
 };
 
-export type PlaybookVariableDraft = {
-  name: string;
-  label: string;
-  defaultValue: string;
-  required: boolean;
-  sensitive: boolean;
-};
-
-export type PlaybookStepDraft = {
-  id: string;
-  tool: string;
-  find?: string;
-  role?: string;
-  mode?: "click" | "double" | "right" | "hover";
-  text?: string;
-  option?: string;
-  checked?: boolean;
-  key?: string;
-  url?: string;
-  context?: string;
-  waitFor?: Record<string, unknown>;
-  optional?: boolean;
-  saveAs?: string;
-  highRisk: boolean;
-};
-
-export type PlaybookDraft = {
-  id: string;
-  name: string;
-  description: string;
-  startUrl: string;
-  urlPatterns: string[];
-  variables: PlaybookVariableDraft[];
-  steps: PlaybookStepDraft[];
-  markdown: string;
-  allowUnattendedWrite: boolean;
-};
+export type PlaybookVariableDraft = PlaybookVariable;
+export type PlaybookStepDraft = PlaybookStep;
+/** A playbook that has not been saved yet; without an id it becomes a new one. */
+export type PlaybookDraft = Omit<Playbook, "riskRules" | "createdAt" | "updatedAt">;
 
 /** Short names are identifier components, not letters inside shipping or grouping. */
-function sensitiveName(value: string | null) {
+export function sensitiveName(value: string | null) {
   if (!value) return false;
   const compact = value.toLowerCase().replace(/[\s_-]+/g, "");
   if (sensitiveFields.phrases.some(phrase => compact.includes(phrase))) return true;
@@ -86,7 +54,7 @@ function stripUrlQuery(raw: string): string {
   return raw.slice(0, 500);
 }
 
-function deriveUrlPattern(raw: string): string {
+export function deriveUrlPattern(raw: string): string {
   const clean = stripUrlQuery(raw);
   if (!clean.startsWith("http://") && !clean.startsWith("https://")) return "";
   return clean.endsWith("*") ? clean : `${clean}*`;
@@ -94,7 +62,7 @@ function deriveUrlPattern(raw: string): string {
 
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 
-function slugVariable(raw: string, fallbackIdx: number): string {
+export function slugVariable(raw: string, fallbackIdx: number): string {
   const cleaned = raw
     .replace(/[^\p{L}\p{N}_]+/gu, "_")
     .replace(/^_+|_+$/g, "");
@@ -325,6 +293,10 @@ export function buildPlaybookMarkdown(
         return `${n}. '${step.find || "선택"}' ${step.option ? `'${step.option}' 선택` : step.checked === false ? "해제" : "체크"}`;
       }
       if (step.tool === "press") return `${n}. ${step.key || "Enter"} 키 입력`;
+      if (step.tool === "extract") return `${n}. ${step.kind === "table" ? "표" : step.kind === "selection" ? "선택한 부분" : "본문"} 읽기`;
+      if (step.tool === "scroll") return `${n}. 화면 스크롤(${step.direction || "down"})`;
+      if (step.tool === "wait") return `${n}. 화면이 준비될 때까지 기다리기`;
+      if (step.tool === "snapshot") return `${n}. 화면 확인`;
       if (step.tool === "click" && step.mode === "hover") return `${n}. '${step.find || "메뉴"}' 마우스 올리기(hover)`;
       return `${n}. '${step.find || "요소"}' 클릭${step.optional ? " (선택)" : ""}`;
     })

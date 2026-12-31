@@ -2,12 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { NoteIcon, PlayIcon } from "./Icons";
 import {
   callAutomationBridge,
+  formatSelfHealPrompt,
   missingRequiredVariables,
-  rememberSelfHeal,
-  selfHealOffer,
   type Playbook,
   type ReplayOutcome,
-  type SelfHealOffer,
   type SiteNote,
 } from "./automation-types";
 import { onAutomationChange } from "./automation-events";
@@ -62,7 +60,7 @@ export function DomainContextBar({
   const [notesOpen, setNotesOpen] = useState(false);
   const [runningId, setRunningId] = useState("");
   const [savingNote, setSavingNote] = useState(false);
-  const [selfHeal, setSelfHeal] = useState<SelfHealOffer | null>(null);
+  const [selfHeal, setSelfHeal] = useState("");
   const [waiting, setWaiting] = useState("");
   const [asking, setAsking] = useState<Playbook | null>(null);
   const [values, setValues] = useState<Values>({});
@@ -106,7 +104,7 @@ export function DomainContextBar({
   const executePlaybook = async (pb: Playbook, variables: Values) => {
     if (runningId) return;
     setRunningId(pb.id);
-    setSelfHeal(null);
+    setSelfHeal("");
     setWaiting("");
     try {
       const res = await callAutomationBridge<ReplayOutcome>("playbook.run", {
@@ -123,7 +121,7 @@ export function DomainContextBar({
         return;
       }
       onNotice?.(runText(res.summary));
-      setSelfHeal(selfHealOffer(res));
+      setSelfHeal(formatSelfHealPrompt(res));
     } catch (err) { await fail(err); }
     finally { setRunningId(""); }
   };
@@ -217,14 +215,13 @@ export function DomainContextBar({
               type="button"
               className="primary"
               onClick={() => {
-                rememberSelfHeal(selfHeal);
-                onSelfHealPrompt?.(selfHeal.prompt);
-                setSelfHeal(null);
+                onSelfHealPrompt?.(selfHeal);
+                setSelfHeal("");
               }}
             >
               대화에서 고치기
             </button>
-            <button type="button" className="quiet" onClick={() => setSelfHeal(null)}>닫기</button>
+            <button type="button" className="quiet" onClick={() => setSelfHeal("")}>닫기</button>
           </div>
         </div>
       )}

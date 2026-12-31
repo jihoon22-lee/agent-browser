@@ -194,6 +194,16 @@ it("does not type over an address the user has already entered, and leaves it em
   browser.active = { id: 5, windowId: 1, url: "https://demo.test/board?page=2", title: "게시판" };
 });
 
+it("names a watch after the page in front of the user only when it is about that page", async () => {
+  lists();
+  const asked = async (id: number, url: string) => {
+    await render(<AutomationHub connected visible unread={0} request={{ id, page: { name: "watch", preset: { url } } }} onDraftToChat={vi.fn()} onSendPromptToChat={vi.fn()} />);
+    return [(field("페이지 주소") as HTMLInputElement).value, (field("이름") as HTMLInputElement).value];
+  };
+  expect(await asked(1, "https://demo.test/board?page=2")).toEqual(["https://demo.test/board?page=2", "게시판"]);
+  expect(await asked(2, "https://demo.test/orders")).toEqual(["https://demo.test/orders", ""]);
+});
+
 it("keeps everything else when a watch only gets a new name", async () => {
   lists();
   await show();

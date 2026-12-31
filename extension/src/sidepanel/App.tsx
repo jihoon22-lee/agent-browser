@@ -10,6 +10,7 @@ import { outcomeLabel, recordText } from "./tool-names";
 import { SettingsIcon, StopIcon } from "./Icons";
 import { Questions, useQuestions } from "./Questions";
 import { useAttentionCount } from "./automation-events";
+import type { HubRequest } from "./automation/hub";
 
 const LazyAutomationHub = lazy(() => import("./AutomationHub").then(m => ({ default: m.AutomationHub })));
 
@@ -36,7 +37,7 @@ export function App() {
   const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [view, setView] = useState<WorkspaceView>("chat");
-  const [chatRequest, setChatRequest] = useState<ChatRequest>();
+  const [chatRequest, setChatRequest] = useState<ChatRequest>(), [hubRequest, setHubRequest] = useState<HubRequest>();
   const refresh = useRef<() => Promise<void>>(async () => {});
   const mounted = useRef(false);
   // The header shows the connected environment, which only the workbench knows: it draws it here.
@@ -138,6 +139,7 @@ export function App() {
   const automationSeen = useRef(false);
   automationSeen.current ||= view === "automation";
   const toChat = (what: Omit<ChatRequest, "id">) => { setChatRequest({ ...what, id: Date.now() }); setView("chat"); };
+  const toAutomation = (page: HubRequest["page"], message?: HubRequest["message"]) => { setHubRequest({ page, message, id: Date.now() }); setView("automation"); };
   const selected = state.browsers.find((browser) => browser.clientId === clientId)?.selected;
   const advancedNotice = useAdvancedNotice(localOperation && op ? op.id : undefined, localOperation && !!op);
   const questions = useQuestions();
@@ -169,10 +171,10 @@ export function App() {
       {([["chat", "대화"], ["automation", "자동화"], ["sessions", "세션"], ["browser", "브라우저"]] as const).map(([id, label]) => <button key={id} id={`tab-${id}`} role="tab" aria-controls={`view-${id}`} aria-selected={view === id} tabIndex={view === id ? 0 : -1} data-ops={id === "browser" && state.operations.length > 0 ? String(state.operations.length) : id === "automation" && waiting > 0 ? String(waiting) : undefined} onClick={() => setView(id)}>{label}</button>)}
     </nav>
     <div className="app-content">
-    <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} request={chatRequest} identitySlot={identitySlot} />
+    <Workbench operation={op} operations={state.operations} stopHandler={stopHandler} view={view} onViewChange={setView} conn={state.conn} request={chatRequest} identitySlot={identitySlot} onAutomation={toAutomation} />
     <div id="view-automation" className="view-scroll" role="tabpanel" aria-labelledby="tab-automation" hidden={view !== "automation"}>
       {automationSeen.current && <Suspense fallback={null}>
-        <LazyAutomationHub connected={connected} visible={view === "automation"} unread={attention.unread}
+        <LazyAutomationHub connected={connected} visible={view === "automation"} unread={attention.unread} request={hubRequest}
           onSendPromptToChat={text => toChat({ text, send: true })} onDraftToChat={text => toChat({ text })} onOpenSession={sessionId => toChat({ sessionId })} />
       </Suspense>}
     </div>

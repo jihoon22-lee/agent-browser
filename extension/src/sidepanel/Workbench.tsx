@@ -54,15 +54,15 @@ import { MultiTabPicker } from "./MultiTabPicker";
 import { SessionSearchBar, searchSessionMessages } from "./SessionSearchBar";
 import { DomainContextBar } from "./DomainContextBar";
 import { formatErrorLogContext, formatFailedRequestsContext, type DebugSummary } from "./qa-context";
-import type { SelfHealContext } from "./automation-types";
-import type { SelfHealPatchProposal } from "./self-heal-patch";
+import type { Message, Page } from "./automation/hub";
+import { lastWork, type Turn } from "./turn-work";
 
 const LazyActivityPanel = lazy(() => import("./ActivityPanel").then(m => ({ default: m.ActivityPanel })));
 const LazyMcpServers = lazy(() => import("./McpServers").then(m => ({ default: m.McpServers })));
 const LazyAutomationPanel = lazy(() => import("./AutomationPanel").then(m => ({ default: m.AutomationPanel })));
 const LazySaveAsPanel = lazy(() => import("./SaveAsPanel").then(m => ({ default: m.SaveAsPanel })));
 const LazyPageDiffPanel = lazy(() => import("./PageDiffPanel").then(m => ({ default: m.PageDiffPanel })));
-const LazySelfHealPatchCard = lazy(() => import("./self-heal-patch").then(m => ({ default: m.SelfHealPatchCard })));
+const LazyTurnLinks = lazy(() => import("./TurnLinks").then(m => ({ default: m.TurnLinks })));
 
 export type WorkspaceView = "chat" | "automation" | "sessions" | "browser";
 // Read-only starting points: they fill the composer and are never sent without the user.
@@ -103,9 +103,11 @@ type StartAction = { label: string; run: (trigger: HTMLButtonElement) => void; p
 /** What another view asks of the chat: to put a text into the input, to send it at once, or to show a conversation. */
 export type ChatRequest = { id: number; text?: string; send?: boolean; sessionId?: string };
 type Props = { operation: Operation | null; operations?: Operation[]; stopHandler: RefObject<(operationId: string) => Promise<void>>; view: WorkspaceView; onViewChange: (view: WorkspaceView) => void; conn: ConnStatus; request?: ChatRequest;
+  /** Opens a page of the automation tab, with a word on it. */
+  onAutomation: (page: Page, message?: Message) => void;
   /** Where the header shows the connected environment; the panel's own header gives it once it is on the page. */
   identitySlot?: HTMLElement | null };
-export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn, request, identitySlot }: Props) {
+export function Workbench({ operation: oldest, operations, stopHandler, view, onViewChange, conn, request, onAutomation, identitySlot }: Props) {
   const wb = useWorkbench();
   // Recorded before ownership is read below; it only fills a ref, and the same list gives the same result.
   wb.notePublished(operations);
@@ -302,7 +304,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return ()=>{control.cancelled=true;};
   },[requestHeld,running,sessionIdle,messages,wb.profileId,wb.directory,wb.sessionId]);
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
-  const [selfHealProposal, setSelfHealProposal] = useState<SelfHealPatchProposal | null>(null);
   const openedCanvases = useRef(new Map<string, { source: string; title: string }>());
   useEffect(() => { openedCanvases.current.clear(); }, [wb.sessionId, wb.profileId, wb.directory]);
   const sessionSurfaces = useMemo(() => collectSessionSurfaces(messages), [messages]);
@@ -455,34 +456,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     return () => { live = false; };
   }, [wb.sessionId]);
 
-  useEffect(() => {
-    let live = true;
-    if (running || !chrome.storage?.session || messages.length === 0) return;
-    void chrome.storage.session.get("pendingSelfHeal").then(async saved => {
-      if (!live) return;
-      const ctx = saved.pendingSelfHeal as SelfHealContext | undefined;
-      if (!ctx?.playbookId || !ctx.failedStep) return;
-      const recentCalls: Array<{ tool: string; input?: Record<string, unknown>; ok?: boolean }> = [];
-      for (const msg of messages.slice(-6)) {
-        if (msg.info.role !== "assistant") continue;
-        for (const part of msg.parts ?? []) {
-          if (part.type === "tool" && typeof part.tool === "string") {
-            const state = part.state as { status?: string; input?: Record<string, unknown> } | undefined;
-            if (state?.status === "completed") {
-              recentCalls.push({ tool: part.tool, input: state.input, ok: true });
-            }
-          }
-        }
-      }
-      if (!recentCalls.length) return;
-      const { extractSelfHealPatchCandidate } = await import("./self-heal-patch");
-      if (!live) return;
-      const proposal = extractSelfHealPatchCandidate(ctx, recentCalls);
-      if (proposal) setSelfHealProposal(proposal);
-    }).catch(() => {});
-    return () => { live = false; };
-  }, [running, messages]);
-
   const toggleBookmark = useCallback((messageId: string) => {
     if (!wb.sessionId) return;
     setBookmarkedMsgIds(prev => {
@@ -594,24 +567,40 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     autoSend.current = undefined;
     void send();
   }, [wb.sessionId, draft, attachments, autoTick]);
-  useEffect(() => {
-    if (view === "chat" && drawer === null && followMessages.current && messageViewport.current) {
-      messageViewport.current.scrollTop = messageViewport.current.scrollHeight;
-      lastScrollTop.current = messageViewport.current.scrollTop;
+  const turns = useMemo(() => {
+    const result: Turn[] = [];
+    let lastUserText = "";
+    for (const message of messages) {
+      const user = message.info.role === "user", last = result.at(-1);
+      if (!user && last && !last.user) { if (hasVisibleContent(message)) last.messages.push(message); continue; }
+      const visible = hasVisibleContent(message);
+      if (user) {
+        const text = messageText(message);
+        if (text) lastUserText = text;
+      }
+      result.push({ key: message.info.id, user, messages: visible ? [message] : [], retryText: user ? "" : lastUserText });
     }
-  }, [messages, wb.state.questions, wb.state.permissions, artifact, view, drawer]);
+    return result.filter(turn => turn.messages.length);
+  }, [messages]);
+  const commandLabels = useMemo(() => commandMessageLabels(sentCommands[wb.sessionId] ?? [], messages), [sentCommands, wb.sessionId, messages]);
+  const worked = useMemo(() => lastWork(turns, running), [turns, running]);
+  /** Keeps the end of the chat in sight for whoever reads there. */
+  const follow = useCallback(() => {
+    const el = messageViewport.current;
+    if (!el || view !== "chat" || drawer !== null || !followMessages.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTop.current = el.scrollTop;
+  }, [view, drawer]);
+  useEffect(follow, [messages, wb.state.questions, wb.state.permissions, artifact, follow]);
   useEffect(() => {
     const el = messageViewport.current;
     if (!el || typeof ResizeObserver !== "function") return;
-    const ro = new ResizeObserver(() => {
-      if (view === "chat" && drawer === null && followMessages.current) {
-        el.scrollTop = el.scrollHeight;
-        lastScrollTop.current = el.scrollTop;
-      }
-    });
+    const ro = new ResizeObserver(follow), next = el.querySelector(".turn-next");
     ro.observe(el);
+    // What an answer leads to comes under it a moment later.
+    if (next) ro.observe(next);
     return () => ro.disconnect();
-  }, [view, drawer]);
+  }, [follow, worked?.key]);
   // Older pages go in front: keep the reader's place by holding the distance from the bottom.
   const history = wb.state.history[wb.sessionId];
   const restoreFromBottom = useRef<{ fromBottom: number; firstId: unknown } | undefined>(undefined);
@@ -1046,22 +1035,6 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
     },
   };
   const onFork = useCallback((id: string) => messageHandlers.current.fork(id), []), onRevert = useCallback((id: string) => messageHandlers.current.revert(id), []), onOpenFile = useCallback((part: Data) => messageHandlers.current.open(part), []), onRetry = useCallback((text: string) => messageHandlers.current.retry(text), []), onA2uiAction = useCallback((action: A2uiActionEvent): A2uiActionResult => messageHandlers.current.a2uiAction(action), []), onSendPromptText = useCallback((text: string) => messageHandlers.current.sendPrompt(text), []), onDraftPromptText = useCallback((text: string) => messageHandlers.current.draftPrompt(text), []);
-  const turns = useMemo(() => {
-    const result: Array<{ key: string; user: boolean; messages: UiMessage[]; retryText: string }> = [];
-    let lastUserText = "";
-    for (const message of messages) {
-      const user = message.info.role === "user", last = result.at(-1);
-      if (!user && last && !last.user) { if (hasVisibleContent(message)) last.messages.push(message); continue; }
-      const visible = hasVisibleContent(message);
-      if (user) {
-        const text = messageText(message);
-        if (text) lastUserText = text;
-      }
-      result.push({ key: message.info.id, user, messages: visible ? [message] : [], retryText: user ? "" : lastUserText });
-    }
-    return result.filter(turn => turn.messages.length);
-  }, [messages]);
-  const commandLabels = useMemo(() => commandMessageLabels(sentCommands[wb.sessionId] ?? [], messages), [sentCommands, wb.sessionId, messages]);
   const lastTurn = turns.at(-1), waiting = running && (!lastTurn || lastTurn.user);
   // "응답 중단" stops only the selected session. Close the browser gate only if this session owns the
   // operation, or if ownership is unproven and no other session could be the owner. The header Stop
@@ -1285,9 +1258,10 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
         const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
         const scrolledUp = el.scrollTop < lastScrollTop.current - 2;
         lastScrollTop.current = el.scrollTop;
-        const atBottom = scrolledUp ? false : distFromBottom <= 24;
-        followMessages.current = atBottom;
-        setShowJumpToBottom(!atBottom && el.scrollHeight > el.clientHeight + 100);
+        // Only the user moving up ends the following. This is told of a move a moment later, when more may have been added below;
+        // and content that takes less room moves the view up as well, but then it still ends at the end.
+        followMessages.current = distFromBottom <= (scrolledUp ? 1 : 24) || (followMessages.current && !scrolledUp);
+        setShowJumpToBottom(!followMessages.current && el.scrollHeight > el.clientHeight + 100);
       }} aria-label="대화 메시지">
       {history && (history.cursor || history.ended || wb.olderLoad.error) && <div className="history-more" role="group" aria-label="이전 기록">
         {history.cursor && <button type="button" disabled={wb.olderLoad.loading} aria-busy={wb.olderLoad.loading} onClick={loadOlder}>{wb.olderLoad.loading ? "이전 기록 불러오는 중…" : "이전 기록 불러오기"}</button>}
@@ -1320,11 +1294,11 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
                 retryText={turn.retryText}
                 onRetry={onRetry}
               />}
+          {worked?.key === turn.key && <div className="turn-next"><Suspense fallback={null}><LazyTurnLinks key={turn.key} request={worked.request} turn={worked.messages} messages={messages} acts={worked.acts} profileId={wb.profiles.length > 1 ? wb.profileId : undefined} onAutomation={onAutomation} /></Suspense></div>}
           {!turn.user && <TurnCopy messages={turn.messages} bookmarked={bookmarkedMsgIds.includes(turn.key)} onToggleBookmark={wb.sessionId ? () => toggleBookmark(turn.key) : undefined} />}
         </div>)}
       {activity.issue && canReview && <RecoveryCard key={reviewScope} issue={activity.issue} chosen={target} disabled={sending || requestHeld} onRead={()=>wb.setError("")}
         onResume={(text,review,refresh)=>send(text,{resume:{key:reviewKey,review,refresh}})} />}
-      {selfHealProposal && <Suspense fallback={null}><LazySelfHealPatchCard proposal={selfHealProposal} onDismiss={() => { setSelfHealProposal(null); void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} onApplied={() => { void chrome.storage?.session?.remove?.("pendingSelfHeal").catch(() => {}); }} /></Suspense>}
       {sending && !running && <p className="waiting muted" role="status"><SparkleIcon size={13} /> 응답을 준비하는 중…</p>}
       {!turns.length && !waiting && !sending && <div className={`empty-chat ${start.tone}`}><span className="empty-chat-icon" aria-hidden="true">{start.tone === "problem" ? "!" : start.tone === "waiting" ? "…" : <SparkleIcon size={22} />}</span><h3>{start.title}</h3>{start.body && <p>{start.body}</p>}
         {start.actions && <div className="start-actions">{start.actions.map(action => <button key={action.label} className={action.primary ? "primary" : undefined} onClick={event => action.run(event.currentTarget)}>{action.label}</button>)}</div>}
@@ -1556,7 +1530,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
       <aside className="control-panel view-scroll" aria-label={`${drawerTitle} 패널`} hidden={drawer === null}>
         <div className="drawer-heading"><button ref={drawerClose} type="button" className="quiet back-button" onClick={() => setDrawer(null)}><BackIcon size={15} />대화로 돌아가기</button><h2>{drawerTitle}</h2></div>
         <div hidden={drawer !== "environment"}>{environmentPanel}</div>
-        <div hidden={drawer !== "tools"}><Suspense fallback={null}>{wb.sessionId && <LazyActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<LazyPageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} /></Suspense>{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
+        <div hidden={drawer !== "tools"}><Suspense fallback={null}>{wb.sessionId && <LazyActivityPanel activity={activity} tokens={sessionTokens?.total} wholeSession={!!serverTokens} sessionId={wb.sessionId} apiVersion={wb.apiVersion} {...tableData} />}<LazyPageDiffPanel targetTabId={target} onAnalyzeDiff={prompt => { setDraft(prompt); setDrawer(null); composer.current?.focus(); }} onWatch={({ url, title }) => onAutomation({ name: "watch", preset: { url, name: title } })} /></Suspense>{usagePanel}{savedPermissionsPanel}{!native && tasksPanel}{!native && commandsPanel}{saveAsPanel}{automationPanel}</div>
         <div hidden={drawer !== "compatibility"}>{compat ? <CompatibilityReportView report={compat} showTimeline /> : <p className="muted">실행 환경에 연결되면 지원 기능을 보여 줍니다.</p>}</div>
       </aside>
     </div>

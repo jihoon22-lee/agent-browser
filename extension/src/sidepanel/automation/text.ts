@@ -196,10 +196,13 @@ export function recordText({ tool, target, paramsRedacted, url }: AuditStep): st
   return stepText({ id: "", highRisk: false, find: target, url: target, text: tool === "fill" ? target : undefined, ...ran, tool });
 }
 
-/** Asks the agent to change a playbook. The user adds what should change before sending it. */
+/** Asks the agent to change a playbook by showing the new way, which can then go into it. The user adds what should change before sending it. */
 export const fixRequest = (playbook: Playbook) => [
-  `‘${playbook.name}’ 플레이북을 고치려고 합니다. 지금 단계는 이렇습니다.`,
+  `‘${playbook.name}’ 플레이북(${playbook.id})을 고치려고 합니다. 지금 단계는 이렇습니다.`,
   ...playbook.steps.map((step, i) => `${i + 1}. ${stepText(step, playbook.variables)}`),
+  "",
+  ...(playbook.startUrl ? [`시작 페이지: ${playbook.startUrl}`] : []),
+  "브라우저에서 처음부터 고친 대로 한 번 해 주세요. 해 보인 순서를 플레이북에 반영하겠습니다.",
   "",
   "이렇게 고쳐 주세요: ",
 ].join("\n");

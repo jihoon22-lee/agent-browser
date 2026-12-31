@@ -16,7 +16,7 @@ export const SUB_TABS: ReadonlyArray<readonly [SubTab, string]> = [
 /** Covers the lists until the user goes back. A form starts from the record with this `id`, or from a `preset` for a new one. */
 export type Page =
   | { name: "playbook" | "run" | "edit"; id: string }
-  | { name: "draft"; draft: PlaybookDraft }
+  | { name: "draft"; draft: Playbook | PlaybookDraft }
   | { name: "import" }
   | { name: "schedule"; id?: string; preset?: Partial<ScheduleJob> }
   | { name: "watch"; id?: string; preset?: Partial<PageWatchRecord> }
@@ -143,5 +143,7 @@ export type Hub = {
   draft: (text: string) => void;
   openSession?: (sessionId: string) => void;
 };
+/** What another part of the panel wants to see here, with what it has to say about it. */
+export type HubRequest = { id: number; page: Page; message?: Message };
 /** A replay's result, or that of a schedule, which may have handed an instruction to a chat. */
 export type RunReport = Partial<ReplayOutcome> & { sessionId?: string };

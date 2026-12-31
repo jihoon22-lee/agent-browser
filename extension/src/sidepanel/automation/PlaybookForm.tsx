@@ -1,30 +1,11 @@
 import { useState } from "react";
 import { buildPlaybookMarkdown, type PlaybookDraft } from "../../content/recorder";
-import { classifyStepRisk } from "../../content/hitl-detect";
 import { callAutomationBridge, type Playbook, type PlaybookStep, type PlaybookVariable } from "../automation-types";
 import { SessionMenu } from "../SessionActions";
 import type { Hub } from "./hub";
 import { Check, Field, Form, PageHead } from "./parts";
 import { StepText } from "./Playbooks";
-
-/** What can be changed about a step without losing what else is known of it. */
-const EDITABLE: Readonly<Record<string, ReadonlyArray<readonly ["find" | "text" | "option" | "url" | "key", string]>>> = {
-  navigate: [["url", "열 주소"]],
-  click: [["find", "누를 항목"]],
-  fill: [["find", "입력할 칸"], ["text", "입력할 내용"]],
-  select: [["find", "고를 곳"], ["option", "고를 값"]],
-  press: [["key", "누를 키"]],
-};
-
-/** The values the steps ask for, written as {{name}}. */
-const valuesIn = (steps: PlaybookStep[]) => new Set(steps.flatMap(step => [step.find, step.text, step.option, step.url].flatMap(text => [...(text ?? "").matchAll(/\{\{\s*([^}]+?)\s*\}\}/g)].map(found => found[1]!))));
-
-/** A new name can mean another risk, but a control the recorder saw submit a form still does. */
-function rejudged(step: PlaybookStep, was: PlaybookStep): PlaybookStep {
-  if (step.find === was.find && step.key === was.key) return step;
-  const seen = was.highRisk && !classifyStepRisk({ ...was, highRisk: false });
-  return { ...step, highRisk: seen || classifyStepRisk({ ...step, highRisk: false }) !== null };
-}
+import { EDITABLE, missingIn, rejudged, valuesIn } from "./steps";
 
 /** An id of its own, also when another playbook has the same name. */
 async function newId(name: string): Promise<string> {
@@ -40,7 +21,8 @@ export function PlaybookForm({ hub, first }: { hub: Hub; first: Playbook | Playb
   const [form, setForm] = useState({ name: first.name, description: first.description, startUrl: first.startUrl, patterns: first.urlPatterns.join("\n"), markdown: first.markdown, allow: first.allowUnattendedWrite });
   const set = (part: Partial<typeof form>) => setForm(old => ({ ...old, ...part }));
   const [items, setItems] = useState(() => first.steps.map((step: PlaybookStep, key) => ({ key, step }))), [defaults, setDefaults] = useState<Record<string, string>>({});
-  const [editing, setEditing] = useState<number>(), [found, setFound] = useState("");
+  // A step that still misses something is open from the start.
+  const [editing, setEditing] = useState(() => { const at = first.steps.findIndex(missingIn); return at < 0 ? undefined : at; }), [found, setFound] = useState("");
 
   const steps = items.map(item => item.step), asked = valuesIn(steps), before = valuesIn(first.steps), prose = !first.steps.length;
   // A value goes with the last step that asks for it; one no step ever asked for is the user's own business.
@@ -56,6 +38,8 @@ export function PlaybookForm({ hub, first }: { hub: Hub; first: Playbook | Playb
     const name = form.name.trim();
     if (!name) throw Error("이름을 입력하세요.");
     if (!prose && !items.length) throw Error("단계를 모두 지웠습니다. 취소하고 다시 시작하세요.");
+    const at = steps.findIndex(missingIn);
+    if (at >= 0) { setEditing(items[at]!.key); throw Error(`${at + 1}단계의 ‘${missingIn(steps[at]!)}’을 적으세요.`); }
     const final = items.map(({ key, step }) => rejudged(step, first.steps[key]!)), same = final.length === first.steps.length && final.every((step, i) => step === first.steps[i]);
     const { playbook } = await callAutomationBridge<{ playbook: Playbook }>("playbook.save", { playbook: {
       ...first, id: first.id || await newId(name), name, description: form.description.trim(), startUrl: form.startUrl.trim(),

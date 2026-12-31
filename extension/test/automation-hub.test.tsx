@@ -1,7 +1,7 @@
 import { act } from "react";
 import { AutomationHub } from "../src/sidepanel/AutomationHub";
 import { useAttentionCount } from "../src/sidepanel/automation-events";
-import { browser, button, calls, changed, check, click, field, focused, host, methods, opened, params, pick, render, serve, session, setField, tell, text, updated } from "./automation-fixture";
+import { browser, button, calls, changed, check, click, field, focused, host, methods, opened, params, pick, render, serve, setField, tell, text, updated } from "./automation-fixture";
 
 const drafted = vi.fn(), sent = vi.fn();
 const hub = (props = {}) => <AutomationHub connected visible unread={0} onDraftToChat={drafted} onSendPromptToChat={sent} {...props} />;
@@ -111,6 +111,42 @@ describe("what is loaded, and when", () => {
     expect(methods()).toEqual(["inbox.list"]);
     await render(<Count connected={false} />);
     expect(text()).toBe("0+0");
+  });
+});
+
+describe("what another part of the panel asks for", () => {
+  it("opens over the list it belongs to, with a word on what was done", async () => {
+    serve({ "schedule.list": { schedules: [], choices }, "playbook.list": { playbooks: [notice] }, "schedule.save": { schedule: { ...daily, nextDueAt: undefined } } });
+    const asks = { id: 1, page: { name: "schedule", preset: { name: "공지 정리", prompt: "공지를 정리해 주세요", trigger: { type: "cron", expr: "0 9 * * *", tzOffsetMinutes: 540 } } } } as const;
+    await render(hub({ request: asks }));
+    expect(host.querySelector("h2")!.textContent).toBe("새 예약");
+    expect([field("이름").value, field("언제").value, field("할 일").value, field("지시").value]).toEqual(["공지 정리", "daily", ":prompt", "공지를 정리해 주세요"]);
+    await click("저장");
+    expect(host.querySelector('[aria-selected="true"]')!.textContent).toContain("예약·감시");
+
+    await tab("사이트");
+    const draft = { ...notice, id: "", name: "문서 정리", steps: [...notice.steps, { id: "s3", tool: "click", find: "", highRisk: false }] };
+    await render(hub({ request: { id: 2, page: { name: "draft", draft }, message: { text: "3단계의 항목 이름을 알 수 없어 비워 두었습니다." } } }));
+    expect(host.querySelector("h2")!.textContent).toBe("새 플레이북");
+    expect(text()).toContain("3단계의 항목 이름을 알 수 없어 비워 두었습니다.");
+    // The same request again is not a new one.
+    await click("취소");
+    await render(hub({ request: { id: 2, page: { name: "draft", draft } } }));
+    expect(host.querySelector('[aria-selected="true"]')!.textContent).toBe("플레이북");
+  });
+
+  it("does not save a step that does not say what it is about", async () => {
+    const draft = { ...notice, id: "", name: "문서 정리", steps: [notice.steps[1], { id: "s2", tool: "fill", find: "", text: "{{값}}", highRisk: false }] };
+    serve({ "playbook.save": ({ playbook }: any) => ({ playbook }) });
+    await render(hub({ request: { id: 3, page: { name: "draft", draft } } }));
+    expect(field("입력할 칸").value).toBe("");
+    await click("접기");
+    await click("저장");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("2단계의 ‘입력할 칸’을 적으세요.");
+    expect(params("playbook.save")).toBeUndefined();
+    await setField("입력할 칸", "제목");
+    await click("저장");
+    expect(params("playbook.save")!.playbook.steps[1]).toMatchObject({ find: "제목", text: "{{값}}" });
   });
 });
 
@@ -232,7 +268,6 @@ describe("playbooks", () => {
     expect(sent).not.toHaveBeenCalled();
     await click("대화에서 고치기");
     expect(sent).toHaveBeenCalledWith("진단 요청\n작업 탭 ID: 53");
-    expect(session.pendingSelfHeal).toEqual(broken.selfHeal);
     await click("사내 공지 확인 실행");
     await act(async () => finish({ ...ok, status: "paused_handoff", handoff: stop() }));
     // The card above the list tells this; saying it twice would not help.

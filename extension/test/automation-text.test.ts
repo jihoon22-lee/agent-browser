@@ -66,8 +66,10 @@ it("sums a table job up in its state and the rows that matter", () => {
 });
 
 it("hands a playbook to the chat with its steps, and leaves the end for the user", () => {
-  const text = fixRequest({ name: "사내 공지", variables: [], steps: [{ id: "1", tool: "navigate", url: "https://demo.test/", highRisk: false }, { id: "2", tool: "click", find: "이번 주", highRisk: false }] } as unknown as Playbook);
-  expect(text).toContain("‘사내 공지’");
+  const text = fixRequest({ id: "notice", name: "사내 공지", startUrl: "https://demo.test/", variables: [], steps: [{ id: "1", tool: "navigate", url: "https://demo.test/", highRisk: false }, { id: "2", tool: "click", find: "이번 주", highRisk: false }] } as unknown as Playbook);
+  // Which playbook the answer is about, so that what it shows can go back into it.
+  expect(text).toContain("‘사내 공지’ 플레이북(notice)");
+  expect(text).toContain("시작 페이지: https://demo.test/");
   expect(text).toContain("2. ‘이번 주’ 누르기");
   expect(text.endsWith("이렇게 고쳐 주세요: ")).toBe(true);
 });

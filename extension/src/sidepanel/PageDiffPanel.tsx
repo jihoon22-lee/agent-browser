@@ -16,9 +16,11 @@ import { StatCardView } from "./a2ui/widgets/PanelSurface";
 export function PageDiffPanel({
   targetTabId,
   onAnalyzeDiff,
+  onWatch,
 }: {
   targetTabId?: number | null;
   onAnalyzeDiff?: (prompt: string) => void;
+  onWatch?: (page: Pick<PageBaseline, "url" | "title">) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [baselines, setBaselines] = useState<PageBaseline[]>([]);
@@ -127,6 +129,7 @@ export function PageDiffPanel({
               </small>
               <div className="toolbar">
                 <button type="button" disabled={busy} onClick={() => void handleCompare(item)}>현재 화면과 비교</button>
+                {onWatch && <button type="button" onClick={() => onWatch({ url: item.url, title: item.title })}>바뀌면 알림 받기</button>}
                 <button type="button" className="quiet" disabled={busy} onClick={() => void handleTogglePin(item.id)}>
                   {item.persistent ? "계속 보관 끄기" : "계속 보관"}
                 </button>
@@ -172,7 +175,7 @@ export function PageDiffPanel({
                     className="primary"
                     onClick={() =>
                       onAnalyzeDiff(
-                        `다음 페이지 변경점(${comparison.baseline.title})을 분석해 핵심 변화와 주의할 점을 A2UI 카드로 요약해줘:\n\n\`\`\`diff\n${comparison.result.patch.slice(0, 6000)}\n\`\`\``,
+                        `다음 페이지 변경점(${comparison.baseline.title})에서 핵심 변화와 주의할 점을 요약해 주세요:\n\n\`\`\`diff\n${comparison.result.patch.slice(0, 6000)}\n\`\`\``,
                       )
                     }
                   >
