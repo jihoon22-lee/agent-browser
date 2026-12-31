@@ -224,10 +224,25 @@ describe("what a look at a watched page comes to", () => {
     expect((await compareWatch(watch, boxed(["내 문서"], false), report)).summary).toContain("기준으로 저장했습니다");
   });
 
+  it("starts with a page that has a login box of its own, wherever its address leads", async () => {
+    for (const url of ["https://www.demo.test/inbox", "https://demo.test/", "https://demo.test/inbox/home.do", "https://demo.test/authors/blogInfo"]) {
+      data = {};
+      const boxed = (lines: string[]) => page({ url, lines, asksLogin: true });
+      expect((await compareWatch(watch, boxed(["새 소식"]), report)).summary, url).toContain("기준으로 저장했습니다");
+      expect((await compareWatch(watch, boxed(["둘째 소식"]), report)).changed, url).toBe(true);
+    }
+    for (const url of ["https://demo.test/member/loginForm.do", "https://demo.test/userLogin", "https://demo.test/accounts/sign-in", "https://demo.test/oauth2/authorize"]) {
+      data = {};
+      expect((await compareWatch(watch, page({ url, asksLogin: true }), report)).asksLogin, url).toBe(true);
+      expect(Object.keys(data), url).toEqual([]);
+    }
+  });
+
   it("starts over when the watch is given another address, and leaves looks from before this version alone", async () => {
     await compareWatch(watch, page(), report);
     const moved = { ...watch, url: "https://demo.test/other" };
-    expect((await compareWatch(moved, page({ url: moved.url, lines: ["다른 화면"] }), report)).summary).toContain("기준으로 저장했습니다");
+    // The new page may have a login box where the old one had none.
+    expect((await compareWatch(moved, page({ url: moved.url, lines: ["다른 화면"], asksLogin: true }), report)).summary).toContain("기준으로 저장했습니다");
     data = { "pageWatchBaseline:w": base({ id: "w", url: watch.url, lines: ["문서 1건"], tables: [] }) };
     expect((await compareWatch(watch, page({ lines: ["문서 2건"], asksLogin: true }), report)).changed).toBe(true);
     data = { "pageWatchBaseline:w": base({ id: "w", url: watch.url, lines: ["문서 1건"], tables: [] }) };

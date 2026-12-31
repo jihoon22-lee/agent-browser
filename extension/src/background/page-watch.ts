@@ -250,11 +250,18 @@ export type WatchPage = Pick<PageBaseline, "url" | "title" | "lines" | "tables">
 export type WatchResult = { summary: string; changed?: true; asksLogin?: true };
 type Checks = Record<string, WatchResult & { at: number }>;
 
-const place = (url: string) => { try { const { origin, pathname } = new URL(url); return origin + pathname; } catch { return url; } };
+const place = (url: string) => { try { const { hostname, pathname } = new URL(url); return { host: hostname.replace(/^www\./, ""), path: pathname }; } catch { return { host: url, path: "" }; } };
+/** Words of a login page's address, as in /member/loginForm.do or /accounts/sign-in. */
+const LOGIN_WORDS = /(?:log|sign)(?:in|on)\b|\blog(?:in|on)|\b(?:log|sign) (?:in|on)\b|\b(?:sso|saml|adfs|o?auth(?!ors?\b))/i;
 /** Whether a login page stands in for the watched one. A public page may well have a login box of its own. */
 function loginInTheWay(watch: StoredWatch, before: WatchBaseline | null, page: WatchPage): boolean {
   if (!page.asksLogin) return false;
-  return before?.asksLogin === undefined ? place(page.url) !== place(before?.url ?? watch.url) : !before.asksLogin;
+  // A look at the address the watch had before says nothing about this one.
+  const last = (before?.watchUrl ?? watch.url) === watch.url ? before : null;
+  if (last?.asksLogin !== undefined) return !last.asksLogin;
+  const from = place(last?.url ?? watch.url), to = place(page.url);
+  // Kept by mistake, a login page is replaced after the login. A page never kept would never be watched.
+  return to.host !== from.host || (to.path !== from.path && LOGIN_WORDS.test(to.path.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^a-z]+/gi, " ")));
 }
 
 /** Compares the page with the last look at it. `report` tells the Bridge of a change and answers with what to say about it, or null when it could not. */
