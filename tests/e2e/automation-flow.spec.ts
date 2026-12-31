@@ -72,7 +72,7 @@ test("H01 a run that stops for a login is one card, and goes on from there", asy
   await expect(panel.getByRole("alert")).toHaveCount(0);
   await expect(panel.getByRole("tab", { name: /^자동화/ })).toHaveAttribute("data-ops", /[12]/);
   site.signedIn = true;
-  const page = world.context.pages().find(page => page.url().endsWith("/login"))!;
+  const page = await world.opened("/login");
   await page.goto(`${base}/inbox`);
   await panel.bringToFront();
   await press("로그인했어요, 계속");
@@ -218,7 +218,7 @@ test("H07 a table saved by Excel runs row by row, waits for a login, goes on, an
   await expect(card).toContainText("로그인 화면에서 멈췄습니다", { timeout: 40_000 });
   await expect(page.getByRole("button", { name: "이어서 실행" })).toHaveCount(0);
   site.loginAfter = Infinity;
-  await world.context.pages().find(page => page.url().endsWith("/login"))!.goto(`${base}/customers`);
+  await (await world.opened("/login")).goto(`${base}/customers`);
   await page.bringToFront();
   await page.getByRole("button", { name: "로그인했어요, 계속" }).click();
   await expect(page.getByText("모든 행을 마쳤습니다.")).toBeVisible({ timeout: 60_000 });

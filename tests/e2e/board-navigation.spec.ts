@@ -132,7 +132,7 @@ test('B06 native beforeunload warning can cancel close and preserves the tab',as
   const originalUrl=page.url();
   await click(operationId,ref(snap,'New tab post'));
   await snapshot(operationId);
-  const detail=world.context.pages().find(p=>p.url().includes('post=9'))!;
+  const detail=await world.opened('post=9');
   await detail.getByRole('heading').click(); // trusted activation, synthetic fixture only
   await detail.evaluate(()=>addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue='';}));
   const beforeClose=(await world.admin('status.get')).operation;
@@ -183,7 +183,7 @@ test('B10 rechecks an earlier iframe edited during a later close check',async()=
   closePhase='new-tab';
   const created=await world.ok('browser_tabs',{operationId,action:'new',url:world.fixture.base+'/close-race.html'});
   closeNewTab={snapshotError:created.data?.snapshotError??null,frames:created.data?.snapshot?.frames?.map((f:any)=>({frameId:f.frameId,elements:f.elements?.length,error:f.error}))??null};
-  const owned=world.context.pages().find(p=>p.url().endsWith('/close-race.html'))!;
+  const owned=await world.opened('/close-race.html');
   await owned.bringToFront();
   // The extension opened this tab, so Playwright attaches to it while its iframes are still loading. An iframe that
   // commits during that attach gets no Playwright utility world, and a frame locator then waits for one with no

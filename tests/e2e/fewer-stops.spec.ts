@@ -334,7 +334,7 @@ test("S08 a schedule that had to wait for a login finishes its whole job after i
     app.loggedIn = true;
     await world.adminPage.evaluate(([id, url]) => (globalThis as any).chrome.tabs.update(id, { url }), [last.tabId, app.base + "/home?in"] as const);
     await expect.poll(() => world.context.pages().some(page => page.url().endsWith("?in"))).toBe(true);
-    await expect(world.context.pages().find(page => page.url().endsWith("?in"))!.getByRole("button", { name: "저장" })).toBeVisible();
+    await expect((await world.opened("?in")).getByRole("button", { name: "저장" })).toBeVisible();
     expect(await world.admin("handoff.resume", { id: last.id })).toMatchObject({ status: "paused_handoff", handoff: { reason: "unapproved_write" } });
     expect(app.saved).toEqual(["구매팀"]);
     await world.admin("schedule.delete", { id });

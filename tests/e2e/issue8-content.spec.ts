@@ -10,7 +10,7 @@ test.afterEach(async()=>{
 });
 for(const type of ['checkbox','radio','range','color','range-constrained'])test(`F4 closes untouched ${type} and preserves edits`,async()=>{
   const created=await world.ok('browser_tabs',{action:'new',url:world.fixture.base+'/board.html'}),operationId=created.operationId!;
-  const page=world.context.pages().find(p=>p.url().includes('/board.html'))!;
+  const page=await world.opened('/board.html');
   await page.evaluate(type=>{document.body.innerHTML=type==='range-constrained'?'<input type="range" min="20" max="40">':`<input type="${type}">`;},type);
   await world.ok('browser_snapshot',{operationId});
   await page.evaluate(type=>{const el=document.querySelector('input')!;if(type==='checkbox'||type==='radio')el.checked=true;else el.value=type==='color'?'#abcdef':'75';},type);

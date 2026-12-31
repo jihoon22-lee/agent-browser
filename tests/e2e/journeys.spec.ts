@@ -111,7 +111,7 @@ test('J10 current tab closes manually -> stale reads fail -> switch existing sur
 });
 for(const field of ['input','iframe','contenteditable'] as const)test(`J11 ${field}: refuse unsaved tab close, return to catalog, preserve user edits`,async()=>{
  const page=await world.open('journey.html'),original=await world.tabId(page),operationId=await attach(page),child=await create(operationId);
- const target=world.context.pages().find(p=>p.url()===url('journey-detail.html?id=A'))!;
+ const target=await world.opened(url('journey-detail.html?id=A'));
  if(field==='input')await ok('browser_fill',{operationId,ref:find(await snap(operationId),'상세 메모'),text:'미저장'});
  if(field==='contenteditable')await target.evaluate(()=>{const div=document.createElement('div');div.contentEditable='true';div.textContent='미저장';document.body.append(div);});
  if(field==='iframe'){await target.evaluate(()=>{const f=document.createElement('iframe');f.src='journey.html';document.body.append(f);});await expect(target.frameLocator('iframe').locator('#note')).toBeVisible();await target.frameLocator('iframe').locator('#note').fill('미저장');}
@@ -213,7 +213,7 @@ for(const kind of ['link-tab','popup-window','nested-popup'] as const)test(`J23 
 for(const initial of ['existing','created'] as const)test(`J24 ${initial}: native beforeunload cancellation preserves tab and operation, then continue elsewhere`,async()=>{
  const catalog=await world.open('journey.html');let page:Page,operationId:string;
  if(initial==='existing'){page=await world.open('journey-detail.html?id=A');operationId=await attach(page);}
- else{operationId=await attach(catalog);await create(operationId);page=world.context.pages().find(p=>p.url()===url('journey-detail.html?id=A'))!;}
+ else{operationId=await attach(catalog);await create(operationId);page=await world.opened(url('journey-detail.html?id=A'));}
  await snap(operationId);await page.getByRole('heading').click();await page.evaluate(()=>{window.onbeforeunload=e=>{e.preventDefault();e.returnValue='';};});
  const before=await world.admin('status.get'),dialog=page.waitForEvent('dialog'),closing=call('browser_tabs',{operationId,action:'close'});
  const warning=await dialog;expect(warning.type()).toBe('beforeunload');await warning.dismiss();
