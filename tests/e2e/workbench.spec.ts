@@ -770,10 +770,10 @@ test("W21b A2UI form, native <dialog> Modal and Text variants fit 320/400 px pan
   say("deepdata", '{"version":"1.0","createSurface":{"surfaceId":"deep","components":[{"id":"root","component":"Button","child":"t","action":{"event":{"name":"go","context":{"v":' +
     "[".repeat(20_000) + "1" + "]".repeat(20_000) + '}}}},{"id":"t","component":"Text","text":"깊은 데이터"}]}}');
   api.emit("session.inbox.delivered", { sessionID: id }, id);
-  const chain = panel.locator(".a2ui-shell").filter({ has: panel.locator("a2ui-basic-column a2ui-basic-column") }).filter({ hasText: "중첩 깊이" });
-  await expect(chain.locator(".a2ui-warning-note")).toContainText("중첩 깊이가 상한(50단계)");
+  const chain = panel.locator(".a2ui-shell").filter({ has: panel.locator("a2ui-basic-column a2ui-basic-column") }).filter({ hasText: "너무 깊게 겹친" });
+  await expect(chain.locator(".a2ui-warning-note")).toContainText("너무 깊게 겹친 부분은 생략했습니다(50단계까지)");
   expect(await chain.locator("a2ui-basic-column").count()).toBe(50);
-  await expect(panel.locator(".a2ui-fallback-note").filter({ hasText: "중첩 깊이가 상한(50단계)" })).toHaveCount(1);
+  await expect(panel.locator(".a2ui-fallback-note").filter({ hasText: "너무 깊게 겹쳐 있어 그리지 않았습니다(50단계까지)" })).toHaveCount(1);
   await expect(panel.getByText("call stack")).toHaveCount(0);
 
   const form = panel.locator(".a2ui-shell").filter({ hasText: "예약 정보 입력" });

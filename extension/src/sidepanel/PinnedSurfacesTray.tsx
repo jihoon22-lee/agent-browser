@@ -27,7 +27,7 @@ export function PinnedSurfacesTray({
   if (surfaces.length === 0) return null;
 
   return (
-    <section className="pinned-tray" aria-label="고정된 A2UI 카드">
+    <section className="pinned-tray" aria-label="고정한 카드">
       <button
         type="button"
         className="pinned-tray-toggle"
@@ -37,7 +37,7 @@ export function PinnedSurfacesTray({
         <ChevronIcon size={12} className={open ? "rotated" : undefined} />
         <SparkleIcon size={12} />
         <strong>고정된 카드 ({surfaces.length})</strong>
-        <small className="muted">후속 턴에서 같은 서피스가 자동 갱신됩니다</small>
+        <small className="muted">대화가 이어지면 저절로 새 내용으로 바뀝니다</small>
       </button>
       {open && (
         <div className="pinned-tray-list">

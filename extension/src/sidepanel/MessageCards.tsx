@@ -294,9 +294,8 @@ export const MessageCard = memo(function MessageCard({ canEditHistory = true, me
       <details className="a2ui-action-chip">
         <summary>
           <SparkleIcon size={12} />
-          <span className="a2ui-badge tone-ai">A2UI 액션</span>
+          <span className="a2ui-badge tone-ai">카드에서 보냄</span>
           <strong>{String(a2uiMeta.actionName ?? "action")}</strong>
-          {typeof a2uiMeta.surfaceId === "string" && a2uiMeta.surfaceId && <small className="muted">({a2uiMeta.surfaceId})</small>}
         </summary>
         {a2uiMeta.context && Object.keys(a2uiMeta.context).length > 0 ? (
           <pre>{JSON.stringify(a2uiMeta.context, null, 2)}</pre>

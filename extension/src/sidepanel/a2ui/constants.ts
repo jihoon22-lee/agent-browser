@@ -9,7 +9,7 @@ export const MAX_PAYLOAD_BYTES = 120_000;
 // Opaque values and message arrays also pass through library validation.
 // Bound their width independently of the display limits on tables and lists.
 export const MAX_ARRAY_ITEMS = 1024;
-export const ARRAY_REJECTED_ERROR = `A2UI 배열의 항목 수가 상한(${MAX_ARRAY_ITEMS}개)을 넘어 카드를 표시하지 않습니다.`;
+export const ARRAY_REJECTED_ERROR = `카드에 목록이 너무 길게 들어 있어(${MAX_ARRAY_ITEMS}개까지) 그리지 않았습니다.`;
 export const MAX_COMPONENTS_PER_SURFACE = 120;
 export const MAX_TABLE_COLUMNS = 30;
 export const MAX_TABLE_ROWS = 200;
@@ -22,8 +22,8 @@ export const MAX_CHILDREN = 100;
  */
 export const A2UI_MAX_NESTING_DEPTH = MAX_GLOBAL_DEPTH;
 export const MAX_INLINE_DEPTH = A2UI_MAX_NESTING_DEPTH;
-export const DEPTH_TRUNCATED_WARNING = `컴포넌트 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 깊은 부분을 생략했습니다.`;
-export const DEPTH_REJECTED_ERROR = `A2UI 데이터의 중첩 깊이가 상한(${A2UI_MAX_NESTING_DEPTH}단계)을 넘어 카드를 표시하지 않습니다.`;
+export const DEPTH_TRUNCATED_WARNING = `너무 깊게 겹친 부분은 생략했습니다(${A2UI_MAX_NESTING_DEPTH}단계까지).`;
+export const DEPTH_REJECTED_ERROR = `카드가 너무 깊게 겹쳐 있어 그리지 않았습니다(${A2UI_MAX_NESTING_DEPTH}단계까지).`;
 
 export const UAX31_ID_RE = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
 export const UAX31_START_RE = /^[\p{XID_Start}_]/u;

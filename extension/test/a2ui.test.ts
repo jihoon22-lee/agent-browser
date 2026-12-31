@@ -780,7 +780,7 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     const parsed = parseA2uiBlock(surface(chain));
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(parsed.warnings.join(" ")).toContain("너무 깊게 겹친 부분은 생략했습니다(50단계까지)");
     const comps = componentsOf(parsed);
     expect(treeDepth(comps)).toBe(MAX_GLOBAL_DEPTH);
     expect(comps.find(c => c.id === "c50")).toMatchObject({ component: "Text" });
@@ -788,7 +788,7 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     const source = surface(chain);
     await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
     expect(host.querySelector(".a2ui-fallback")).toBeNull();
-    expect(host.querySelector(".a2ui-warning-note")?.textContent).toContain("중첩 깊이가 상한(50단계)");
+    expect(host.querySelector(".a2ui-warning-note")?.textContent).toContain("너무 깊게 겹친 부분은 생략했습니다(50단계까지)");
     expect(host.querySelectorAll("a2ui-basic-column").length).toBe(MAX_GLOBAL_DEPTH);
     expect(host.textContent).not.toContain("가장 깊은 잎");
   });
@@ -815,7 +815,7 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     comps.push({ id: "n70", component: "Text", text: "끝" }, { id: "open_txt", component: "Text", text: "열기" });
     const parsed = parseA2uiBlock(surface(comps));
     expect(parsed.ok).toBe(true);
-    expect(parsed.ok && parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(parsed.ok && parsed.warnings.join(" ")).toContain("너무 깊게 겹친 부분은 생략했습니다(50단계까지)");
     expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
 
     // Two parents share one deep subtree: the longer path decides where it is cut.
@@ -838,7 +838,7 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     const parsed = parseA2uiBlock(inline);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(parsed.warnings.join(" ")).toContain("중첩 깊이가 상한(50단계)");
+    expect(parsed.warnings.join(" ")).toContain("너무 깊게 겹친 부분은 생략했습니다(50단계까지)");
     expect(treeDepth(componentsOf(parsed))).toBeLessThanOrEqual(MAX_GLOBAL_DEPTH);
   });
 
@@ -856,9 +856,9 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
         JSON.stringify([create, update]),
         JSON.stringify({messages:[create, ...values]}),
       ]) {
-        expect(parseA2uiBlock(source)).toMatchObject({ok:false, error:expect.stringContaining("배열")});
+        expect(parseA2uiBlock(source)).toMatchObject({ok:false, error:expect.stringContaining("너무 길게")});
         await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
-        expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("배열");
+        expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("너무 길게");
       }
       expect(spy).not.toHaveBeenCalled();
     } finally { spy.mockRestore(); }
@@ -872,9 +872,9 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     for (const source of [deepContext, deepModel]) {
       const parsed = parseA2uiBlock(source);
       expect(parsed.ok).toBe(false);
-      if (!parsed.ok) expect(parsed.error).toContain("중첩 깊이가 상한(50단계)");
+      if (!parsed.ok) expect(parsed.error).toContain("너무 깊게 겹쳐 있어 그리지 않았습니다(50단계까지)");
       await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
-      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("중첩 깊이가 상한(50단계)");
+      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("너무 깊게 겹쳐 있어 그리지 않았습니다(50단계까지)");
       expect(host.textContent).not.toContain("call stack");
     }
   });
@@ -886,7 +886,7 @@ describe("A2UI 0.17.0 / v1.0 conformance", () => {
     try {
       const source = surface([{ id: "root", component: "Text", text: "안녕" }]);
       await act(async () => root.render(createElement(A2uiCard, { source, markdownRenderer: plainMd })));
-      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("중첩 깊이");
+      expect(host.querySelector(".a2ui-fallback-note")?.textContent).toContain("너무 깊게 겹쳐");
       expect(host.textContent).not.toContain("call stack");
     } finally {
       spy.mockRestore();

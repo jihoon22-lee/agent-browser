@@ -331,7 +331,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
 
   useEffect(() => {
     if (!wb.sessionId) return;
-    const title = currentSession?.title || "AgentBrowser 캔버스";
+    const title = currentSession?.title || "새 대화";
     for (const [surfaceId, previous] of openedCanvases.current) {
       const rec = sessionSurfaces.get(surfaceId);
       if (!rec || (previous.source === rec.mergedSource && previous.title === title)) continue;
@@ -521,7 +521,7 @@ export function Workbench({ operation: oldest, operations, stopHandler, view, on
   const popOutSurface = useCallback((source: string, surfaceId: string) => {
     const sid = wb.sessionId || "default";
     const entry = {
-      title: currentSession?.title || "AgentBrowser 캔버스",
+      title: currentSession?.title || "새 대화",
       source: sessionSurfaces.get(surfaceId)?.mergedSource ?? source,
     };
     openedCanvases.current.set(surfaceId, entry);

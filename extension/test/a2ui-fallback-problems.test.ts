@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 const plainMd = ({ markdown }: { markdown: string }) => createElement(SafeMarkdown, { text: markdown });
-const NOTE = "A2UI 카드 형식에 일부 오류가 있어 원문 데이터를 접어 표시합니다.";
+const NOTE = "카드에 잘못된 부분이 있어 그리지 못했습니다. 원문은 아래에 있습니다.";
 const surface = (surfaceId: string, components: unknown[]) =>
   ({ version: "1.0", createSurface: { surfaceId, catalogId: AGENT_BROWSER_CATALOG_ID, components } });
 const show = async (source: string) => {
@@ -85,9 +85,9 @@ describe("A2uiCard fallback", () => {
   });
 
   it("adds no problem list to the other fallback sentences", async () => {
-    mocked.failure = "A2UI 데이터의 중첩 깊이가 상한(50단계)을 넘어 카드를 표시하지 않습니다.";
+    mocked.failure = "카드가 너무 깊게 겹쳐 있어 그리지 않았습니다(50단계까지).";
     const fallback = await show("{}");
-    expect(fallback.querySelector(".a2ui-fallback-note")!.textContent).toContain("중첩 깊이가 상한(50단계)");
+    expect(fallback.querySelector(".a2ui-fallback-note")!.textContent).toContain("너무 깊게 겹쳐 있어 그리지 않았습니다(50단계까지)");
     expect(fallback.querySelector(".a2ui-fallback-problems")).toBeNull();
     mocked.failure = "Surface a not found";
     const missing = await show("{}");
