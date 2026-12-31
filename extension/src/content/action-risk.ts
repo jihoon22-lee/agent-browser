@@ -9,13 +9,13 @@ const SHOWS = new RegExp(["^(?:find|sort|next|prev(?:ious)?|back|cancel|close|ok
 const BESIDES = /저장|등록|수정|변경|추가|반영|하고|해서| 후 |및|\b(?:and|save|add|create|update|set|change|edit)\b|&/i;
 /** "구매 신청" opens a list as a menu, but the button of an entry form sends the request. */
 const REQUEST = /(?:요청|신청|의뢰|품의|requests?)$/i;
-const LETTER = "[\\p{Alphabetic}\\p{N}]";
-const isLetter = new RegExp(LETTER, "u");
-const letter = (text: string, at: number) => isLetter.test(text[at] ?? "");
+const LETTER = "[\\p{Alphabetic}\\p{N}]", LATIN = `(?![가-힣])${LETTER}`;
+const isLetter = new RegExp(LETTER, "u"), isLatin = new RegExp(LATIN, "u");
+const letter = (text: string, at: number) => isLetter.test(text[at] ?? ""), latin = (text: string, at: number) => isLatin.test(text[at] ?? "");
 const compact = (text: string) => text.replaceAll(" ", "");
-/** English terms are whole words. Korean ones may be joined ("자동이체"), with or without their own space. */
+/** English terms are whole words, also right next to Korean ("카카오Pay"). Korean ones may be joined ("자동이체"), with or without their own space. */
 const anyOf = (terms: string[]) => new RegExp(terms.map(term =>
-  /^[a-z]/.test(term) ? `(?<!${LETTER})${term}(?!${LETTER})` : term.replaceAll(" ", " ?")).join("|"), "u");
+  /^[a-z]/.test(term) ? `(?<!${LATIN})${term}(?!${LATIN})` : term.replaceAll(" ", " ?")).join("|"), "u");
 const RISKS = KINDS.map(kind => [kind, anyOf(words[kind])] as const);
 const ACTING = anyOf(words.acting);
 const navigation = new Set(words.navigation.map(compact));
@@ -39,7 +39,7 @@ function longest(text: string, terms: string[], at: number): number {
     let end = at;
     if (/^[a-z]/.test(term)) {
       end += term.length;
-      if (!text.startsWith(term, at) || letter(text, at - 1) || letter(text, end)) continue;
+      if (!text.startsWith(term, at) || latin(text, at - 1) || latin(text, end)) continue;
     } else for (const char of term) {
       if (char === " ") { if (text[end] === " ") end++; }
       else if (text[end++] !== char) continue next;
@@ -116,6 +116,14 @@ const FIELDS = ["textbox", "searchbox", "checkbox", "radio", "switch", "combobox
 export function isControl(el: Element): boolean {
   return el instanceof HTMLInputElement || el instanceof HTMLButtonElement || el instanceof HTMLAnchorElement
     || ["button", "link", "menuitem", ...FIELDS].includes(roleOf(el));
+}
+
+/** A plain element that only its script makes a button (`<div onclick>결제하기</div>`) has just its own short name to go by.
+ * A label picks a field, a role says what else it is, and a row or a card holds such words among many. */
+export function scriptedName(el: Element): string {
+  if (isControl(el) || el.hasAttribute("role") || el.closest("label")) return "";
+  const name = (accessibleName(el) || el.textContent || "").trim();
+  return name.length > 30 ? "" : name;
 }
 
 export function controlRisk(el: Element): ActionRisk | null {

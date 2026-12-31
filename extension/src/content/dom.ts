@@ -284,11 +284,13 @@ function nameOf(el: Element, excludeEditableValue: boolean, visiting: Set<Elemen
   if (!editable && (el.shadowRoot?.querySelector('slot') || el.querySelector('slot'))) { const slotted = clean(shownText(el)); if (slotted) return slotted; }
   const nested = nestedLabel(el);
   if (nested) return nested;
+  // A picture that is itself the button, as in `<img onclick alt="조회">`.
+  const alt = clean(el.getAttribute("alt"));
+  if (alt) return alt;
   const title = clean(el.getAttribute("title"));
   if (title) return title;
   // An input's value is what the user typed, not its name (and may be a password). Only
-  // submit/button/reset inputs use their value as the visible label; image inputs use alt.
-  if (el instanceof HTMLInputElement && el.type === "image") return clean(el.alt);
+  // submit/button/reset inputs use their value as the visible label.
   if (el instanceof HTMLInputElement && ["submit", "button", "reset"].includes(el.type)) return clean(el.value);
   return "";
 }

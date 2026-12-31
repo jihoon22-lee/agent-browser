@@ -45,8 +45,8 @@ fn is_letter(text: &[char], at: usize) -> bool {
     text.get(at).is_some_and(|c| c.is_alphanumeric())
 }
 
-/// Where `term` ends when it starts at `at`. English terms are whole words. Korean ones may be
-/// joined ("자동이체"), with or without their own space.
+/// Where `term` ends when it starts at `at`. English terms are whole words, also right next to
+/// Korean ("카카오Pay"). Korean ones may be joined ("자동이체"), with or without their own space.
 fn match_at(text: &[char], term: &str, at: usize) -> Option<usize> {
     let mut end = at;
     if term.is_ascii() {
@@ -54,7 +54,8 @@ fn match_at(text: &[char], term: &str, at: usize) -> Option<usize> {
             (text.get(end) == Some(&c)).then_some(())?;
             end += 1;
         }
-        let whole = !(at > 0 && is_letter(text, at - 1)) && !is_letter(text, end);
+        let latin = |at: usize| is_letter(text, at) && !('가'..='힣').contains(&text[at]);
+        let whole = !(at > 0 && latin(at - 1)) && !latin(end);
         return whole.then_some(end);
     }
     for c in term.chars() {

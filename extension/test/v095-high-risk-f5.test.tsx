@@ -116,6 +116,20 @@ describe("F5 high-risk click pre-confirmation", () => {
     }
   });
 
+  it("asks about a plain element that only its script makes a button, by its own short name", async () => {
+    document.body.innerHTML = `<div onclick="">결제하기</div><img onclick="" alt="송금하기"><span onclick=""><b>12,000</b>원 결제하기</span>
+      <div onclick="">결제</div><label onclick="">카카오Pay</label><li role="option" onclick="">Pay later</li>
+      <div onclick="">2026-12-30 노트북 1대 결제 진행하기 전에 담당자 확인 1,200,000원</div>`;
+    const { elements } = takeSnapshot({ snapshotId: 1, frameId: 0, maxChars: 4000, offset: 0, checkLayout: false });
+    const asked: string[] = [];
+    for (const { ref, name } of elements) await runAction("click", { ref, waitFor: true }).catch(e => { if (e.details?.highRisk === "payment") asked.push(name); else throw e; });
+    expect(elements).toHaveLength(7);
+    expect(asked).toEqual(["결제하기", "송금하기", "12,000원 결제하기"]);
+    // A playbook that runs by itself stops at the plain name too, as the Bridge does when it reads the step.
+    const review = elements.map(({ ref }) => (runAction("replayCheck", { ref }) as unknown as { risk: string | null }));
+    expect((await Promise.all(review)).map(({ risk }) => risk)).toEqual(["payment", "payment", "payment", "payment", null, null, null]);
+  });
+
   it("keeps the chosen range and reads the switch of earlier versions", async () => {
     const store: Record<string, unknown> = { confirmHighRisk: true };
     vi.stubGlobal("chrome", {

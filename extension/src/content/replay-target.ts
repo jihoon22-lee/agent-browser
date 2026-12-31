@@ -1,6 +1,6 @@
 import { ProtocolError } from "../protocol/errors";
 import { defaultSubmitter, INPUT_TEXT, keyOf } from "./keyboard";
-import { controlRisk, implicitFormRisk, isControl, labelRisk } from "./action-risk";
+import { controlRisk, implicitFormRisk, labelRisk, linkLabelRisk, scriptedName } from "./action-risk";
 import { asksBefore } from "../protocol/confirm-clicks";
 import { accessibleName, deepActiveElement } from "./dom";
 import { bindTarget, resolveRef } from "./refs";
@@ -24,7 +24,8 @@ function activation(node: Element, params: Record<string,unknown>) {
     : !params.mode || params.mode === "click" || params.mode === "double";
   const form = enter && node instanceof HTMLInputElement && INPUT_TEXT.has(node.type) ? node.form : null;
   const submitter = form ? defaultSubmitter(form) : undefined;
-  const risk = !activates ? null : form && !submitter ? implicitFormRisk(form) : controlRisk(submitter ?? node);
+  const target = submitter ?? node;
+  const risk = !activates ? null : form && !submitter ? implicitFormRisk(form) : controlRisk(target) ?? linkLabelRisk(scriptedName(target));
   // Enter in a text box sends a search, a note or a login all the time: that is asked about only when it pays.
   const level = form && risk === "submit" && params.confirmClicks === "all" ? "payment" : params.confirmClicks ?? "payment";
   return {risk, submitter, activates, level};
@@ -46,9 +47,8 @@ function inspect(node: Element, params: Record<string,unknown>) {
 export function reviewReplayTarget(params: Record<string,unknown>) {
   const node = targetFor(params);
   const {id, risk} = inspect(node, params), {activates, level} = activation(node, params);
-  // A playbook can name an element that only its script makes a button. Its name is all there is to go by.
-  const named = risk || !activates || isControl(node) ? risk : labelRisk(accessibleName(node) || node.textContent || "");
-  return {targetId:id, risk:named, confirmClicks:level};
+  // A playbook names what it presses, so even "결제" on a plain element is more than the name of a menu.
+  return {targetId:id, risk:risk ?? (activates ? labelRisk(scriptedName(node)) : null), confirmClicks:level};
 }
 
 /** No token in public tool arguments grants permission. Only the Bridge sends

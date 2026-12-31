@@ -6,5 +6,5 @@
     "ccnumber", "ccexp", "cccsc", "cardexpiry", "creditcard",
     "비밀번호", "패스워드", "암호", "비번", "인증번호", "인증코드", "보안코드", "카드번호", "카드유효기간"
   ],
-  "neutral": ["암호화"]
+  "neutral": ["암호화", "비번호", "secretary"]
 }
