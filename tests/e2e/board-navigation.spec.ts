@@ -236,7 +236,7 @@ test('B10 rechecks an earlier iframe edited during a later close check',async()=
     await owned.frames().find(f=>f.url().includes('earlier=1'))!.evaluate(()=>{const el=document.querySelector('input')!;el.value=el.defaultValue;});
     closePhase='clean-close';
     await world.ok('browser_tabs',{operationId,action:'close'});
-    expect(owned.isClosed()).toBe(true);
+    await expect.poll(() => owned.isClosed()).toBe(true);
   } finally {
     closePhase='restore';
     await worker.evaluate(()=>(globalThis as any).__closeRace.restore());

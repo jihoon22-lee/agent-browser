@@ -87,7 +87,7 @@ test('J05 existing + two new details: compare -> close background detail -> cont
 });
 test('J06 close initial existing tab -> switch to existing survivor -> continue editing',async()=>{
  const a=await world.open('journey-detail.html?id=A'),b=await world.open('journey.html');const survivor=await world.tabId(b),operationId=await attach(a);
- await close(operationId);expect(a.isClosed()).toBe(true);await select(operationId,survivor);await editAndSave(operationId,'비교 메모','계속 작업');
+ await close(operationId);await expect.poll(()=>a.isClosed()).toBe(true);await select(operationId,survivor);await editAndSave(operationId,'비교 메모','계속 작업');
 });
 test('J07 close last operation tab -> create a replacement -> navigate and continue',async()=>{
  await begin(null);const first=await create();await close(first.operationId);const second=await create(first.operationId,'journey-detail.html?id=B');
