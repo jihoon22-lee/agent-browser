@@ -779,12 +779,14 @@ button.model-button { color: var(--text); }
 .running-dot { color: var(--ai); font-weight: 600; }
 .session-menu { position: relative; flex: none; }
 .session-menu-trigger { display: inline-grid; place-items: center; width: 30px; min-height: 30px; padding: 0; }
-.session-menu-popover { position: absolute; z-index: 6; top: calc(100% + 4px); min-width: 176px; max-width: calc(100vw - 32px); max-height: min(60vh, 440px); overflow: auto; display: flex; flex-direction: column; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-md); }
+.session-menu-popover { position: absolute; z-index: 6; top: calc(100% + 4px); width: max-content; min-width: 176px; max-width: calc(100vw - 32px); max-height: min(60vh, 440px); overflow: auto; display: flex; flex-direction: column; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); box-shadow: var(--shadow-md); }
 .session-menu-popover.align-end { right: 0; }
 .session-menu-popover.align-start { left: 0; }
 .session-menu-popover.flip-up { top: auto; bottom: calc(100% + 4px); }
 .session-menu-popover button { flex: none; display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 5px 10px; text-align: left; border-color: transparent; background: transparent; white-space: nowrap; }
 .session-menu-popover button > .ui-icon { color: var(--muted); }
+.session-menu-popover button:has(> small) { flex-wrap: wrap; row-gap: 0; padding: 7px 10px; }
+.session-menu-popover button > small { flex-basis: 100%; white-space: normal; }
 .session-menu-popover button.stop { justify-content: center; background: var(--danger); }
 .session-menu-popover button[data-safe-focus] { justify-content: center; }
 .session-menu-popover p { margin: 6px 10px 8px; font-size: 12px; line-height: 1.5; }
@@ -832,5 +834,5 @@ button.model-button { color: var(--text); }
 .running-conversation strong, .running-conversation small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .running-conversation small { margin-top: 2px; font-size: 12px; }
 .vcs-pill { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; font-weight: 600; }
-.env-branch { font-size: 12px; }
+.env-branch { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .env-compat-link { display: flex; align-items: center; gap: 2px; margin-top: 12px; flex-wrap: wrap; }
