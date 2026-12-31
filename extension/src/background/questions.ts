@@ -71,7 +71,9 @@ export function questions(show: (list: Question[]) => Promise<boolean>) {
     ask, list,
     answer(id: string, accepted: boolean) {
       const entry = entries.get(id);
-      if (!entry || entry.accepted !== undefined) return;
+      // Asked by a worker that has stopped since: the pages that still show it get the list as it is.
+      if (!entry) return refresh();
+      if (entry.accepted !== undefined) return;
       if (!entry.waiters.size) {
         // The call that asked is gone. The model repeats it, and that call takes this answer.
         entry.accepted = accepted;
@@ -90,11 +92,17 @@ export function questions(show: (list: Question[]) => Promise<boolean>) {
         if (typeof requestId === "string" && entry.waiters.has(requestId)) { entry.waiters.get(requestId)!.stop(); left(entry, requestId); }
       }
     },
-    /** The operation acted on its page again. What was asked before, and a yes nobody took yet, were about the page as it was. */
-    changed(operationId: string) {
-      const over = [...entries.values()].filter(entry => entry.operationId === operationId && !entry.waiters.size);
-      over.forEach(remove);
-      if (over.some(entry => entry.accepted === undefined)) refresh();
+    /** `work` acts on the operation's page again. What was asked before, and a yes nobody took yet, were about the page as it was.
+     * A command that did nothing leaves both. */
+    follow(operationId: string, work: Promise<unknown>) {
+      const changed = () => {
+        const over = [...entries.values()].filter(entry => entry.operationId === operationId && !entry.waiters.size);
+        over.forEach(remove);
+        if (over.some(entry => entry.accepted === undefined)) refresh();
+      };
+      void work.then(changed, (error?: { code?: unknown; details?: { executed?: unknown } }) => {
+        if (error?.code === "EXECUTION_UNKNOWN" || error?.details?.executed === true) changed();
+      });
     },
     /** The Bridge is gone, and every call with it. */
     disconnect() {
@@ -108,4 +116,44 @@ export function questions(show: (list: Question[]) => Promise<boolean>) {
       if (over.length) refresh();
     },
   };
+}
+
+/**
+ * Questions for programs that cannot ask their own user. The side panel shows them; with none in sight they
+ * get a small window. It takes the focus but no button has it, so a key meant for another program answers nothing.
+ */
+export function questionsOnScreen(onChange: () => void) {
+  let own: number | undefined;
+  const keep = (id: number | undefined) => { own = id; return chrome.storage.session.set({ askWindow: id ?? 0 }).catch(() => {}); };
+  async function place(list: Question[]): Promise<boolean> {
+    const reply = await chrome.runtime.sendMessage({ kind: "browser-questions", questions: list }).catch(() => undefined) as { shown?: boolean; windowId?: number; focused?: boolean } | undefined;
+    if (!list.length) {
+      const done = own;
+      if (done !== undefined) { await keep(undefined); await chrome.windows.remove(done).catch(() => {}); }
+      return true;
+    }
+    const attention = (id: number | undefined, focused?: true) => id === undefined ? undefined : chrome.windows.update(id, { drawAttention: true, ...(focused && { focused }) }).catch(() => {});
+    if (reply?.shown) { if (reply.focused === false) await attention(reply.windowId); return true; }
+    if (!list.some(question => question.waiting)) return true;
+    if (own !== undefined) { await attention(own, true); return true; }
+    await keep((await chrome.windows.create({ url: "src/ask/index.html", type: "popup", width: 440, height: 300, focused: true }))?.id);
+    return own !== undefined;
+  }
+  // Chrome may stop the worker while its window is open. The program that asked was cut off with it, so the window goes too.
+  let placing: Promise<unknown> = chrome.storage.session.get("askWindow")
+    .then(({ askWindow }) => { if (askWindow) { own = askWindow as number; return place([]); } }).catch(() => {});
+  const asking = questions(list => {
+    onChange();
+    const placed = placing.then(() => place(list));
+    placing = placed.catch(() => {});
+    return placed;
+  });
+  chrome.windows?.onRemoved?.addListener(id => {
+    if (id !== own) return;
+    void keep(undefined);
+    // Closed without an answer: that is a no, unless the side panel still has the question.
+    void chrome.runtime.sendMessage({ kind: "browser-questions", questions: asking.list() }).catch(() => undefined)
+      .then((reply: { shown?: boolean } | undefined) => { if (!reply?.shown) for (const question of asking.list()) asking.answer(question.id, false); });
+  });
+  return asking;
 }

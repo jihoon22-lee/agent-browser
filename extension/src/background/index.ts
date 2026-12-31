@@ -27,7 +27,8 @@ import { contextTab } from './context-tab';
 import { PENDING_CONTEXT_ACTION_KEY, handleContextMenuClick, registerContextMenus } from './context-menus';
 import { extractMultiTabContext, type MultiTabListEntry } from './multi-tab';
 import { applyBadge, badgeFor } from './badge';
-import { questions, type Question } from './questions';
+import { questionsOnScreen } from './questions';
+import { frontTab } from './tabs';
 import { markedBefore, markerScript, remarkInQueue, shouldRemark, syncMarkers } from './work-marker';
 import { noticeOf, notifyAutomationEvent, registerNotificationClickHandler } from './notifications';
 import { WATCH_ALARM_PREFIX, compareWatch, loadCachedWatches, rememberCheck, syncWatchAlarms, type StoredWatch, type WatchPage, type WatchResult } from './page-watch';
@@ -114,38 +115,9 @@ const refreshMarkers = () => { marking = marking.then(async () => {
 const refreshBadge = () => void chrome.storage.local.get("clientId")
   .then(({ clientId }) => applyBadge(badgeFor({ operation: badgeOperation(typeof clientId === "string" ? clientId : undefined), clientId: typeof clientId === "string" ? clientId : undefined, waiting: waiting || asking.list().length > 0 })))
   .catch(() => {});
-/** Questions for programs that cannot ask their own user. The side panel shows them; with none in sight they
- * get a small window. It takes the focus but no button has it, so a key meant for another program answers nothing. */
-let askWindow: number | undefined, placing: Promise<unknown> = Promise.resolve();
-async function placeQuestions(list: Question[]): Promise<boolean> {
-  const reply = await chrome.runtime.sendMessage({ kind: "browser-questions", questions: list }).catch(() => undefined) as { shown?: boolean; windowId?: number; focused?: boolean } | undefined;
-  if (!list.length) {
-    const done = askWindow; askWindow = undefined;
-    if (done !== undefined) await chrome.windows.remove(done).catch(() => {});
-    return true;
-  }
-  const attention = (id: number | undefined, focused?: true) => id === undefined ? undefined : chrome.windows.update(id, { drawAttention: true, ...(focused && { focused }) }).catch(() => {});
-  if (reply?.shown) { if (reply.focused === false) await attention(reply.windowId); return true; }
-  if (!list.some(question => question.waiting)) return true;
-  if (askWindow !== undefined) { await attention(askWindow, true); return true; }
-  askWindow = (await chrome.windows.create({ url: "src/ask/index.html", type: "popup", width: 440, height: 300, focused: true }))?.id;
-  return askWindow !== undefined;
-}
 /** Commands that leave a page different from the one a question was asked about. */
 const ACTS = new Set(["browser.click", "browser.fill", "browser.select", "browser.press", "browser.pointer", "browser.upload", "browser.navigate", "browser.webmcp.call"]);
-const asking = questions(list => {
-  refreshBadge();
-  const placed = placing.then(() => placeQuestions(list));
-  placing = placed.catch(() => {});
-  return placed;
-});
-chrome.windows?.onRemoved?.addListener(id => {
-  if (id !== askWindow) return;
-  askWindow = undefined;
-  // Closed without an answer: that is a no, unless the side panel still has the question.
-  void chrome.runtime.sendMessage({ kind: "browser-questions", questions: asking.list() }).catch(() => undefined)
-    .then((reply: { shown?: boolean } | undefined) => { if (!reply?.shown) for (const question of asking.list()) asking.answer(question.id, false); });
-});
+const asking = questionsOnScreen(refreshBadge);
 const pendingTabEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
 const emitTabEvent = (event: string, data: Record<string, unknown>) => {
   if (lastStatus.state === "connected") conn.sendEvent(event, data);
@@ -164,10 +136,7 @@ const conn = new BridgeConnection({
     if (req.method === "browser.confirm") return asking.ask(req);
     if (req.method === "browser.cancel") asking.cancel(req.params);
     const reply = handleBridgeRequest(req);
-    if (ACTS.has(req.method) && req.params.mode !== "hover") {
-      const changed = () => asking.changed(String(req.params.operationId));
-      void reply.then(changed, error => { if ((error?.details as { executed?: unknown } | undefined)?.executed !== false) changed(); });
-    }
+    if (ACTS.has(req.method) && req.params.mode !== "hover") asking.follow(String(req.params.operationId), reply);
     return reply;
   },
   onDisconnect: () => { handleBridgeRequest.disconnect(); asking.disconnect(); },
@@ -264,6 +233,9 @@ async function appendRecording(st: RecorderSessionState, ev: RecordedEvent) {
   mergeRecording(st,ev);
   await writeRecorderState(st);
 }
+
+/** The tab a message names, or the one in front of the user. */
+const tabFor = (id: unknown) => typeof id === "number" && id > 0 ? chrome.tabs.get(id).catch(() => undefined) : frontTab(realChromeApi);
 
 /** What on a page waits for the user: a login, a check that they are human, a payment. */
 async function pageSignal(tabId: number, expectedUrl?: string): Promise<{ reason: HitlReason } | null> {
@@ -584,9 +556,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.kind === "browser-question-answer") { asking.answer(String(msg.id), msg.accepted === true); sendResponse({ ok: true }); return; }
   if (msg?.kind === "highlight-element") {
     void (async () => {
-      const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) {
         sendResponse({ ok: false });
         return;
@@ -612,9 +582,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "page-diff-capture") {
     void (async () => {
-      const tab = typeof msg.tabId === "number" && Number.isInteger(msg.tabId) && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) {
         throw new Error("일반 웹페이지(http, https)만 비교할 수 있습니다.");
       }
@@ -695,7 +663,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const status = lastStatus.state === "connected" ? await conn.request("status.get", {}) as Parameters<typeof contextTab>[0] : undefined;
       const clientId = (await chrome.storage.local.get("clientId")).clientId;
       const tab = await contextTab(status, clientId, typeof msg.tabId === "number" ? msg.tabId : undefined,
-        { get: id => chrome.tabs.get(id), active: async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0] },
+        { get: id => chrome.tabs.get(id), active: () => frontTab(realChromeApi) },
         typeof msg.operationId === "string" ? msg.operationId : undefined);
       if (!tab?.id || !tab.url || !["http:", "https:"].includes(new URL(tab.url).protocol)) throw new Error("일반 웹페이지(http, https)만 대화에 넣을 수 있습니다.");
       const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, args: [msg.reference], func: (reference: string) => { const text = reference === "selection" ? getSelection()?.toString() ?? "" : document.body?.innerText ?? ""; return { title: document.title, url: location.href, text: text.slice(0, text.length > 16000 && /[\ud800-\udbff]/.test(text[15999]!) ? 15999 : 16000), length: text.length }; } });
@@ -753,9 +721,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "hitl-check") {
     void (async () => {
-      const tab = typeof msg.tabId === "number" && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) { sendResponse({ ok: true, result: { signal: null } }); return; }
       sendResponse({ ok: true, result: { tabId: tab.id, url: tab.url, signal: await pageSignal(tab.id, msg.expectedUrl) } });
     })();
@@ -763,9 +729,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "debug-summary") {
     void (async () => {
-      const tab = typeof msg.tabId === "number" && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id) { sendResponse({ ok: true, result: { tabId: null, attached: false, errors: [], failedRequests: [], totalConsole: 0, totalNetwork: 0 } }); return; }
       const sinceMs = typeof msg.sinceMs === "number" ? msg.sinceMs : undefined;
       const summary = debugRecords.summarize(tab.id, sinceMs);
@@ -775,9 +739,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "qa-before-reload" || msg?.kind === "qa-reload-capture") {
     void (async () => {
-      const tab = typeof msg.tabId === "number" && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) throw new Error("일반 웹페이지(http, https)만 점검할 수 있습니다. 점검할 페이지를 연 뒤 다시 하세요.");
       const tabId = tab.id;
       const beforeImg = tab.active ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }).catch(() => "") : "";
@@ -795,9 +757,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.kind === "qa-after-capture") {
     void (async () => {
-      const tab = typeof msg.tabId === "number" && msg.tabId > 0
-        ? await chrome.tabs.get(msg.tabId).catch(() => undefined)
-        : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+      const tab = await tabFor(msg.tabId);
       if (!tab?.id) throw new Error("대상 탭을 찾지 못했습니다.");
       const afterImg = tab.active ? await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" }).catch(() => "") : "";
       const sinceMs = typeof msg.sinceMs === "number" ? msg.sinceMs : undefined;

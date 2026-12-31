@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { questions, type Question } from "../src/background/questions";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { questions, questionsOnScreen, type Question } from "../src/background/questions";
 
 const ask = (id: string, params: Record<string, unknown> = {}) => ({
   v: 1 as const, type: "req" as const, id, method: "browser.confirm",
@@ -120,7 +120,12 @@ describe("questions for clients that cannot ask their own user", () => {
     await wait("c", { operationId: "other" });
     const waiting = box.ask(ask("d", { key: "close" }));
     await settle();
-    box.changed("op");
+    // A command that did nothing left the page as it was.
+    for (const error of [{ code: "STALE_ELEMENT" }, { code: "ELEMENT_NOT_INTERACTABLE", details: { executed: false } }]) box.follow("op", Promise.reject(error));
+    await settle();
+    expect(shown).toHaveLength(3);
+    box.follow("op", Promise.reject({ code: "EXECUTION_UNKNOWN" }));
+    await settle();
     // The yes, and the question whose call had returned, were about the page as it was. A call that still waits blocks the others.
     expect(shown.map(question => question.waiting)).toEqual([false, true]);
     const again = box.ask(ask("e"));
@@ -134,5 +139,59 @@ describe("questions for clients that cannot ask their own user", () => {
     for (const [id, params] of [["a", {}], ["b", { key: "delete" }], ["c", { tabId: 12 }], ["d", { operationId: "op-2" }]] as const) void box.ask(ask(id, params)).catch(() => {});
     await settle();
     expect(shown).toHaveLength(4);
+  });
+});
+
+describe("where a question shows", () => {
+  type Listener = (id: number) => void;
+  function browser(session: Record<string, unknown> = {}) {
+    const windows = new Set<number>(session.askWindow ? [session.askWindow as number] : []), sent: Question[][] = [];
+    let closed: Listener = () => {}, panel = false, next = 7;
+    vi.stubGlobal("chrome", {
+      runtime: { sendMessage: async (message: { questions: Question[] }) => { sent.push(message.questions); return panel ? { shown: true, windowId: 1, focused: true } : undefined; } },
+      storage: { session: { get: async () => ({ ...session }), set: async (items: object) => { Object.assign(session, items); } } },
+      windows: {
+        create: async () => { windows.add(next); return { id: next++ }; },
+        update: async () => ({}), remove: async (id: number) => { windows.delete(id); closed(id); },
+        onRemoved: { addListener: (fn: Listener) => { closed = fn; } },
+      },
+    });
+    return { windows, sent, session, showPanel: () => { panel = true; }, box: questionsOnScreen(() => {}) };
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  beforeEach(() => { vi.useFakeTimers(); });
+
+  it("gets a window of its own only without a side panel, and the window goes with the question", async () => {
+    const { box, windows, showPanel } = browser();
+    const answer = box.ask(ask("a"));
+    await settle();
+    expect(windows.size).toBe(1);
+    box.answer(box.list()[0]!.id, true);
+    expect(await answer).toEqual({ answer: "accepted" });
+    await settle();
+    expect(windows.size).toBe(0);
+    showPanel();
+    void box.ask(ask("b")).catch(() => {});
+    await settle();
+    expect(windows.size).toBe(0);
+  });
+
+  it("closes the window a stopped worker left behind, and still finds its own after it", async () => {
+    const session = { askWindow: 5 };
+    const { box, windows, sent } = browser(session);
+    await settle();
+    expect([...windows]).toEqual([]);
+    expect(sent).toEqual([[]]);
+    // An answer to a question nobody waits for any more clears it from the pages that still show it.
+    box.answer("from-the-old-worker", true);
+    await settle();
+    expect(sent).toEqual([[], []]);
+    const answer = box.ask(ask("a"));
+    await settle();
+    expect(session.askWindow).toBe([...windows][0]);
+    // Closing the window is a no.
+    await chrome.windows.remove([...windows][0]!);
+    expect(await answer).toEqual({ answer: "declined" });
   });
 });

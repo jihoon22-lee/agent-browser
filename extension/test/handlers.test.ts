@@ -137,6 +137,14 @@ it('lists tabs with attachability and returns flat tab metadata', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     expect(await h(request('browser.tabs.list'))).toMatchObject({ tabs: [{ tabId: 1, attachable: true }, { tabId: 2, attachable: true }, { tabId: 3, attachable: false }] });
     expect(await h(request('browser.tabs.get', { tabId: undefined }))).toMatchObject({ tabId: 1 });
+    // The window that asks a question is in front only to be answered; a page's own popup is what the user looks at.
+    const { tabsQuery } = w.api, popup = { id: 7, windowId: 20, active: true, url: 'chrome-extension://abc/src/ask/index.html' } as chrome.tabs.Tab;
+    w.api.tabsQuery = async q => q.lastFocusedWindow ? [popup] : tabsQuery(q);
+    w.api.lastWindow = async () => 10;
+    expect(await h(request('browser.tabs.get', { tabId: undefined }))).toMatchObject({ tabId: 1 });
+    popup.url = 'https://example.test/popup';
+    expect(await h(request('browser.tabs.get', { tabId: undefined }))).toMatchObject({ tabId: 7 });
+    w.api.tabsQuery = tabsQuery;
     await firstRef(h);
     expect(await h(request('browser.tabs.create', { url: 'https://example.test/new' }))).toMatchObject({ tabId: 9, active: false });
 });

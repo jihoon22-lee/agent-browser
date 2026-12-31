@@ -11,9 +11,16 @@ export function isWeb(url?: string): boolean {
 }
 export function requireWeb(url?: string) { if (!isWeb(url))
     throw new ProtocolError('UNSUPPORTED_PAGE', 'Only ordinary HTTP/HTTPS pages are supported. Chrome pages and the Web Store cannot be controlled.'); }
+/** The tab in front of the user. The small window that asks a question comes forward only to be answered: the page is in the window behind it. */
+export async function frontTab(api: Pick<ChromeApi, 'tabsQuery' | 'lastWindow'>): Promise<chrome.tabs.Tab | undefined> {
+    const [tab] = await api.tabsQuery({ active: true, lastFocusedWindow: true });
+    if (!tab?.url?.startsWith('chrome-extension:') || !api.lastWindow) return tab;
+    const windowId = await api.lastWindow().catch(() => undefined);
+    return (windowId === undefined ? [] : await api.tabsQuery({ active: true, windowId }))[0] ?? tab;
+}
 export async function getTab(api: ChromeApi, id?: number): Promise<chrome.tabs.Tab> {
     try {
-        const tab = id === undefined ? (await api.tabsQuery({ active: true, lastFocusedWindow: true }))[0] : await api.tabsGet(id);
+        const tab = id === undefined ? await frontTab(api) : await api.tabsGet(id);
         if (!tab?.id)
             throw Error('missing');
         return tab;
