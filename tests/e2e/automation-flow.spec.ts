@@ -257,6 +257,11 @@ test("H08 closing the page of a table job pauses it, and it goes on later", asyn
   const opened = world.context.waitForEvent("page");
   await panel.getByRole("button", { name: /^느린 표\s*멈춤/ }).click();
   const again = await opened;
+  // Pressed once more, the list leads to that tab instead of a second one.
+  await panel.bringToFront();
+  await panel.getByRole("button", { name: /^느린 표\s*멈춤/ }).click();
+  await expect.poll(() => panel.evaluate(async () => (await (globalThis as any).chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url)).toBe(again.url());
+  expect(world.context.pages().filter(page => page.url() === again.url())).toHaveLength(1);
   await again.getByRole("button", { name: "이어서 실행" }).click();
   await expect(again.getByText("모든 행을 마쳤습니다.")).toBeVisible({ timeout: 60_000 });
   expect(site.customers).toEqual(["가", "나", "다", "라"]);
