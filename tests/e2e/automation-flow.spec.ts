@@ -284,3 +284,30 @@ test("H09 a run that fails in a tab the user can see keeps the screen it stopped
   expect(await image.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(600);
   await record.close(); await page.close();
 });
+
+test("H10 a table job whose page went without a word has stopped too, and goes on later", async () => {
+  await customers();
+  const { batch } = await world.admin("batch.create", { summary: true, name: "끊긴 표", playbookId: "customer", data: { columns: ["이름"], rows: ["가", "나", "다"].map(이름 => ({ 이름 })) }, columnMap: { 이름: "이름" }, allowUnattendedWrite: true });
+  site.slow = 1500;
+  const page = await world.context.newPage();
+  // As when Chrome is killed: the page does not get to say that the job is to pause.
+  await page.addInitScript(() => addEventListener("pagehide", event => event.stopImmediatePropagation(), true));
+  await page.goto(pageAt(`mode=batch&batchId=${batch.id}`));
+  await page.getByRole("button", { name: "시작", exact: true }).click();
+  await expect(page.getByRole("cell", { name: /^성공/ })).toHaveCount(1, { timeout: 40_000 });
+  await page.close();
+  await panel.bringToFront();
+  await tab("표로 실행");
+  await expect(row("끊긴 표")).toContainText("실행 중");
+  // The row that was under way ends by itself, and then nobody asks for the next one.
+  await expect(row("끊긴 표")).toContainText("멈춤 · 3행 중 2행 처리", { timeout: 45_000 });
+  site.slow = 0;
+  const opened = world.context.waitForEvent("page");
+  await panel.getByRole("button", { name: /^끊긴 표\s*멈춤/ }).click();
+  const again = await opened;
+  await again.getByRole("button", { name: "이어서 실행" }).click();
+  await expect(again.getByText("모든 행을 마쳤습니다.")).toBeVisible({ timeout: 60_000 });
+  expect(site.customers).toEqual(["가", "나", "다"]);
+  await again.close();
+  for (const left of world.context.pages().filter(page => page.url().startsWith(base))) await left.close();
+});

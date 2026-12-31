@@ -1184,13 +1184,15 @@ pub async fn handle_rpc(
             } else {
                 mgr.batches.list(|job| batch_store::view(job, params))?
             };
-            Ok(json!({ "batches": batches }))
+            let batches = batches.into_iter().map(|job| mgr.batches.told(job));
+            Ok(json!({ "batches": batches.collect::<Vec<_>>() }))
         }
         "batch.get" => {
             let id = params["id"]
                 .as_str()
                 .ok_or_else(|| invalid("id is required"))?;
-            Ok(json!({ "batch": mgr.batches.get(id,|job|batch_store::view(job,params))? }))
+            let batch = mgr.batches.get(id, |job| batch_store::view(job, params))?;
+            Ok(json!({ "batch": batch.map(|job| mgr.batches.told(job)) }))
         }
         "batch.create" => {
             let name = params["name"]

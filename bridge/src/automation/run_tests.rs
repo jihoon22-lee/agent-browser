@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::time::{Instant, sleep};
 
 #[derive(Default)]
 struct Page {
@@ -34,6 +36,8 @@ struct Web {
     last_tab: i64,
     /// The next answer, instead of the ordinary one.
     fails: Option<RpcError>,
+    /// What the screens heard: "batch.changed".
+    heard: Vec<String>,
 }
 
 impl Web {
@@ -204,6 +208,7 @@ impl World {
             documents: 0,
             last_tab: 0,
             fails: None,
+            heard: vec![],
         }));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let conn = state.registry.register("A", tx);
@@ -211,11 +216,16 @@ impl World {
         let (browser, bridge) = (web.clone(), state.clone());
         tokio::spawn(async move {
             while let Some(text) = rx.recv().await {
-                let Ok(Envelope::Req {
-                    id, method, params, ..
-                }) = parse_envelope(&text)
-                else {
-                    continue;
+                let (id, method, params) = match parse_envelope(&text) {
+                    Ok(Envelope::Req {
+                        id, method, params, ..
+                    }) => (id, method, params),
+                    Ok(Envelope::Evt { data, .. }) => {
+                        let kind = data["kind"].as_str().unwrap_or_default();
+                        browser.lock_or_recover().heard.push(kind.into());
+                        continue;
+                    }
+                    _ => continue,
                 };
                 if method == "browser.cancel" {
                     continue;
@@ -1032,4 +1042,97 @@ async fn a_table_lets_a_schedule_that_waits_go_first() {
     scheduler::tick_once(&world.state).await;
     let out = next().await;
     assert_eq!(out["outcome"]["status"], "ok", "{out}");
+}
+
+/// Every row does this on a page whose button is there after a while, each time anew.
+async fn table(rows: usize, steps: &[&str], after: Duration) -> (World, Value) {
+    let mut since = Instant::now();
+    let world = World::new(move |web, tab, what| match what {
+        "load https://app.test/" | "click 조회" => {
+            since = Instant::now();
+            web.show(tab, &[]);
+        }
+        "list" if since.elapsed() >= after => web.show(tab, &["button 조회"]),
+        _ => {}
+    });
+    world.playbook("look", steps, json!({})).await;
+    let rows = vec![json!({"이름": "김"}); rows];
+    let table = json!({"name": "명단", "playbookId": "look",
+        "data": {"columns": ["이름"], "rows": rows}});
+    let id = world.call("batch.create", table).await["batch"]["id"].clone();
+    (world, id)
+}
+
+/// How a table stands, in the list and on its own page.
+async fn standing(state: &Arc<ServerState>, id: &Value) -> Value {
+    let ask = async |method, params| handle_rpc(state, method, &params, None).await.unwrap();
+    let list = ask("batch.list", json!({"summary": true})).await;
+    let page = ask("batch.get", json!({"id": id, "limit": 100})).await;
+    let status = &page["batch"]["status"];
+    assert_eq!(&list["batches"][0]["status"], status);
+    status.clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_table_whose_page_is_gone_has_stopped() {
+    let (world, id) = table(3, &["click 조회"], Duration::ZERO).await;
+    let next = async || {
+        let out = world.call("batch.runNext", json!({ "id": id })).await;
+        assert_eq!(out["outcome"]["status"], "ok", "{out}");
+    };
+    let later = async |seconds| {
+        sleep(Duration::from_secs(seconds)).await;
+        scheduler::tick_once(&world.state).await;
+        standing(&world.state, &id).await
+    };
+    let heard = async || {
+        sleep(Duration::from_millis(1)).await;
+        let all = std::mem::take(&mut world.web.lock_or_recover().heard);
+        all.into_iter()
+            .filter(|kind| kind == "batch.changed")
+            .count()
+    };
+    world
+        .call("batch.control", json!({"id": id, "action": "resume"}))
+        .await;
+    next().await;
+    heard().await;
+    assert_eq!(later(2).await, "running");
+    assert_eq!(heard().await, 0);
+    // The tab crashed, or Chrome was closed: nobody was left to say so.
+    assert_eq!(later(15).await, "paused");
+    assert_eq!(heard().await, 1);
+    assert_eq!(later(15).await, "paused");
+    assert_eq!(heard().await, 0);
+    // A page that was only asleep goes on where it was.
+    next().await;
+    assert_eq!(heard().await, 1);
+    assert_eq!(later(2).await, "running");
+    // Nor does anybody run it once the Bridge was started again.
+    let home = world.state.home.clone();
+    let config = crate::config::load_or_init(&home).unwrap();
+    let restarted = Arc::new(ServerState::new(home, config));
+    assert_eq!(standing(&restarted, &id).await, "paused");
+    next().await;
+    assert_eq!(later(15).await, "completed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_row_that_takes_long_still_runs() {
+    let wait = Duration::from_millis(5500);
+    let (world, id) = table(2, &["click 조회", "click 조회"], wait).await;
+    let started = Instant::now();
+    let row = async {
+        let out = world.call("batch.runNext", json!({ "id": id })).await;
+        (out, started.elapsed())
+    };
+    let look = async {
+        sleep(Duration::from_millis(10_900)).await;
+        scheduler::tick_once(&world.state).await;
+        standing(&world.state, &id).await
+    };
+    let ((out, took), status) = tokio::join!(row, look);
+    assert_eq!(out["outcome"]["status"], "ok", "{out}");
+    assert!(took >= wait * 2, "{took:?}");
+    assert_eq!(status, "running");
 }

@@ -267,6 +267,8 @@ pub(super) fn control(state: &ServerState, id: &str, params: &Value) -> Result<V
                     return Err(invalid("확인을 기다리는 행을 먼저 처리하세요."));
                 }
                 job.status = "running".into();
+                // The first row is asked for next.
+                drop(state.automation.batches.turn(id));
             }
             "retryFailed" => {
                 for r in &mut job.rows {
@@ -309,6 +311,10 @@ pub(super) async fn run_next(
     params: &Value,
 ) -> Result<Value, RpcError> {
     let h = state.automation.batches.slot(id)?;
+    let turn = state.automation.batches.turn(id);
+    if turn.first {
+        super::batch_changed(state, id);
+    }
     let until = Instant::now() + TURN_WAIT;
     let (claim, request) = loop {
         {

@@ -18,7 +18,13 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::time::Instant;
+
+/// A page that runs a table asks for the next row as soon as the last one is done. After this long
+/// without a word nobody runs it any more.
+const QUIET: Duration = Duration::from_secs(10);
 
 type RowChange = (usize, BatchRowStatus, u32, Option<String>, Option<String>);
 
@@ -293,12 +299,37 @@ fn cache_key(id: &str) -> String {
     }
 }
 
+/// Requests that are on their way for a table, and when the last one came or was answered.
+struct Run {
+    asking: u32,
+    since: Instant,
+}
+
+/// A request to run a table, for as long as it takes.
+pub(super) struct Turn<'a> {
+    store: &'a BatchStore,
+    key: String,
+    /// Nobody ran the table before.
+    pub first: bool,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if let Some(run) = self.store.runs.lock_or_recover().get_mut(&self.key) {
+            run.asking -= 1;
+            run.since = Instant::now();
+        }
+    }
+}
+
 /// Only three inactive spreadsheets stay in memory. An in-flight guard owns
 /// a handle and cannot be evicted or replaced by an independent lock.
 pub(super) struct BatchStore {
     dir: PathBuf,
     slots: Mutex<WorkingSet>,
     create: Mutex<()>,
+    /// The tables that somebody runs. A page can go without a word: its tab crashed, or Chrome was closed.
+    runs: Mutex<HashMap<String, Run>>,
 }
 
 impl BatchStore {
@@ -307,7 +338,46 @@ impl BatchStore {
             dir,
             slots: Mutex::default(),
             create: Mutex::new(()),
+            runs: Mutex::default(),
         }
+    }
+    pub fn turn(&self, id: &str) -> Turn<'_> {
+        let key = cache_key(id.trim());
+        let mut runs = self.runs.lock_or_recover();
+        let first = !runs.contains_key(&key);
+        let since = Instant::now();
+        let run = runs.entry(key.clone()).or_insert(Run { asking: 0, since });
+        run.asking += 1;
+        Turn {
+            store: self,
+            key,
+            first,
+        }
+    }
+    /// The tables that nobody runs any more, once each.
+    pub fn left(&self) -> Vec<String> {
+        let quiet: Vec<String> = self
+            .runs
+            .lock_or_recover()
+            .extract_if(|_, run| run.asking == 0 && run.since.elapsed() >= QUIET)
+            .map(|(id, _)| id)
+            .collect();
+        let unfinished = |id: &String| self.get(id, |job| job.status == "running");
+        quiet
+            .into_iter()
+            .filter(|id| matches!(unfinished(id), Ok(Some(true))))
+            .collect()
+    }
+    /// A job as the screens show it: one that nobody runs has stopped. What is stored stays as it is, so a
+    /// page that was only asleep goes on.
+    pub fn told(&self, mut job: Value) -> Value {
+        if job["status"] == "running" {
+            let key = job["id"].as_str().map(cache_key).unwrap_or_default();
+            if !self.runs.lock_or_recover().contains_key(&key) {
+                job["status"] = json!("paused");
+            }
+        }
+        job
     }
     pub fn slot(&self, id: &str) -> Result<Handle, RpcError> {
         let id = validate_id(id)?;

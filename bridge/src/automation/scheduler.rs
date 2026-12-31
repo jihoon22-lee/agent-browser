@@ -427,7 +427,7 @@ pub fn spawn_scheduler_loop(
                 _ = ticker.tick() => {
                     tokio::select! {
                         _ = shutdown.changed() => break,
-                        _ = keep_seeing(&state) => {}
+                        _ = keep_noticing(&state) => {}
                         _ = tick_once(&state) => {}
                     }
                 }
@@ -441,13 +441,22 @@ fn connected(state: &ServerState) -> Option<String> {
     selected.filter(|id| state.registry.has_client(id))
 }
 
-/// Chrome is there while something runs as well, so a schedule that waits for its turn is not a missed one.
-async fn keep_seeing(state: &ServerState) {
+/// Chrome is there, so a schedule that waits for its turn is not a missed one. And a table whose page is
+/// gone has stopped.
+fn notice(state: &ServerState) {
+    if connected(state).is_some() {
+        state.automation.browser_seen(now_ms());
+    }
+    for id in state.automation.batches.left() {
+        super::batch_changed(state, &id);
+    }
+}
+
+/// The same while something runs.
+async fn keep_noticing(state: &ServerState) {
     loop {
         tokio::time::sleep(TICK).await;
-        if connected(state).is_some() {
-            state.automation.browser_seen(now_ms());
-        }
+        notice(state);
     }
 }
 
@@ -466,9 +475,9 @@ pub(super) fn may_begin(
 }
 
 pub(super) async fn tick_once(state: &ServerState) {
+    notice(state);
     let mut waits = false;
     if let Some(client) = connected(state) {
-        state.automation.browser_seen(now_ms());
         waits |= run_due(state, &client).await;
         waits |= follow_up_changes(state, &client).await;
     }
