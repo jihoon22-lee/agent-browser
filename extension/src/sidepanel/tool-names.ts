@@ -1,5 +1,5 @@
 // Korean names for tool cards and the browser timeline. The raw tool name stays with a card's input.
-import { errorName } from "./error-text";
+import { errorName } from "./error-text.ts";
 
 const BROWSER_TOOLS: Record<string, string> = {
   browser_tabs: "탭 관리", browser_bookmarks: "북마크 읽기", browser_snapshot: "페이지 읽기", browser_navigate: "페이지 이동",
