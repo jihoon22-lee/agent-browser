@@ -238,21 +238,9 @@ export function missingRequiredVariables(pb: Playbook): PlaybookVariable[] {
   return (pb.variables ?? []).filter(v => v.required && (v.sensitive || !v.defaultValue.trim()));
 }
 
-export function formatSelfHealPrompt(out: Partial<ReplayOutcome>): string {
-  const sh = out.selfHeal;
-  if (!sh?.prompt) return "";
-  const parts = [sh.prompt];
-  if (typeof out.tabId === "number") {
-    parts.push(`\n대상 탭 ID: ${out.tabId}`);
-  }
-  if (sh.snapshot && typeof sh.snapshot === "object") {
-    const raw = JSON.stringify(sh.snapshot);
-    if (raw && raw !== "null" && raw !== "{}") {
-      parts.push(`\n[실패 시점 스냅샷 요약]\n${raw.slice(0, 3000)}`);
-    }
-  }
-  return parts.join("\n");
-}
+/** The agent reads the page itself. What the page said when the run stopped does not belong among the user's words. */
+export const formatSelfHealPrompt = ({ selfHeal, tabId }: Partial<ReplayOutcome>): string =>
+  selfHeal?.prompt ? selfHeal.prompt + (typeof tabId === "number" ? `\n작업 탭 ID: ${tabId}` : "") : "";
 
 export type SelfHealOffer = { prompt: string; context: SelfHealContext };
 

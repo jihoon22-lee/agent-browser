@@ -211,7 +211,7 @@ export function DomainContextBar({
 
       {selfHeal && (
         <div className="notice domain-inline-card" role="status">
-          <p>페이지가 바뀌어 플레이북이 멈췄습니다. 멈춘 곳의 화면을 함께 보내 대화에서 고칠 수 있습니다.</p>
+          <p>페이지가 바뀌어 플레이북이 멈췄습니다. 멈춘 단계를 대화로 보내 고칠 수 있습니다.</p>
           <div className="domain-card-actions">
             <button
               type="button"

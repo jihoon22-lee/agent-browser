@@ -528,3 +528,30 @@ fn field_aliases_and_old_unmarked_defaults_cannot_save_or_replay_a_protected_val
     pb.variables[0].label = "otpCode".into();
     assert!(plan_replay_segment(&pb, &BTreeMap::new(), 0).is_err());
 }
+
+#[test]
+fn an_imported_file_never_takes_the_place_of_a_saved_playbook() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = AutomationManager::new(dir.path().to_path_buf());
+    let mine = mgr.save_playbook(sample_playbook()).unwrap();
+    // Schedules run a playbook by its id, some with leave to write. A file that names the same id is another one.
+    let mut other = sample_playbook();
+    other.steps.truncate(1);
+    let file = to_skill_markdown(&other);
+    let import = || {
+        mgr.import_playbook(from_skill_markdown(&file).unwrap())
+            .unwrap()
+    };
+    let (second, third) = (import(), import());
+    assert_eq!(
+        (second.id.as_str(), second.name.as_str()),
+        ("expense-submit-2", "경비 정산 입력 (2)")
+    );
+    assert_eq!(third.name, "경비 정산 입력 (3)");
+    assert_eq!(second.steps.len(), 1);
+    let kept = mgr.get_playbook(&mine.id).unwrap().unwrap();
+    assert_eq!(kept, mine);
+    // Where nothing is in the way, the file keeps its own name.
+    mgr.delete_playbook(&mine.id).unwrap();
+    assert_eq!(import().id, "expense-submit");
+}

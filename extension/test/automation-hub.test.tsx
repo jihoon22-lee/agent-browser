@@ -231,7 +231,7 @@ describe("playbooks", () => {
     expect(alert.textContent).toContain("2단계에서 실패했습니다. ‘이번 주’ 항목을 찾지 못했습니다.");
     expect(sent).not.toHaveBeenCalled();
     await click("대화에서 고치기");
-    expect(sent).toHaveBeenCalledWith(expect.stringMatching(/진단 요청.*53.*fixture/s));
+    expect(sent).toHaveBeenCalledWith("진단 요청\n작업 탭 ID: 53");
     expect(session.pendingSelfHeal).toEqual(broken.selfHeal);
     await click("사내 공지 확인 실행");
     await act(async () => finish({ ...ok, status: "paused_handoff", handoff: stop() }));
@@ -314,6 +314,15 @@ describe("playbooks", () => {
       await click("가져오기");
       expect(params("playbook.importSkill")).toEqual({ markdown: "skill" });
       expect(host.querySelector("h2")!.textContent).toBe("사내 공지 확인");
+      expect(text()).toContain("플레이북으로 가져왔습니다.");
+      expect(text()).not.toContain("번호를 붙였습니다");
+      await click("플레이북");
+      serve({ "playbook.list": { playbooks: [notice, { ...notice, id: "notice-2", name: "사내 공지 확인 (2)" }] }, "playbook.importSkill": { renamed: true, playbook: { ...notice, id: "notice-2" } } });
+      await pick("새로 만들기", "SKILL.md 가져오기");
+      await setField("SKILL.md 내용", "skill");
+      await click("가져오기");
+      expect(host.querySelector("h2")!.textContent).toBe("사내 공지 확인 (2)");
+      expect(text()).toContain("이미 있는 플레이북은 그대로 두고, 가져온 것의 이름에 번호를 붙였습니다.");
     } finally { download.mockRestore(); }
   });
 });

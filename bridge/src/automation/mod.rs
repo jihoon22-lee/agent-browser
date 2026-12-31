@@ -148,6 +148,19 @@ impl AutomationManager {
         Ok(clean)
     }
 
+    /// Adds a playbook that came as a file. One that is already here keeps its place: schedules and
+    /// watches run it by its id, some of them with leave to write.
+    pub fn import_playbook(&self, mut pb: Playbook) -> Result<Playbook, RpcError> {
+        let (id, name) = (pb.id.trim().to_string(), pb.name.trim().to_string());
+        let mut copy = 1;
+        while self.get_playbook(&pb.id)?.is_some() {
+            copy += 1;
+            pb.id = format!("{}-{copy}", truncate_utf8(&id, 70));
+            pb.name = format!("{} ({copy})", truncate_utf8(&name, 150));
+        }
+        self.save_playbook(pb)
+    }
+
     /// Writes `new` over `old` and keeps `old` among the last three versions. Returns the kept version's id.
     fn replace_playbook(&self, old: &Playbook, new: &Playbook) -> Result<String, RpcError> {
         let dir = self.playbook_revisions_dir(&new.id);
@@ -749,9 +762,10 @@ pub async fn handle_rpc(
                 .as_str()
                 .ok_or_else(|| invalid("markdown is required"))?;
             let parsed = from_skill_markdown(markdown)?;
-            let saved = mgr.save_playbook(parsed)?;
+            let id = parsed.id.clone();
+            let saved = mgr.import_playbook(parsed)?;
             emit_automation_event(state, json!({ "kind": "playbook.saved", "id": saved.id }));
-            Ok(json!({ "playbook": saved }))
+            Ok(json!({ "renamed": saved.id != id.trim(), "playbook": saved }))
         }
         "playbook.run" => {
             ensure_selected_browser(state, client_id)?;

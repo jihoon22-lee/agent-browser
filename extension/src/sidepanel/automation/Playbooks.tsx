@@ -146,10 +146,10 @@ export function ImportPage({ hub }: { hub: Hub }) {
     <PageHead hub={hub} title="SKILL.md 가져오기" />
     <Form label="가져오기" onCancel={hub.back} save={async () => {
       if (!markdown.trim()) throw Error("파일을 고르거나 내용을 붙여 넣으세요.");
-      const { playbook } = await callAutomationBridge<{ playbook: Playbook }>("playbook.importSkill", { markdown });
+      const { playbook, renamed } = await callAutomationBridge<{ playbook: Playbook; renamed?: boolean }>("playbook.importSkill", { markdown });
       await hub.reload("playbooks");
       hub.open({ name: "playbook", id: playbook.id }, true);
-      hub.say({ text: "플레이북으로 가져왔습니다." });
+      hub.say({ text: "플레이북으로 가져왔습니다.", detail: renamed ? "이미 있는 플레이북은 그대로 두고, 가져온 것의 이름에 번호를 붙였습니다." : undefined });
     }}>
       <Field label="파일"><input type="file" accept=".md,.markdown,text/markdown,text/plain" onChange={event => void event.target.files?.[0]?.text().then(setMarkdown)} /></Field>
       <Field label="SKILL.md 내용" hint="AgentBrowser에서 내보낸 파일은 단계까지 그대로 가져옵니다. 다른 글은 에이전트가 읽고 실행합니다."><textarea rows={10} spellCheck={false} value={markdown} onChange={event => setMarkdown(event.target.value)} /></Field>

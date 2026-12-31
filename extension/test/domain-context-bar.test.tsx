@@ -79,7 +79,7 @@ it("tells what came of a run even when the run has left the page it started on",
   await vi.waitFor(() => expect(notice).toHaveBeenLastCalledWith("2단계에서 실패했습니다. ‘이번 주’ 항목을 찾지 못했습니다."));
   expect(repair).not.toHaveBeenCalled();
   await click("대화에서 고치기");
-  expect(repair).toHaveBeenCalledWith(expect.stringMatching(/진단 요청.*53.*fixture/s));
+  expect(repair).toHaveBeenCalledWith("진단 요청\n작업 탭 ID: 53");
   expect(session.pendingSelfHeal).toEqual(failed.selfHeal);
   expect(button("대화에서 고치기")).toBeUndefined();
 });
