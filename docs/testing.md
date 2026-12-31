@@ -52,7 +52,7 @@ if ($code -ne 0) { throw 'Approval regression failed' }
 
 ## v0.12.2 자동화와 장시간 검사
 
-- `pnpm --filter agent-browser-extension test:automation`은 자동화 패널·녹화·감시·알림·배치·감사 등 12개 모듈을 대상으로 V8 라인 90%, 분기 80%, 함수 90% 기준을 검사한다. 전체 확장 커버리지는 별도다. 확장 빌드 뒤 `node scripts/check-extension-size.mjs`로 초기 패널의 정적 JavaScript 의존성 630,000바이트, 전체 1,340,000바이트와 카드 라이브러리 지연 로딩을 확인한다.
+- `pnpm --filter agent-browser-extension test:automation`은 자동화 패널·녹화·감시·알림·배치·감사 등 12개 모듈을 대상으로 V8 라인 90%, 분기 80%, 함수 90% 기준을 검사한다. 전체 확장 커버리지는 별도다. 확장 빌드 뒤 `node scripts/check-extension-size.mjs`로 초기 패널의 정적 JavaScript 의존성 630,000바이트, 전체 1,340,000바이트, 카드 라이브러리 지연 로딩을 확인하고, 만든 파일이 두 패키지 스크립트의 허용 목록에 모두 있는지 확인한다.
 - `automation-reliability.spec.ts`는 기본 한 번씩 실행한다. 마지막 마우스 입력 중 경고창·확인창이 뜰 때 클릭 횟수, 배치 상태, 재시도 차단 및 감사 결과도 확인한다. Windows에서 같은 테스트를 길게 실행하려면 준비된 Windows 테스트 폴더에서 Windows Node로 실행한다. 테스트용 새 Chrome 프로필·격리된 Bridge 데이터·합성 페이지만 사용한다. 시각이 같은 예약은 한 그룹당 네 개다.
 - 장시간 시험은 배치와 연속 호출을 구분한다. 배치 검사는 100·1,000·5,000행에서 각 20건의 목록 조회와 한 행 처리를 측정하고 5천 행은 끝까지 실행한다. Bridge 재시작 후 모든 행의 상태·시도 횟수·입력값을 비교한다. 읽기 시험은 호출 열 번 중 아홉 번은 탭 목록, 한 번은 화면 읽기다. 새 DOM 생성 직후 시험에서 실패했다면 그 결과도 남기고, 별도로 프레임이 안정된 뒤의 지연을 측정한다.
 
