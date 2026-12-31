@@ -5,10 +5,13 @@ import { focusTab } from "../focus-tab";
 import type { Hub, RunReport } from "./hub";
 import { stopText, when } from "./text";
 
-/** The runs that wait for the user, newest first: all of them above the lists, only its own on a playbook's page. */
-export function Attention({ hub, playbookId }: { hub: Hub; playbookId?: string }) {
+/** What the cards need of the automation tab; a table job's own page has it too. */
+export type Waiting = Pick<Hub, "lists" | "busy" | "act" | "say" | "tell" | "reload" | "showTab">;
+
+/** The runs that wait for the user, newest first: all of them above the lists, only its own on a playbook's or a table's page. */
+export function Attention({ hub, playbookId, batchId }: { hub: Waiting; playbookId?: string; batchId?: string }) {
   const [all, setAll] = useState(false);
-  const waiting = (hub.lists.handoffs ?? []).filter(pause => !pause.resolved && (!playbookId || pause.playbookId === playbookId)).sort((a, b) => b.createdAt - a.createdAt);
+  const waiting = (hub.lists.handoffs ?? []).filter(pause => !pause.resolved && (!playbookId || pause.playbookId === playbookId) && (!batchId || pause.batchId === batchId)).sort((a, b) => b.createdAt - a.createdAt);
   if (!waiting.length) return null;
   const shown = all ? waiting : waiting.slice(0, 2);
   return <section aria-label="확인할 일">
@@ -17,7 +20,7 @@ export function Attention({ hub, playbookId }: { hub: Hub; playbookId?: string }
   </section>;
 }
 
-function Card({ hub, pause }: { hub: Hub; pause: HandoffPause }) {
+function Card({ hub, pause }: { hub: Waiting; pause: HandoffPause }) {
   const { name, why, go, detail } = stopText(pause), going = hub.busy.has(pause.id), cut = pause.resuming && !going, { id, tabId, playbookId, batchId } = pause;
   const goOn = () => hub.act(async () => {
     if (tabId !== undefined) {

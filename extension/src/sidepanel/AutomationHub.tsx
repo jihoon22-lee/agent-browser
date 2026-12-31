@@ -68,7 +68,7 @@ export function AutomationHub({ connected, visible, unread, onSendPromptToChat, 
     const offer = selfHealOffer(out), { auditId, sessionId, summary = "실행했습니다." } = out;
     setMessage({ ...explain(summary), bad: outcome(out.status).tone === "bad", actions: [
       ...(offer ? [{ label: "대화에서 고치기", primary: true, run: () => { rememberSelfHeal(offer); setMessage(undefined); onSendPromptToChat(offer.prompt); } }] : []),
-      ...(auditId ? [{ label: "화면 보기", run: () => openAutomationCanvas("audit", auditId) }] : []),
+      ...(auditId ? [{ label: "기록 보기", run: () => openAutomationCanvas("audit", auditId) }] : []),
       ...(sessionId && onOpenSession ? [{ label: "대화 열기", run: () => onOpenSession(sessionId) }] : []),
     ] });
   };

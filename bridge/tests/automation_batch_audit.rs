@@ -497,6 +497,43 @@ fn a_table_opens_from_network_folders_and_through_links() {
     }
 }
 
+/// Excel in Korean Windows saves "CSV" in the Windows code page and "유니코드 텍스트" in UTF-16.
+#[test]
+fn a_table_opens_in_the_encoding_excel_saved_it_in() {
+    use agent_browser_bridge::automation::batch::read_tabular_file;
+
+    let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let read = |name: &str, bytes: &[u8]| {
+        let path = work.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        read_tabular_file(&path, None, home.path())
+    };
+    let team = |name: &str, bytes: &[u8]| read(name, bytes).unwrap().rows[0]["부서"].clone();
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+
+    assert_eq!(
+        team("plain.csv", "부서,금액\n기획팀,45000\n".as_bytes()),
+        "기획팀"
+    );
+    assert_eq!(
+        team("bom.csv", "\u{feff}부서,금액\n기획팀,45000\n".as_bytes()),
+        "기획팀"
+    );
+    assert_eq!(
+        team(
+            "windows.csv",
+            b"\xba\xce\xbc\xad,\xb1\xdd\xbe\xd7\r\n\x94\xee\xb1\xe2\xc8\xb9\xc6\xc0,45000\r\n"
+        ),
+        "뷁기획팀"
+    );
+    assert_eq!(
+        team("unicode.tsv", &utf16("\u{feff}부서\t금액\n기획팀\t45000\n")),
+        "기획팀"
+    );
+    assert!(read("broken.csv", b"a,b\n\xff\xff\xff,1\n").is_err());
+}
+
 #[test]
 fn duplicate_names_remain_unique_and_limits_never_discard_input() {
     use agent_browser_bridge::automation::batch::{

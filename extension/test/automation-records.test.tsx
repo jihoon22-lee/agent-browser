@@ -71,7 +71,7 @@ it("lists table jobs with what is left of them, and starts a new one in a full t
   const job = { id: "job", name: "거래처", status: "paused", playbookId: "notice", currentRow: 3, updatedAt: 1, total: 5000, succeeded: 18, failed: 2, paused: 0, needsReview: 1, revision: 4 };
   serve({ "batch.list": { batches: [job] } });
   await show("표로 실행");
-  expect(rows()[0]!.textContent).toContain("멈춤 · 5000행 중 20행 처리 · 실패 2행 · 확인 필요 1행");
+  expect(rows()[0]!.textContent).toContain("멈춤 · 5,000행 중 20행 처리 · 실패 2행 · 확인 필요 1행");
   await click("새로 만들기");
   expect(opened).toHaveBeenLastCalledWith({ url: "chrome-extension://fixture/src/canvas/index.html?mode=batch" });
   await act(async () => rows()[0]!.querySelector<HTMLButtonElement>(".hub-text")!.click());

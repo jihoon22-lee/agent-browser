@@ -10,9 +10,10 @@ const rawMode = params.get("mode");
 const mode = rawMode === "audit" || rawMode === "batch" ? rawMode : "surface";
 const auditId = params.get("auditId") ?? "";
 const batchId = params.get("batchId") ?? "";
+const playbookId = params.get("playbookId") ?? "";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <CanvasApp canvasId={canvasId} mode={mode} auditId={auditId} batchId={batchId} />
+    <CanvasApp canvasId={canvasId} mode={mode} auditId={auditId} batchId={batchId} playbookId={playbookId} />
   </StrictMode>,
 );

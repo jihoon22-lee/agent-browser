@@ -18,11 +18,13 @@ export function CanvasApp({
   mode = "surface",
   auditId = "",
   batchId = "",
+  playbookId = "",
 }: {
   canvasId: string;
   mode?: CanvasMode;
   auditId?: string;
   batchId?: string;
+  playbookId?: string;
 }) {
   useTheme();
   const [entry, setEntry] = useState<CanvasSurfacePayload | null>(null);
@@ -70,9 +72,9 @@ export function CanvasApp({
       actionKind,
       ...extra,
     }).then(() => {
-      setStatus(actionKind === "draft" ? "사이드 패널 입력란에 채웠습니다." : "사이드 패널 세션으로 전달했습니다.");
+      setStatus(actionKind === "draft" ? "대화 입력창에 넣었습니다." : "대화로 보냈습니다.");
     }).catch(() => {
-      setStatus("사이드 패널이 열려 있는지 확인하세요.");
+      setStatus("보내지 못했습니다. 사이드 패널을 연 뒤 다시 하세요.");
     });
   };
 
@@ -81,19 +83,15 @@ export function CanvasApp({
     return "sent";
   };
 
-  const headerTitle = mode === "audit"
-    ? "시각 감사 리플레이"
-    : mode === "batch"
-      ? "로컬 파일 · 웹 배치 러너"
-      : entry?.title || "AgentBrowser 캔버스";
+  const title = mode === "audit" ? "실행 기록" : mode === "batch" ? "표로 실행" : entry?.title || "크게 보기";
+  useEffect(() => { document.title = `${title} · AgentBrowser`; }, [title]);
 
   return (
     <main className="canvas-page">
       <header className="canvas-header">
         <div className="canvas-brand">
           <SparkleIcon size={16} />
-          <h1>{headerTitle}</h1>
-          {mode === "surface" && entry?.surfaceId && <span className="a2ui-badge tone-ai">{entry.surfaceId}</span>}
+          <h1>{title}</h1>
         </div>
         {status && <span className="canvas-status" role="status">{status}</span>}
       </header>
@@ -101,13 +99,13 @@ export function CanvasApp({
         {mode === "audit" ? (
           <AuditReplayView auditId={auditId} />
         ) : mode === "batch" ? (
-          <BatchRunnerView batchId={batchId} />
+          <BatchRunnerView batchId={batchId} playbookId={playbookId} />
         ) : !loaded ? (
-          <p className="muted">캔버스를 불러오는 중…</p>
+          <p className="muted">불러오는 중…</p>
         ) : !entry ? (
           <section className="canvas-empty">
-            <h2>표시할 서피스가 없습니다</h2>
-            <p className="muted">세션이 종료되었거나 브라우저가 재시작되어 임시 캔버스 데이터가 정리되었습니다. 사이드 패널에서 카드의 [크게 보기]를 다시 눌러 주세요.</p>
+            <h2>보여 줄 내용이 없습니다</h2>
+            <p className="muted">크게 본 화면은 브라우저를 다시 시작하면 지워집니다. 대화에서 카드의 [크게 보기]를 다시 누르세요.</p>
           </section>
         ) : (
           <DeferredA2uiCard

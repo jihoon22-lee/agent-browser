@@ -1,6 +1,6 @@
 // What the automation screens say. The Bridge keeps states, triggers and steps as codes and reports some
 // failures in English for agents; everything a person reads about them is put into words here.
-import type { BatchSummary, HandoffPause, Playbook, PlaybookStep, PlaybookVariable, ScheduleTrigger } from "../automation-types";
+import type { AuditStep, BatchSummary, HandoffPause, Playbook, PlaybookStep, PlaybookVariable, ScheduleTrigger } from "../automation-types";
 import { friendlyError, pageError } from "../error-text";
 
 const HANGUL = /[가-힣]/;
@@ -9,6 +9,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
 export type Tone = "ok" | "bad" | "";
 const OUTCOMES: Readonly<Record<string, readonly [string, Tone]>> = {
   "": ["아직 실행 안 함", ""],
+  pending: ["대기", ""],
   ok: ["성공", "ok"],
   running: ["실행 중", ""],
   dispatched: ["지시 전달", "ok"],
@@ -59,6 +60,7 @@ export function stopText(pause: HandoffPause): { name: string; why: string; go: 
   };
 }
 
+export const count = (n: number) => n.toLocaleString("ko-KR");
 const BATCHES: Readonly<Record<string, readonly [string, Tone]>> = {
   idle: ["시작 전", ""], running: ["실행 중", ""], paused: ["멈춤", ""], completed: ["마침", "ok"], cancelled: ["그만둠", ""],
 };
@@ -66,9 +68,9 @@ const BATCHES: Readonly<Record<string, readonly [string, Tone]>> = {
 export function batchFacts(batch: BatchSummary): { state: string; tone: Tone; facts: string[] } {
   const [state, tone] = BATCHES[batch.status] ?? ["상태를 알 수 없음", ""], waiting = (batch.paused || 0) + (batch.needsReview || 0);
   return { state, tone: batch.failed || waiting ? "bad" : tone, facts: [
-    `${batch.total}행 중 ${batch.succeeded + batch.failed}행 처리`,
-    ...(batch.failed ? [`실패 ${batch.failed}행`] : []),
-    ...(waiting ? [`확인 필요 ${waiting}행`] : []),
+    `${count(batch.total)}행 중 ${count(batch.succeeded + batch.failed)}행 처리`,
+    ...(batch.failed ? [`실패 ${count(batch.failed)}행`] : []),
+    ...(waiting ? [`확인 필요 ${count(waiting)}행`] : []),
   ] };
 }
 
@@ -183,6 +185,15 @@ export function stepText(step: PlaybookStep, variables: PlaybookVariable[] = [])
     case "snapshot": return "화면 확인하기";
     default: return `${step.find ? `${target} ` : ""}다루기`;
   }
+}
+
+/** One step of a record. The Bridge keeps the step as it ran, with passwords blacked out; `target` is all some steps have. */
+export function recordText({ tool, target, paramsRedacted, url }: AuditStep): string {
+  if (tool === "tabs.new") return `${shortUrl(target || url || "")} 열기`;
+  if (tool === "hitl.check") return /^'.+' — (.+)$/s.exec(target)?.[1] ?? target;
+  if (tool === "login") return target;
+  const ran = JSON.parse(JSON.stringify(paramsRedacted ?? {}).replaceAll("[REDACTED]", "●●●●")) as Partial<PlaybookStep>;
+  return stepText({ id: "", highRisk: false, find: target, url: target, text: tool === "fill" ? target : undefined, ...ran, tool });
 }
 
 /** Asks the agent to change a playbook. The user adds what should change before sending it. */

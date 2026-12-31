@@ -6,9 +6,28 @@ import { setTheme } from "./panel-controls";
 
 // The automation tab the way a user goes through it, with a real Bridge behind it.
 let world: World, panel: Page, base = "";
-const site = { signedIn: true, documents: ["첫 문서"] };
+const site = { signedIn: true, documents: ["첫 문서"], customers: [] as string[], loginAfter: Infinity, slow: 0 };
 const server = createServer((req, res) => {
   const path = req.url ?? "/";
+  if (path.startsWith("/customers")) {
+    const added = new URL(path, "http://localhost").searchParams.get("name");
+    if (added) site.customers.push(added);
+    if (site.customers.length >= site.loginAfter) { res.writeHead(302, { location: "/login" }); res.end(); return; }
+    setTimeout(() => {
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(`<title>거래처</title><h1>거래처</h1><form action="/customers"><label>이름<input name=name></label><button>저장</button></form><p>모두 ${site.customers.length}곳</p>`);
+    }, site.slow);
+    return;
+  }
+  if (path.startsWith("/photo")) {
+    // As a PNG this window is far larger than what a record keeps of one picture.
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end(`<title>사진</title><body style="margin:0"><canvas id=c width=1600 height=1000></canvas><script>
+      const at = c.getContext("2d"), image = at.createImageData(1600, 1000);
+      for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : 118 + Math.random() * 20;
+      at.putImageData(image, 0, 0);</script>`);
+    return;
+  }
   if (path.startsWith("/inbox") && !site.signedIn) { res.writeHead(302, { location: "/login" }); res.end(); return; }
   res.setHeader("content-type", "text/html; charset=utf-8");
   if (path.startsWith("/login")) { res.end("<title>로그인</title><form><label>아이디<input name=userid></label><label>비밀번호<input type=password></label><button>로그인</button></form>"); return; }
@@ -26,7 +45,7 @@ test.beforeAll(async () => {
   await tab(/^자동화/);
 });
 test.afterAll(async () => { await world?.stop(); server.close(); });
-test.beforeEach(() => { site.signedIn = true; site.documents = ["첫 문서"]; });
+test.beforeEach(() => { Object.assign(site, { signedIn: true, documents: ["첫 문서"], customers: [], loginAfter: Infinity, slow: 0 }); });
 // Every view has to fit the narrowest panel.
 test.afterEach(async () => { expect(await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1); });
 
@@ -168,4 +187,93 @@ test("H06 every list fits both themes at the narrowest width, and the arrow keys
       expect(await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     }
   }
+});
+
+const pageAt = (query: string) => `chrome-extension://${world.extensionId}/src/canvas/index.html?${query}`;
+const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+const customers = () => save("customer", "거래처 등록", [{ ...visit, url: `${base}/customers` }, { id: "s2", tool: "fill", find: "이름", text: "{{이름}}" }, { id: "s3", tool: "click", find: "저장" }],
+  { startUrl: `${base}/customers`, variables: [{ name: "이름", label: "이름", defaultValue: "", required: true, sensitive: false }] });
+
+test("H07 a table saved by Excel runs row by row, waits for a login, goes on, and leaves a record", async () => {
+  await customers();
+  const page = await world.context.newPage();
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.goto(pageAt("mode=batch&playbookId=customer"));
+  await expect(page.getByLabel("실행할 플레이북")).toHaveValue("customer");
+  // "이름,담당\n뷁상사,김\n두리,이\n세모,박" as Korean Excel writes it: not UTF-8, and one syllable outside the older set.
+  await page.getByLabel("표 파일").setInputFiles({ name: "12월 거래처.csv", mimeType: "text/csv", buffer: Buffer.from("c0ccb8a72cb4e3b4e70d0a94eebbf3bbe72cb1e80d0ab5ceb8ae2cc0cc0d0abcbcb8f02cb9da0d0a", "hex") });
+  await expect(page.getByText("3행 · 2열")).toBeVisible();
+  await expect(page.getByRole("cell", { name: "뷁상사" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "이름", exact: true })).toHaveValue("이름");
+  await page.getByLabel("확인 없이 제출·저장까지 실행").check();
+  await page.getByRole("button", { name: "3행으로 작업 만들기" }).click();
+  await expect(page.getByRole("heading", { name: "12월 거래처" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "12월 거래처" })).toBeVisible();
+  site.loginAfter = 1;
+  await page.getByRole("button", { name: "시작", exact: true }).click();
+  const card = page.getByRole("region", { name: "확인할 일" });
+  await expect(card).toContainText("로그인 화면에서 멈췄습니다", { timeout: 40_000 });
+  await expect(page.getByRole("button", { name: "이어서 실행" })).toHaveCount(0);
+  site.loginAfter = Infinity;
+  await world.context.pages().find(page => page.url().endsWith("/login"))!.goto(`${base}/customers`);
+  await page.bringToFront();
+  await page.getByRole("button", { name: "로그인했어요, 계속" }).click();
+  await expect(page.getByText("모든 행을 마쳤습니다.")).toBeVisible({ timeout: 60_000 });
+  expect(site.customers).toHaveLength(3);
+  expect(site.customers[0]).toBe("뷁상사");
+  await expect(page.getByRole("cell", { name: /^성공/ })).toHaveCount(3);
+  for (const width of [400, 1024]) { await page.setViewportSize({ width, height: 800 }); expect(await fits(page)).toBeLessThanOrEqual(1); }
+  const opened = world.context.waitForEvent("page");
+  await page.getByRole("button", { name: "기록 보기" }).first().click();
+  const record = await opened;
+  await expect(record.getByRole("heading", { name: "실행 기록" })).toBeVisible();
+  await expect(record.getByRole("heading", { name: "거래처 등록" })).toBeVisible();
+  await expect(record.getByRole("listitem").filter({ hasText: "‘이름’에 ‘뷁상사’ 입력하기" })).toBeVisible();
+  for (const width of [400, 1024]) { await record.setViewportSize({ width, height: 800 }); expect(await fits(record)).toBeLessThanOrEqual(1); }
+  await record.close(); await page.close();
+  for (const left of world.context.pages().filter(page => page.url().startsWith(base))) await left.close();
+});
+
+test("H08 closing the page of a table job pauses it, and it goes on later", async () => {
+  await customers();
+  const { batch } = await world.admin("batch.create", { summary: true, name: "느린 표", playbookId: "customer", data: { columns: ["이름"], rows: ["가", "나", "다", "라"].map(이름 => ({ 이름 })) }, columnMap: { 이름: "이름" }, allowUnattendedWrite: true });
+  site.slow = 1500;
+  const page = await world.context.newPage();
+  await page.goto(pageAt(`mode=batch&batchId=${batch.id}`));
+  await page.getByRole("button", { name: "시작", exact: true }).click();
+  await expect(page.getByRole("cell", { name: /^성공/ })).toHaveCount(1, { timeout: 40_000 });
+  await page.close();
+  const now = async () => (await world.admin("batch.list", { summary: true })).batches.find((one: any) => one.id === batch.id);
+  await expect.poll(async () => (await now()).status).toBe("paused");
+  await panel.bringToFront();
+  await tab("표로 실행");
+  await expect(row("느린 표")).toContainText("멈춤 · 4행 중");
+  // The row that was under way ends by itself; no other one starts.
+  await expect.poll(async () => (await now()).succeeded, { timeout: 40_000 }).toBe(2);
+  site.slow = 0;
+  const opened = world.context.waitForEvent("page");
+  await panel.getByRole("button", { name: /^느린 표\s*멈춤/ }).click();
+  const again = await opened;
+  await again.getByRole("button", { name: "이어서 실행" }).click();
+  await expect(again.getByText("모든 행을 마쳤습니다.")).toBeVisible({ timeout: 60_000 });
+  expect(site.customers).toEqual(["가", "나", "다", "라"]);
+  await again.close();
+  for (const left of world.context.pages().filter(page => page.url().startsWith(base))) await left.close();
+});
+
+test("H09 a run that fails in a tab the user can see keeps the screen it stopped at", async () => {
+  await save("photo", "사진 고르기", [{ ...visit, url: `${base}/photo` }, { id: "s2", tool: "click", find: "내려받기" }]);
+  const page = await world.open("/basic.html");
+  await page.bringToFront();
+  const run = await world.admin("playbook.run", { playbookId: "photo", tabId: await world.tabId(page), unattended: false });
+  expect(run.status).toBe("needs_self_heal");
+  const picture = (await world.admin("audit.get", { id: run.auditId })).run.steps.at(-1).thumbnailDataUrl;
+  expect(picture).toMatch(/^data:image\/webp;base64,/);
+  const record = await world.context.newPage();
+  await record.goto(pageAt(`mode=audit&auditId=${run.auditId}`));
+  const image = record.getByRole("img", { name: "멈췄을 때의 화면" });
+  await expect(image).toBeVisible();
+  expect(await image.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(600);
+  await record.close(); await page.close();
 });

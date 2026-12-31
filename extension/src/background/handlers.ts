@@ -18,6 +18,7 @@ import type { ConfirmClicks } from '../protocol/confirm-clicks';
 import { pageConditions, CONDITION_KEYS, FIELD_KEYS, pauseMs } from '../protocol/conditions';
 import { readSnapshot, type LastSnapshotCache } from './snapshot-handler';
 import { urlWait as runUrlWait, waitForConditions as runWaitForConditions } from './wait-handler';
+import { forRecord } from './record-picture';
 const WRITE = new Set(['browser.pointer', 'browser.dialog', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.navigate', 'browser.tabs.create', 'browser.tabs.close', 'browser.downloads.savePdf', 'browser.webmcp.call']);
 const CONTENT = new Set(['browser.replayCheck', 'browser.click', 'browser.upload', 'browser.fill', 'browser.select', 'browser.press', 'browser.scroll', 'browser.wait', 'browser.extract', 'browser.webmcp.list', 'browser.webmcp.call']);
 /** How long a page's own WebMCP tool may run before its outcome is reported as unknown. */
@@ -785,7 +786,9 @@ export function createHandlers(api: ChromeApi, store: SessionStore, trusted?: Tr
             }
             if (req.method === 'browser.snapshot' && typeof req.params.settleMs === 'number')
                 await settled(Number(req.params.tabId), req.params.settleMs, run);
-            const result = await interruptible(dispatch(run), controller.signal);
+            let result = await interruptible(dispatch(run), controller.signal);
+            if (req.method === 'browser.screenshot' && req.params.record === true)
+                result = await interruptible(forRecord(result as { mimeType: string; base64: string }), controller.signal);
             if (claimed)
                 await store.saveResult(req.id, { ok: true, result });
             return result;

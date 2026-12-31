@@ -124,14 +124,26 @@ pub(super) fn view(job: &BatchJob, params: &Value) -> Value {
         return summary(job);
     }
     if let Some(n) = params["limit"].as_u64() {
-        let from = params["offset"]
-            .as_u64()
-            .unwrap_or(0)
-            .min(job.rows.len() as u64) as usize;
-        let to = (from + n.clamp(1, 100) as usize).min(job.rows.len());
+        // `only: "trouble"` leaves the rows the user has to look at; `offset` counts within them.
+        let trouble = params["only"] == "trouble";
+        let rows: Vec<_> = job
+            .rows
+            .iter()
+            .filter(|row| {
+                !trouble
+                    || matches!(
+                        row.status,
+                        BatchRowStatus::Failed
+                            | BatchRowStatus::PausedHandoff
+                            | BatchRowStatus::NeedsReview
+                    )
+            })
+            .skip(params["offset"].as_u64().unwrap_or(0) as usize)
+            .take(n.clamp(1, 100) as usize)
+            .collect();
         let mut s = summary(job);
         s["columns"] = json!(job.columns);
-        s["rows"] = json!(&job.rows[from..to]);
+        s["rows"] = json!(rows);
         return s;
     }
     json!(job)
@@ -441,6 +453,43 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_page_of_rows_can_be_limited_to_those_that_went_wrong() {
+        use BatchRowStatus::*;
+        let states = [
+            Succeeded,
+            Failed,
+            Pending,
+            NeedsReview,
+            Skipped,
+            PausedHandoff,
+        ];
+        let rows = (0..60).map(|index| BatchRow {
+            index,
+            status: states[index % 6],
+            ..Default::default()
+        });
+        let job = BatchJob {
+            rows: rows.collect(),
+            ..Default::default()
+        };
+        let page = |params: Value| {
+            let rows = view(&job, &params)["rows"].clone();
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["index"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(page(json!({"limit": 3, "offset": 58})), [58, 59]);
+        assert_eq!(page(json!({"limit": 4, "only": "trouble"})), [1, 3, 5, 7]);
+        assert_eq!(
+            page(json!({"limit": 100, "offset": 28, "only": "trouble"})),
+            [57, 59]
+        );
+        assert!(page(json!({"limit": 100, "offset": 30, "only": "trouble"})).is_empty());
     }
 
     #[test]

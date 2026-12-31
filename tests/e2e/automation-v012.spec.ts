@@ -120,7 +120,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   const auditPage = await world.context.newPage();
   await auditPage.setViewportSize({ width: 1024, height: 800 });
   await auditPage.goto(`chrome-extension://${world.extensionId}/src/canvas/index.html?mode=audit&auditId=${encodeURIComponent(replay.auditId)}`);
-  await expect(auditPage.getByRole("heading", { name: "시각 감사 리플레이" })).toBeVisible();
+  await expect(auditPage.getByRole("heading", { name: "실행 기록" })).toBeVisible();
   await expect(auditPage.getByText("합성 검색 플레이북", { exact: true })).toBeVisible();
   await auditPage.close();
 
@@ -150,7 +150,7 @@ test("A120 4-tab AutomationHub, playbook hybrid replay, site-note approval, and 
   const batchPage = await world.context.newPage();
   await batchPage.setViewportSize({ width: 1024, height: 800 });
   await batchPage.goto(`chrome-extension://${world.extensionId}/src/canvas/index.html?mode=batch&batchId=${encodeURIComponent(created.batch.id)}`);
-  await expect(batchPage.getByRole("heading", { name: "로컬 파일 · 웹 배치 러너" })).toBeVisible();
+  await expect(batchPage.getByRole("heading", { name: "표로 실행" })).toBeVisible();
   await expect(batchPage.getByText("합성 CSV 배치", { exact: true })).toBeVisible();
   await expect(batchPage.getByText("Alpha")).toBeVisible();
   await batchPage.close();

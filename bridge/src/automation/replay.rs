@@ -579,9 +579,9 @@ async fn capture_audit_thumbnail(state: &ServerState, tab_id: Option<i64>) -> Op
         .registry
         .send_command(
             "browser.screenshot",
-            json!({ "tabId": tid }),
+            json!({ "tabId": tid, "record": true }),
             CommandClass::Read,
-            Duration::from_secs(2),
+            Duration::from_secs(4),
         )
         .await
         .ok()?;

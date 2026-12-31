@@ -711,6 +711,18 @@ pub fn parse_xlsx_bytes(bytes: &[u8], sheet: Option<&str>) -> Result<TabularData
     })
 }
 
+/// Excel in Korean Windows saves CSV in the Windows code page and "Unicode text" in UTF-16.
+fn decode_text(bytes: &[u8]) -> Result<String, RpcError> {
+    let (text, _, broken) = encoding_rs::UTF_8.decode(bytes);
+    if !broken {
+        return Ok(text.into_owned());
+    }
+    encoding_rs::EUC_KR
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .map(|text| text.into_owned())
+        .ok_or_else(|| invalid("The file must be valid UTF-8, UTF-16 or Windows Korean text"))
+}
+
 /// Reads a table the user named. It opens wherever Windows opens it for them, network folders and linked
 /// folders included; only the Bridge's own data and credential folders stay closed.
 pub fn read_tabular_file(
@@ -735,21 +747,9 @@ pub fn read_tabular_file(
             .unwrap_or("")
             .to_ascii_lowercase();
         match ext.as_str() {
-            "csv" => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("CSV file must be valid UTF-8"))?;
-                parse_csv(&text)
-            }
-            "tsv" => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("TSV file must be valid UTF-8"))?;
-                parse_delimited(&text, '\t')
-            }
-            "json" => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("JSON file must be valid UTF-8"))?;
-                parse_json_tabular(&text)
-            }
+            "csv" => parse_csv(&decode_text(&bytes)?),
+            "tsv" => parse_delimited(&decode_text(&bytes)?, '\t'),
+            "json" => parse_json_tabular(&decode_text(&bytes)?),
             "xlsx" | "xls" | "xlsb" | "ods" => parse_xlsx_bytes(&bytes, sheet.as_deref()),
             _ => Err(invalid(format!(
                 "Unsupported batch file format '.{ext}'; use .csv, .tsv, .json, or .xlsx"

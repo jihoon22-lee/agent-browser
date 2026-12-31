@@ -139,7 +139,7 @@ describe("a run that waits for the user", () => {
     expect(focused).toHaveBeenCalledWith(9, { focused: true });
     expect(host.querySelector(".hub-ask")).toBeNull();
     expect(host.querySelector('[role="status"]')!.textContent).toContain("3단계를 마쳤습니다");
-    await click("화면 보기");
+    await click("기록 보기");
     expect(opened).toHaveBeenLastCalledWith({ url: "chrome-extension://fixture/src/canvas/index.html?mode=audit&auditId=a1" });
   });
 

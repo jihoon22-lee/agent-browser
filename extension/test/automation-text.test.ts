@@ -150,7 +150,7 @@ describe("what the Bridge says in English", () => {
     ["batch.rs", "Configure a harness profile working directory before using local file handoff", "작업 폴더"],
     ["batch.rs", "Credential directories are not accessible", "폴더"],
     ["batch.rs", "Selected path is not a regular file", "파일"],
-    ["batch.rs", "CSV file must be valid UTF-8", "UTF-8"],
+    ["batch.rs", "The file must be valid UTF-8, UTF-16 or Windows Korean text", "UTF-8"],
     ["batch.rs", "CSV exceeds 5,000 rows limit", "5,000행"],
     ["batch.rs", "Spreadsheet exceeds 10 MiB limit", "10MB"],
     ["batch.rs", "Unclosed quoted field in delimited input", "따옴표"],

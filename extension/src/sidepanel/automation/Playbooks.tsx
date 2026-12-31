@@ -113,7 +113,7 @@ export function PlaybookPage({ hub, playbook }: { hub: Hub; playbook: Playbook }
 function RunRow({ run }: { run: AuditSummary }) {
   const { text, tone } = outcome(run.status), Icon = tone === "ok" ? CheckIcon : AlertIcon;
   return <LinkRow icon={<Icon size={16} className={tone && `hub-${tone}`} />} title={<>{when(run.finishedAt)}<span className="sr-only"> {text}</span><span className="muted"> · <Facts of={[sourceText(run.source), `${run.stepCount}단계`, took(run.finishedAt - run.startedAt)]} /></span></>}
-    detail={tone !== "ok" && runText(run.summary)} end="화면 보기" onOpen={() => openAutomationCanvas("audit", run.id)} />;
+    detail={tone !== "ok" && runText(run.summary)} end="기록 보기" onOpen={() => openAutomationCanvas("audit", run.id)} />;
 }
 
 /** What a step does, and what it needs besides. */

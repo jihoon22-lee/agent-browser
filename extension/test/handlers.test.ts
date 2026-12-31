@@ -247,6 +247,27 @@ it('returns only PNG payload for a stable active tab', async () => {
     const w = world(), h = createHandlers(w.api, memorySessionStore());
     expect(await h(request('browser.screenshot'))).toEqual({ mimeType: 'image/png', base64: 'AQID' });
 });
+it('makes a picture for a run record small enough to be kept, and leaves the others alone', async () => {
+    const sizes: string[] = [], close = vi.fn();
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 2560, height: 1440, close }));
+    vi.stubGlobal('OffscreenCanvas', class {
+        constructor(public width: number, public height: number) {}
+        getContext() { return { drawImage: () => {} }; }
+        async convertToBlob({ type }: { type: string }) { sizes.push(`${this.width}x${this.height}`); return new Blob([new Uint8Array(this.width * 150)], { type }); }
+    });
+    try {
+        const w = world(), h = createHandlers(w.api, memorySessionStore());
+        const kept = await h(request('browser.screenshot', { record: true })) as { mimeType: string; base64: string };
+        // 1280 wide was still too large.
+        expect(sizes).toEqual(['1280x720', '960x540']);
+        expect(kept.mimeType).toBe('image/webp');
+        expect(atob(kept.base64)).toHaveLength(960 * 150);
+        expect(close).toHaveBeenCalledOnce();
+        expect(await h(request('browser.screenshot', {}, 'plain'))).toEqual({ mimeType: 'image/png', base64: 'AQID' });
+        vi.stubGlobal('createImageBitmap', async () => { throw new Error('not an image'); });
+        expect(await h(request('browser.screenshot', { record: true }, 'odd'))).toEqual({ mimeType: 'image/png', base64: 'AQID' });
+    } finally { vi.unstubAllGlobals(); }
+});
 it('navigation waits for completion and records the resulting page', async () => {
     const w = world();
     w.api.tabsUpdate = async (id, p) => { Object.assign(w.tabs.get(id)!, p, { status: 'loading' }); return { ...w.tabs.get(id)! }; };
