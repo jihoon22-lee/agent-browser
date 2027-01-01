@@ -28,10 +28,12 @@ namespace AgentBrowser.Installer {
    foreach(string line in NativeIO.Run("netsh.exe",new[]{"interface","ipv4","show","excludedportrange","protocol=tcp"},null,null,15000).Output.Split('\n')){
     int port;if(!Int32.TryParse(line.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(),out port))continue;
     using(var probe=new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,System.Net.Sockets.SocketType.Stream,System.Net.Sockets.ProtocolType.Tcp))
-     try{probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,port));}catch(System.Net.Sockets.SocketException error){if(error.SocketErrorCode==System.Net.Sockets.SocketError.AccessDenied)return port;}
+     try{probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,port));}catch(System.Net.Sockets.SocketException error){if(error.SocketErrorCode==System.Net.Sockets.SocketError.AccessDenied&&!Answers(port))return port;}
    }
    return 0;
   }
+  /// Windows also refuses a port that its own web service holds (80, 5985): something answers there.
+  static bool Answers(int port){using(var client=new System.Net.Sockets.TcpClient())return client.BeginConnect(System.Net.IPAddress.Loopback,port,null,null).AsyncWaitHandle.WaitOne(300)&&client.Connected;}
   static void Uninstall(string root){if(InstallerEngine.State(root)!=null)InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=root}),CancellationToken.None,s=>{});}
   [STAThread] public static int Main(string[] args){
    // An exception on the UI thread must fail its case, not wait in a dialog nobody will click.

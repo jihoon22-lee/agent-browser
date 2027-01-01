@@ -166,9 +166,12 @@ async fn graceful_exit_removes_only_its_own_pid_file() {
 /// A port that nothing uses and the system still refuses to open. On Windows that is a range reserved for
 /// Hyper-V, WSL or containers; elsewhere a privileged port. `None` where the machine has no such port.
 fn refused_port() -> Option<u16> {
+    // Windows also refuses a port that its own web service holds (80, 5985): something answers there.
     let refused = |port: &u16| {
-        std::net::TcpListener::bind(("127.0.0.1", *port))
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], *port));
+        std::net::TcpListener::bind(address)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+            && std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_err()
     };
     #[cfg(windows)]
     let candidates: Vec<u16> = {
