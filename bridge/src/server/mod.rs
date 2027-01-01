@@ -41,7 +41,7 @@ pub enum ServeError {
     #[error("port 127.0.0.1:{port} is used by another program: {source}")]
     PortInUse { port: u16, source: std::io::Error },
     /// Nothing listens there, yet the port cannot be opened. Windows reserves whole port ranges for
-    /// Hyper-V, WSL and containers (error 10013) and picks new ones at every boot.
+    /// Hyper-V, WSL and containers (error 10013) and may pick new ones at every boot.
     #[error(
         "the system refused to open port 127.0.0.1:{port} ({source}); it may be reserved. Choose another Bridge port with setup.ps1 -Port or under advanced settings in AgentBrowser-Setup.exe"
     )]

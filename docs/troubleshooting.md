@@ -120,7 +120,7 @@ Windows 자체가 파일 쓰기를 거부하면 해당 작업의 오류가 표�
 
 ### Windows가 Bridge 포트를 막음
 
-쓰는 프로그램이 없는데도 Bridge가 시작되지 않고 설치 마법사에 **Windows가 이 포트를 열지 못하게 합니다**, `start-bridge.cmd`에 `the system refused to open port`, 연결 진단에 `port_refused`가 나오면 Windows가 그 번호를 막은 것입니다. 같은 내용이 설치 폴더의 `data/logs/serve.log`에도 남습니다.
+쓰는 프로그램이 없는데도 Bridge가 시작되지 않고 설치 마법사에 **Windows가 이 포트를 열지 못하게 합니다**, `start-bridge.cmd`에 `the system refused to open port`, `diagnose.cmd`에 `port_refused`가 나오면 Windows가 그 번호를 막은 것입니다. 같은 내용이 설치 폴더의 `data/logs/serve.log`에도 남습니다.
 
 Hyper-V·WSL·Docker를 쓰는 PC에서는 Windows가 포트를 묶음으로 예약하고, 그 묶음은 재부팅할 때 바뀔 수 있습니다. 그래서 잘 되던 포트가 재부팅 뒤에 막히기도 합니다. 예약된 번호와 예약에 쓰는 범위는 다음 명령으로 봅니다. 관리자 권한은 필요하지 않습니다.
 
