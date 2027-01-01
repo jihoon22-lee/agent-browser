@@ -11,6 +11,7 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 - `bridge/tests/serve_port_conflict.rs`: `start`·`serve`·`doctor`와 MCP 클라이언트가 막힌 포트를 이유로 드는지, `serve.log`에 남는지. 실제 Windows에서는 `cargo xwin test --no-run`으로 만든 실행 파일에 `AGENT_BROWSER_TEST_EXE`로 같은 코드의 `browser-bridge.exe`를 지정한다.
 - `SetupFlowTests`: 막힌 포트로 설치하면 이유를 말하고 되돌리는지, Chrome 확장 추가 화면의 실패 안내가 잘리지 않고 **뒤로**로 포트 설정까지 갈 수 있는지.
+- `diagnostics.tests.ps1`: 공유용 진단 보고서에 `port_refused`가 남는지, `start-bridge.cmd`와 `diagnose.cmd`가 스크립트의 종료 코드를 그대로 돌려주는지.
 - `SetupDisplayTests`: 시작 실패 안내를 두 화면에서 네 가지 글자 크기로 검사하고 `font-*-failed-start-page-*.png`로 저장한다.
 
 ## v0.15.0 화면·연계·확인 회귀

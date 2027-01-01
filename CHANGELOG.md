@@ -9,6 +9,7 @@ Bridge가 포트 때문에 시작되지 않을 때 이유와 해결 방법을 �
 - **고친 문제**
   - Windows가 Hyper-V·WSL·Docker용으로 예약한 포트가 Bridge 포트와 겹치면 Bridge가 아무 이유도 남기지 않고 시작되지 않던 문제를 고쳤습니다. 예약은 재부팅할 때 바뀔 수 있어 잘 되던 설치에서도 생길 수 있습니다. 이제 설치 마법사, `setup.ps1`, `start-bridge.cmd`, `diagnose.cmd`, `data/logs/serve.log`가 막힌 포트와 해결 방법을 바로 알려 줍니다. 자세한 내용은 [문제 해결](docs/troubleshooting.md#windows가-bridge-포트를-막음)에 있습니다.
   - 설치 마법사의 **Chrome 확장 추가** 화면에서 Bridge 시작 실패 안내가 잘리던 문제를 고쳤습니다. 이 화면에도 **뒤로**가 있어 마법사를 닫지 않고 포트를 바꿀 수 있습니다.
+  - `start-bridge.cmd`가 Bridge 시작에 실패해도 종료 코드 0을 돌려주던 문제를 고쳤습니다. 다른 스크립트에서 불러도 실패를 알 수 있습니다.
 
 ## [0.15.0] - 2026-12-31
 

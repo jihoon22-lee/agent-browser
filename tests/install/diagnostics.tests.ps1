@@ -40,3 +40,19 @@ $fixture.checks += @(
 )
 $result=ConvertTo-SafeDiagnostic $fixture '0.0.0'
 if($result.checks[-2].check -cne 'harness' -or $result.checks[-2].harness -cne 'omp' -or ($result|ConvertTo-Json -Depth 8).Contains($private)){throw 'Only recognized harness names may be exported'}
+
+# Both are started by double click and from other scripts: the exit code has to survive the closing pause.
+$commands=Join-Path ([IO.Path]::GetTempPath()) ('agent-browser-commands-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory -Path $commands
+try{
+    foreach($name in 'start-bridge','diagnose'){
+        Copy-Item -LiteralPath (Join-Path $Scripts ($name+'.cmd')) -Destination $commands
+        foreach($code in 0,3){
+            Set-Content -LiteralPath (Join-Path $commands ($name+'.ps1')) -Value ('exit '+$code) -Encoding ASCII
+            '' | & (Join-Path $commands ($name+'.cmd')) | Out-Null
+            if($LASTEXITCODE -ne $code){throw ($name+'.cmd returned '+$LASTEXITCODE+' instead of '+$code)}
+        }
+    }
+}finally{Remove-Item -LiteralPath $commands -Recurse -Force}
+$global:LASTEXITCODE=0
+Write-Output 'PASS the command files return the exit code of their script'
