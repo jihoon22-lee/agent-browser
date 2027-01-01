@@ -143,7 +143,7 @@ foreach ($file in $manifest.Files) {
     if ($relative -eq 'browser-bridge.exe') { $relative = $exeRelative }
     elseif ($relative -eq 'AgentBrowser-Setup.exe') { $setupExeRelative = 'app/' + $tag + '/AgentBrowser-Setup.exe'; $relative = $setupExeRelative }
     $target = Join-SafePath $root $relative
-    if ((Test-Path -LiteralPath $target) -and -not $owned.Contains($relative)) { throw "An unowned file blocks installation: $target" }
+    if (-not $owned.Contains($relative) -and (Test-ForeignFile $target $file.Sha256)) { throw "An unowned file blocks installation: $target" }
     if ($modifiedPaths.Contains($target)) { $current = Get-FileSha256 $target; if ($current -ne $file.Sha256.ToLowerInvariant()) { $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=$current; Directory='' }) } }
     $null = $writtenPaths.Add($target)
     $copies.Add([pscustomobject]@{ Source=(Join-SafePath $PackageDir $file.Path); Target=$target; Relative=$relative; Sha256=$file.Sha256.ToLowerInvariant() })
@@ -227,8 +227,9 @@ if ($OpenCodeKind -eq 'wsl') {
 }
 foreach ($relative in $fragments.Keys) {
     $target = Join-SafePath $root $relative
-    if ((Test-Path -LiteralPath $target) -and -not $owned.Contains($relative)) { throw "An unowned generated fragment already exists: $target" }
-    $owned[$relative] = Get-TextHash $fragments[$relative]
+    $fragmentHash = Get-TextHash $fragments[$relative]
+    if (-not $owned.Contains($relative) -and (Test-ForeignFile $target $fragmentHash)) { throw "An unowned generated fragment already exists: $target" }
+    $owned[$relative] = $fragmentHash
     if ($modifiedPaths.Contains($target)) { $current = Get-FileSha256 $target; if ($current -ne $owned[$relative]) { $keepPlan.Add([pscustomobject]@{ Path=$target; Sha256=$current; Directory='' }) } }
     $null = $writtenPaths.Add($target)
 }

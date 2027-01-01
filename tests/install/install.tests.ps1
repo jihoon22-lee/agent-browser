@@ -40,6 +40,21 @@ function New-TestPackage([string]$Name, [string]$Version, [string[]]$ExtraFiles=
     Write-Utf8Atomic (Join-Path $package 'package-manifest.json') (ConvertTo-Json @{Product='agent-browser';Platform='windows-x64';Version=$Version;Files=$files} -Depth 10)
     return $package
 }
+# A port that nobody uses and Windows still refuses to open (reserved for Hyper-V, WSL or containers), or 0.
+# It also refuses a port that its own web service holds (80, 5985): something answers there.
+function Refused-Port {
+    foreach ($line in (& netsh.exe interface ipv4 show excludedportrange protocol=tcp)) {
+        $number=0; if (-not [int]::TryParse(@($line -split '\s+' | Where-Object { $_ })[0], [ref]$number)) { continue }
+        $probe=New-Object Net.Sockets.Socket([Net.Sockets.AddressFamily]::InterNetwork, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+        $denied=$false
+        try { $probe.Bind((New-Object Net.IPEndPoint([Net.IPAddress]::Loopback, $number))) } catch { $denied=$_.Exception.GetBaseException().SocketErrorCode -eq 'AccessDenied' } finally { $probe.Dispose() }
+        if (-not $denied) { continue }
+        $client=New-Object Net.Sockets.TcpClient
+        try { $answers=$client.BeginConnect([Net.IPAddress]::Loopback, $number, $null, $null).AsyncWaitHandle.WaitOne(300) -and $client.Connected } finally { $client.Dispose() }
+        if (-not $answers) { return $number }
+    }
+    return 0
+}
 function Free-Port { $listener=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0); $listener.Start(); $number=$listener.LocalEndpoint.Port; $listener.Stop(); return $number }
 $success = $false
 try {
@@ -63,6 +78,18 @@ try {
             Assert (Test-Path -LiteralPath (Join-Path $transaction.Stage 'recovery.json')) 'Recovery path/hash journal is missing'
         }
     }
+    Case 'rollback waits for a file that a closing program still holds' {
+        $source=Join-Path $testRoot 'held-source.txt'; $held=Join-Path $testRoot 'held.txt'; $ready=Join-Path $testRoot 'held-ready.txt'
+        Write-Utf8Atomic $source 'installer copy'
+        $transaction=New-FileTransaction $testRoot
+        Copy-TransactionFile $transaction $source $held
+        $hold='$file=[IO.File]::Open("' + $held + '","Open","Read","Read");[IO.File]::WriteAllText("' + $ready + '","");Start-Sleep -Milliseconds 1500;$file.Close()'
+        $holder=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-EncodedCommand',[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($hold))) -WindowStyle Hidden -PassThru
+        for ($i=0; $i -lt 300 -and -not (Test-Path -LiteralPath $ready); $i++) { Start-Sleep -Milliseconds 50 }
+        Assert (Test-Path -LiteralPath $ready) 'The fixture never held the file'
+        try { Undo-FileTransaction $transaction } finally { $holder.WaitForExit() }
+        Assert (-not (Test-Path -LiteralPath $held)) 'Rollback left a file that was in use for a moment'
+    }
     Case 'a kept file is renamed inside the transaction, never onto a taken name, and renamed back on rollback' {
         $keepDir=Join-Path $testRoot 'keep-unit'; $null=New-Item -ItemType Directory -Path $keepDir
         $file=Join-Path $keepDir 'notes.txt'; Write-Utf8Atomic $file 'user bytes'; $hash=Get-FileSha256 $file
@@ -82,6 +109,33 @@ try {
     }
     $package1 = New-TestPackage 'package 1' '0.1.0'
     $package2 = New-TestPackage 'package 2' '0.2.0'
+    Case 'an interrupted first installation can be run again' {
+        $dir=Join-Path $testRoot 'interrupted install'; $activeInstalls.Add($dir)
+        $null=& (Join-Path $package1 'setup.ps1') -InstallDir $dir -NoStart -NoStartup -Quiet
+        $installId=(Read-InstallState $dir).InstallId
+        # Setup writes its record last: without it the folder is as if the first run had been cut off just before.
+        Remove-Item -LiteralPath (Join-Path $dir $script:AgentBrowserStateName) -Force
+        $null=& (Join-Path $package1 'setup.ps1') -InstallDir $dir -NoStart -NoStartup -Quiet
+        Assert ((Read-InstallState $dir).InstallId -eq $installId) 'The second run did not continue the first one'
+        $null=& (Join-Path $package1 'uninstall.ps1') -InstallDir $dir -RemoveData -Quiet
+        Assert (-not (Test-Path -LiteralPath $dir)) 'Uninstall left files of the interrupted run'
+    }
+    Case 'an interrupted update can be run again, while a foreign file in its place still blocks it' {
+        $dir=Join-Path $testRoot 'interrupted update'; $activeInstalls.Add($dir)
+        $null=& (Join-Path $package1 'setup.ps1') -InstallDir $dir -NoStart -NoStartup -Quiet
+        $left=Join-Path $dir ('app\0.2.0-' + (Get-FileSha256 (Join-Path $package2 'browser-bridge.exe')).Substring(0,12) + '\browser-bridge.exe')
+        $recovery=Join-Path $dir ('.transaction-' + [guid]::NewGuid().ToString('N') + '\recovery.json')
+        foreach ($path in @($left, $recovery)) { $null=New-Item -ItemType Directory -Path (Split-Path -Parent $path); Write-Utf8Atomic $path 'a file of someone else' }
+        Assert-Throws { & (Join-Path $package2 'setup.ps1') -InstallDir $dir -NoStart -NoStartup -Quiet } 'A foreign file was accepted'
+        Assert ((Read-Utf8Text $left) -eq 'a file of someone else' -and (Read-InstallState $dir).Version -eq '0.1.0') 'The refused update changed something'
+        Copy-Item -LiteralPath (Join-Path $package2 'browser-bridge.exe') -Destination $left -Force
+        $null=& (Join-Path $package2 'setup.ps1') -InstallDir $dir -NoStart -NoStartup -Quiet
+        $state=Read-InstallState $dir
+        Assert ($state.Version -eq '0.2.0' -and (Get-FullPath $state.CurrentExe) -eq (Get-FullPath $left)) 'The update did not take over its own file'
+        $null=& (Join-Path $package2 'uninstall.ps1') -InstallDir $dir -RemoveData -Quiet
+        # What the interrupted run saved for a manual recovery is nobody's to delete.
+        Assert (-not (Test-Path -LiteralPath $left) -and (Read-Utf8Text $recovery) -eq 'a file of someone else') 'Uninstall kept the file that was taken over, or removed the recovery data'
+    }
     Case 'migrating an owned v1 registration to v2 preserves other settings and survives upgrades' {
         $dir = Join-Path $testRoot 'migrate v2'
         $cfg = Join-Path $testRoot 'migrate.jsonc'
@@ -648,6 +702,25 @@ try {
                 for ($attempt=0; ; $attempt++) { try { [IO.File]::WriteAllBytes($diagState.CurrentExe, $exeBytes); break } catch { if ($attempt -ge 100) { throw }; Start-Sleep -Milliseconds 200 } }
             }
             $null=& (Join-Path $package1 'uninstall.ps1') -InstallDir $diagInstall -RemoveData -Quiet
+        }
+        Case 'an installation or update on a port that Windows refuses is undone and succeeds on another port' {
+            $refusedPort=Refused-Port
+            if (-not $refusedPort) { Write-Output 'SKIP this machine refuses no unused port'; return }
+            Write-Output ('refused port: ' + $refusedPort)
+            foreach ($previous in @('', '0.1.0')) {
+                $dir=Join-Path $testRoot ('refused port' + $previous); $activeInstalls.Add($dir)
+                if ($previous) { $null=& (Join-Path $package1 'setup.ps1') -InstallDir $dir -Port $refusedPort -NoStart -NoStartup -Quiet }
+                $message=''; try { $null=& (Join-Path $package2 'setup.ps1') -InstallDir $dir -Port $refusedPort -NoStartup -Quiet } catch { $message=[string]$_ }
+                Assert ($message.Contains('refused to open port 127.0.0.1:' + $refusedPort)) ('The refused port is not named: ' + $message)
+                $state=Read-InstallState $dir; $recorded=''; if ($state) { $recorded=$state.Version }
+                Assert ($recorded -eq $previous) ('The failed setup was recorded: ' + $recorded)
+                $left=@(Get-ChildItem -LiteralPath $dir -Recurse -Force -File | Where-Object { $_.FullName -match '\\(app\\0\.2\.0-|\.transaction-)' -or (-not $previous -and $_.FullName -notmatch '\\data\\') } | ForEach-Object FullName)
+                Assert ($left.Count -eq 0) ('The failed setup left files behind: ' + ($left -join ', '))
+                $done=& (Join-Path $package2 'setup.ps1') -InstallDir $dir -Port (Free-Port) -NoStartup -Quiet
+                Assert ($done.Running.running -and (Read-InstallState $dir).Version -eq '0.2.0') 'Setup did not succeed on another port'
+                $null=& (Join-Path $package2 'uninstall.ps1') -InstallDir $dir -RemoveData -Quiet
+                Assert (-not (Test-Path -LiteralPath $dir)) 'Uninstall left files behind'
+            }
         }
         Case 'occupied port rolls back assets, Startup and user config' {
             $listener=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0); $listener.Start(); $blockedPort=$listener.LocalEndpoint.Port
