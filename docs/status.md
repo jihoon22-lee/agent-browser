@@ -2,9 +2,18 @@
 
 v0.2.0 이전의 작업·검증 기록은 Git 이력(`git log -p -- docs/status.md`)과 각 Release·PR 본문에 있다. 이 문서는 현재 배포, 최근 변경, 미해결 조사만 유지한다.
 
-## v0.15.1 — 막힌 Bridge 포트 안내, 게시 전 (2027-01-01)
+## v0.15.1 — 막힌 Bridge 포트 안내, 게시 완료 (2027-01-01)
 
 이 PC에 v0.15.0을 배포하기 전, 운영 설치의 복사본으로 예행하다가 찾은 문제를 고쳤다. 복사본에 준 4391번이 Windows가 예약한 묶음(4341–4440)에 들어 있었고, Bridge는 아무 기록 없이 끝났다. 바뀐 동작은 [변경 기록](../CHANGELOG.md)에, 사용자가 할 일은 [문제 해결](troubleshooting.md#windows가-bridge-포트를-막음)에 있다. 포트를 자동으로 바꾸지는 않는다. 확장에 저장한 주소와 MCP 등록이 포트를 담고 있어 사용자가 고른 뒤 옮긴다. 시험 전용 폴더만 사용했고, 이 PC의 운영 설치는 v0.15.0 그대로다.
+
+### 게시 및 검증
+
+- [PR #115](https://github.com/jihoon22-lee/agent-browser/pull/115)의 [최종 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/53065753299), [PR #116](https://github.com/jihoon22-lee/agent-browser/pull/116)의 [최종 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/53075309966), 병합 후 [main 검사](https://github.com/jihoon22-lee/agent-browser/actions/runs/53077769776)에서 Linux·Windows 작업이 각각 13개 모두 통과했다. PR #116의 커밋 `c2c8f1d`와 병합 커밋 `8d6a2bd`의 Git 트리가 같다. 한국 시각 2027-01-01 12:09:49에 병합 커밋에 연결된 주석 태그 [v0.15.1](https://github.com/jihoon22-lee/agent-browser/releases/tag/v0.15.1)을 최신 릴리스로 게시했다.
+- main CI의 `agent-browser-0.15.1-windows-x64.zip`(6,227,183B)과 `SHA256SUMS`(103B)를 게시했다. ZIP의 SHA-256은 `5f2ded869cae4ede903384afdde1eb6d0496a38dc24e95e5c93e407d3fe163b0`이고 체크섬 파일의 SHA-256은 `4c01d3a2411a616d6695657b9f982e0d699de0419117969fd3490574df362795`다. GitHub CLI와 로그인하지 않은 공개 다운로드 링크로 각각 받은 두 파일이 CI 원본과 바이트 단위로 일치했고 GitHub의 해시와도 일치했다. 패키지 매니페스트 72개 파일과 로컬 빌드의 확장 48개 파일에서 불일치가 없었다.
+- v0.15.0과 파일 구성은 같고 12개 파일의 내용이 바뀌었다. 실행 파일 2개, 스크립트 4개(`setup.ps1`·`installer-common.ps1`·`diagnose.ps1`·`start-bridge.cmd`), 문서 3개, 패키지 목록 2개와 확장 매니페스트다. 확장 매니페스트에서 달라진 항목은 버전 하나다. 제3자 고지는 191개 패키지다. 설치기와 Bridge에 Authenticode 서명은 없다.
+- 실제 Windows에서 공식 v0.15.0을 시험 전용 폴더에 설치하고 게시 파일로 업데이트했다. 설치 ID·포트·토큰·설정·바로 가기·사용자 파일이 그대로였고 진단, `start-bridge.cmd`로 다시 시작, 제거까지 통과했다. 막힌 포트에서 되돌리고 다른 포트로 이어 가는 과정은 게시 파일 그대로 4번, 실행 파일을 Windows가 처음 보는 것으로 바꿔 4번 실행했다. 8번 모두 되돌린 뒤와 제거한 뒤에 남은 파일이 없었다.
+- main 검사의 Windows에서 Rust 551건, 설치 엔진 86건, 설치 마법사 38건, PowerShell 설치 33건이 통과했다. 막힌 포트 검사는 모두 그 환경에서 실제로 막힌 포트로 실행됐고 건너뛴 것은 없다. 확장 단위 2,345건, Linux Chromium 432건(9건 건너뜀), Windows Chrome 436건(5건 건너뜀)도 통과했다.
+- 병합한 작업 브랜치를 로컬과 원격에서 삭제했다. Windows의 시험 전용 설치와 로컬 임시 패키지·시험 산출물을 정리했다.
 
 ### 원인과 재현
 
