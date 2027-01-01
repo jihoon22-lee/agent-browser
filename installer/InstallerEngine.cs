@@ -256,7 +256,8 @@ namespace AgentBrowser.Installer {
             foreach(var file in manifest.Files) {
                 string relative=file.Path;if(relative=="browser-bridge.exe"||relative=="AgentBrowser-Setup.exe") relative="app/"+tag+"/"+relative;
                 string dest=NativeIO.SafePath(root,relative);
-                if(File.Exists(dest)&&!owned.ContainsKey(relative)) throw new IOException("An unowned file blocks installation: "+dest);
+                // A setup that was cut off leaves its own files without a record: the very bytes this run would write are not foreign.
+                if(File.Exists(dest)&&!owned.ContainsKey(relative)&&!Same(NativeIO.FileHash(dest),file.Sha256)) throw new IOException("An unowned file blocks installation: "+dest);
                 var bytes=CapturePackageFile(package,file);
                 // The user's version moves aside; the package version takes its place.
                 if(modified.Contains(dest)&&NativeIO.Hash(bytes)!=HashOrMissing(dest)) Keep(p,dest,null);

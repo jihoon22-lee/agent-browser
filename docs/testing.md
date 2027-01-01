@@ -7,10 +7,11 @@ Linux 테스트 통과, Windows용 빌드 성공, 실제 Windows 프로세스 �
 
 ## v0.15.1 막힌 Bridge 포트 회귀
 
-아무도 쓰지 않는데 운영체제가 열지 못하게 하는 포트로 검사한다. Windows에서는 `netsh interface ipv4 show excludedportrange protocol=tcp`에 나온 번호 중 실제로 거부되고 아무도 응답하지 않는 첫 번호를 실행할 때 찾는다. 80번처럼 Windows 웹 서비스가 쓰는 번호도 이 목록에 있어 응답까지 확인한다. Linux에서는 1번을 쓴다. 찾은 번호는 로그에 `refused port: <번호>`로 남는다. 없으면 `skipped`(Rust)나 `SKIP`(설치 마법사)을 남기고 그 검사를 건너뛰므로, 통과 기록에는 어느 쪽이었는지를 함께 적는다.
+아무도 쓰지 않는데 운영체제가 열지 못하게 하는 포트로 검사한다. Windows에서는 `netsh interface ipv4 show excludedportrange protocol=tcp`에 나온 번호 중 실제로 거부되고 아무도 응답하지 않는 첫 번호를 실행할 때 찾는다. 80번처럼 Windows 웹 서비스가 쓰는 번호도 이 목록에 있어 응답까지 확인한다. Linux에서는 1번을 쓴다. 찾은 번호는 로그에 `refused port: <번호>`로 남는다. 없으면 `skipped`(Rust)나 `SKIP`(설치 마법사와 `install.tests.ps1`)을 남기고 그 검사를 건너뛰므로, 통과 기록에는 어느 쪽이었는지를 함께 적는다.
 
-- `bridge/tests/serve_port_conflict.rs`: `start`·`serve`·`doctor`와 MCP 클라이언트가 막힌 포트를 이유로 드는지, `serve.log`에 남는지. 실제 Windows에서는 `cargo xwin test --no-run`으로 만든 실행 파일에 `AGENT_BROWSER_TEST_EXE`로 같은 코드의 `browser-bridge.exe`를 지정한다.
-- `SetupFlowTests`: 막힌 포트로 설치하면 이유를 말하고 되돌리는지, Chrome 확장 추가 화면의 실패 안내가 잘리지 않고 **뒤로**로 포트 설정까지 갈 수 있는지.
+- `bridge/tests/serve_port_conflict.rs`: `start`·`serve`·`doctor`와 MCP 클라이언트가 막힌 포트를 이유로 드는지, `serve.log`에 남는지, 실패한 `start`가 돌아온 뒤 실행 파일을 바로 지울 수 있는지. 실제 Windows에서는 `cargo xwin test --no-run`으로 만든 실행 파일에 `AGENT_BROWSER_TEST_EXE`로 같은 코드의 `browser-bridge.exe`를 지정한다.
+- `SetupFlowTests`: 막힌 포트로 설치하면 이유를 말하고 파일을 남기지 않고 되돌리는지, 이어서 다른 포트로 설치되는지, Chrome 확장 추가 화면의 실패 안내가 잘리지 않고 **뒤로**로 포트 설정까지 갈 수 있는지.
+- `install.tests.ps1`: 막힌 포트로 처음 설치하거나 업데이트하면 파일을 남기지 않고 되돌리는지, 이어서 다른 포트로 되는지, 되돌리기가 잠깐 사용 중인 파일을 기다리는지, 중간에 끊긴 첫 설치와 업데이트를 다시 실행할 수 있는지. 설치 마법사의 같은 규칙은 `InstallerReviewTests`의 `interrupted-setup-can-be-run-again`이 검사한다.
 - `diagnostics.tests.ps1`: 공유용 진단 보고서에 `port_refused`가 남는지, `start-bridge.cmd`와 `diagnose.cmd`가 스크립트의 종료 코드를 그대로 돌려주는지.
 - `SetupDisplayTests`: 시작 실패 안내를 두 화면에서 네 가지 글자 크기로 검사하고 `font-*-failed-start-page-*.png`로 저장한다.
 

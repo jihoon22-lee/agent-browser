@@ -206,9 +206,18 @@ fn refused_port() -> Option<u16> {
 }
 
 async fn run(home: &std::path::Path, args: &[&str], port: u16) -> std::process::Output {
+    run_copy(bin().as_ref(), home, args, port).await
+}
+
+async fn run_copy(
+    exe: &std::path::Path,
+    home: &std::path::Path,
+    args: &[&str],
+    port: u16,
+) -> std::process::Output {
     tokio::time::timeout(
         Duration::from_secs(20),
-        tokio::process::Command::new(bin())
+        tokio::process::Command::new(exe)
             .args(args)
             .env("AGENT_BROWSER_HOME", home)
             .env("AGENT_BROWSER_PORT", port.to_string())
@@ -233,9 +242,30 @@ async fn start_names_the_port_the_system_refuses_instead_of_waiting_for_a_dead_s
         "{stderr}"
     );
     assert!(
-        begun.elapsed() < Duration::from_secs(5),
+        begun.elapsed() < Duration::from_secs(8),
         "waited {:?} for a serve that cannot start",
         begun.elapsed()
+    );
+}
+
+/// An installer that undoes this version removes the executable as soon as `start` has failed, and
+/// Windows keeps an executable while any process runs it.
+#[tokio::test]
+async fn a_refused_start_returns_only_after_the_serve_it_launched_has_ended() {
+    let Some(port) = refused_port() else { return };
+    let home = tempfile::tempdir().unwrap();
+    let exe = home
+        .path()
+        .join(format!("copy{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(bin(), &exe).unwrap();
+    let output = run_copy(&exe, home.path(), &["start"], port).await;
+    let log = std::fs::read_to_string(home.path().join("logs").join("serve.log"));
+    std::fs::remove_file(&exe).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        log.as_ref()
+            .is_ok_and(|log| log.contains(&format!("refused to open port 127.0.0.1:{port}"))),
+        "{log:?}"
     );
 }
 

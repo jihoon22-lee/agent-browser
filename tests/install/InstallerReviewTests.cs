@@ -379,6 +379,19 @@ internal static class InstallerReviewTests {
    // Reapplying the same version removes nothing under app.
    Apply(o);Assert(File.Exists(third.CurrentExe),"reapplying the same version removed the previous executable");
   });
+  Case("interrupted-setup-can-be-run-again",o=>{
+   // Setup writes its record last: without it the folder is as if the first run had been cut off just before.
+   Apply(o);string id=InstallerEngine.State(o.InstallDir).InstallId;File.Delete(Path.Combine(o.InstallDir,InstallerEngine.StateName));
+   Apply(o);Assert(InstallerEngine.State(o.InstallDir).InstallId==id,"the second run did not continue the first one");AllOwnedMatch(o.InstallDir);
+   o.Operation="update";o.PackageDir=VersionedPackage("interrupted-next-package","0.1.8-review-interrupted",null);
+   string shipped=Path.Combine(o.PackageDir,"browser-bridge.exe"),left=Path.Combine(o.InstallDir,"app","0.1.8-review-interrupted-"+NativeIO.FileHash(shipped).Substring(0,12),"browser-bridge.exe");
+   Directory.CreateDirectory(Path.GetDirectoryName(left));File.WriteAllText(left,"a file of someone else");
+   string refusal=null;try{InstallerEngine.Prepare(o);}catch(IOException e){refusal=e.Message;}
+   Assert(refusal!=null&&refusal.Contains("unowned file")&&File.ReadAllText(left)=="a file of someone else","a foreign file was accepted");
+   File.Copy(shipped,left,true);Apply(o);var state=InstallerEngine.State(o.InstallDir);
+   Assert(state.Version=="0.1.8-review-interrupted"&&InstallerEngine.Same(state.CurrentExe,left),"the update did not take over its own file");
+   AllOwnedMatch(o.InstallDir);Assert(state.OwnedFiles.Any(f=>InstallerEngine.Same(NativeIO.SafePath(o.InstallDir,f.Path),left)),"the file that was taken over is not recorded as owned");
+  });
   Case("cancel-version-update-restores-old-bridge",o=>{
    var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);listener.Start();o.Port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();o.Start=true;Apply(o);var old=InstallerEngine.State(o.InstallDir);string nextPackage=Path.Combine(root,"changed-version-package");Directory.CreateDirectory(nextPackage);var manifest=InstallerEngine.Read<PackageManifest>(Path.Combine(package,"package-manifest.json"));foreach(var file in manifest.Files){string dest=NativeIO.SafePath(nextPackage,file.Path);Directory.CreateDirectory(Path.GetDirectoryName(dest));File.Copy(NativeIO.SafePath(package,file.Path),dest);}manifest.Version="0.1.5-review-next";string extensionPath=Path.Combine(nextPackage,"extension","manifest.json");var extension=InstallerEngine.Read<Dictionary<string,object>>(extensionPath);extension["version"]=manifest.Version;NativeIO.WriteText(extensionPath,NativeIO.Json.Serialize(extension));manifest.Files.Single(f=>f.Path=="extension/manifest.json").Sha256=NativeIO.FileHash(extensionPath);NativeIO.WriteText(Path.Combine(nextPackage,"package-manifest.json"),NativeIO.Json.Serialize(manifest));o.PackageDir=nextPackage;o.Operation="update";var cancel=new CancellationTokenSource();bool cancelled=false;string error=null;
    try{try{InstallerEngine.Apply(InstallerEngine.Prepare(o),cancel.Token,msg=>{if(msg.StartsWith("Bridge "))cancel.Cancel();});}catch(OperationCanceledException){cancelled=true;}catch(Exception e){error=e.Message;}

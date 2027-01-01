@@ -163,10 +163,34 @@ pub(crate) fn serve_environment(
         .collect()
 }
 
+/// A serve just launched, watched only to learn when it has ended. Dropping this does not stop it.
+pub struct LaunchedServe(
+    #[cfg(windows)] std::os::windows::io::OwnedHandle,
+    #[cfg(unix)] std::process::Child,
+);
+
+impl LaunchedServe {
+    fn has_ended(&mut self) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{
+                Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+            };
+            // SAFETY: self owns this process handle for the whole call; a zero timeout only asks.
+            unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+        }
+        #[cfg(unix)]
+        {
+            !matches!(self.0.try_wait(), Ok(None))
+        }
+    }
+}
+
 /// Starts `exe serve --port <port>` so that it keeps running after this process exits.
 /// It runs in the Bridge home, not in the caller's (project) directory, and without the
 /// variables a managed runtime injected into the caller.
-pub fn spawn_detached_serve(exe: &Path, port: u16, home: &Path) -> std::io::Result<()> {
+pub fn spawn_detached_serve(exe: &Path, port: u16, home: &Path) -> std::io::Result<LaunchedServe> {
     #[cfg(windows)]
     {
         spawn_windows_without_handles(exe, port, home)
@@ -198,7 +222,8 @@ pub fn spawn_detached_serve(exe: &Path, port: u16, home: &Path) -> std::io::Resu
                 launch_method = "unix-process-group",
                 pid = child.id(),
                 "detached bridge started"
-            )
+            );
+            LaunchedServe(child)
         })
     }
 }
@@ -208,8 +233,19 @@ pub fn spawn_detached_serve(exe: &Path, port: u16, home: &Path) -> std::io::Resu
 /// it logs to its own file and communicates over WebSocket. Explicitly inherit zero handles
 /// so closing MCP stdin also lets the WSL parent observe process exit while serve survives.
 #[cfg(windows)]
-fn spawn_windows_without_handles(exe: &Path, port: u16, home: &Path) -> std::io::Result<()> {
-    use std::{io, os::windows::ffi::OsStrExt, ptr};
+fn spawn_windows_without_handles(
+    exe: &Path,
+    port: u16,
+    home: &Path,
+) -> std::io::Result<LaunchedServe> {
+    use std::{
+        io,
+        os::windows::{
+            ffi::OsStrExt,
+            io::{FromRawHandle, OwnedHandle},
+        },
+        ptr,
+    };
     use windows_sys::Win32::{
         Foundation::CloseHandle,
         System::Threading::{
@@ -298,19 +334,19 @@ fn spawn_windows_without_handles(exe: &Path, port: u16, home: &Path) -> std::io:
             )
         };
         if created != 0 {
-            // SAFETY: successful CreateProcessW returned these owned kernel handles. Closing
-            // our references does not stop the detached child; its PID is retained only for logs.
-            unsafe {
+            // SAFETY: successful CreateProcessW returned these owned kernel handles, and each is
+            // closed once. Closing them does not stop the detached child.
+            let serve = unsafe {
                 CloseHandle(process.hThread);
-                CloseHandle(process.hProcess);
-            }
+                LaunchedServe(OwnedHandle::from_raw_handle(process.hProcess))
+            };
             tracing::info!(
                 serve_spawn = true,
                 launch_method = method,
                 pid = process.dwProcessId,
                 "detached bridge started"
             );
-            return Ok(());
+            return Ok(serve);
         }
         if extra == 0 {
             return Err(io::Error::last_os_error());
@@ -782,20 +818,25 @@ impl ServeClient {
         if let Some(refused) = &refused {
             cause = refused.to_string();
         }
-        if let Err(e) = spawn_detached_serve(&self.exe, self.port, &self.home) {
-            *self.last_error.lock_or_recover() =
-                Some(format!("cannot launch {}: {e}", self.exe.display()));
-            return;
-        }
-        // On a refused port serve only writes the reason to its log, the one trace a hidden start leaves.
-        let wait = if refused.is_some() {
-            Duration::ZERO
-        } else {
-            START_WAIT
+        let mut serve = match spawn_detached_serve(&self.exe, self.port, &self.home) {
+            Ok(serve) => serve,
+            Err(e) => {
+                *self.last_error.lock_or_recover() =
+                    Some(format!("cannot launch {}: {e}", self.exe.display()));
+                return;
+            }
         };
-        let deadline = tokio::time::Instant::now() + wait;
+        let deadline = tokio::time::Instant::now() + START_WAIT;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(RETRY_EVERY).await;
+            // On a refused port serve only writes the reason to its log, the one trace a hidden start
+            // leaves, and ends. The caller may be an installer that removes the executable next.
+            if refused.is_some() {
+                if serve.has_ended() {
+                    break;
+                }
+                continue;
+            }
             match self.open().await {
                 Ok(ws) => {
                     *slot = Some(ws);

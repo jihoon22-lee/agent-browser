@@ -338,13 +338,17 @@ namespace AgentBrowser.Installer {
      }}finally{blocker.Stop();}
     }finally{Uninstall(root);}
    });
-   Case("a port that Windows refuses is named and the installation is rolled back",()=>{
+   Case("a port that Windows refuses is named; the installation is undone and succeeds on another port",()=>{
     int refused=RefusedPort();Console.WriteLine(refused==0?"SKIP this machine refuses no unused port":"refused port: "+refused);if(refused==0)return;
-    string root=Path.Combine(fixture,"refused-port"),failure=null;
+    string root=Path.Combine(fixture,"refused-port"),failure=null;var options=new SetupOptions{PackageDir=package,InstallDir=root,Start=true,Startup=false,Port=refused};
     try{
-     try{InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{PackageDir=package,InstallDir=root,Start=true,Startup=false,Port=refused}),CancellationToken.None,m=>{});}catch(IOException error){failure=error.Message;}
+     try{InstallerEngine.Apply(InstallerEngine.Prepare(options),CancellationToken.None,m=>{});}catch(IOException error){failure=error.Message;}
      Assert(failure!=null&&failure.Contains("refused to open port "+refused),"the refused port is not named: "+failure);
      Assert(InstallerEngine.State(root)==null,"the failed installation was left behind");
+     var left=Directory.GetFiles(root,"*",SearchOption.AllDirectories).Where(f=>!f.StartsWith(Path.Combine(root,"data"),StringComparison.OrdinalIgnoreCase)).ToArray();
+     Assert(left.Length==0,"the failed installation left files behind: "+String.Join(", ",left));
+     options.Port=Int32.Parse(FreePort());InstallerEngine.Apply(InstallerEngine.Prepare(options),CancellationToken.None,m=>{});
+     var state=InstallerEngine.State(root);Assert(state!=null&&state.Port==options.Port,"the installation did not succeed on another port");
     }finally{Uninstall(root);}
    });
    Case("choosing another OpenCode follows its home unless the user chose a work folder",()=>{

@@ -359,6 +359,10 @@ function Get-OwnedFileCheck([string]$Root, $State) {
     }
     return [pscustomobject]@{ Modified=$modified.ToArray(); StartupModified=[bool]$startupModified }
 }
+# A setup that was cut off leaves its own files without a record: the very bytes this run would write are not foreign.
+function Test-ForeignFile([string]$Path, [string]$Sha256) {
+    return ((Test-Path -LiteralPath $Path) -and -not ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Get-FileSha256 $Path) -eq $Sha256))
+}
 # Kept copies are named <name>.user-modified-<UTC yyyyMMdd-HHmmss>[-N]<ext>. A package may not ship
 # such a name, so a kept copy never collides with a package file. Same scheme as the GUI installer.
 function Get-KeptPath([string]$Path, [string]$Directory, [datetime]$Utc, [int]$Number) {
@@ -449,6 +453,8 @@ function Move-TransactionKeep($Transaction, [string]$Path, [string]$ExpectedSha2
 }
 function Undo-FileTransaction($Transaction) {
     $conflicts=New-Object 'System.Collections.Generic.List[string]'
+    # Windows keeps a file that a program still runs or reads; one that is just closing lets go in a moment.
+    $until=[DateTime]::UtcNow.AddSeconds(10)
     for ($i=$Transaction.Journal.Count-1; $i -ge 0; $i--) {
         $entry = $Transaction.Journal[$i]
         try {
@@ -466,7 +472,13 @@ function Undo-FileTransaction($Transaction) {
             if ($entry.Existed) {
                 Write-BytesAtomic $entry.Path ([IO.File]::ReadAllBytes($entry.Backup)) $entry.Written
                 $entry.Written=Get-FileSha256 $entry.Backup
-            } elseif ($actual -ne 'missing') { Remove-Item -LiteralPath $entry.Path -Force; $entry.Written='missing' }
+            } elseif ($actual -ne 'missing') {
+                for (;;) {
+                    try { Remove-Item -LiteralPath $entry.Path -Force; break }
+                    catch { if ([DateTime]::UtcNow -ge $until) { throw }; Start-Sleep -Milliseconds 200 }
+                }
+                $entry.Written='missing'
+            }
         } catch { $conflicts.Add($entry.Path + ': ' + $_.Exception.Message) }
     }
     if($conflicts.Count){
