@@ -166,6 +166,7 @@ async fn graceful_exit_removes_only_its_own_pid_file() {
 /// A port that nothing uses and the system still refuses to open. On Windows that is a range reserved for
 /// Hyper-V, WSL or containers; elsewhere a privileged port. `None` where the machine has no such port.
 fn refused_port() -> Option<u16> {
+    use std::io::Write as _;
     // Windows also refuses a port that its own web service holds (80, 5985): something answers there.
     let refused = |port: &u16| {
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], *port));
@@ -193,9 +194,14 @@ fn refused_port() -> Option<u16> {
     #[cfg(not(windows))]
     let candidates: Vec<u16> = vec![1];
     let port = candidates.into_iter().find(refused);
-    if port.is_none() {
-        eprintln!("skipped: this machine refuses no unused port");
-    }
+    // Past the test harness, which hides what a passing test prints: a skip has to show in the log.
+    let _ = match port {
+        Some(port) => writeln!(std::io::stderr(), "refused port: {port}"),
+        None => writeln!(
+            std::io::stderr(),
+            "skipped: this machine refuses no unused port"
+        ),
+    };
     port
 }
 

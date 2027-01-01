@@ -339,7 +339,7 @@ namespace AgentBrowser.Installer {
     }finally{Uninstall(root);}
    });
    Case("a port that Windows refuses is named and the installation is rolled back",()=>{
-    int refused=RefusedPort();if(refused==0){Console.WriteLine("SKIP this machine refuses no unused port");return;}
+    int refused=RefusedPort();Console.WriteLine(refused==0?"SKIP this machine refuses no unused port":"refused port: "+refused);if(refused==0)return;
     string root=Path.Combine(fixture,"refused-port"),failure=null;
     try{
      try{InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{PackageDir=package,InstallDir=root,Start=true,Startup=false,Port=refused}),CancellationToken.None,m=>{});}catch(IOException error){failure=error.Message;}
