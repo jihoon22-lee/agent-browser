@@ -129,6 +129,17 @@ namespace AgentBrowser.Installer {
                             }
                             CaptureAsShown(form, Path.Combine(args[0], "font-" + size + "-page-" + page + ".png"));
                         }
+                        // A Bridge start that failed, on both pages where the user meets it: the review page after the
+                        // rollback, and the Chrome step of an installation that is already there.
+                        var refused = new IOException("Windows refused to open port 65535.");
+                        var statusLine = (Notice)form.Controls.Find("Status", true)[0];
+                        foreach (int page in new [] {2,4}) {
+                            typeof(SetupForm).GetMethod("SetPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] {page});
+                            if (page == 4) form.ShowStartFailure(refused); else statusLine.Fail(Friendly.Message(refused) + "\r\n[뒤로]를 눌러 확인하고 다시 시도하세요.");
+                            Application.DoEvents();Check(form);CheckOverlap(form, size + "pt failed start page " + page);CheckBounds(form, size + "pt failed start page " + page);CheckButton(form, "Back");
+                            CaptureAsShown(form, Path.Combine(args[0], "font-" + size + "-failed-start-page-" + page + ".png"));
+                        }
+                        statusLine.Clear();
                         // The result of an update and of a removal that kept a modified file and skipped an item.
                         string install = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentBrowser");
                         // As the window's Shown handler does for a user: a window taller than the screen is fitted to it,

@@ -23,6 +23,15 @@ namespace AgentBrowser.Installer {
   static System.Collections.Generic.Dictionary<string,object> Json(string text){return NativeIO.Json.Deserialize<System.Collections.Generic.Dictionary<string,object>>(text);}
   const string ExtensionId="icgmjjcpnaenpfjfoggnaodeaidbnihl";
   static void Until(Func<bool> done,int seconds,string reason){var end=DateTime.UtcNow.AddSeconds(seconds);while(!done()&&DateTime.UtcNow<end){Application.DoEvents();Thread.Sleep(10);}Assert(done(),reason);}
+  /// A port that nobody uses and Windows still refuses to open (reserved for Hyper-V, WSL or containers), or 0.
+  static int RefusedPort(){
+   foreach(string line in NativeIO.Run("netsh.exe",new[]{"interface","ipv4","show","excludedportrange","protocol=tcp"},null,null,15000).Output.Split('\n')){
+    int port;if(!Int32.TryParse(line.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(),out port))continue;
+    using(var probe=new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,System.Net.Sockets.SocketType.Stream,System.Net.Sockets.ProtocolType.Tcp))
+     try{probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,port));}catch(System.Net.Sockets.SocketException error){if(error.SocketErrorCode==System.Net.Sockets.SocketError.AccessDenied)return port;}
+   }
+   return 0;
+  }
   static void Uninstall(string root){if(InstallerEngine.State(root)!=null)InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{Operation="uninstall",InstallDir=root}),CancellationToken.None,s=>{});}
   [STAThread] public static int Main(string[] args){
    // An exception on the UI thread must fail its case, not wait in a dialog nobody will click.
@@ -300,6 +309,8 @@ namespace AgentBrowser.Installer {
    Case("Bridge start errors are explained and not retried on every detection tick",()=>{
     Assert(Friendly.Message(new IOException("Bridge PID does not belong to this startup.")).Contains("포트"),"an unverified Bridge is not explained");
     Assert(Friendly.Message(new IOException("Owned Bridge startup failed (1).")).Contains("포트"),"a failed start is not explained");
+    string refused=Friendly.Message(new IOException("Windows refused to open port 4317."));
+    Assert(refused.Contains("다른 포트")&&!refused.Contains("다른 프로그램"),"a port that Windows refuses is blamed on another program: "+refused);
     string root=Path.Combine(fixture,"start-once");int port=Int32.Parse(FreePort());
     try{InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{PackageDir=package,InstallDir=root,Start=false,Startup=false,Port=port}),CancellationToken.None,m=>{});
      var blocker=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,port);blocker.Start();
@@ -311,12 +322,27 @@ namespace AgentBrowser.Installer {
       int before=BridgeControl.Starts;for(int tick=0;tick<3;tick++)Invoke(form,"DetectExtension");
       Assert(BridgeControl.Starts==before+1,"each detection tick started the Bridge again: "+(BridgeControl.Starts-before));
       Assert(statusCalls==0,"a later detection tick polled the occupied port after startup failed");
-      Assert(Field<Label>(form,"ExtensionDetected").Text.Contains("다음"),"the manual retry was not explained");
+      var hint=Field<Label>(form,"ExtensionDetected");Assert(hint.Text.Contains("다음"),"the manual retry was not explained");
+      Assert(TextRenderer.MeasureText(hint.Text,hint.Font,new System.Drawing.Size(hint.ClientSize.Width,Int32.MaxValue),TextFormatFlags.WordBreak).Height<=hint.ClientSize.Height+2,"the failed start is cut off on the Chrome step: "+hint.Text);
+      Assert(Field<Notice>(form,"Status").Text.Contains("포트"),"the Chrome step does not say why the Bridge did not start: "+Field<Notice>(form,"Status").Text);
       blocker.Stop();Invoke(form,"PreparePairing");
       Assert(Field<Panel>(form,"PairingPanel").Visible,"explicit retry did not reopen pairing after the port was freed");
       Until(()=>Field<Label>(form,"PairingCode").Text!="",30,"explicit retry did not issue a code");
+      // The port is a setting of the location page: both Back buttons lead there without closing the wizard.
+      Click(form,"Back");Assert(Field<Panel>(form,"ConnectionPanel").Visible&&Field<Button>(form,"Back").Visible,"the Chrome step has no way back to the port setting");
+      Click(form,"Back");Assert(Field<Panel>(form,"WelcomePanel").Visible&&Field<ComboBox>(form,"Operation").SelectedIndex==1,"Back from the Chrome step does not offer the update of this installation");
+      Click(form,"Preview");Assert(Field<Button>(form,"AdvancedSettings").Visible&&Field<Button>(form,"AdvancedSettings").Enabled,"the port setting is out of reach");
       form.Close();
      }}finally{blocker.Stop();}
+    }finally{Uninstall(root);}
+   });
+   Case("a port that Windows refuses is named and the installation is rolled back",()=>{
+    int refused=RefusedPort();if(refused==0){Console.WriteLine("SKIP this machine refuses no unused port");return;}
+    string root=Path.Combine(fixture,"refused-port"),failure=null;
+    try{
+     try{InstallerEngine.Apply(InstallerEngine.Prepare(new SetupOptions{PackageDir=package,InstallDir=root,Start=true,Startup=false,Port=refused}),CancellationToken.None,m=>{});}catch(IOException error){failure=error.Message;}
+     Assert(failure!=null&&failure.Contains("refused to open port "+refused),"the refused port is not named: "+failure);
+     Assert(InstallerEngine.State(root)==null,"the failed installation was left behind");
     }finally{Uninstall(root);}
    });
    Case("choosing another OpenCode follows its home unless the user chose a work folder",()=>{
