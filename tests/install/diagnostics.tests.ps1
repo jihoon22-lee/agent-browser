@@ -25,11 +25,13 @@ Write-Output 'PASS report fields are constrained and case-distinct profiles stay
 
 $fixture.checks += @(
     [pscustomobject]@{id='opencode';profileId=$private;status='warning';reason='PROFILE_OPERATION_IN_PROGRESS';message=$private},
-    [pscustomobject]@{id='opencode';profileId=$private;status='warning';reason='arbitrary-unapproved-reason';message=$private}
+    [pscustomobject]@{id='opencode';profileId=$private;status='warning';reason='arbitrary-unapproved-reason';message=$private},
+    [pscustomobject]@{id='bridge';status='warning';reason='port_refused';message=$private}
 )
 $result=ConvertTo-SafeDiagnostic $fixture '0.0.0'
 if($result.checks[4].reason -ne 'PROFILE_OPERATION_IN_PROGRESS'){throw 'Diagnostic report dropped the in-progress operation reason'}
 if($result.checks[5].reason -ne 'unknown'){throw 'Diagnostic report kept an unapproved reason code'}
+if($result.checks[6].reason -ne 'port_refused' -or ($result|ConvertTo-Json -Depth 8).Contains($private)){throw 'Diagnostic report dropped the refused Bridge port'}
 Write-Output 'PASS in-progress operation reason is retained while unapproved reasons stay unknown'
 
 $fixture.checks += @(

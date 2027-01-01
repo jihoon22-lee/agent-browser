@@ -162,3 +162,128 @@ async fn graceful_exit_removes_only_its_own_pid_file() {
     interrupt(child).await;
     assert_eq!(std::fs::read_to_string(&pid_file).unwrap(), "4242");
 }
+
+/// A port that nothing uses and the system still refuses to open. On Windows that is a range reserved for
+/// Hyper-V, WSL or containers; elsewhere a privileged port. `None` where the machine has no such port.
+fn refused_port() -> Option<u16> {
+    let refused = |port: &u16| {
+        std::net::TcpListener::bind(("127.0.0.1", *port))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    #[cfg(windows)]
+    let candidates: Vec<u16> = {
+        let output = std::process::Command::new("netsh")
+            .args([
+                "interface",
+                "ipv4",
+                "show",
+                "excludedportrange",
+                "protocol=tcp",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+            .collect()
+    };
+    #[cfg(not(windows))]
+    let candidates: Vec<u16> = vec![1];
+    let port = candidates.into_iter().find(refused);
+    if port.is_none() {
+        eprintln!("skipped: this machine refuses no unused port");
+    }
+    port
+}
+
+async fn run(home: &std::path::Path, args: &[&str], port: u16) -> std::process::Output {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new(bin())
+            .args(args)
+            .env("AGENT_BROWSER_HOME", home)
+            .env("AGENT_BROWSER_PORT", port.to_string())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn start_names_the_port_the_system_refuses_instead_of_waiting_for_a_dead_serve() {
+    let Some(port) = refused_port() else { return };
+    let home = tempfile::tempdir().unwrap();
+    let begun = std::time::Instant::now();
+    let output = run(home.path(), &["start"], port).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains(&format!("refused to open port 127.0.0.1:{port}")),
+        "{stderr}"
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "waited {:?} for a serve that cannot start",
+        begun.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn an_agent_reads_the_refused_port_again_while_starts_are_paused() {
+    let Some(port) = refused_port() else { return };
+    let home = tempfile::tempdir().unwrap();
+    let client =
+        agent_browser_bridge::mcp::client::ServeClient::new(home.path(), port, bin().as_ref())
+            .unwrap();
+    for call in ["the failed start", "a call right after it"] {
+        client.warm_up().await;
+        let error = client.last_error();
+        assert!(
+            error.contains(&format!("refused to open port 127.0.0.1:{port}")),
+            "{call}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_detached_serve_leaves_the_refused_port_in_its_log() {
+    let Some(port) = refused_port() else { return };
+    let home = tempfile::tempdir().unwrap();
+    let output = run(home.path(), &["serve"], port).await;
+    assert!(!output.status.success());
+    let log = std::fs::read_to_string(home.path().join("logs").join("serve.log")).unwrap();
+    assert!(
+        log.contains(&format!("refused to open port 127.0.0.1:{port}")),
+        "{log}"
+    );
+    assert!(!home.path().join("serve.pid").exists());
+}
+
+#[tokio::test]
+async fn doctor_tells_a_refused_port_from_a_bridge_that_is_only_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    let bridge = |output: std::process::Output| {
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["id"] == "bridge")
+            .unwrap()
+            .clone()
+    };
+    let free = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let stopped = bridge(run(home.path(), &["doctor", "--json"], free).await);
+    assert_eq!(stopped["status"], "warning");
+    assert!(stopped["reason"].is_null(), "{stopped}");
+    let Some(port) = refused_port() else { return };
+    let refused = bridge(run(home.path(), &["doctor", "--json"], port).await);
+    assert_eq!(refused["status"], "warning");
+    assert_eq!(refused["reason"], "port_refused", "{refused}");
+}

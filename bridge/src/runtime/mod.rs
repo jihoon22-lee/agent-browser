@@ -1480,6 +1480,8 @@ impl Manager {
             Ok(Ok(_))
         ) {
             json!({"id":"bridge","status":"warning","reason":"connection_failed","message":format!("Port 127.0.0.1:{} is occupied by another process (not AgentBrowser Bridge); doctor did not start it",self.port)})
+        } else if let Some(refused) = crate::server::port_refusal(self.port) {
+            json!({"id":"bridge","status":"warning","reason":"port_refused","message":format!("{refused}; doctor did not start it")})
         } else {
             json!({"id":"bridge","status":"warning","message":format!("Bridge is not running at 127.0.0.1:{}; doctor did not start it",self.port)})
         };
