@@ -731,7 +731,7 @@ export async function probeOmpBinary(executable) {
     const missingContracts = [];
     const init = await rpc('initialize', {
       protocolVersion: 1,
-      clientInfo: { name: 'AgentBrowser-CompatProbe', version: '0.15.0' },
+      clientInfo: { name: 'AgentBrowser-CompatProbe', version: '0.15.1' },
       clientCapabilities: { elicitation: { form: {} } },
     });
     const acpV1 = init?.protocolVersion === 1 && init?.agentInfo?.name === 'omp';
