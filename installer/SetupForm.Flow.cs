@@ -30,9 +30,7 @@ namespace AgentBrowser.Installer {
                         if(page==4&&!IsDisposed&&!Disposing&&Object.ReferenceEquals(detectionState,state)){
                             // A later status command could hold the executable open while waiting
                             // on an occupied port. Next retries explicitly, and reentry restarts the timer.
-                            detect.Stop();
-                            if(extensionDetected.ForeColor!=Notice.Good)
-                                extensionDetected.Text="자동 감지용 Bridge 시작을 확인하지 못했습니다("+Friendly.Message(startError)+"). [다음]을 눌러 직접 연결할 수 있습니다.";
+                            detect.Stop();ShowStartFailure(startError);
                         }
                         return;
                     }
@@ -51,6 +49,12 @@ namespace AgentBrowser.Installer {
                 // The step could not be opened (its error is in the status line): leave the manual way visible.
                 if(page==4&&!IsDisposed&&!Disposing)extensionDetected.Text+=" [다음]을 누르세요.";
             }
+        }
+        /// The Chrome step without a Bridge. The reason goes to the status line, which wraps and scrolls.
+        internal void ShowStartFailure(Exception error){
+            if(extensionDetected.ForeColor!=Notice.Good)
+                extensionDetected.Text="Bridge를 시작하지 못해 확장을 자동으로 확인할 수 없습니다.\r\n아래 문제를 해결한 뒤 [다음]을 누르면 다시 시도합니다.";
+            if(!working)status.Fail(Friendly.Message(error));
         }
         async Task OpenPairingCode(CancellationTokenSource wait,InstallState verifiedState,string id,bool bridgeStarted=false){
             if(!bridgeStarted)await Task.Run(()=>BridgeControl.Start(verifiedState));
@@ -319,14 +323,14 @@ namespace AgentBrowser.Installer {
             return null;
         }
         async Task PreparePairing(){
-            if(working)return;working=true;prepare.Enabled=false;cancel.Enabled=false;status.Text="Chrome 연결을 준비하고 있습니다.";
+            if(working)return;working=true;prepare.Enabled=false;back.Enabled=false;cancel.Enabled=false;status.Text="Chrome 연결을 준비하고 있습니다.";
             InstallState state=null;
             try{
                 string selectedFolder=folder.Text;
                 state=await Task.Run(()=>{var s=Verified(selectedFolder);BridgeControl.Start(s);return s;});
                 if(IsDisposed||Disposing)return;
                 LoadPairingFields(state);pairingCode.Text="";pairingState.Clear();SetPage(5);status.Clear();
-            }catch(Exception error){state=null;if(!IsDisposed&&!Disposing)status.Fail(Friendly.Message(error));}finally{working=false;if(!IsDisposed&&!Disposing){prepare.Enabled=true;cancel.Enabled=true;}}
+            }catch(Exception error){state=null;if(!IsDisposed&&!Disposing)status.Fail(Friendly.Message(error));}finally{working=false;if(!IsDisposed&&!Disposing){prepare.Enabled=true;back.Enabled=true;cancel.Enabled=true;}}
             // The code is issued as soon as the page opens; reuse the verified state and running Bridge.
             if(state!=null&&!IsDisposed&&!Disposing){var waiting=ConnectChromeWith(state,true);}
         }

@@ -35,9 +35,17 @@ namespace AgentBrowser.Installer {
         [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimits data,int length);
         [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle,uint milliseconds);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-        IntPtr job,launcher;bool committed;
+        IntPtr job,launcher;bool committed;readonly int bridgePort;
         static IOException Error(string operation){return new IOException(operation+": "+new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message);}
+        /// Windows reserves whole port ranges (for Hyper-V, WSL, containers) that nothing listens on.
+        static bool PortRefused(int port) {
+            using(var probe=new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,System.Net.Sockets.SocketType.Stream,System.Net.Sockets.ProtocolType.Tcp)) {
+                try {probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,port));return false;}
+                catch(System.Net.Sockets.SocketException error) {return error.SocketErrorCode==System.Net.Sockets.SocketError.AccessDenied;}
+            }
+        }
         public BridgeStartJob(string executable,string directory,IDictionary<string,string> environment,int port) {
+            bridgePort=port;
             job=CreateJobObject(IntPtr.Zero,null);if(job==IntPtr.Zero)throw Error("Cannot create owned Bridge startup job");
             Created child=new Created();bool assigned=false;
             try {
@@ -59,7 +67,7 @@ namespace AgentBrowser.Installer {
         public void Wait() {
             if(WaitForSingleObject(launcher,20000)!=0)throw new IOException("Owned Bridge startup did not finish.");
             uint code;if(!GetExitCodeProcess(launcher,out code))throw Error("Cannot read Bridge startup result");
-            if(code!=0)throw new IOException("Owned Bridge startup failed ("+code+").");
+            if(code!=0)throw new IOException(PortRefused(bridgePort)?"Windows refused to open port "+bridgePort+".":"Owned Bridge startup failed ("+code+").");
         }
         public void RequireChild(int pid) {
             try {

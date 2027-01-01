@@ -533,6 +533,13 @@ impl ServeClient {
     pub async fn connected(&self) -> bool {
         self.conn.lock().await.is_some()
     }
+    /// Why serve could not be reached or started the last time.
+    pub fn last_error(&self) -> String {
+        self.last_error
+            .lock_or_recover()
+            .clone()
+            .unwrap_or_else(|| "connection lost".to_string())
+    }
     /// Reads the pairing token only; the link to serve opens on the first call or in `warm_up`.
     pub fn new(home: &Path, port: u16, exe: &Path) -> anyhow::Result<ServeClient> {
         let cfg = config::load_or_init(home)?;
@@ -768,15 +775,25 @@ impl ServeClient {
             .lock_or_recover()
             .is_some_and(|at| at.elapsed() < START_COOLDOWN);
         if cooling_down {
-            *self.last_error.lock_or_recover() = Some(cause);
+            // Only the connection was retried: why serve did not start is still the answer.
             return;
+        }
+        let refused = crate::server::port_refusal(self.port);
+        if let Some(refused) = &refused {
+            cause = refused.to_string();
         }
         if let Err(e) = spawn_detached_serve(&self.exe, self.port, &self.home) {
             *self.last_error.lock_or_recover() =
                 Some(format!("cannot launch {}: {e}", self.exe.display()));
             return;
         }
-        let deadline = tokio::time::Instant::now() + START_WAIT;
+        // On a refused port serve only writes the reason to its log, the one trace a hidden start leaves.
+        let wait = if refused.is_some() {
+            Duration::ZERO
+        } else {
+            START_WAIT
+        };
+        let deadline = tokio::time::Instant::now() + wait;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(RETRY_EVERY).await;
             match self.open().await {
@@ -912,11 +929,7 @@ impl ServeClient {
             }
         }
         if !sent {
-            let cause = self
-                .last_error
-                .lock_or_recover()
-                .clone()
-                .unwrap_or_else(|| "connection lost".to_string());
+            let cause = self.last_error();
             let error = RpcError::new(
                 ErrorCode::BrowserDisconnected,
                 Retry::Safe,

@@ -251,7 +251,7 @@ namespace AgentBrowser.Installer {
             heading.Text=new[]{"AgentBrowser 설치","설치 위치 선택","설치 준비 완료","설치 중","Chrome 확장 추가","Chrome 연결","실행 환경 설정","설정 완료"}[page];
             steps.Text=new[]{"설치 마법사에 오신 것을 환영합니다.","프로그램을 설치할 폴더를 선택하세요.","아래 내용을 확인한 뒤 [설치]를 누르세요.","잠시 기다려 주세요.","Chrome에서 한 번만 진행하면 됩니다.","추가한 확장 프로그램과 연결합니다.","사용할 하네스와 작업 폴더를 선택합니다.","AgentBrowser를 사용할 준비가 되었습니다."}[page];
             if(operation.SelectedIndex==2&&page>=2){heading.Text=page==7?"제거 완료":"AgentBrowser 제거";steps.Text=page==7?"페어링과 프로필 데이터는 보존했습니다.":"제거할 설치 위치를 확인하세요.";}
-            back.Visible=page==1||page==2||page==5||page==6||page==7;if(page!=5)CancelPairingWait();prepare.Visible=page==0||page==1||page==4||page==5||page==6;apply.Visible=page==2;apply.Text=operation.SelectedIndex==2?"제거":operation.SelectedIndex==1?"업데이트":"설치";
+            back.Visible=page==1||page==2||page>=4;if(page!=5)CancelPairingWait();prepare.Visible=page==0||page==1||page==4||page==5||page==6;apply.Visible=page==2;apply.Text=operation.SelectedIndex==2?"제거":operation.SelectedIndex==1?"업데이트":"설치";
             if(page==2)steps.Text="아래 내용을 확인한 뒤 ["+apply.Text+"]를 누르세요.";
             detect.Enabled=page==4;if(page!=4){detectionBridgeStarted=false;detectionState=null;detectionExtensionId=null;}
             cancel.Text=page==7?"마침":page>=4?"닫기":"취소";StyleButton(cancel,page==7);AcceptButton=(page==0||page==1||page==4||page==5||page==6)?prepare:page==2?apply:page==7?cancel:null;CancelButton=page==3?null:cancel;
@@ -301,6 +301,8 @@ namespace AgentBrowser.Installer {
             if(target==5&&pairingToken.Text.Length==0)try{LoadPairingFields(Installed());}catch(Exception error){status.Fail(Friendly.Message(error));}
             // Nobody is waiting on a code shown earlier: a new one is issued on request.
             if(target==5){pairingCode.Text="";pairingState.Clear();}
+            // The Chrome step follows an installation: the first page now offers to update it.
+            if(page==4){loadedFolder=null;LoadState();}
             SetPage(target);
             if(target==0)manage.Enabled=operation.SelectedIndex!=2&&InstalledHere();
             if(target==6){var entering=EnterRuntimePage();}

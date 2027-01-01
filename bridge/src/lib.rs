@@ -330,7 +330,16 @@ pub fn run_serve(port: Option<u16>) -> anyhow::Result<()> {
             },
             &pid_file,
         )
-        .await?;
+        .await
+        .inspect_err(|error| {
+            // Detached, this process has no stderr anyone sees. Losing to a running Bridge is normal.
+            if !matches!(
+                error.downcast_ref(),
+                Some(server::ServeError::AlreadyRunning { .. })
+            ) {
+                tracing::error!("serve did not start: {error}");
+            }
+        })?;
         wait_shutdown_signal().await;
         // Removed while this process still holds the port, so no successor's PID can be in it yet.
         server::remove_own_pid_file(&pid_file);
@@ -427,7 +436,8 @@ pub fn run_start(port: Option<u16>) -> anyhow::Result<()> {
         let client = mcp::client::ServeClient::connect_or_start(&home, port, &exe).await?;
         anyhow::ensure!(
             client.connected().await,
-            "Cannot start or authenticate the resident Bridge"
+            "Cannot start or authenticate the resident Bridge: {}",
+            client.last_error()
         );
         let pid = std::fs::read_to_string(home.join("serve.pid"))
             .ok()

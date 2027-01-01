@@ -113,7 +113,23 @@ Windows 자체가 파일 쓰기를 거부하면 해당 작업의 오류가 표�
 
 ### 확장을 추가했는데 마법사가 Bridge 시작을 확인하지 못함
 
-설치 마법사는 Bridge 시작에 실패하면 해당 화면에서 자동 감지를 멈춥니다. 고급 설정에서 선택한 포트(기본 4317)를 다른 프로그램이 사용 중인지 확인하세요. 충돌을 해결한 뒤 **다음**을 누르면 Bridge 시작을 다시 시도하고 페어링 단계로 넘어갑니다.
+설치 마법사는 Bridge 시작에 실패하면 자동 감지를 멈추고 화면 아래에 이유를 표시합니다. 문제를 해결한 뒤 **다음**을 누르면 Bridge 시작을 다시 시도하고 페어링 단계로 넘어갑니다.
+
+- **포트를 다른 프로그램이 쓰고 있지 않은지 확인하세요**: Bridge 포트(기본 4317)를 쓰는 프로그램을 끄거나 아래처럼 포트를 바꿉니다.
+- **Windows가 이 포트를 열지 못하게 합니다**: 아래 [Windows가 Bridge 포트를 막음](#windows가-bridge-포트를-막음)을 따릅니다.
+
+### Windows가 Bridge 포트를 막음
+
+쓰는 프로그램이 없는데도 Bridge가 시작되지 않고 설치 마법사에 **Windows가 이 포트를 열지 못하게 합니다**, `start-bridge.cmd`에 `the system refused to open port`, `diagnose.cmd`에 `port_refused`가 나오면 Windows가 그 번호를 막은 것입니다. 같은 내용이 설치 폴더의 `data/logs/serve.log`에도 남습니다.
+
+Hyper-V·WSL·Docker를 쓰는 PC에서는 Windows가 포트를 묶음으로 예약하고, 그 묶음은 재부팅할 때 바뀔 수 있습니다. 그래서 잘 되던 포트가 재부팅 뒤에 막히기도 합니다. 예약된 번호와 예약에 쓰는 범위는 다음 명령으로 봅니다. 관리자 권한은 필요하지 않습니다.
+
+```powershell
+netsh interface ipv4 show excludedportrange protocol=tcp
+netsh interface ipv4 show dynamicport tcp
+```
+
+[포트 변경 순서](#5-브라우저-mcpbridge-포트-변경-문제)에 따라 Bridge를 다른 포트로 옮깁니다. 첫 번째 명령에 나온 번호는 쓸 수 없습니다. 두 번째 명령이 알려 주는 범위(시작 포트부터 포트 수만큼) 밖의 번호를 고르면 재부팅한 뒤 다시 막힐 가능성이 작습니다.
 
 ### 연결 끊김 또는 계속 재시도
 
@@ -212,6 +228,12 @@ WSL interop이 막혀 있거나 Windows에서 WSL localhost로 접근할 수 없
 - **different Bridge port or a removed Bridge executable** 오류: 관리 서버가 이전 Bridge 주소나 사라진 실행 파일을 계속 사용 중입니다. 해당 프로필의 **서버 중지 → 시작·연결 확인**을 실행해 새 MCP 설정을 적용합니다.
 
 설치 후 Bridge 포트를 바꾸려면 새 ZIP의 GUI에서 같은 설치 폴더를 선택하고 **업데이트**를 선택합니다. 설치 위치 화면의 **고급 설정...**에서 새 **Bridge 포트**를 지정하고 **확인**으로 창을 닫은 뒤 **다음 → 업데이트**로 적용합니다. 변경 전 진행 중인 작업을 중단합니다. 변경 후 **Chrome 확장 추가 → 다음**으로 **Chrome 연결** 화면을 열어 새 주소를 확장에 저장하고, 관리 프로필마다 **서버 중지 → 시작·연결 확인**을 진행합니다. 외부 서버·CLI도 새 주소로 다시 연결해야 합니다.
+
+PowerShell로 바꾸려면 새 ZIP을 푼 폴더에서 기존 설치 폴더와 새 포트를 지정해 업데이트합니다. 로그인 자동 실행을 쓰지 않는 설치라면 `-NoStartup`도 함께 지정합니다. 그 뒤의 순서는 위와 같습니다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -InstallDir "D:\Apps\AgentBrowser" -Port 24317
+```
 
 정상 업데이트는 기존 관리 서버가 참조하는 버전별 Bridge 실행 파일을 보존합니다. 설치 폴더의 `app` 안에서 이전 버전 exe를 임의로 삭제하지 마세요.
 

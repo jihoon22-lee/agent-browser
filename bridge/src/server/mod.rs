@@ -40,6 +40,30 @@ pub enum ServeError {
     AlreadyRunning { port: u16 },
     #[error("port 127.0.0.1:{port} is used by another program: {source}")]
     PortInUse { port: u16, source: std::io::Error },
+    /// Nothing listens there, yet the port cannot be opened. Windows reserves whole port ranges for
+    /// Hyper-V, WSL and containers (error 10013) and may pick new ones at every boot.
+    #[error(
+        "the system refused to open port 127.0.0.1:{port} ({source}); it may be reserved. Choose another Bridge port with setup.ps1 -Port or under advanced settings in AgentBrowser-Setup.exe"
+    )]
+    PortRefused { port: u16, source: std::io::Error },
+}
+
+impl ServeError {
+    /// The refusal behind a failed bind; any other error is handed back.
+    fn refused(port: u16, source: std::io::Error) -> Result<Self, std::io::Error> {
+        if source.kind() == std::io::ErrorKind::PermissionDenied {
+            Ok(Self::PortRefused { port, source })
+        } else {
+            Err(source)
+        }
+    }
+}
+
+/// Whether the system refuses this port. Ask only when nothing answers there and before launching
+/// serve: the check holds a free port for an instant.
+pub fn port_refusal(port: u16) -> Option<ServeError> {
+    let error = std::net::TcpListener::bind(("127.0.0.1", port)).err()?;
+    ServeError::refused(port, error).ok()
 }
 
 pub async fn start(opts: ServeOptions) -> anyhow::Result<ServeHandle> {
@@ -91,7 +115,12 @@ async fn start_with(
             }
             .into());
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            return Err(match ServeError::refused(opts.port, e) {
+                Ok(refused) => refused.into(),
+                Err(e) => e.into(),
+            });
+        }
     };
     let port = listener.local_addr()?.port();
     // Persist only a successfully bound port. Read the current configuration here so
@@ -143,4 +172,24 @@ async fn start_with(
         shutdown: tx,
         join,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ServeError;
+    use std::io::{Error, ErrorKind};
+    #[test]
+    fn only_a_refusal_is_reported_as_a_refused_port() {
+        let refused = ServeError::refused(4317, Error::from(ErrorKind::PermissionDenied)).unwrap();
+        assert!(
+            refused
+                .to_string()
+                .contains("refused to open port 127.0.0.1:4317"),
+            "{refused}"
+        );
+        assert!(ServeError::refused(4317, Error::from(ErrorKind::AddrInUse)).is_err());
+        // A reserved range is WSAEACCES.
+        #[cfg(windows)]
+        assert!(ServeError::refused(4317, Error::from_raw_os_error(10013)).is_ok());
+    }
 }
